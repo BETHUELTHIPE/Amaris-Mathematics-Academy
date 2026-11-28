@@ -190,3 +190,28 @@ jobs:
               raise SystemExit(f"Paystack signed ping reached staging with status {http_status}")
           print("PASS: a genuine, signed test-mode Paystack ping received HTTP 200 from AWS staging")
           PY
+      - name: Trace provider delivery at the existing AWS staging edge
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "External TLS probe"
+          openssl s_client -connect 16.171.164.5:443 -verify_ip 16.171.164.5 -verify_return_error -brief </dev/null 2>&1 |
+            grep -E '^Protocol version:|^Verification:|verify error|^Peer certificate:'
+          aws acm list-certificates --certificate-statuses ISSUED \
+            --query 'length(CertificateSummaryList)' --output text |
+            sed 's/^/Regional ACM issued certificate count: /'
+          aws route53 list-hosted-zones --query 'length(HostedZones[?Config.PrivateZone==`false`])' --output text |
+            sed 's/^/Public Route 53 hosted zone count: /'
+          aws apigatewayv2 get-apis --query 'length(Items[?contains(Name,`amaris`) && contains(Name,`staging`)])' \
+            --output text | sed 's/^/Existing Amaris staging HTTP API count: /'
+          probe='docker logs --since 4m amaris-gateway 2>&1 | awk '\''/\/api\/v1\/paystack\/webhook\// && /"POST / {
+            total++; if ($1 ~ /^(52\.31\.139\.75|52\.49\.173\.169|52\.214\.14\.220)$/) paystack++;
+            if ($0 ~ /" [25][0-9][0-9] /) accepted_or_retry++;
+            if ($0 ~ /" 403 /) rejected++;
+          } END {printf "Recent edge POST requests to the test webhook: %d, documented Paystack source: %d, 2xx/5xx: %d, 403: %d\n", total, paystack, accepted_or_retry, rejected}'\'''
+          command_id="$(aws ssm send-command --instance-ids i-02855f007d15af597 --document-name AWS-RunShellScript \
+            --parameters "$(jq -nc --arg command "$probe" '{commands:[$command]}')" \
+            --query Command.CommandId --output text)"
+          aws ssm wait command-executed --command-id "$command_id" --instance-id i-02855f007d15af597
+          aws ssm get-command-invocation --command-id "$command_id" --instance-id i-02855f007d15af597 \
+            --query StandardOutputContent --output text
