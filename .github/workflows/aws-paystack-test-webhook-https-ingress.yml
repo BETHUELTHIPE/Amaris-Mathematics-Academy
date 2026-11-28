@@ -150,8 +150,11 @@ jobs:
                   connection.close()
 
           request("GET", "/transaction?perPage=1", (200,))
-          aws_plan = boto3.client("freetier", region_name="us-east-1").get_account_plan_state()
-          if aws_plan["accountPlanType"] != "FREE":
+          aws_plan = subprocess.check_output(
+              ["aws", "freetier", "get-account-plan-state", "--region", "us-east-1",
+               "--query", "accountPlanType", "--output", "text"], text=True,
+          ).strip()
+          if aws_plan != "FREE":
               raise SystemExit("This gateway trial is scoped to the AWS Free plan")
           print("PASS: authenticated Paystack test API through staging NAT and confirmed AWS Free plan")
 
