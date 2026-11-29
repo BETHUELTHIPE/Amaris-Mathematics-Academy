@@ -55,7 +55,8 @@ jobs:
           aws ecs describe-container-instances --cluster "$cluster" --container-instances "${arns[@]}" \
             --query 'containerInstances[].{host:ec2InstanceId,connected:agentConnected,pending:pendingTasksCount,running:runningTasksCount,available:remainingResources[?name==`CPU`||name==`MEMORY`||name==`ENI`].[name,integerValue]}'
           aws ec2 describe-instances --instance-ids i-02855f007d15af597 i-04918fba31c9802e5 \
-            --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,subnet:SubnetId,private:PrivateIpAddress}'
+            --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,subnet:SubnetId,private:PrivateIpAddress,interfaces:length(NetworkInterfaces)}'
+          aws ec2 describe-instance-types --instance-types t4g.small --query 'InstanceTypes[].NetworkInfo.MaximumNetworkInterfaces'
           aws ssm describe-instance-information --filters Key=InstanceIds,Values=i-02855f007d15af597,i-04918fba31c9802e5 \
             --query 'InstanceInformationList[].{host:InstanceId,state:PingStatus}'
           aws logs describe-log-groups --log-group-name-prefix /amaris/mathematics-academy/staging --query 'logGroups[].logGroupName'
