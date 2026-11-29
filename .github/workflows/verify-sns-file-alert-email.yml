@@ -1,0 +1,113 @@
+name: Check SNS delivery metrics for the file-alert test
+
+on:
+  push:
+    branches: [ops/aws-file-storage-alerts]
+    paths: [.github/workflows/verify-sns-file-alert-email.yml]
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-file-storage-alerts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check the SNS subscription, Lambda receipts and aggregate email metrics
+        run: |
+          python -m pip install --quiet 'boto3==1.40.43'
+          python - <<'PY'
+          import json
+          from datetime import datetime, timedelta
+
+          import boto3
+
+          account = "110156539003"
+          region = "eu-north-1"
+          topic_name = "amaris-staging-cloudwatch-alarms"
+          topic = f"arn:aws:sns:{region}:{account}:{topic_name}"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          sns = session.client("sns")
+          subscriptions = [
+              row
+              for page in sns.get_paginator("list_subscriptions_by_topic").paginate(TopicArn=topic)
+              for row in page["Subscriptions"]
+              if row["SubscriptionArn"] != "Deleted"
+          ]
+          assert len(subscriptions) == 1
+          subscription = subscriptions[0]
+          assert subscription["Protocol"] == "email"
+          assert subscription["Endpoint"].lower() == "bethuelmoukangwe30@gmail.com"
+          assert subscription["SubscriptionArn"].startswith(topic + ":")
+          attributes = sns.get_subscription_attributes(SubscriptionArn=subscription["SubscriptionArn"])["Attributes"]
+          assert not json.loads(attributes.get("FilterPolicy", "{}"))
+          print("Single confirmed email subscription. No subscription filter.")
+
+          start = datetime.fromisoformat("2026-11-29T14:22:40+00:00")
+          end = datetime.fromisoformat("2026-11-29T14:24:10+00:00")
+          logs = session.client("logs")
+          receipts = {}
+          file_events = set()
+          for page in logs.get_paginator("filter_log_events").paginate(
+              logGroupName="/aws/lambda/amaris-file-storage-alerts",
+              startTime=int(start.timestamp() * 1000),
+              endTime=int(end.timestamp() * 1000),
+              filterPattern='"sns_accepted"',
+          ):
+              for entry in page["events"]:
+                  try:
+                      row = json.loads(entry["message"])
+                  except ValueError:
+                      continue
+                  if row.get("status") == "sns_accepted" and row.get("sns_message_id"):
+                      receipts[row["sns_message_id"]] = entry["timestamp"]
+                      file_events.add(row["id"])
+          assert receipts, "No Lambda SNS receipts in the protected test window."
+          print(f"File-event rows: {len(file_events)}. Distinct SNS publishes: {len(receipts)}.")
+          first = datetime.fromtimestamp(min(receipts.values()) / 1000, start.tzinfo)
+          last = datetime.fromtimestamp(max(receipts.values()) / 1000, start.tzinfo)
+          window_start = first.replace(second=0, microsecond=0) - timedelta(minutes=1)
+          window_end = last.replace(second=0, microsecond=0) + timedelta(minutes=4)
+          cloudwatch = session.client("cloudwatch")
+          metrics = {}
+          for metric in ("NumberOfMessagesPublished", "NumberOfNotificationsDelivered", "NumberOfNotificationsFailed"):
+              points = cloudwatch.get_metric_statistics(
+                  Namespace="AWS/SNS", MetricName=metric, Dimensions=[{"Name": "TopicName", "Value": topic_name}],
+                  StartTime=window_start, EndTime=window_end, Period=60, Statistics=["Sum"],
+              )["Datapoints"]
+              metrics[metric] = {"total": int(sum(point["Sum"] for point in points)), "datapoints": len(points)}
+          print("SNS topic aggregate metrics:", json.dumps(metrics, sort_keys=True))
+          if (metrics["NumberOfMessagesPublished"]["total"] == len(receipts)
+                  and metrics["NumberOfNotificationsDelivered"]["total"] == len(receipts)
+                  and metrics["NumberOfNotificationsFailed"]["total"] == 0):
+              print("SNS reported delivery to the topic's only email endpoint for the matching publication count.")
+          else:
+              print("Aggregate topic metrics do not uniquely establish endpoint delivery for the file-alert test.")
+          PY
