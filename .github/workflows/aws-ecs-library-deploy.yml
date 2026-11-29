@@ -76,12 +76,13 @@ jobs:
       - name: Require prior temporary capacity cleanup
         run: |
           set -euo pipefail
-          stack=amaris-staging-paystack-green-46286173609-1
-          if result="$(aws cloudformation describe-stacks --stack-name "$stack" --output json 2>&1)"; then
-            echo "Prior rollout stack still exists; no new capacity will be allocated." >&2
-            exit 1
-          fi
-          [[ "$result" == *"does not exist"* ]]
+          for stack in amaris-staging-paystack-green-46286173609-1 amaris-staging-paystack-green-46291910685-1; do
+            if result="$(aws cloudformation describe-stacks --stack-name "$stack" --output json 2>&1)"; then
+              echo "Prior rollout stack still exists; no new capacity will be allocated." >&2
+              exit 1
+            fi
+            [[ "$result" == *"does not exist"* ]]
+          done
       - name: Register exact web, worker and migration revisions
         run: |
           set -euo pipefail
@@ -131,8 +132,8 @@ jobs:
               ("applied pending paid-content migrations", "applied the Library migration"),
           ))
           configure("deploy/aws/paystack/staging-green-probe.py", ((old_web, current_web), (paid_release, staff_release)))
-          configure("deploy/aws/paystack/staging-native-rollout.py", ((old_baseline, paid_release),))
-          configure("deploy/aws/paystack/staging-green-probe.sh", ((old_baseline, paid_release),))
+          configure("deploy/aws/paystack/staging-native-rollout.py", ((old_baseline, baseline),))
+          configure("deploy/aws/paystack/staging-green-probe.sh", ((old_baseline, baseline),))
           # Retain the strict candidate revision check: the reused probe was pinned to the prior paid release.
           # Update only the candidate CMS proxy; retain the slashless frontend recovery pages.
           configure("deploy/aws/paid-content/setup.py", ((
@@ -156,6 +157,12 @@ jobs:
           CONFIGURE
           bash -n deploy/aws/paid-content/probe-on-host.sh
           bash -n deploy/aws/paystack/staging-green-probe.sh
+          # Diagnose early fail-closed checks without logging command arguments or credentials.
+          sed -i '2a trap '\''echo "Staging preflight failed at shell line $LINENO" >&2'\'' ERR' deploy/aws/paystack/staging-green-probe.sh
+          bash -n deploy/aws/paystack/staging-green-probe.sh
+          grep -Fq 'baseline_sha = "61ce2c374a5bbdd71ad89920a566eb52ae282197"' deploy/aws/paystack/staging-native-rollout.py
+          grep -Fq '[[ "$health_sha" == 61ce2c374a5bbdd71ad89920a566eb52ae282197 ]]' deploy/aws/paystack/staging-green-probe.sh
+          echo "PASS: exact staff baseline pins verified before registration."
           python deploy/aws/paid-content/setup.py prepare
       - name: Verify before shifting staging traffic and remove only the synthetic video
         run: |
