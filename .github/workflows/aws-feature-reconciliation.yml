@@ -2,7 +2,7 @@ name: AWS feature reconciliation and isolated integration tests
 
 on:
   push:
-    branches: [feat/aws-feature-reconciliation-20261129]
+    branches: [feat/aws-feature-batch-20261129]
   workflow_dispatch:
 
 permissions:

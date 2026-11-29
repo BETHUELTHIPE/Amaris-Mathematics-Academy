@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .chat_views import BookingChatMessagesView, ChatMessagesView, ChatRoomsView
 from .library_views import (
     LibraryDownloadView,
     LibraryListView,
@@ -73,6 +74,9 @@ router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
 urlpatterns = [
+    path("chat/rooms/", ChatRoomsView.as_view(), name="chat-rooms"),
+    path("chat/rooms/support/messages/", ChatMessagesView.as_view(), name="chat-support-messages"),
+    path("chat/rooms/<uuid:booking_id>/messages/", BookingChatMessagesView.as_view(), name="chat-booking-messages"),
     path("student/library/", LibraryListView.as_view(), name="student-library"),
     path(
         "student/library/<uuid:resource_id>/download/", LibraryDownloadView.as_view(), name="student-library-download"

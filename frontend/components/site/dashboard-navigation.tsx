@@ -6,10 +6,11 @@ import {
   GitBranch,
   LayoutDashboard,
   LibraryBig,
+  MessageSquare,
   UserRound,
 } from "lucide-react";
 
-export type DashboardSection = "overview" | "orders" | "notifications" | "library";
+export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "messages";
 
 const items = [
   { key: "overview", label: "Overview", href: "/dashboard", icon: LayoutDashboard },
@@ -17,6 +18,7 @@ const items = [
   { key: "library", label: "Library", href: "/dashboard/library", icon: LibraryBig },
   { key: "workflows", label: "My workflows", href: "/dashboard#my-workflows", icon: GitBranch },
   { key: "orders", label: "Orders & payments", href: "/dashboard/orders", icon: CreditCard },
+  { key: "messages", label: "Messages", href: "/dashboard/messages", icon: MessageSquare },
   { key: "notifications", label: "Notifications", href: "/dashboard/notifications", icon: Bell },
   { key: "profile", label: "Profile & security", href: "/reset-password", icon: UserRound },
 ] as const;
