@@ -106,6 +106,6 @@ Frontend performance tooling and browser evidence live with the frontend. Backen
 
 ## Quality gates and releases
 
-GitHub Actions remains at repository level in `.github/` and runs frontend commands from `frontend/` and backend commands from `backend/`. Successful `main` builds promote an immutable backend image to staging; production requires the configured approval and release safeguards. See [`docs/CI_CD.md`](docs/CI_CD.md).
+GitHub Actions remains at repository level in `.github/` and runs frontend commands from `frontend/` and backend commands from `backend/`. Successful `main` builds publish a backend image. Deployments use Amazon ECS with the configured approval and release safeguards. See [`docs/CI_CD.md`](docs/CI_CD.md).
 
 Amaris remains **pre-production** until every professional acceptance criterion has approved evidence. See [`docs/ACCEPTANCE_CRITERIA.md`](docs/ACCEPTANCE_CRITERIA.md).

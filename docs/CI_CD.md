@@ -1,6 +1,6 @@
 # CI/CD quality gates and release controls
 
-The `Quality Gates and Release` workflow validates every pull request to `main`, repeats the gates on `main`, publishes a multi-platform backend image to Docker Hub only after all gates pass, deploys that immutable image to staging, and allows production promotion only from a manual workflow run.
+The `Quality Gates and Release` workflow validates pull requests to `main` and publishes the tested backend image to Docker Hub after a successful push. Site deployments use Amazon ECS. Use the AWS release workflow for the approved application revision and target environment.
 
 ## Blocking quality gates
 
@@ -20,7 +20,7 @@ The `Quality Gates and Release` workflow validates every pull request to `main`,
 | Container security | Trivy blocks critical image vulnerabilities |
 | Supply-chain record | CycloneDX JSON SBOM plus BuildKit provenance/SBOM attestations |
 
-The container, image publishing and deployment jobs use normal successful-job dependencies. They do not use `always()`, so a failed or cancelled critical gate prevents image publication and deployment. Report uploads may use `always()` because they do not release software.
+The container and image publishing jobs use normal successful-job dependencies. They do not use `always()`, so a failed or cancelled critical gate prevents image publication. Report uploads may use `always()` because they do not release software.
 
 ## GitHub repository protection
 
@@ -46,90 +46,14 @@ After every successful push to `main`, the workflow publishes both of these Linu
 - `bethuelm/amaris-mathematics-academy:<full-commit-sha>`
 - `bethuelm/amaris-mathematics-academy:latest`
 
-Staging and production use the immutable full-commit-SHA tag. The mutable `latest` tag is provided for convenient manual pulls only.
+The Docker Hub tags are build outputs. Amazon ECS uses the reviewed Amazon ECR image digest for the target environment.
 
-## Environments
+## Amazon ECS release flow
 
-Create two GitHub environments with these exact names:
+1. Confirm the AWS account, region, cluster, service, deployed revision and current service health.
+2. Build and scan the exact approved application revision, then publish it to Amazon ECR by digest.
+3. Verify a recovery point and apply compatible migrations once before moving traffic.
+4. Verify the candidate in AWS staging. Check the site, Django Admin, booking and payment workflows, and Celery.
+5. Promote through the protected production environment, with a known healthy rollback revision and passing health checks.
 
-### `staging`
-
-Environment variables:
-
-- `STAGING_URL`: user-facing staging URL
-- `STAGING_HEALTHCHECK_URL`: HTTPS Django readiness endpoint ending in `/health/ready/`
-
-Environment secrets:
-
-- `STAGING_DEPLOY_WEBHOOK_URL`
-- `STAGING_DEPLOY_TOKEN`
-
-Staging deploys automatically after a successful push to `main`. Restrict its secrets to the staging environment; never reuse production credentials.
-
-### `production`
-
-Environment variables:
-
-- `PRODUCTION_URL`: user-facing production URL
-- `PRODUCTION_HEALTHCHECK_URL`: HTTPS Django readiness endpoint ending in `/health/ready/`
-
-Protected environment secrets:
-
-- `PRODUCTION_DEPLOY_WEBHOOK_URL`
-- `PRODUCTION_DEPLOY_TOKEN`
-- `PRODUCTION_BACKUP_WEBHOOK_URL`
-- `PRODUCTION_BACKUP_TOKEN`
-
-Configure at least one required reviewer, disable administrator bypass where policy permits, and restrict the deployment branch to `main`. GitHub stores the secrets; do not place their values in repository variables, workflow YAML, deployment responses or logs.
-
-The workflow cannot create environment reviewers from source code. Production approval becomes enforceable only after the repository owner configures required reviewers in the GitHub environment settings.
-
-## Release flow
-
-1. A pull request must pass every quality and security gate.
-2. Merging to `main` repeats the gates and publishes `docker.io/bethuelm/amaris-mathematics-academy:<commit-sha>` and `:latest`.
-3. The immutable image is deployed to staging and its readiness endpoint is checked repeatedly.
-4. If staging is unhealthy, the deployment webhook receives a rollback request and the workflow fails.
-5. To deploy production, run `Quality Gates and Release` manually, enable **Promote the tested release to production**, and select the migration risk.
-6. GitHub pauses the production job for its required environment reviewer.
-7. The production-acceptance manifest must show all 20 criteria as passed, evidenced, dated and reviewer-approved.
-8. A high-risk migration requires a successful backup response containing a non-empty `recovery_id` before deployment starts.
-9. Production readiness is verified after deployment. A failed check requests rollback and leaves the workflow failed for investigation.
-
-The authoritative evidence requirements and current pre-production status are in [`ACCEPTANCE_CRITERIA.md`](ACCEPTANCE_CRITERIA.md). A build or manual approval cannot bypass the acceptance verifier.
-
-## Deployment webhook contract
-
-The hosting platform must expose an authenticated HTTPS webhook. It receives a JSON request similar to:
-
-```json
-{
-  "action": "deploy",
-  "environment": "production",
-  "image": "docker.io/bethuelm/amaris-mathematics-academy:<commit-sha>",
-  "release_sha": "<commit-sha>"
-}
-```
-
-It must return HTTP 2xx only after the requested action has been accepted. For `deploy`, the platform must retain the previously healthy immutable image and configuration. For `rollback`, it must atomically restore that previous release. The webhook must not accept arbitrary shell commands from workflow input.
-
-The backup webhook receives `action: backup` and `tag: pre-migration`. It must wait for a verified encrypted backup and return:
-
-```json
-{
-  "status": "succeeded",
-  "recovery_id": "opaque-recovery-point-reference"
-}
-```
-
-A timeout, non-2xx result, failed status or missing recovery reference stops a high-risk production release.
-
-## Recovery and operations
-
-- Keep the previous two known-good images available for rapid rollback.
-- Never reuse the mutable `latest` tag for a production decision; release by commit SHA.
-- Database migrations must follow the expand/migrate/contract pattern described in the disaster-recovery runbook.
-- When a schema is not backwards compatible, stop the release and use a reviewed maintenance procedure instead of relying on automatic rollback.
-- Review Lighthouse reports for 14 days and SBOM artifacts for 30 days; retain production release and approval records according to the organisation's audit policy.
-
-The broader database restoration, Redis/Celery recovery and RPO/RTO policy is in [`backend/docs/DISASTER_RECOVERY.md`](../backend/docs/DISASTER_RECOVERY.md).
+Production evidence requirements are defined in [the acceptance criteria](ACCEPTANCE_CRITERIA.md).
