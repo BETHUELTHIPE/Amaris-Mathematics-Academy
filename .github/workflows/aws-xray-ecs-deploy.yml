@@ -1,0 +1,159 @@
+name: Deploy X-Ray tracing to ECS staging
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-xray-ecs-deploy.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    environment: staging
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      BACKEND_SHA: 9b9c77e871897c598e8dcd9ef4de3c44c2561c48
+      BASE_SHA: e6b9d3858039aff9f5d1ec78241218421724d1a2
+      IMAGE_RUN: '46304763969'
+      ALLOW_TEMPORARY_HOST: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: xray-release
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          path: release-tools
+          persist-credentials: false
+      - name: Verify the successful tested and scanned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..90}; do
+            row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$IMAGE_RUN")"
+            jq -e --arg sha "$BACKEND_SHA" '.head_sha==$sha and .name=="Test scan and publish the ECS X-Ray backend"' <<<"$row" >/dev/null
+            if [[ "$(jq -r .status <<<"$row")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<<"$row" >/dev/null
+              break
+            fi
+            (( attempt < 90 ))
+            sleep 10
+          done
+          diff="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$BACKEND_SHA")"
+          jq -e --arg baseline "$BASE_SHA" '(.merge_base_commit.sha == $baseline) and
+            (.files|length > 0 and length < 30 and all(.[];
+            (.filename|startswith("backend/") or .==".github/workflows/aws-xray-backend-image.yml") and
+            (.filename|contains("/migrations/")|not)))' <<<"$diff" >/dev/null
+          echo "PASS: pinned staging build passed the checks and adds no database migrations."
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Prepare the reviewed rollout tools and verify overlap capacity
+        working-directory: release-tools
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$GITHUB_WORKSPACE/xray-release/deploy/aws/xray"
+          printf 'XRAY_RELEASE_DIR=%s\n' "$RELEASE_DIR" >>"$GITHUB_ENV"
+          test "$(git rev-parse HEAD)" = 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          python -m pip install --quiet 'boto3>=1.43.119,<2'
+          python "$RELEASE_DIR/ecs-configure.py"
+          bash -n deploy/aws/paystack/staging-green-probe.sh
+          digest="$(aws ecr describe-images --repository-name amaris-staging-frontend --image-ids "imageTag=xray-backend-$BACKEND_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'BACKEND_DIGEST=%s\n' "$digest" >>"$GITHUB_ENV"
+          if python "$RELEASE_DIR/ecs-release.py" capacity; then
+            echo 'ROLLOUT_HOST=existing' >> "$GITHUB_ENV"
+          else
+            status=$?
+            [[ "$status" == 42 ]] || exit "$status"
+            if [[ "$ALLOW_TEMPORARY_HOST" != true ]]; then
+              echo 'Staging requires an additional available placement slot for the full blue-green overlap.' >&2
+              exit 1
+            fi
+            echo 'ROLLOUT_HOST=temporary' >> "$GITHUB_ENV"
+          fi
+      - name: Register the pinned Django and Celery images and scoped tracing roles
+        run: python "$XRAY_RELEASE_DIR/ecs-release.py" prepare
+      - name: Verify Django X-Ray on the private listener and release staging traffic
+        working-directory: release-tools
+        run: |
+          set -euo pipefail
+          if [[ "$ROLLOUT_HOST" == existing ]]; then
+            python deploy/aws/paystack/staging-native-rollout.py existing
+            python deploy/aws/paystack/staging-native-rollout.py check-final
+          elif [[ "$ROLLOUT_HOST" == temporary && "$ALLOW_TEMPORARY_HOST" == true ]]; then
+            bash deploy/aws/paystack/staging-green-probe.sh native
+          else
+            exit 1
+          fi
+      - name: Align staging monitoring with the current public listener
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          stack=amaris-staging-monitoring
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --output json)"
+          rule="$(jq -er '.services[0] | select(.taskDefinition == env.CANDIDATE_TASK) |
+            select(.runningCount==2 and .pendingCount==0 and (.deployments|length)==1 and
+            .deploymentConfiguration.strategy=="BLUE_GREEN" and .deploymentConfiguration.alarms.rollback) |
+            .loadBalancers[0].advancedConfiguration.productionListenerRule' <<< "$state")"
+          [[ "$rule" == arn:aws:elasticloadbalancing:eu-north-1:110156539003:listener-rule/app/amaris-staging-alb/* ]]
+          target="$(aws elbv2 describe-rules --rule-arns "$rule" --output json |
+            jq -er '.Rules[0].Actions | map(select(.Type=="forward")) | .[0].ForwardConfig.TargetGroups |
+            map(select(.Weight>0)) | select(length==1 and .[0].Weight==100) | .[0].TargetGroupArn')"
+          [[ "$target" == arn:aws:elasticloadbalancing:eu-north-1:110156539003:targetgroup/amaris-staging-web-green/* ||
+             "$target" == arn:aws:elasticloadbalancing:eu-north-1:110156539003:targetgroup/amaris-staging-stateless/* ]]
+          aws elbv2 describe-target-health --target-group-arn "$target" --output json |
+            jq -e '[.TargetHealthDescriptions[] | select(.TargetHealth.State=="healthy")]|length==2' >/dev/null
+          target_dimension="targetgroup/${target#*:targetgroup/}"
+          parameters="$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Parameters' --output json)"
+          jq -e '(map(.ParameterKey)|sort)==(["OperatorEmail","ClusterName","ServiceName","LoadBalancerFullName","ActiveTargetGroupFullName"]|sort)' <<< "$parameters" >/dev/null
+          if ! jq -e --arg target "$target_dimension" 'any(.[]; .ParameterKey=="ActiveTargetGroupFullName" and .ParameterValue==$target)' <<< "$parameters" >/dev/null; then
+            aws cloudformation update-stack --stack-name "$stack" --use-previous-template --parameters \
+              ParameterKey=OperatorEmail,UsePreviousValue=true ParameterKey=ClusterName,UsePreviousValue=true \
+              ParameterKey=ServiceName,UsePreviousValue=true ParameterKey=LoadBalancerFullName,UsePreviousValue=true \
+              "ParameterKey=ActiveTargetGroupFullName,ParameterValue=$target_dimension" --query StackId --output text >/dev/null
+            aws cloudformation wait stack-update-complete --stack-name "$stack"
+          fi
+          alarms="$(aws cloudwatch describe-alarms --alarm-names amaris-staging-no-healthy-targets amaris-staging-unhealthy-targets --output json)"
+          jq -e --arg target "$target_dimension" '.MetricAlarms | length==2 and
+            all(.[]; .ActionsEnabled and any(.Dimensions[]; .Name=="TargetGroup" and .Value==$target))' <<< "$alarms" >/dev/null
+          echo "PASS: healthy/unhealthy target alarms now follow the staging target group serving public traffic."
+      - name: Check the public Django X-Ray trace against CloudWatch Logs
+        working-directory: release-tools
+        run: python "$XRAY_RELEASE_DIR/ecs-verify.py" public
+      - name: Update the singleton Celery worker and Beat without running duplicates
+        working-directory: release-tools
+        run: python deploy/aws/paid-content/setup.py jobs
+      - name: Correlate a task executed by the live Celery worker
+        working-directory: release-tools
+        run: python "$XRAY_RELEASE_DIR/ecs-verify.py" worker
