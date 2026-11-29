@@ -1,0 +1,107 @@
+name: Diagnose Amaris ECS staging availability
+
+on:
+  push:
+    branches: [ops/aws-ecs-staff-release-20261129]
+    paths: [.github/workflows/aws-ecs-staging-readiness.yml]
+
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE != ''
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read task placement, health and dependency status
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --output json)"
+          jq -c '.services[0] | {desiredCount,runningCount,pendingCount,reason:[.events[:8][].message]}' <<<"$state"
+          hosts="$(aws ecs list-container-instances --cluster "$cluster" --output json)"
+          mapfile -t instance_arns < <(jq -r '.containerInstanceArns[]' <<<"$hosts")
+          if (( ${#instance_arns[@]} )); then
+            aws ecs describe-container-instances --cluster "$cluster" --container-instances "${instance_arns[@]}" --output json |
+              jq -c '[.containerInstances[] | {status,agentConnected,runningTasksCount,pendingTasksCount,remainingResources:[.remainingResources[] | {name,integerValue}]}]'
+          fi
+          for desired in RUNNING STOPPED; do
+            listing="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status "$desired" --output json)"
+            mapfile -t tasks < <(jq -r '.taskArns[:12][]' <<<"$listing")
+            if (( ${#tasks[@]} )); then
+              aws ecs describe-tasks --cluster "$cluster" --tasks "${tasks[@]}" --output json |
+                jq -c --arg desired "$desired" '{desired:$desired,tasks:[.tasks[] | {lastStatus,healthStatus,stopCode,stoppedReason,containers:[.containers[] | {name,lastStatus,healthStatus,exitCode,reason}]}]}'
+            fi
+          done
+          task="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
+          [[ "$task" == arn:* ]] || exit 0
+          host_arn="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0].containerInstanceArn' --output text)"
+          [[ "$host_arn" == arn:* ]] || exit 0
+          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host_arn" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          [[ "$instance" =~ ^i-[0-9a-f]+$ && "$task" =~ ^arn:[A-Za-z0-9:/_-]+$ ]]
+          read_only_check="$(cat <<'HOST'
+          set -eu
+          task="$1"
+          backend="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=$task" --filter 'label=com.amazonaws.ecs.container-name=backend' | head -n1)"
+          if [[ ! "$backend" =~ ^[0-9a-f]+$ ]]; then
+            echo "The ECS backend was not running when sampled."
+            exit 0
+          fi
+          docker exec -i "$backend" python - <<'PY'
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+          import json
+
+          for path in ("/health/live/", "/health/ready/", "/health/dependencies/"):
+              request = Request("http://127.0.0.1:8000" + path, headers={
+                  "Host": "16.171.164.5", "X-Forwarded-Proto": "https",
+              })
+              try:
+                  response = urlopen(request, timeout=8)
+              except HTTPError as error:
+                  response = error
+              except (URLError, TimeoutError) as error:
+                  print(path, type(error).__name__)
+                  continue
+              print(path, response.code)
+              if path == "/health/dependencies/":
+                  try:
+                      data = json.load(response).get("dependencies", {})
+                  except (ValueError, AttributeError):
+                      data = {}
+                  print({key: data.get(key) for key in ("postgresql", "redis", "celery") if isinstance(data.get(key), bool)})
+          PY
+          HOST
+          )"
+          encoded="$(printf '%s' "$read_only_check" | base64 -w0)"
+          command="printf '%s' '$encoded' | base64 -d | bash -s -- '$task'"
+          parameters="$(jq -nc --arg cmd "$command" '{commands:[$cmd],executionTimeout:["45"]}')"
+          invocation="$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript --parameters "$parameters" --timeout-seconds 60 --comment 'Check staging backend readiness' --query Command.CommandId --output text)"
+          aws ssm wait command-executed --command-id "$invocation" --instance-id "$instance" || true
+          aws ssm get-command-invocation --command-id "$invocation" --instance-id "$instance" --query '{status:Status,summary:StandardOutputContent}' --output json

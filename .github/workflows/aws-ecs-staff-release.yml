@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BACKEND_SHA: dc8b721aefbb567282f5a5770aa3c3bec2465214
-  INTEGRATION_RUN: '46275727688'
+  BACKEND_SHA: 61ce2c374a5bbdd71ad89920a566eb52ae282197
+  INTEGRATION_RUN: '46276718784'
   AWS_REGION: eu-north-1
   AWS_PAGER: ''
 
@@ -30,8 +30,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INTEGRATION_RUN" |
-            jq -e --arg sha "$BACKEND_SHA" +              '.head_sha == $sha and .name == "Staging Django integration tests" and .conclusion == "success"' >/dev/null
+          for attempt in {1..48}; do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INTEGRATION_RUN")"
+            jq -e --arg sha "$BACKEND_SHA" '.head_sha == $sha and .name == "Staging Django integration tests" and .event == "push"' <<<"$result" >/dev/null
+            if [[ "$(jq -r .status <<<"$result")" == completed ]]; then
+              jq -e '.conclusion == "success"' <<<"$result" >/dev/null
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
       - uses: actions/checkout@v5
         with:
           ref: ${{ env.BACKEND_SHA }}
@@ -40,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$BACKEND_SHA"
-          docker build -t amaris-staff:verified +            --label "org.opencontainers.image.revision=$BACKEND_SHA" backend
+          docker build -t amaris-staff:verified --label "org.opencontainers.image.revision=$BACKEND_SHA" backend
           test "$(docker image inspect --format '{{.Architecture}}' amaris-staff:verified)" = arm64
           docker run --rm --entrypoint python -e DJANGO_DEBUG=true amaris-staff:verified manage.py check
           docker run --rm --entrypoint python -e DJANGO_DEBUG=true amaris-staff:verified manage.py makemigrations --check --dry-run
