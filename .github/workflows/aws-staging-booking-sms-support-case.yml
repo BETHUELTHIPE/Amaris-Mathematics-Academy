@@ -1,0 +1,113 @@
+name: Submit the approved AWS project SMS support request
+
+on:
+  push:
+    branches: [ops/aws-staging-tutor-booking-sms]
+    paths: [.github/workflows/aws-staging-booking-sms-support-case.yml]
+
+permissions: {}
+
+concurrency:
+  group: amaris-staging-booking-sms-support-case
+  cancel-in-progress: false
+
+jobs:
+  support:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-staging-tutor-booking-sms'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      STAGING_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.STAGING_AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.STAGING_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.STAGING_AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Submit the authorized support request if the AWS Support API is available
+        run: |
+          python -m pip install --quiet boto3
+          python - <<'PY'
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+
+          session = boto3.Session(region_name="eu-north-1")
+          if session.client("sts").get_caller_identity()["Account"] != "110156539003":
+              raise SystemExit("Wrong AWS project account")
+          support = session.client(
+              "support", region_name="us-east-1",
+              config=Config(retries={"total_max_attempts": 1}, read_timeout=15),
+          )
+          subject = "Amaris project - SNS SMS access and existing South African sender number"
+          try:
+              services = support.describe_services(language="en")["services"]
+          except ClientError as error:
+              print("Support API eligibility check returned " + error.response["Error"]["Code"] + ".")
+              raise SystemExit(2) from None
+
+          eligible = []
+          for service in services:
+              name = service["name"].strip().lower()
+              if not (name.startswith("account") or service["code"] == "customer-account"):
+                  continue
+              for category in service.get("categories", []):
+                  label = category["name"].strip().lower()
+                  if "verification" in label or "activation" in label:
+                      priority = 0 if "verification" in label else 1
+                  elif "general" in label or "other" in label:
+                      priority = 2
+                  else:
+                      continue
+                  eligible.append((priority, service["code"], category["code"]))
+          if not eligible:
+              raise SystemExit("AWS did not return a suitable account support category for this request.")
+
+          for page in support.get_paginator("describe_cases").paginate(includeResolvedCases=False):
+              for case in page.get("cases", []):
+                  if case.get("subject") == subject:
+                      print("The matching AWS support case already exists. Case ID: " + case["displayId"])
+                      raise SystemExit(0)
+
+          _, service, category = min(eligible)
+          message = (
+              "Hello AWS Support. Our Amaris Mathematics Academy AWS project account 110156539003 "
+              "in eu-north-1 is on the Free account plan. Amazon SNS GetSMSSandboxAccountStatus "
+              "and AWS End User Messaging DescribePhoneNumbers receive explicit-deny errors "
+              "under Organizations service control policy p-emotdhlw. We want transactional "
+              "booking confirmations for students, tutors and the admin in South Africa. "
+              "Can our existing South African mobile number +27714156665 be registered as "
+              "the SNS SMS origination number for this project? The admin also wants to "
+              "receive booking confirmations on that number. Please confirm which account-plan "
+              "or policy changes, identity approvals, and sandbox steps are needed before we "
+              "can test, and whether sending to the same number is supported. Thank you, Bethuel."
+          )
+          try:
+              case = support.create_case(
+                  subject=subject, communicationBody=message, serviceCode=service,
+                  categoryCode=category, issueType="customer-service", language="en",
+              )
+          except ClientError as error:
+              print("AWS support case submission returned " + error.response["Error"]["Code"] + ".")
+              raise SystemExit(3) from None
+          print("AWS acknowledged the approved support case. Case ID: " + case["caseId"])
+          PY
