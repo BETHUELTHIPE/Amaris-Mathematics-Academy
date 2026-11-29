@@ -76,9 +76,9 @@ jobs:
                    rolloutStates:[.deployments[] | .rolloutState],loadBalancers:(.loadBalancers|length)}' <<<"$state" |
                   tee -a "$GITHUB_STEP_SUMMARY"
                 task="$(jq -r '.services[0].taskDefinition' <<<"$state")"
-                aws ecs describe-task-definition --region "$region" --task-definition "$task" +                  --query 'taskDefinition.containerDefinitions[].{name:name,image:image}' --output json | jq -c .
+                aws ecs describe-task-definition --region "$region" --task-definition "$task" --query 'taskDefinition.containerDefinitions[].{name:name,image:image}' --output json | jq -c .
                 while IFS= read -r group; do
-                  aws elbv2 describe-target-health --region "$region" --target-group-arn "$group" +                    --query 'TargetHealthDescriptions[].TargetHealth.State' --output json | jq -c '{targetHealth:.}'
+                  aws elbv2 describe-target-health --region "$region" --target-group-arn "$group" --query 'TargetHealthDescriptions[].TargetHealth.State' --output json | jq -c '{targetHealth:.}'
                 done < <(jq -r '.services[].loadBalancers[] | .targetGroupArn, (.advancedConfiguration.alternateTargetGroupArn // empty)' <<<"$state")
               done < <(jq -r '.serviceArns[] | select(split("/")[-1] | startswith("amaris-"))' <<<"$services")
             done < <(jq -r '.clusterArns[] | select(split("/")[-1] | contains("amaris"))' <<<"$clusters")
