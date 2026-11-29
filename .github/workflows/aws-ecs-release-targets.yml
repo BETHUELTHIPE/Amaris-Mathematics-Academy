@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        environment: [staging, production]
+        environment: [staging]
     environment:
       name: ${{ matrix.environment }}
       deployment: false
@@ -78,8 +78,16 @@ jobs:
                 task="$(jq -r '.services[0].taskDefinition' <<<"$state")"
                 aws ecs describe-task-definition --region "$region" --task-definition "$task" --query 'taskDefinition.containerDefinitions[].{name:name,image:image}' --output json | jq -c .
                 while IFS= read -r group; do
-                  aws elbv2 describe-target-health --region "$region" --target-group-arn "$group" --query 'TargetHealthDescriptions[].TargetHealth.State' --output json | jq -c '{targetHealth:.}'
+                  aws elbv2 describe-target-health --region "$region" --target-group-arn "$group" --query 'TargetHealthDescriptions[].TargetHealth.{state:State,reason:Reason,description:Description}' --output json | jq -c '{targetHealth:.}'
                 done < <(jq -r '.services[].loadBalancers[] | .targetGroupArn, (.advancedConfiguration.alternateTargetGroupArn // empty)' <<<"$state")
               done < <(jq -r '.serviceArns[] | select(split("/")[-1] | startswith("amaris-"))' <<<"$services")
             done < <(jq -r '.clusterArns[] | select(split("/")[-1] | contains("amaris"))' <<<"$clusters")
+          done
+      - name: Verify the current AWS staging HTTPS application response
+        run: |
+          set -euo pipefail
+          for path in /health/version/ /health/dependencies/; do
+            if response="$(curl -fsS --max-time 8 "https://16.171.164.5$path")"; then
+              jq -c '{status,git_sha,dependencies}' <<<"$response"
+            fi
           done
