@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name="FeedbackFollowUp",
             fields=[
-                ("id", models.BigAutoField(primary_key=True, serialize=False)),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
                 ("status", models.CharField(max_length=20, default="pending", choices=[("pending", "Awaiting call"), ("contacted", "Student contacted"), ("resolved", "Resolved"), ("unreachable", "Unable to reach student")])),
                 ("due_at", models.DateTimeField(db_index=True)),
                 ("reminder_sent_at", models.DateTimeField(null=True, blank=True)),
