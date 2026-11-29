@@ -203,6 +203,9 @@ PUBLIC_SITE_URL = os.getenv(
     "https://amaris-mathematics-academy-live-students.onrender.com",
 ).rstrip("/")
 
+# ECS exposes the backend API through the same verified public origin unless explicitly configured.
+PUBLIC_API_URL = os.getenv("PUBLIC_API_URL", PUBLIC_SITE_URL).rstrip("/")
+
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
 SUPABASE_AUTH_TIMEOUT_SECONDS = float(os.getenv("SUPABASE_AUTH_TIMEOUT_SECONDS", "4"))
