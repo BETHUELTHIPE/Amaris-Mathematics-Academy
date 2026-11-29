@@ -2,9 +2,10 @@ import io
 import json
 import unittest
 from datetime import datetime, timezone
+from urllib.parse import unquote, urlsplit
 
 from botocore.exceptions import ClientError
-from mirror import FOLDERS, MANIFEST, sha256_b64, sync
+from mirror import FOLDERS, MANIFEST, sha256_b64, source_client, sync
 
 
 class Source:
@@ -80,6 +81,21 @@ class MirrorTests(unittest.TestCase):
 
     def manifest(self):
         return json.loads(self.destination.objects[MANIFEST][-1]["Body"])
+
+    def test_legacy_supabase_student_bucket_is_signed_with_original_name(self):
+        source = source_client(
+            "epkcuseloinygkakxxdu",
+            "us-east-1",
+            {"access_key": "synthetic", "secret_key": "synthetic"},
+        )
+        url = source.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": "Amaris Mathematics Academy", "Key": "document.pdf"},
+        )
+        self.assertEqual(
+            unquote(urlsplit(url).path),
+            "/storage/v1/s3/Amaris Mathematics Academy/document.pdf",
+        )
 
     def test_copy_versions_updates_and_preserves_removed_files_for_recovery(self):
         key = "applicant/scan.pdf"

@@ -11,6 +11,7 @@ from contextlib import closing
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from botocore.handlers import validate_bucket_name
 
 FOLDERS = ("students", "tutors", "django-admin")
 MANIFEST = "manifests/current.json"
@@ -129,6 +130,34 @@ def record(version, checksum, size):
     return {"version_id": version, "sha256": checksum, "bytes": size}
 
 
+def validate_source_bucket(params, **kwargs):
+    # Supabase's legacy production student bucket contains spaces.
+    validated = dict(params)
+    if validated.get("Bucket") == "Amaris Mathematics Academy":
+        validated["Bucket"] = "Amaris-Mathematics-Academy"
+    validate_bucket_name(validated, **kwargs)
+
+
+def source_client(project, region, credentials):
+    session = boto3.Session()
+    session.events.unregister("before-parameter-build.s3", validate_bucket_name)
+    session.events.register("before-parameter-build.s3", validate_source_bucket)
+    return session.client(
+        "s3",
+        endpoint_url=f"https://{project}.storage.supabase.co/storage/v1/s3",
+        region_name=region,
+        aws_access_key_id=credentials["access_key"],
+        aws_secret_access_key=credentials["secret_key"],
+        config=Config(
+            connect_timeout=5,
+            read_timeout=30,
+            retries={"total_max_attempts": 3},
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+        ),
+    )
+
+
 def sync(source, destination, bucket, project, source_buckets):
     lease = acquire_lease(destination, bucket)
     if lease is None:
@@ -192,16 +221,7 @@ def lambda_handler(event, context):
             Name=os.environ["SOURCE_PARAMETER"], WithDecryption=True
         )["Parameter"]["Value"]
         credentials = json.loads(secret)
-        source = boto3.client(
-            "s3",
-            endpoint_url=f"https://{project}.storage.supabase.co/storage/v1/s3",
-            region_name=os.environ["SOURCE_REGION"],
-            aws_access_key_id=credentials["access_key"],
-            aws_secret_access_key=credentials["secret_key"],
-            config=config.merge(
-                Config(signature_version="s3v4", s3={"addressing_style": "path"})
-            ),
-        )
+        source = source_client(project, os.environ["SOURCE_REGION"], credentials)
         source_buckets = dict(
             zip(FOLDERS, json.loads(os.environ["SOURCE_BUCKETS"]), strict=True)
         )
