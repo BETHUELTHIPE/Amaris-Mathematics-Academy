@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 9cac5943788715701906e6ccad4d41a1d054aca6
+          ref: b347b85f40f63216b5ab7cff3868aada5cf9126d
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -51,6 +51,7 @@ jobs:
           with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
               connection.execute("CREATE ROLE anon NOLOGIN")
               connection.execute("CREATE ROLE authenticated NOLOGIN")
+              connection.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO anon, authenticated")
           PY
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
@@ -61,7 +62,7 @@ jobs:
           import os
           import psycopg
           with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
-              for table in ("content_tutorbookingsmscontact", "content_bookingsmsdelivery"):
+              for table in ("content_studentrecord", "content_tutorbookingsmscontact", "content_bookingsmsdelivery"):
                   row = connection.execute(
                       "SELECT relrowsecurity, has_table_privilege('anon', oid, 'SELECT'), "
                       "has_table_privilege('authenticated', oid, 'SELECT') "
