@@ -1,0 +1,64 @@
+name: Check AWS staging tutor booking SMS readiness
+
+on:
+  push:
+    branches: [ops/aws-staging-tutor-booking-sms]
+    paths: [.github/workflows/aws-tutor-booking-sms-preflight.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  preflight:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-staging-tutor-booking-sms'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      STAGING_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.STAGING_AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.STAGING_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.STAGING_AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check regional SMS sandbox and exact sender inventory without sending a message
+        env:
+          REQUESTED_SMS_ORIGIN: +27714156665
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          if sandbox="$(aws sns get-sms-sandbox-account-status --query IsInSandbox --output text)"; then
+            printf 'SNS SMS sandbox in Stockholm: %s\n' "$sandbox"
+          else
+            echo 'SNS SMS sandbox status is unavailable to the current role.'
+          fi
+          if inventory="$(aws pinpoint-sms-voice-v2 describe-phone-numbers --output json)"; then
+            selected="$(jq -c --arg sender "$REQUESTED_SMS_ORIGIN" '[.PhoneNumbers[]?|
+              select(.PhoneNumber==$sender)|{Status,NumberCapabilities,NumberType}]' <<< "$inventory")"
+            if [[ "$selected" == '[]' ]]; then
+              echo 'Requested mobile number is not listed as an AWS SMS origination identity in Stockholm.'
+            else
+              jq -c . <<< "$selected"
+            fi
+          else
+            echo 'SMS origination inventory is unavailable to the current role.'
+          fi
