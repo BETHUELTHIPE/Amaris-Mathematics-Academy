@@ -325,6 +325,32 @@ STORAGES["tutor_qualifications"] = (
     }
 )
 
+# New personnel documents use an independent private tutor bucket. Existing
+# recruitment and media keys retain their original backends until a verified copy.
+SUPABASE_S3_TUTOR_BUCKET = os.getenv("SUPABASE_S3_TUTOR_BUCKET", "").strip()
+STORAGES["admin_private"] = STORAGES["default"]
+if SUPABASE_S3_ENDPOINT_URL and SUPABASE_S3_TUTOR_BUCKET:
+    if SUPABASE_S3_TUTOR_BUCKET in {SUPABASE_S3_ADMIN_BUCKET, SUPABASE_S3_STUDENT_BUCKET}:
+        raise RuntimeError("Tutor private storage must use a distinct bucket.")
+    STORAGES["tutor_private"] = {
+        "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
+        "OPTIONS": {**_s3_options, "bucket_name": SUPABASE_S3_TUTOR_BUCKET, "file_overwrite": False},
+    }
+elif DEBUG:
+    STORAGES["tutor_private"] = {
+        "BACKEND": "amaris_cms.storage.LocalPrivateStorage",
+        "OPTIONS": {"location": BASE_DIR / "private-tutor-documents"},
+    }
+else:
+    STORAGES["tutor_private"] = {"BACKEND": "amaris_cms.storage.UnconfiguredPrivateStorage"}
+
+TUTOR_PERSONNEL_FORMS_ENABLED = env_bool("TUTOR_PERSONNEL_FORMS_ENABLED", False)
+TUTOR_PERSONNEL_ADMIN_EMAIL = os.getenv("TUTOR_PERSONNEL_ADMIN_EMAIL", "").strip()
+if TUTOR_PERSONNEL_FORMS_ENABLED and not DEBUG and not (
+    SUPABASE_S3_ENDPOINT_URL and SUPABASE_S3_TUTOR_BUCKET
+):
+    raise RuntimeError("Tutor forms require a configured private tutor bucket.")
+
 ACADEMY_MEDIA_BUCKET = os.getenv("ACADEMY_MEDIA_BUCKET", "").strip()
 ACADEMY_MEDIA_REGION = os.getenv("ACADEMY_MEDIA_REGION", "eu-north-1")
 ACADEMY_VIMEO_TOKEN = os.getenv("ACADEMY_VIMEO_TOKEN", "").strip()
