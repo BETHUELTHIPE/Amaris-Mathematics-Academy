@@ -1,0 +1,63 @@
+name: Verify live staging services and CloudWatch log sources
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-xray-ecs-live-state.yml]
+
+permissions: {}
+
+jobs:
+  placement:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect active ECS container health and recent CloudWatch log sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          for service in amaris-web-staging-stateless amaris-staging-singleton-jobs; do
+            aws ecs describe-services --cluster "$cluster" --services "$service" \
+              --query 'services[0].{revision:taskDefinition,running:runningCount,pending:pendingCount,recent:events[0:3].[createdAt,message]}'
+            read -ra tasks <<< "$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+            if (("${#tasks[@]}" > 0)); then
+              aws ecs describe-tasks --cluster "$cluster" --tasks "${tasks[@]}" \
+                --query 'tasks[].{task:taskArn,revision:taskDefinitionArn,status:lastStatus,host:containerInstanceArn,health:healthStatus,containers:containers[].{name:name,health:healthStatus,status:lastStatus,image:imageDigest}}'
+            fi
+          done
+          aws logs describe-log-streams --log-group-name /amaris/mathematics-academy/staging \
+            --order-by LastEventTime --descending --max-items 12 \
+            --query 'logStreams[].{source:logStreamName,lastEvent:lastEventTimestamp}'
+          aws ssm describe-instance-information \
+            --filters Key=InstanceIds,Values=i-02855f007d15af597,i-04918fba31c9802e5 \
+            --query 'InstanceInformationList[].{host:InstanceId,status:PingStatus}'
+          curl -fsS --max-time 15 https://16.171.164.5/health/version/ | jq .
+          curl -fsS --max-time 15 https://16.171.164.5/health/dependencies/ | jq '.dependencies'
