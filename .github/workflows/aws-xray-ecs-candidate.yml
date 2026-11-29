@@ -63,6 +63,11 @@ jobs:
           AMARIS_OTEL_DESTINATION: xray
           AMARIS_OTEL_SAMPLE_RATIO: '1'
           OTEL_DEPLOYMENT_ENVIRONMENT: staging
+          SUPABASE_S3_ENDPOINT_URL: https://synthetic.invalid/storage/v1/s3
+          SUPABASE_S3_ACCESS_KEY_ID: synthetic-test-key
+          SUPABASE_S3_SECRET_ACCESS_KEY: synthetic-test-secret
+          SUPABASE_S3_ADMIN_BUCKET: synthetic-admin
+          SUPABASE_S3_STUDENT_BUCKET: synthetic-students
         run: |
           set -euo pipefail
           output="$(python manage.py trace_canary)"
