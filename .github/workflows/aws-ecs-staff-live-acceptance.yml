@@ -1,0 +1,164 @@
+name: Verify live Amaris staff release on AWS ECS
+on:
+  push:
+    branches: [ops/aws-ecs-staff-release-20261129]
+    paths: [.github/workflows/aws-ecs-staff-live-acceptance.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-ecs-staff-release-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      RELEASE_SHA: 61ce2c374a5bbdd71ad89920a566eb52ae282197
+      IMAGE_DIGEST: sha256:a8cc38bae0dedfd0aada62fb06d3b122d7740e7b69a5efb3658ec23c5b7400ad
+    steps:
+      - name: Require completed guarded deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46286173609" | jq -e '.status=="completed" and .conclusion=="success" and .head_sha=="40e7203da9cf4f7af722ebf17c4830fb662243f7"' >/dev/null
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE != ''
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify exact public release, both targets, and singleton worker
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          jobs=amaris-staging-singleton-jobs
+          for svc in "$web" "$jobs"; do
+            row="$(aws ecs describe-services --cluster "$cluster" --services "$svc" --query 'services[0]' --output json)"
+            expected=2
+            if [[ "$svc" == "$jobs" ]]; then expected=1; fi
+            jq -e --argjson n "$expected" '.status=="ACTIVE" and .desiredCount==$n and .runningCount==$n and .pendingCount==0 and (.deployments|length)==1' <<<"$row" >/dev/null
+            revision="$(jq -er .taskDefinition <<<"$row")"
+            aws ecs describe-task-definition --task-definition "$revision" --output json |
+              jq -e --arg digest "$IMAGE_DIGEST" --arg svc "$svc" '.taskDefinition.containerDefinitions | if $svc=="amaris-staging-singleton-jobs" then ([.[]|select(.name=="celery-worker" or .name=="celery-beat")]|length==2 and all(.[];.image|endswith("@"+$digest))) else any(.[];.name=="backend" and (.image|endswith("@"+$digest))) end' >/dev/null
+            mapfile -t tasks < <(aws ecs list-tasks --cluster "$cluster" --service-name "$svc" --desired-status RUNNING --output json|jq -r '.taskArns[]')
+            [[ "${#tasks[@]}" == "$expected" ]]
+            aws ecs describe-tasks --cluster "$cluster" --tasks "${tasks[@]}" --output json |
+              jq -e --arg revision "$revision" --arg svc "$svc" '.tasks|all(.[];.lastStatus=="RUNNING" and .taskDefinitionArn==$revision and .healthStatus=="HEALTHY" and (if $svc=="amaris-staging-singleton-jobs" then ([.containers[]|select(.name=="celery-worker" or .name=="celery-beat")]|length==2 and all(.[];.lastStatus=="RUNNING" and .healthStatus=="HEALTHY")) else true end))' >/dev/null
+            echo "PASS: $svc exact image and healthy tasks."
+          done
+          row="$(aws ecs describe-services --cluster "$cluster" --services "$web" --query 'services[0]' --output json)"
+          jq -e '.deploymentConfiguration.strategy=="BLUE_GREEN" and .deploymentConfiguration.alarms.enable and .deploymentConfiguration.alarms.rollback' <<<"$row" >/dev/null
+          rule="$(jq -er '.loadBalancers[0].advancedConfiguration.productionListenerRule' <<<"$row")"
+          target="$(aws elbv2 describe-rules --rule-arns "$rule" --output json|jq -er '.Rules[0].Actions[]|select(.Type=="forward")|.ForwardConfig.TargetGroups|map(select(.Weight>0))|select(length==1)|.[0].TargetGroupArn')"
+          aws elbv2 describe-target-health --target-group-arn "$target" --output json|jq -e '[.TargetHealthDescriptions[]|select(.TargetHealth.State=="healthy")]|length==2' >/dev/null
+          base=https://16.171.164.5
+          curl -fsS --max-time 15 "$base/health/version/"|jq -e --arg sha "$RELEASE_SHA" '.git_sha==$sha' >/dev/null
+          curl -fsS --max-time 15 "$base/health/dependencies/"|jq -e '.dependencies.postgresql and .dependencies.redis' >/dev/null
+          curl -fsS --max-time 15 "$base/admin/login/" >/dev/null
+          for status in 400 403 404 429 500; do
+            headers="$(mktemp)"
+            body="$(mktemp)"
+            code="$(curl -sS --max-time 15 -D "$headers" -o "$body" -w '%{http_code}' "$base/errors/$status/")"
+            [[ "$code" == "$status" ]]
+            grep -qi 'Amaris Mathematics Academy' "$body"
+            grep -qi 'Support reference' "$body"
+            grep -qi '^x-correlation-id: AMR-' "$headers"
+            if grep -Eqi 'traceback|DJANGO_SECRET_KEY|database_url|postgresql://' "$body"; then exit 1; fi
+            rm -f "$headers" "$body"
+          done
+          echo 'PASS: public release, dependency checks, admin and branded error responses.'
+      - name: Inspect migrated staff permission groups on a managed live backend
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          tasks="$(aws ecs list-tasks --cluster "$cluster" --service-name "$web" --desired-status RUNNING --output json)"
+          mapfile -t ids < <(jq -r '.taskArns[]' <<<"$tasks")
+          rows="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${ids[@]}" --output json)"
+          chosen=""
+          for task in "${ids[@]}"; do
+            hostarn="$(jq -er --arg task "$task" '.tasks[]|select(.taskArn==$task and .lastStatus=="RUNNING" and .healthStatus=="HEALTHY")|.containerInstanceArn' <<<"$rows")"
+            host="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$hostarn" --query 'containerInstances[0].ec2InstanceId' --output text)"
+            ping="$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$host" --query 'InstanceInformationList[0].PingStatus' --output text)"
+            if [[ "$ping" == Online ]]; then chosen="$task"; break; fi
+          done
+          [[ "$chosen" =~ ^arn:[A-Za-z0-9:/_-]+$ ]]
+          [[ "$host" =~ ^i-[a-f0-9]+$ ]]
+          script="$(cat <<'HOST'
+          set -euo pipefail
+          backend="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$backend" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$backend" python - <<'PY'
+          import os
+          from pathlib import Path
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if entry:
+                  name, _, value = os.fsdecode(entry).partition("=")
+                  os.environ[name] = value
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.contrib import admin
+          from django.contrib.auth.models import Group
+          from django.db import connection, transaction
+          from django.db.migrations.recorder import MigrationRecorder
+          from django.urls import reverse
+          from content.models import Page, LiveClassBooking, Payment
+          from content.payment_models import Invoice, NotificationOutbox
+          assert settings.SUPABASE_PROJECT_REF == "atyhhjwwxgzeurnwayay"
+          assert os.environ["RELEASE_GIT_SHA"] == "61ce2c374a5bbdd71ad89920a566eb52ae282197"
+          with transaction.atomic():
+              with connection.cursor() as cursor:
+                  cursor.execute("SET TRANSACTION READ ONLY")
+              assert ("content", "0025_academy_staff_operations") in MigrationRecorder(connection).applied_migrations()
+              def permissions(name):
+                  return set(Group.objects.get(name=name).permissions.values_list("content_type__app_label", "codename"))
+              publisher = permissions("Academy Content Publishers")
+              reviewer = permissions("Academy Booking and Billing Reviewers")
+              publishing = {("content", action+"_"+model) for action in ("view","add","change") for model in ("page","pagesection","coursecategory","course","coursemodule","lesson","videoasset","resourceasset","testimonial","faq")}
+              reviewing = {("content","view_"+model) for model in ("liveclassbooking","payment","paymentwebhookevent","paymentreconciliationrun","invoice","notificationoutbox","videorequest")} | {("content","verify_liveclassbooking")}
+              assert publishing <= publisher and reviewing <= reviewer
+              assert not (publisher & reviewing)
+              assert not any(app != "content" or code.startswith(("add_","change_","delete_")) for app,code in reviewer)
+              assert {"publish_selected","unpublish_selected"} <= set(admin.site._registry[Page].actions)
+              assert "verify_paystack_payment" in admin.site._registry[LiveClassBooking].actions
+              for model in (LiveClassBooking, Payment, Invoice, NotificationOutbox):
+                  assert model in admin.site._registry
+                  reverse("admin:content_"+model._meta.model_name+"_changelist")
+              reverse("admin:content_invoice_archived_invoice", args=(1,))
+              reverse("admin:content_liveclassbooking_archived_invoice", args=(1,))
+          print("PASS: staging migration, staff permission groups, publishing and review actions, invoice and email outbox admin routes.")
+          PY
+          HOST
+          )"
+          payload="$(printf '%s' "$script"|base64 -w0)"
+          params="$(jq -nc --arg cmd "printf '%s' '$payload' | base64 -d | bash -s -- '$chosen'" '{commands:[$cmd],executionTimeout:["90"]}')"
+          command="$(aws ssm send-command --instance-ids "$host" --document-name AWS-RunShellScript --parameters "$params" --timeout-seconds 120 --comment 'Read-only staff release verification' --query Command.CommandId --output text)"
+          aws ssm wait command-executed --command-id "$command" --instance-id "$host" || true
+          result="$(aws ssm get-command-invocation --command-id "$command" --instance-id "$host" --query '{status:Status,summary:StandardOutputContent}' --output json)"
+          jq -c . <<<"$result"
+          jq -e '.status=="Success"' <<<"$result" >/dev/null
