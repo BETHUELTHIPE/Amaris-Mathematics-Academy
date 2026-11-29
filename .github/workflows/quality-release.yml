@@ -359,6 +359,14 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           scanners: vuln
+      - name: Preserve raw container scan evidence
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: amaris-backend-trivy-report
+          path: trivy-results.sarif
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload container scan results
         if: always() && hashFiles('trivy-results.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
