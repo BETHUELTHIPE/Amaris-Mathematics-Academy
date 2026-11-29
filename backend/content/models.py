@@ -646,6 +646,7 @@ class LiveClassBooking(TimeStampedModel):
 
     class Meta:
         ordering = ["-created_at"]
+        permissions = [("verify_liveclassbooking", "Can recheck live class booking payment")]
         constraints = [
             models.UniqueConstraint(
                 fields=("slot",),

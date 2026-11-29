@@ -1,5 +1,6 @@
 from django.contrib import admin
 
+from .admin_invoices import ArchivedInvoiceAdminMixin
 from .payment_models import Invoice, NotificationOutbox, PaymentWebhookEvent, ServiceTicket
 
 
@@ -7,6 +8,9 @@ class ImmutablePaymentArtifactAdmin(admin.ModelAdmin):
     list_per_page = 30
 
     def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
         return False
 
     def has_delete_permission(self, request, obj=None):
@@ -44,7 +48,7 @@ class PaymentWebhookEventAdmin(ImmutablePaymentArtifactAdmin):
 
 
 @admin.register(Invoice)
-class InvoiceAdmin(ImmutablePaymentArtifactAdmin):
+class InvoiceAdmin(ArchivedInvoiceAdminMixin, ImmutablePaymentArtifactAdmin):
     list_display = (
         "invoice_number",
         "student",
@@ -54,10 +58,12 @@ class InvoiceAdmin(ImmutablePaymentArtifactAdmin):
         "issued_at",
         "pdf_generated_at",
     )
+    list_filter = ("issued_at", "pdf_generated_at")
     search_fields = ("invoice_number", "payment__reference", "student__email", "course__title")
     readonly_fields = (
         "payment",
         "invoice_number",
+        "archived_invoice",
         "student",
         "course",
         "amount",
@@ -82,7 +88,7 @@ class ServiceTicketAdmin(ImmutablePaymentArtifactAdmin):
 
 @admin.register(NotificationOutbox)
 class NotificationOutboxAdmin(ImmutablePaymentArtifactAdmin):
-    list_display = ("event_type", "payment", "destination", "status", "created_at")
+    list_display = ("event_type", "payment", "destination", "status", "accepted_at", "created_at")
     list_filter = ("status", "event_type", "created_at")
     search_fields = ("payment__reference", "destination")
     readonly_fields = (
@@ -90,7 +96,20 @@ class NotificationOutboxAdmin(ImmutablePaymentArtifactAdmin):
         "event_type",
         "destination",
         "status",
+        "accepted_at",
         "payload",
         "created_at",
         "updated_at",
     )
+
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if not request.user.is_superuser:
+            return [field for field in fields if field != "payload"]
+        return fields
+
+    @admin.display(description="Accepted by email backend at")
+    def accepted_at(self, obj):
+        if obj and obj.status == NotificationOutbox.Status.SENT:
+            return obj.updated_at
+        return None
