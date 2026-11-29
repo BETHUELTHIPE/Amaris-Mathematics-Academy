@@ -96,7 +96,11 @@ jobs:
           assert s.count(before) == 1
           # Copy source first so the generated lock survives in the build stage.
           assert s.count("COPY . .\n") == 1
-          p.write_text(s.replace("COPY . .\n", "").replace(before, "COPY . .\n" + after))
+          s = s.replace("COPY . .\n", "").replace(before, "COPY . .\n" + after)
+          package_list = "libpam-modules libpam-modules-bin libpam-runtime libpam0g"
+          assert s.count(package_list) == 1
+          s = s.replace(package_list, package_list + " libzstd1")
+          p.write_text(s)
           PY
             docker build -f deployment-source/deploy/aws/frontend.Dockerfile --target build -t amaris-library-frontend-build:verified frontend-source/frontend
             docker run --rm amaris-library-frontend-build:verified cat package-lock.json > "$RUNNER_TEMP/aws-frontend-package-lock.json"
