@@ -1,5 +1,7 @@
 """Emit a synthetic trace without reading students, bookings or credentials."""
 
+import os
+
 from django.core.management.base import BaseCommand, CommandError
 from opentelemetry import trace
 
@@ -7,7 +9,7 @@ from amaris_cms.telemetry import flush_traces, initialize_tracing
 
 
 class Command(BaseCommand):
-    help = "Emit a synthetic OpenTelemetry trace; verify its ID in Jaeger separately."
+    help = "Emit a synthetic OpenTelemetry trace and print its ID for ingestion verification."
 
     def handle(self, *args, **options):
         if not initialize_tracing("canary"):
@@ -20,4 +22,5 @@ class Command(BaseCommand):
         if not flush_traces():
             raise CommandError("Trace flush did not finish within the configured timeout.")
         self.stdout.write(f"Synthetic trace ID: {trace_id}")
-        self.stdout.write("Flush completed. Ingestion is NOT VERIFIED until this ID is found in Jaeger.")
+        destination = "AWS X-Ray" if os.getenv("AMARIS_OTEL_DESTINATION") == "xray" else "the OTLP backend"
+        self.stdout.write(f"Flush completed. Find this ID in {destination} to verify ingestion.")

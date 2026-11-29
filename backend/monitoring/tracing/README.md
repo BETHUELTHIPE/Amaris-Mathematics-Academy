@@ -144,3 +144,17 @@ python monitoring/tracing/smoke.py /absolute/path/to/jaeger
 filesystem support; it explicitly does **not** verify persistence. Tests use
 synthetic data and a local OTLP receiver, including actual Django middleware and
 Celery publish/execute signals. They do not claim a live broker acceptance test.
+# AWS ECS and CloudWatch
+
+On ECS, use `AMARIS_OTEL_ENABLED=true`, `AMARIS_OTEL_DESTINATION=xray`,
+`OTEL_DEPLOYMENT_ENVIRONMENT=staging`, and the task's `AWS_REGION`.
+Use `AMARIS_OTEL_SAMPLE_RATIO=0.05` for normal traffic. The runtime
+task role needs `xray:PutTraceSegments`. The existing CloudWatch log
+collector can correlate sampled Django requests through the
+`xray_trace_id` field. The event contains the trace ID and HTTP status.
+The exporter uses the tracing privacy filter for all spans.
+
+Check ingestion with a synthetic `python manage.py trace_canary`
+invocation. Set the sampling ratio to 1 only for this command. Confirm
+the trace in X-Ray, then test a Django request through the intended ECS
+task and find its matching CloudWatch Logs entry before promotion.
