@@ -1,0 +1,98 @@
+name: Back up staging before the AWS ECS Library release
+on:
+  push:
+    branches: [ops/aws-ecs-staff-release-20261129]
+    paths: [.github/workflows/aws-ecs-library-backup.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-ecs-staff-release-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE != ''
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify the existing staff revision before backing up its database
+        run: |
+          set -euo pipefail
+          for attempt in {1..18}; do
+            state="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0]' --output json)"
+            if jq -e '.runningCount==2 and .pendingCount==0 and .desiredCount==2 and (.deployments|length)==1 and (.taskDefinition|endswith("/amaris-ecs-staging-alb-web:22"))' <<<"$state" >/dev/null &&
+               version="$(curl -fsS --max-time 6 https://16.171.164.5/health/version/)" &&
+               jq -e '.git_sha=="61ce2c374a5bbdd71ad89920a566eb52ae282197"' <<<"$version" >/dev/null &&
+               health="$(curl -fsS --max-time 6 https://16.171.164.5/health/dependencies/)" &&
+               jq -e '.dependencies.postgresql and .dependencies.redis' <<<"$health" >/dev/null; then
+              echo "Verified the healthy staging revision for the read-only database snapshot."
+              exit 0
+            fi
+            sleep 7
+          done
+          echo "Staging did not reach the rollout preflight requirements."
+          exit 1
+      - name: Capture an encrypted application database recovery point
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/recovery-venv"
+          "$RUNNER_TEMP/recovery-venv/bin/pip" install --quiet 'boto3>=1.36,<2'
+          python - <<'PATCH'
+          from pathlib import Path
+          path = Path("deploy/aws/paystack/recovery-point.py")
+          code = path.read_text()
+          old = 'task = ecs.describe_tasks(cluster=CLUSTER, tasks=[tasks[0]])["tasks"][0]'
+          selected = """candidates = ecs.describe_tasks(cluster=CLUSTER, tasks=tasks)["tasks"]
+          available = []
+          for candidate in candidates:
+              row = ecs.describe_container_instances(cluster=CLUSTER, containerInstances=[candidate["containerInstanceArn"]])["containerInstances"][0]
+              status = ssm.describe_instance_information(Filters=[{"Key": "InstanceIds", "Values": [row["ec2InstanceId"]]}])["InstanceInformationList"]
+              if candidate["lastStatus"] == "RUNNING" and candidate["healthStatus"] == "HEALTHY" and any(info["PingStatus"] == "Online" for info in status):
+                  available.append(candidate)
+          assert available, "No healthy staging backend with an online management agent"
+          task = available[0]"""
+          assert code.count(old) == 1 and code.count("cfdb105761836c7730fec52ada54c58c624206db") == 1
+          code = code.replace(old, selected).replace("cfdb105761836c7730fec52ada54c58c624206db", "61ce2c374a5bbdd71ad89920a566eb52ae282197")
+          two_replicas = 'state["desiredCount"] == state["runningCount"] == 2 and state["pendingCount"] == 0'
+          assert code.count(two_replicas) == 1 and code.count("assert len(tasks) == 2") == 1
+          compile(code, str(path), "exec")
+          path.write_text(code)
+          PATCH
+          "$RUNNER_TEMP/recovery-venv/bin/python" deploy/aws/paystack/recovery-point.py
+      - name: Verify restore in disposable isolated PostgreSQL
+        run: |
+          set -euo pipefail
+          bash deploy/aws/paystack/restore-proof.sh
+      - name: Remove local recovery data
+        if: always()
+        run: |
+          docker rm -f amaris-paystack-recovery-test >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/amaris-paystack-recovery"
