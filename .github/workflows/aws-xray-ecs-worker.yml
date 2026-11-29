@@ -1,0 +1,87 @@
+name: Deploy X-Ray tracing to the ECS staging singleton
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-xray-ecs-worker.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    environment: staging
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      BACKEND_SHA: 9b9c77e871897c598e8dcd9ef4de3c44c2561c48
+      BASE_SHA: e6b9d3858039aff9f5d1ec78241218421724d1a2
+      IMAGE_RUN: '46304763969'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: xray-release
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          path: release-tools
+          persist-credentials: false
+      - name: Verify the successful tested and scanned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..90}; do
+            row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$IMAGE_RUN")"
+            jq -e --arg sha "$BACKEND_SHA" '.head_sha==$sha and .name=="Test scan and publish the ECS X-Ray backend"' <<<"$row" >/dev/null
+            if [[ "$(jq -r .status <<<"$row")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<<"$row" >/dev/null
+              break
+            fi
+            (( attempt < 90 ))
+            sleep 10
+          done
+          diff="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$BACKEND_SHA")"
+          jq -e --arg baseline "$BASE_SHA" '(.merge_base_commit.sha == $baseline) and
+            (.files|length > 0 and length < 30 and all(.[];
+            (.filename|startswith("backend/") or .==".github/workflows/aws-xray-backend-image.yml") and
+            (.filename|contains("/migrations/")|not)))' <<<"$diff" >/dev/null
+          echo "PASS: pinned staging build passed the checks and adds no database migrations."
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Roll out the scanned staging image and verify the executed Celery canary
+        working-directory: release-tools
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          python -m pip install --quiet 'boto3>=1.43.119,<2'
+          BACKEND_DIGEST="$(aws ecr describe-images --repository-name amaris-staging-frontend --image-ids "imageTag=xray-backend-$BACKEND_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$BACKEND_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          export BACKEND_DIGEST
+          python "$GITHUB_WORKSPACE/xray-release/deploy/aws/xray/ecs-worker.py"
