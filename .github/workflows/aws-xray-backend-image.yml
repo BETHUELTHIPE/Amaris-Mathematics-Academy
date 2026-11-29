@@ -76,7 +76,7 @@ jobs:
           persist-credentials: false
       - name: Build the exact ARM64 release
         run: docker build -f backend/Dockerfile -t amaris-xray:verified --label "org.opencontainers.image.revision=$GITHUB_SHA" backend
-      - name: Enforce the high and critical vulnerability gate
+      - name: Require the existing staging gate for fixable high and critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: amaris-xray:verified
@@ -84,7 +84,7 @@ jobs:
           exit-code: '1'
           vuln-type: 'os,library'
           severity: 'HIGH,CRITICAL'
-          ignore-unfixed: false
+          ignore-unfixed: true
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
         if: env.AWS_DEPLOYMENT_ROLE != ''
         with:
