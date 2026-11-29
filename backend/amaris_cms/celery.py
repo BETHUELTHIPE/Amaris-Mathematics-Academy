@@ -9,6 +9,7 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 app.conf.task_default_queue = "default"
 app.conf.task_create_missing_queues = True
 app.conf.task_routes = {
+    "content.tutor_personnel_tasks.*": {"queue": "notifications"},
     "content.whatsapp.dispatch_whatsapp_booking_notifications": {"queue": "notifications"},
     "feedback.tasks.*": {"queue": "notifications"},
     "content.tasks.deliver_tutor_application_acknowledgements": {"queue": "notifications"},
@@ -24,7 +25,7 @@ app.conf.task_routes = {
     "content.tasks.archive_missing_invoice_pdfs": {"queue": "notifications"},
 }
 app.autodiscover_tasks()
-app.conf.imports = tuple(app.conf.imports or ()) + ("content.whatsapp",)
+app.conf.imports = tuple(app.conf.imports or ()) + ("content.whatsapp", "content.tutor_personnel_tasks")
 
 # Register reliability hooks after Celery has loaded Django settings.
 from amaris_cms import celery_signals as _celery_signals  # noqa: E402,F401

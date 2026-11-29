@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from django.conf import settings
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
@@ -130,6 +132,7 @@ class TutorSummarySerializer(serializers.Serializer):
 
 
 class TutorDashboardResponseSerializer(serializers.Serializer):
+    personnel_forms_enabled = serializers.BooleanField()
     tutor = TutorIdentitySerializer()
     rate_per_hour = serializers.CharField()
     max_hours = serializers.IntegerField()
@@ -291,6 +294,7 @@ class TutorDashboardView(TutorOnlyAPIView):
             )
         return Response(
             {
+                "personnel_forms_enabled": settings.TUTOR_PERSONNEL_FORMS_ENABLED,
                 "tutor": {
                     "name": request.user.get_full_name().strip() or request.user.username,
                     "email": request.user.email,
