@@ -1,0 +1,85 @@
+name: Enable and verify X-Ray with CloudWatch
+
+on:
+  push:
+    branches: [ops/aws-xray-cloudwatch-20261129]
+    paths: [.github/workflows/aws-xray-cloudwatch.yml, deploy/aws/xray/**, deploy/aws/file-alerts/stack.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-file-storage-alerts
+  cancel-in-progress: false
+
+jobs:
+  trace:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-cloudwatch-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inventory ECS and X-Ray prerequisites
+        run: |
+          aws ecs describe-services --cluster amaris-ecs-staging \
+            --services amaris-web-staging-stateless amaris-staging-singleton-jobs \
+            --query '{services:services[].{service:serviceName,running:runningCount,desired:desiredCount,pending:pendingCount,revision:taskDefinition},failures:failures[].reason}'
+          aws xray get-trace-segment-destination \
+            --query '{destination:Destination,status:Status}' || true
+      - name: Apply the tracing change to the live file-alert Lambda
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet 'boto3==1.40.43' 'PyYAML==6.0.2'
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          import yaml
+
+          source = Path("deploy/aws/file-alerts")
+          template = yaml.safe_load((source / "stack.yml").read_text())
+          template["Resources"]["NotifyOperator"]["Properties"]["Code"]["ZipFile"] = (source / "notify.py").read_text()
+          (Path(os.environ["RUNNER_TEMP"]) / "xray-cloudwatch.json").write_text(json.dumps(template))
+          PY
+          template="$RUNNER_TEMP/xray-cloudwatch.json"
+          aws cloudformation validate-template --template-body "file://$template" >/dev/null
+          if ! aws cloudformation deploy --stack-name amaris-file-storage-alerts --template-file "$template" \
+            --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              StagingBucket=amaris-staging-storage-mirror-110156539003-eu-north-1 \
+              ProductionBucket=amaris-production-storage-mirror-110156539003-eu-north-1 \
+              OperatorTopic=arn:aws:sns:eu-north-1:110156539003:amaris-staging-cloudwatch-alarms; then
+            aws cloudformation describe-stack-events --stack-name amaris-file-storage-alerts --max-items 25 \
+              --query 'StackEvents[?contains(ResourceStatus,`FAILED`)].[LogicalResourceId,ResourceStatusReason]' --output json
+            exit 1
+          fi
+      - name: Prove one invocation appears in X-Ray and CloudWatch Logs
+        run: python deploy/aws/xray/verify_trace.py
