@@ -1,0 +1,125 @@
+name: Build Amaris staff release for AWS ECS
+
+on:
+  push:
+    branches: [ops/aws-ecs-staff-release-20261129]
+    paths: [.github/workflows/aws-ecs-staff-release.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-staff-ecs-artifact
+  cancel-in-progress: false
+
+env:
+  BACKEND_SHA: dc8b721aefbb567282f5a5770aa3c3bec2465214
+  INTEGRATION_RUN: '46275727688'
+  AWS_REGION: eu-north-1
+  AWS_PAGER: ''
+
+jobs:
+  build:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Verify PostgreSQL and Valkey acceptance for the pinned staff revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INTEGRATION_RUN" |
+            jq -e --arg sha "$BACKEND_SHA" +              '.head_sha == $sha and .name == "Staging Django integration tests" and .conclusion == "success"' >/dev/null
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.BACKEND_SHA }}
+          persist-credentials: false
+      - name: Build the exact ARM64 backend and check the runtime
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BACKEND_SHA"
+          docker build -t amaris-staff:verified +            --label "org.opencontainers.image.revision=$BACKEND_SHA" backend
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-staff:verified)" = arm64
+          docker run --rm --entrypoint python -e DJANGO_DEBUG=true amaris-staff:verified manage.py check
+          docker run --rm --entrypoint python -e DJANGO_DEBUG=true amaris-staff:verified manage.py makemigrations --check --dry-run
+      - name: Scan the image for fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-staff:verified
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          scanners: vuln
+      - name: Archive the verified image
+        run: |
+          set -euo pipefail
+          mkdir image
+          cd image
+          docker save amaris-staff:verified | gzip -1 > backend.tar.gz
+          sha256sum backend.tar.gz > backend.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amaris-staff-arm64-backend
+          path: image/
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: amaris-staff-arm64-backend
+          path: image
+      - name: Restore the scanned image and verify its revision
+        working-directory: image
+        run: |
+          set -euo pipefail
+          sha256sum -c backend.sha256
+          docker load --input backend.tar.gz
+          test "$(docker image inspect --format '{{.Architecture}}/{{index .Config.Labels "org.opencontainers.image.revision"}}' amaris-staff:verified)" = "arm64/$BACKEND_SHA"
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE != ''
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ecr:GetAuthorizationToken","Resource":"*"},{"Effect":"Allow","Action":["ecr:BatchCheckLayerAvailability","ecr:InitiateLayerUpload","ecr:UploadLayerPart","ecr:CompleteLayerUpload","ecr:PutImage","ecr:DescribeImages"],"Resource":"arn:aws:ecr:eu-north-1:110156539003:repository/amaris-staging-frontend"}]}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Publish the immutable backend candidate to Amazon ECR
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          repository=amaris-staging-frontend
+          tag="staff-backend-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          trap 'docker logout "$registry" >/dev/null' EXIT
+          docker tag amaris-staff:verified "$registry/$repository:$tag"
+          docker push "$registry/$repository:$tag"
+          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'Backend revision %s\nECR repository %s\nImage digest %s\n' "$BACKEND_SHA" "$repository" "$digest" | tee -a "$GITHUB_STEP_SUMMARY"

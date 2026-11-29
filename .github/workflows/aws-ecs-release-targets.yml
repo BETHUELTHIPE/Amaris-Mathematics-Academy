@@ -1,0 +1,85 @@
+name: Inspect Amaris ECS release targets
+
+on:
+  push:
+    branches: [ops/aws-ecs-staff-release-20261129]
+    paths: [.github/workflows/aws-ecs-release-targets.yml]
+
+permissions: {}
+
+jobs:
+  inventory:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [staging, production]
+    environment:
+      name: ${{ matrix.environment }}
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      TARGET: ${{ matrix.environment }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE != ''
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:DescribeRegions","ecs:ListClusters","ecs:ListServices","ecs:DescribeServices","ecs:DescribeTaskDefinition","elasticloadbalancing:DescribeTargetHealth"],"Resource":"*"}]}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Find application ECS services and report rollout readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          regions=("$AWS_REGION")
+          if [[ "$TARGET" == production ]]; then
+            if names="$(aws ec2 describe-regions --query 'Regions[].RegionName' --output text)"; then
+              read -r -a regions <<<"$names"
+            else
+              regions=(eu-north-1 af-south-1 eu-west-1 us-east-1)
+              echo 'Region discovery was unavailable. Checking the four documented regions.'
+            fi
+          fi
+          for region in "${regions[@]}"; do
+            if ! clusters="$(aws ecs list-clusters --region "$region" --output json)"; then
+              printf 'ECS inventory unavailable in %s\n' "$region"
+              continue
+            fi
+            printf 'Region %s contains %s ECS cluster(s)\n' "$region" "$(jq '.clusterArns | length' <<<"$clusters")"
+            while IFS= read -r cluster; do
+              services="$(aws ecs list-services --region "$region" --cluster "$cluster" --output json)"
+              while IFS= read -r service; do
+                state="$(aws ecs describe-services --region "$region" --cluster "$cluster" --services "$service" --output json)"
+                jq -e '.failures | length == 0' <<<"$state" >/dev/null
+                jq -c --arg region "$region" --arg cluster "${cluster##*/}" '.services[] |
+                  {region:$region,cluster:$cluster,service:.serviceName,desired:.desiredCount,running:.runningCount,
+                   pending:.pendingCount,task:(.taskDefinition|split("/")[-1]),strategy:(.deploymentConfiguration.strategy // "ROLLING"),
+                   rolloutStates:[.deployments[] | .rolloutState],loadBalancers:(.loadBalancers|length)}' <<<"$state" |
+                  tee -a "$GITHUB_STEP_SUMMARY"
+                task="$(jq -r '.services[0].taskDefinition' <<<"$state")"
+                aws ecs describe-task-definition --region "$region" --task-definition "$task" +                  --query 'taskDefinition.containerDefinitions[].{name:name,image:image}' --output json | jq -c .
+                while IFS= read -r group; do
+                  aws elbv2 describe-target-health --region "$region" --target-group-arn "$group" +                    --query 'TargetHealthDescriptions[].TargetHealth.State' --output json | jq -c '{targetHealth:.}'
+                done < <(jq -r '.services[].loadBalancers[] | .targetGroupArn, (.advancedConfiguration.alternateTargetGroupArn // empty)' <<<"$state")
+              done < <(jq -r '.serviceArns[] | select(split("/")[-1] | startswith("amaris-"))' <<<"$services")
+            done < <(jq -r '.clusterArns[] | select(split("/")[-1] | contains("amaris"))' <<<"$clusters")
+          done
