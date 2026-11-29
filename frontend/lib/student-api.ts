@@ -65,6 +65,38 @@ export type LiveClassBookingStatus = {
   zoom_join_url: string;
 };
 
+export type PaymentStatus = {
+  payment_reference: string;
+  status: "pending" | "paid" | "failed" | "cancelled" | "refunded" | string;
+  course_slug: string;
+  paid_at: string | null;
+  enrollment_status: string | null;
+};
+
+export type StudentOrders = {
+  payments: Array<{
+    payment_reference: string;
+    status: string;
+    course_slug: string;
+    course_title: string;
+    amount: string;
+    currency: string;
+    created_at: string;
+    paid_at: string | null;
+  }>;
+  live_class_bookings: Array<{
+    booking_reference: string;
+    status: string;
+    topic: string;
+    tutor: string;
+    starts_at: string;
+    amount: string;
+    currency: string;
+    created_at: string;
+    paid_at: string | null;
+  }>;
+};
+
 export type ProtectedLesson = {
   course_slug: string;
   course_title: string;
@@ -170,6 +202,14 @@ export async function getStudentLiveClassBooking(
   return studentFetch<LiveClassBookingStatus>(
     `/student/live-classes/bookings/${encodeURIComponent(reference)}/`,
   );
+}
+
+export async function getStudentPaymentStatus(reference: string): Promise<PaymentStatus> {
+  return studentFetch<PaymentStatus>(`/student/payments/${encodeURIComponent(reference)}/`);
+}
+
+export async function getStudentOrders(): Promise<StudentOrders> {
+  return studentFetch<StudentOrders>("/student/orders/");
 }
 
 export async function getStudentCourses(): Promise<StudentCourse[]> {

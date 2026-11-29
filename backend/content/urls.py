@@ -12,6 +12,7 @@ from .student_views import (
     ResumeView,
     StudentCoursesView,
     StudentLessonView,
+    StudentOrdersView,
 )
 from .views import (
     AmarisAssistantView,
@@ -60,6 +61,7 @@ urlpatterns = [
         LiveClassBookingStatusView.as_view(),
         name="live-class-booking-status",
     ),
+    path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
     path("student/payments/<str:reference>/", PaymentStatusView.as_view(), name="student-payment-status"),
     path("student/progress/", ProgressView.as_view(), name="student-progress"),
     path("student/resume/<slug:course_slug>/", ResumeView.as_view(), name="student-resume"),

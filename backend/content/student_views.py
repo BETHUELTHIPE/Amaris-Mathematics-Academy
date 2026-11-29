@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
-from .models import Course, CourseCategory, CourseModule, Enrollment, Lesson, Payment
+from .models import Course, CourseCategory, CourseModule, Enrollment, Lesson, LiveClassBooking, Payment
 from .serializers import (
     AcceptancePaymentCompleteResponseSerializer,
     AcceptanceSeedResponseSerializer,
@@ -24,6 +24,7 @@ from .serializers import (
     ResumeSerializer,
     StudentCourseEnrollmentSerializer,
     StudentLessonResponseSerializer,
+    StudentOrdersResponseSerializer,
 )
 from .services.payments import PaymentSecurityError, create_checkout, process_payfast_notification
 
@@ -303,6 +304,56 @@ class PaymentStatusView(StudentAPIView):
                 "course_slug": payment.course.slug,
                 "paid_at": payment.paid_at,
                 "enrollment_status": payment.enrollment.status if payment.enrollment_id else None,
+            }
+        )
+
+
+class StudentOrdersView(StudentAPIView):
+    """Course payments and live-class bookings owned by the authenticated student."""
+
+    ORDER_LIMIT = 50
+
+    @extend_schema(responses=StudentOrdersResponseSerializer)
+    def get(self, request):
+        payments = (
+            Payment.objects.filter(student=request.user.student)
+            .select_related("course")
+            .order_by("-created_at")[: self.ORDER_LIMIT]
+        )
+        bookings = (
+            LiveClassBooking.objects.filter(student=request.user.student)
+            .select_related("slot", "slot__tutor")
+            .order_by("-created_at")[: self.ORDER_LIMIT]
+        )
+        return Response(
+            {
+                "payments": [
+                    {
+                        "payment_reference": payment.reference,
+                        "status": payment.status,
+                        "course_slug": payment.course.slug,
+                        "course_title": payment.course.title,
+                        "amount": f"{payment.amount:.2f}",
+                        "currency": payment.currency,
+                        "created_at": payment.created_at,
+                        "paid_at": payment.paid_at,
+                    }
+                    for payment in payments
+                ],
+                "live_class_bookings": [
+                    {
+                        "booking_reference": booking.reference,
+                        "status": booking.status,
+                        "topic": booking.topic,
+                        "tutor": booking.slot.tutor_display_name,
+                        "starts_at": booking.slot.starts_at,
+                        "amount": f"{booking.amount:.2f}",
+                        "currency": booking.currency,
+                        "created_at": booking.created_at,
+                        "paid_at": booking.paid_at,
+                    }
+                    for booking in bookings
+                ],
             }
         )
 

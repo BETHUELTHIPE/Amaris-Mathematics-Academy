@@ -31,10 +31,27 @@ def _allowed_networks():
     return tuple(ipaddress.ip_network(value, strict=False) for value in values)
 
 
+def _trusted_proxy_hops() -> int:
+    """Number of trusted reverse proxies in front of this service (0 = not configured)."""
+    try:
+        return max(int(os.getenv("PAYFAST_TRUSTED_PROXY_HOPS", "0")), 0)
+    except ValueError:
+        return 0
+
+
 def _request_ip(request) -> str:
     forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
     if forwarded:
-        return forwarded.split(",", 1)[0].strip()
+        entries = [entry.strip() for entry in forwarded.split(",") if entry.strip()]
+        hops = _trusted_proxy_hops()
+        if hops and entries:
+            # Each trusted proxy appends the address it received the request from, so the
+            # client address as seen by the outermost trusted proxy is `hops` entries from
+            # the end. Anything earlier in the header is caller-controlled and ignored.
+            return entries[max(len(entries) - hops, 0)]
+        # Legacy behaviour (PAYFAST_TRUSTED_PROXY_HOPS unset): the first entry is
+        # caller-controlled. Set PAYFAST_TRUSTED_PROXY_HOPS to harden the allowlist check.
+        return entries[0] if entries else ""
     return str(request.META.get("REMOTE_ADDR", "")).strip()
 
 

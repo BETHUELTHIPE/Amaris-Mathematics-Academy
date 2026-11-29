@@ -94,7 +94,7 @@ export default async function LiveClassCheckoutPage({
               type="submit"
               className="flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white"
             >
-              <CreditCard className="size-4" /> Pay R250 with PayFast
+              <CreditCard className="size-4" /> Pay R{booking.amount} with PayFast
             </button>
           </form>
 

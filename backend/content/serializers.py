@@ -388,6 +388,34 @@ class PaymentStatusResponseSerializer(serializers.Serializer):
     enrollment_status = serializers.CharField(allow_null=True)
 
 
+class StudentOrderPaymentSerializer(serializers.Serializer):
+    payment_reference = serializers.CharField()
+    status = serializers.CharField()
+    course_slug = serializers.SlugField()
+    course_title = serializers.CharField()
+    amount = serializers.CharField()
+    currency = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    paid_at = serializers.DateTimeField(allow_null=True)
+
+
+class StudentOrderBookingSerializer(serializers.Serializer):
+    booking_reference = serializers.CharField()
+    status = serializers.CharField()
+    topic = serializers.CharField()
+    tutor = serializers.CharField()
+    starts_at = serializers.DateTimeField()
+    amount = serializers.CharField()
+    currency = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    paid_at = serializers.DateTimeField(allow_null=True)
+
+
+class StudentOrdersResponseSerializer(serializers.Serializer):
+    payments = StudentOrderPaymentSerializer(many=True)
+    live_class_bookings = StudentOrderBookingSerializer(many=True)
+
+
 class PayFastITNRequestSerializer(serializers.Serializer):
     merchant_id = serializers.CharField(required=False)
     m_payment_id = serializers.CharField(required=False)

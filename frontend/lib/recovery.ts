@@ -130,7 +130,7 @@ export const experienceRecoveryDefinitions = {
     reassurance:
       "Please do not pay again. Course access will appear only after the verified PayFast notification is received.",
     kind: "payment",
-    primaryAction: { label: "Check order status", href: "/dashboard" },
+    primaryAction: { label: "Check order status", href: "/dashboard/orders" },
     secondaryAction: { label: "Return to courses", href: "/courses" },
     showSupport: true,
   },
