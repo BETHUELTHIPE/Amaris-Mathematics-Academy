@@ -12,7 +12,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExportResult
-from opentelemetry.trace import SpanKind, Status, StatusCode
+from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
 from amaris_cms.telemetry import (
     PrivacyExporter,
@@ -22,12 +22,46 @@ from amaris_cms.telemetry import (
     trace_operation,
     trace_resource,
 )
+from amaris_cms.xray_exporter import XRaySpanExporter
 
 BACKEND = Path(__file__).resolve().parents[1]
 SAFE_RESOURCE = Resource({"service.name": "amaris-web", "deployment.environment.name": "test"})
 
 
 class TelemetryTests(TestCase):
+    def test_xray_export_uses_the_log_trace_id_and_only_safe_fields(self):
+        context = SpanContext(0xABCD, 0x5678, False, TraceFlags(TraceFlags.SAMPLED))
+        raw = ReadableSpan(
+            "/students/private-id?secret=secret",
+            context=context,
+            kind=SpanKind.SERVER,
+            attributes={
+                "http.method": "GET",
+                "http.status_code": 500,
+                "http.url": "https://example.invalid/students/private-id",
+            },
+            start_time=1_600_000_000_000_000_000,
+            end_time=1_600_000_001_000_000_000,
+        )
+        client = Mock()
+        client.put_trace_segments.return_value = {"UnprocessedTraceSegments": []}
+        exporter = PrivacyExporter(XRaySpanExporter(client), SAFE_RESOURCE)
+        self.assertEqual(exporter.export([raw]), SpanExportResult.SUCCESS)
+        payload = client.put_trace_segments.call_args.kwargs["TraceSegmentDocuments"][0]
+        segment = json.loads(payload)
+        self.assertEqual(segment["name"], "amaris-web-test")
+        self.assertEqual(segment["trace_id"], "1-00000000-00000000000000000000abcd")
+        self.assertEqual(segment["http"], {"request": {"method": "GET"}, "response": {"status": 500}})
+        self.assertTrue(segment["fault"])
+        self.assertNotIn("private-id", payload)
+
+    def test_xray_export_reports_aws_rejected_segments(self):
+        context = SpanContext(1, 2, False, TraceFlags(TraceFlags.SAMPLED))
+        span = ReadableSpan("telemetry.canary", context=context, resource=SAFE_RESOURCE, start_time=1, end_time=2)
+        client = Mock()
+        client.put_trace_segments.return_value = {"UnprocessedTraceSegments": [{"ErrorCode": "InvalidSegment"}]}
+        self.assertEqual(XRaySpanExporter(client).export([span]), SpanExportResult.FAILURE)
+
     def test_exporter_strips_names_events_resources_and_sensitive_attributes(self):
         raw = ReadableSpan(
             name="SELECT * FROM student WHERE email='private@example.invalid'",

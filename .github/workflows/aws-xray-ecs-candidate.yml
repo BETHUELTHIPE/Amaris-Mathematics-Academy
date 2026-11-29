@@ -1,0 +1,95 @@
+name: Verify ECS telemetry candidate against AWS X-Ray
+
+on:
+  push:
+    branches: [feat/aws-xray-ecs-cloudwatch]
+    paths: [backend/**, .github/workflows/aws-xray-ecs-candidate.yml]
+
+permissions: {}
+
+jobs:
+  test:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/feat/aws-xray-ecs-cloudwatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      DJANGO_DEBUG: "true"
+      SUPABASE_DATABASE_REQUIRED: "false"
+      OTEL_DEPLOYMENT_ENVIRONMENT: test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Run telemetry and privacy regression tests
+        working-directory: backend
+        run: |
+          python -m pip install --quiet -r requirements-dev.txt
+          black --check amaris_cms/xray_exporter.py amaris_cms/telemetry.py tests/test_telemetry.py
+          ruff check amaris_cms/xray_exporter.py amaris_cms/telemetry.py tests/test_telemetry.py
+          python manage.py test tests.test_telemetry --noinput
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Prove the application exporter can send a sanitized trace to AWS
+        working-directory: backend
+        shell: bash
+        env:
+          AMARIS_OTEL_ENABLED: 'true'
+          AMARIS_OTEL_DESTINATION: xray
+          AMARIS_OTEL_SAMPLE_RATIO: '1'
+          OTEL_DEPLOYMENT_ENVIRONMENT: staging
+        run: |
+          set -euo pipefail
+          output="$(python manage.py trace_canary)"
+          raw="$(sed -nE 's/^Synthetic trace ID: ([0-9a-f]{32})$/\1/p' <<< "$output")"
+          [[ "$raw" =~ ^[0-9a-f]{32}$ ]]
+          export TEST_TRACE="1-${raw:0:8}-${raw:8}"
+          python - <<'PY'
+          import json
+          import os
+          import time
+
+          import boto3
+
+          region = os.environ["AWS_REGION"]
+          trace_id = os.environ["TEST_TRACE"]
+          client = boto3.client("xray", region_name=region)
+          for attempt in range(15):
+              for trace in client.batch_get_traces(TraceIds=[trace_id])["Traces"]:
+                  for segment in trace["Segments"]:
+                      doc = json.loads(segment["Document"])
+                      if (
+                          doc.get("trace_id") == trace_id
+                          and doc.get("name") == "amaris-canary-staging"
+                          and doc.get("annotations", {}).get("operation") == "telemetry.canary"
+                      ):
+                          print(f"PASS sanitized application trace was read from AWS X-Ray: {trace_id}")
+                          raise SystemExit(0)
+              time.sleep(4)
+          raise SystemExit("AWS did not return the verified application trace.")
+          PY

@@ -7,6 +7,7 @@ exporter is deliberately the only path from the SDK to the network.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -19,11 +20,12 @@ from opentelemetry import propagate, trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, SpanLimits, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
-from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ParentBased, TraceIdRatioBased
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceState
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 LOGGER = logging.getLogger(__name__)
+CORRELATION = logging.getLogger("amaris.telemetry.correlation")
 P = ParamSpec("P")
 R = TypeVar("R")
 _provider: TracerProvider | None = None
@@ -78,7 +80,7 @@ def trace_resource(role: str) -> Resource:
     if role not in {"web", "celery", "beat", "canary"}:
         raise ValueError("Invalid telemetry service role.")
     attributes = {"service.name": f"amaris-{role}", "deployment.environment.name": environment}
-    release = os.getenv("RENDER_GIT_COMMIT") or os.getenv("RELEASE_GIT_SHA") or ""
+    release = os.getenv("RELEASE_GIT_SHA", "")
     if re.fullmatch(r"[a-fA-F0-9]{40}", release):
         attributes["service.version"] = release
     # Resource.create() and default detectors can copy arbitrary environment
@@ -172,11 +174,25 @@ def initialize_tracing(role: str = "web") -> bool:
         if not 0 <= ratio <= 1:
             raise ValueError("Telemetry sample ratio must be between zero and one.")
         resource = trace_resource(role)
-        # Validate before constructing any SDK threads or instrumentation.
-        exporter = OTLPSpanExporter(endpoint=export_endpoint(), timeout=2)
+        destination = os.getenv("AMARIS_OTEL_DESTINATION", "otlp")
+        if destination == "xray":
+            from .xray_exporter import XRaySpanExporter
+
+            exporter: SpanExporter = XRaySpanExporter()
+            # Public trace headers cannot override the server's sampling budget.
+            sampler = (
+                ParentBased(TraceIdRatioBased(ratio), remote_parent_sampled=ALWAYS_OFF)
+                if role == "web"
+                else ParentBased(TraceIdRatioBased(ratio))
+            )
+        elif destination == "otlp":
+            exporter = OTLPSpanExporter(endpoint=export_endpoint(), timeout=2)
+            sampler = ParentBased(TraceIdRatioBased(ratio))
+        else:
+            raise ValueError("Unsupported trace destination.")
         provider = TracerProvider(
             resource=resource,
-            sampler=ParentBased(TraceIdRatioBased(ratio)),
+            sampler=sampler,
             span_limits=SpanLimits(max_attributes=32, max_events=0, max_links=0, max_attribute_length=256),
         )
         provider.add_span_processor(
@@ -191,9 +207,15 @@ def initialize_tracing(role: str = "web") -> bool:
         trace.set_tracer_provider(provider)
         # Trace IDs cross queues; user-controlled baggage never does.
         propagate.set_global_textmap(TraceContextTextMapPropagator())
+        if destination == "xray":
+            CORRELATION.setLevel(logging.INFO)
+            CORRELATION.propagate = False
+            if not CORRELATION.handlers:
+                CORRELATION.addHandler(logging.StreamHandler())
         DjangoInstrumentor().instrument(
             tracer_provider=provider,
             excluded_urls=r"/health(?:/|$),/metrics(?:/|$),/admin(?:/|$),/static/,/media/",
+            response_hook=log_xray_response if destination == "xray" else None,
         )
         CeleryInstrumentor().instrument(tracer_provider=provider)
         PsycopgInstrumentor().instrument(tracer_provider=provider, capture_parameters=False)
@@ -204,6 +226,21 @@ def initialize_tracing(role: str = "web") -> bool:
     except Exception:
         LOGGER.warning("Tracing could not start; check telemetry configuration. Application processing continues.")
         return False
+
+
+def log_xray_response(span, request, response):
+    from .xray_exporter import xray_trace_id
+
+    if span is not None and span.is_recording() and span.get_span_context().trace_flags.sampled:
+        CORRELATION.info(
+            json.dumps(
+                {
+                    "event": "xray_request",
+                    "xray_trace_id": xray_trace_id(span.get_span_context().trace_id),
+                    "status": response.status_code,
+                }
+            )
+        )
 
 
 def flush_traces() -> bool:
