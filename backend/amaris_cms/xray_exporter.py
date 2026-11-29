@@ -20,12 +20,7 @@ def xray_trace_id(trace_id: int) -> str:
 
 def segment_document(span: ReadableSpan) -> dict[str, Any]:
     context = span.context
-    if (
-        context is None
-        or not context.is_valid
-        or span.start_time is None
-        or span.end_time is None
-    ):
+    if context is None or not context.is_valid or span.start_time is None or span.end_time is None:
         raise ValueError("AWS X-Ray needs a completed span with a valid trace context.")
     attrs = span.resource.attributes
     service, environment = attrs["service.name"], attrs["deployment.environment.name"]
@@ -59,9 +54,7 @@ def segment_document(span: ReadableSpan) -> dict[str, Any]:
         segment["throttle"] = True
     if isinstance(code, int) and 400 <= code < 500:
         segment["error"] = True
-    elif span.status.status_code == StatusCode.ERROR or (
-        isinstance(code, int) and code >= 500
-    ):
+    elif span.status.status_code == StatusCode.ERROR or (isinstance(code, int) and code >= 500):
         segment["fault"] = True
     return segment
 
@@ -87,14 +80,10 @@ class XRaySpanExporter(SpanExporter):
         self.client = client
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        documents = [
-            json.dumps(segment_document(span), separators=(",", ":")) for span in spans
-        ]
+        documents = [json.dumps(segment_document(span), separators=(",", ":")) for span in spans]
         processed = True
         for start in range(0, len(documents), 50):
-            response = self.client.put_trace_segments(
-                TraceSegmentDocuments=documents[start : start + 50]
-            )
+            response = self.client.put_trace_segments(TraceSegmentDocuments=documents[start : start + 50])
             if response.get("UnprocessedTraceSegments"):
                 processed = False
         return SpanExportResult.SUCCESS if processed else SpanExportResult.FAILURE

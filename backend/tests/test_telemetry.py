@@ -27,9 +27,7 @@ from amaris_cms.telemetry import (
 from amaris_cms.xray_exporter import XRaySpanExporter
 
 BACKEND = Path(__file__).resolve().parents[1]
-SAFE_RESOURCE = Resource(
-    {"service.name": "amaris-web", "deployment.environment.name": "test"}
-)
+SAFE_RESOURCE = Resource({"service.name": "amaris-web", "deployment.environment.name": "test"})
 
 
 class TelemetryTests(TestCase):
@@ -55,9 +53,7 @@ class TelemetryTests(TestCase):
         segment = json.loads(payload)
         self.assertEqual(segment["name"], "amaris-web-test")
         self.assertEqual(segment["trace_id"], "1-00000000-00000000000000000000abcd")
-        self.assertEqual(
-            segment["http"], {"request": {"method": "GET"}, "response": {"status": 500}}
-        )
+        self.assertEqual(segment["http"], {"request": {"method": "GET"}, "response": {"status": 500}})
         self.assertTrue(segment["fault"])
         self.assertNotIn("private-id", payload)
 
@@ -71,12 +67,8 @@ class TelemetryTests(TestCase):
             end_time=2,
         )
         client = Mock()
-        client.put_trace_segments.return_value = {
-            "UnprocessedTraceSegments": [{"ErrorCode": "InvalidSegment"}]
-        }
-        self.assertEqual(
-            XRaySpanExporter(client).export([span]), SpanExportResult.FAILURE
-        )
+        client.put_trace_segments.return_value = {"UnprocessedTraceSegments": [{"ErrorCode": "InvalidSegment"}]}
+        self.assertEqual(XRaySpanExporter(client).export([span]), SpanExportResult.FAILURE)
 
     def test_exporter_strips_names_events_resources_and_sensitive_attributes(self):
         raw = ReadableSpan(
@@ -111,9 +103,7 @@ class TelemetryTests(TestCase):
             dict(clean.attributes),
             {"db.system.name": "postgresql", "db.operation.name": "SELECT"},
         )
-        self.assertEqual(
-            dict(clean.resource.attributes), dict(SAFE_RESOURCE.attributes)
-        )
+        self.assertEqual(dict(clean.resource.attributes), dict(SAFE_RESOURCE.attributes))
         self.assertEqual(clean.events, ())
         self.assertEqual(clean.links, ())
         self.assertIsNone(clean.status.description)
@@ -139,9 +129,7 @@ class TelemetryTests(TestCase):
             "run/private@example.invalid",
             "redis GET private-student",
         ]:
-            self.assertEqual(
-                sanitize_span(ReadableSpan(name), SAFE_RESOURCE).name, "dependency"
-            )
+            self.assertEqual(sanitize_span(ReadableSpan(name), SAFE_RESOURCE).name, "dependency")
         task = "run/content.tasks.deliver_live_class_confirmation"
         self.assertEqual(sanitize_span(ReadableSpan(task), SAFE_RESOURCE).name, task)
 
@@ -150,18 +138,14 @@ class TelemetryTests(TestCase):
         delegate.export.side_effect = RuntimeError("private transport failure")
         with self.assertLogs("amaris_cms.telemetry", level="WARNING") as logs:
             self.assertEqual(
-                PrivacyExporter(delegate, SAFE_RESOURCE).export(
-                    [ReadableSpan("invoice.render")]
-                ),
+                PrivacyExporter(delegate, SAFE_RESOURCE).export([ReadableSpan("invoice.render")]),
                 SpanExportResult.FAILURE,
             )
         self.assertNotIn("private transport failure", str(logs.output))
 
     @patch.dict(os.environ, {"AMARIS_OTEL_ENABLED": "false"})
     def test_disabled_bootstrap_creates_no_exporter(self):
-        with patch(
-            "opentelemetry.exporter.otlp.proto.http.trace_exporter.OTLPSpanExporter"
-        ) as exporter:
+        with patch("opentelemetry.exporter.otlp.proto.http.trace_exporter.OTLPSpanExporter") as exporter:
             self.assertFalse(initialize_tracing())
             exporter.assert_not_called()
 
@@ -193,9 +177,7 @@ class TelemetryTests(TestCase):
         ]:
             with (
                 self.subTest(endpoint=endpoint),
-                patch.dict(
-                    os.environ, {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint}
-                ),
+                patch.dict(os.environ, {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint}),
             ):
                 with self.assertRaises(ValueError):
                     export_endpoint()
@@ -292,10 +274,7 @@ class TelemetryTests(TestCase):
             self.assertNotIn(b"synthetic-private", payload)
             message = ExportTraceServiceRequest.FromString(payload)
             spans.extend(
-                span
-                for resource in message.resource_spans
-                for scope in resource.scope_spans
-                for span in scope.spans
+                span for resource in message.resource_spans for scope in resource.scope_spans for span in scope.spans
             )
         names = {span.name for span in spans}
         self.assertTrue(
@@ -320,6 +299,4 @@ class TelemetryTests(TestCase):
             }
         ]
         self.assertEqual(len({span.trace_id for span in workflow}), 1)
-        self.assertTrue(
-            all(not span.events and not span.status.message for span in spans)
-        )
+        self.assertTrue(all(not span.events and not span.status.message for span in spans))

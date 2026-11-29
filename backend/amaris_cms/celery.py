@@ -9,9 +9,7 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 app.conf.task_default_queue = "default"
 app.conf.task_create_missing_queues = True
 app.conf.task_routes = {
-    "content.tasks.deliver_tutor_application_acknowledgements": {
-        "queue": "notifications"
-    },
+    "content.tasks.deliver_tutor_application_acknowledgements": {"queue": "notifications"},
     "content.tasks.reconcile_payments": {"queue": "critical"},
     "content.tasks.publish_scheduled_content": {"queue": "default"},
     "content.tasks.deliver_notification_outbox": {"queue": "notifications"},
@@ -37,7 +35,5 @@ def telemetry_canary():
 
     from amaris_cms.telemetry import log_worker_canary
 
-    with trace.get_tracer("amaris.canary").start_as_current_span(
-        "telemetry.canary"
-    ) as span:
+    with trace.get_tracer("amaris.canary").start_as_current_span("telemetry.canary") as span:
         log_worker_canary(span)

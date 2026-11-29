@@ -12,6 +12,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from amaris_cms.telemetry import trace_operation
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
 
 from . import paystack
@@ -306,6 +307,7 @@ def _decimal(value: object) -> Decimal | None:
         return None
 
 
+@trace_operation("booking.payment_callback")
 def process_live_class_notification(
     payload: Mapping[str, str],
     *,

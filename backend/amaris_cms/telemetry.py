@@ -49,9 +49,7 @@ OPERATIONS = frozenset(
     }
 )
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
-DB_OPERATIONS = frozenset(
-    {"SELECT", "INSERT", "UPDATE", "DELETE", "COMMIT", "ROLLBACK", "BEGIN"}
-)
+DB_OPERATIONS = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "COMMIT", "ROLLBACK", "BEGIN"})
 
 
 def enabled() -> bool:
@@ -70,18 +68,11 @@ def export_endpoint() -> str:
         or parsed.fragment
         or parsed.path != "/v1/traces"
     ):
-        raise ValueError(
-            "Configure an OTLP HTTP traces endpoint without credentials or query parameters."
-        )
+        raise ValueError("Configure an OTLP HTTP traces endpoint without credentials or query parameters.")
     # Plain HTTP requires a deliberate opt-in on a trusted private network or
     # loopback/SSH tunnel. Never use this override for a public endpoint.
-    if (
-        parsed.scheme == "http"
-        and os.getenv("AMARIS_OTEL_ALLOW_INSECURE", "false").lower() != "true"
-    ):
-        raise ValueError(
-            "OTLP requires HTTPS unless the private-network override is explicitly enabled."
-        )
+    if parsed.scheme == "http" and os.getenv("AMARIS_OTEL_ALLOW_INSECURE", "false").lower() != "true":
+        raise ValueError("OTLP requires HTTPS unless the private-network override is explicitly enabled.")
     _ = parsed.port  # Reject invalid port numbers without logging the endpoint.
     return endpoint
 
@@ -166,9 +157,7 @@ class PrivacyExporter(SpanExporter):
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         try:
-            return self.delegate.export(
-                tuple(sanitize_span(span, self.resource) for span in spans)
-            )
+            return self.delegate.export(tuple(sanitize_span(span, self.resource) for span in spans))
         except Exception:
             # Telemetry failure must not fail a booking or leak an exception.
             LOGGER.warning("Trace export failed; application processing continues.")
@@ -185,9 +174,7 @@ def initialize_tracing(role: str = "web") -> bool:
     if _initialized_pid == os.getpid():
         return True
     if not isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider):
-        LOGGER.warning(
-            "Tracing startup skipped: another provider is already configured."
-        )
+        LOGGER.warning("Tracing startup skipped: another provider is already configured.")
         return False
     try:
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
@@ -221,9 +208,7 @@ def initialize_tracing(role: str = "web") -> bool:
         provider = TracerProvider(
             resource=resource,
             sampler=sampler,
-            span_limits=SpanLimits(
-                max_attributes=32, max_events=0, max_links=0, max_attribute_length=256
-            ),
+            span_limits=SpanLimits(max_attributes=32, max_events=0, max_links=0, max_attribute_length=256),
         )
         provider.add_span_processor(
             BatchSpanProcessor(
@@ -248,28 +233,20 @@ def initialize_tracing(role: str = "web") -> bool:
             response_hook=log_xray_response if destination == "xray" else None,
         )
         CeleryInstrumentor().instrument(tracer_provider=provider)
-        PsycopgInstrumentor().instrument(
-            tracer_provider=provider, capture_parameters=False
-        )
+        PsycopgInstrumentor().instrument(tracer_provider=provider, capture_parameters=False)
         RedisInstrumentor().instrument(tracer_provider=provider)
         _provider = provider
         _initialized_pid = os.getpid()
         return True
     except Exception:
-        LOGGER.warning(
-            "Tracing could not start; check telemetry configuration. Application processing continues."
-        )
+        LOGGER.warning("Tracing could not start; check telemetry configuration. Application processing continues.")
         return False
 
 
 def log_xray_response(span, request, response):
     from .xray_exporter import xray_trace_id
 
-    if (
-        span is not None
-        and span.is_recording()
-        and span.get_span_context().trace_flags.sampled
-    ):
+    if span is not None and span.is_recording() and span.get_span_context().trace_flags.sampled:
         CORRELATION.info(
             json.dumps(
                 {
@@ -282,10 +259,7 @@ def log_xray_response(span, request, response):
 
 
 def log_worker_canary(span) -> None:
-    if (
-        os.getenv("AMARIS_OTEL_DESTINATION") != "xray"
-        or not span.get_span_context().trace_flags.sampled
-    ):
+    if os.getenv("AMARIS_OTEL_DESTINATION") != "xray" or not span.get_span_context().trace_flags.sampled:
         return
     from .xray_exporter import xray_trace_id
 
