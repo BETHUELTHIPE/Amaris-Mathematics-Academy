@@ -58,13 +58,35 @@ jobs:
           aws s3 cp "s3://$bucket/manifests/current.json" "$RUNNER_TEMP/manifest.json" --only-show-errors
           jq '.folders | map_values(length)' "$RUNNER_TEMP/manifest.json"
           if [[ "$TARGET" == staging ]]; then
-            aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-jobs-staging-stateless \
-              --query '{services:services[].{name:serviceName,state:status,task:taskDefinition,desired:desiredCount,running:runningCount,pending:pendingCount},failure:failures[].reason}' --output json
-            mapfile -t tasks < <(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless --desired-status RUNNING --output json | jq -r '.taskArns[]')
-            if (( ${#tasks[@]} )); then
-              aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${tasks[@]}" \
-                --query 'tasks[].{health:healthStatus,status:lastStatus,containers:containers[].{name:name,health:healthStatus,status:lastStatus}}' --output json
+            cluster=amaris-ecs-staging
+            mapfile -t services < <(aws ecs list-services --cluster "$cluster" --output json | jq -r '.serviceArns[] | split("/")[-1]')
+            if (( ${#services[@]} == 0 )); then
+              echo 'No ECS services are registered for this staging cluster.'
+              exit 1
             fi
+            for service in "${services[@]}"; do
+              [[ "$service" == amaris-* ]] || continue
+              response="$(aws ecs describe-services --cluster "$cluster" --services "$service" --output json)"
+              jq '.services[] | {name:serviceName, state:status, task:taskDefinition,
+                desired:desiredCount, running:runningCount, pending:pendingCount,
+                recentEvents: [.events[:8][].message | ascii_downcase |
+                  if contains("capacity") then "capacity"
+                  elif contains("unable to place") then "placement"
+                  elif contains("unhealthy") then "target or container unhealthy"
+                  elif contains("steady state") then "steady state"
+                  else "service activity" end]}' <<< "$response"
+              definition="$(jq -r '.services[0].taskDefinition' <<< "$response")"
+              aws ecs describe-task-definition --task-definition "$definition" \
+                --query 'taskDefinition.{taskRole:taskRoleArn,containers:containerDefinitions[].{name:name,image:image,essential:essential}}' --output json
+              for status in RUNNING STOPPED; do
+                mapfile -t tasks < <(aws ecs list-tasks --cluster "$cluster" --service-name "$service" \
+                  --desired-status "$status" --max-items 3 --output json | jq -r '.taskArns[]')
+                if (( ${#tasks[@]} )); then
+                  aws ecs describe-tasks --cluster "$cluster" --tasks "${tasks[@]}" \
+                    --query 'tasks[].{health:healthStatus,status:lastStatus,stopCode:stopCode,containers:containers[].{name:name,health:healthStatus,status:lastStatus,exitCode:exitCode}}' --output json
+                fi
+              done
+            done
             printf 'AWS staging HTTP status: '
             curl -s --max-time 15 -o /dev/null -w '%{http_code}\n' https://16.171.164.5/health/ready || true
           fi
