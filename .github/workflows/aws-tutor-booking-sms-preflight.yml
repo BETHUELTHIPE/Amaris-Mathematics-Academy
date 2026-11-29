@@ -40,6 +40,21 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
+      - name: Identify the AWS account plan and the blocking policy when readable
+        run: |
+          set -euo pipefail
+          if plan="$(aws freetier get-account-plan-state --region us-east-1 \
+              --query 'accountPlanType' --output text 2>/dev/null)"; then
+            case "$plan" in FREE|PAID) printf 'AWS account plan: %s\n' "$plan" ;; *) echo 'AWS account plan is unclassified.' ;; esac
+          else
+            echo 'AWS account plan is unavailable to the staging role.'
+          fi
+          if policy="$(aws organizations describe-policy --policy-id p-emotdhlw \
+              --region us-east-1 --query 'Policy.Content' --output text 2>/dev/null)"; then
+            jq -c '[.Statement[]|select(.Effect=="Deny")|.Sid // "unnamed"]' <<< "$policy"
+          else
+            echo 'The SCP document is unavailable to the staging role.'
+          fi
       - name: Check regional SMS sandbox and exact sender inventory without sending a message
         env:
           REQUESTED_SMS_ORIGIN: +27714156665
