@@ -40,23 +40,19 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Check whether an explicit admin SMS recipient is configured
-        env:
-          BOOKING_ADMIN_SMS_NUMBER: ${{ secrets.BOOKING_ADMIN_SMS_NUMBER }}
+      - name: Verify the configured admin SMS recipient without displaying it
         run: |
-          python3 - <<'PY'
-          import os
-          import re
-
-          recipient = os.environ["BOOKING_ADMIN_SMS_NUMBER"].strip()
-          normalized = re.sub(r"[\s()-]", "", recipient)
-          if not recipient:
-              print("Admin SMS recipient configuration: missing from GitHub staging secrets.")
-          elif re.fullmatch(r"(?:0|\+27|0027)[678][0-9]{8}", normalized):
-              print("Admin SMS recipient configuration: present and formatted as a South African mobile.")
-          else:
-              print("Admin SMS recipient configuration: present but invalid.")
-          PY
+          set -euo pipefail
+          parameter=/amaris/aws-staging/booking-sms/admin-number
+          if record="$(aws ssm get-parameter --name "$parameter" --with-decryption --output json 2>/dev/null)"; then
+            if jq -e '.Parameter.Type == "SecureString" and (.Parameter.Value | test("^\\+27[678][0-9]{8}$"))' <<< "$record" >/dev/null; then
+              echo 'Admin SMS recipient: verified in Parameter Store.'
+            else
+              echo 'Admin SMS recipient: invalid configuration.'
+            fi
+          else
+            echo 'Admin SMS recipient: unavailable in Parameter Store.'
+          fi
       - name: Identify the AWS account plan and the blocking policy when readable
         run: |
           set -euo pipefail
@@ -74,7 +70,7 @@ jobs:
           fi
       - name: Check regional SMS sandbox and exact sender inventory without sending a message
         env:
-          REQUESTED_SMS_ORIGIN: +27714156665
+          REQUESTED_SMS_ORIGIN: '+27714156665'
         run: |
           set -euo pipefail
           test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
