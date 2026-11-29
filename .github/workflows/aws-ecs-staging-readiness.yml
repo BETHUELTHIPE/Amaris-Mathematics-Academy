@@ -51,6 +51,11 @@ jobs:
             aws ecs describe-container-instances --cluster "$cluster" --container-instances "${instance_arns[@]}" --output json |
               jq -c '[.containerInstances[] | {status,agentConnected,runningTasksCount,pendingTasksCount,remainingResources:[.remainingResources[] | {name,integerValue}]}]'
           fi
+          vpc=vpc-0252538d2febd4641
+          aws ec2 describe-instances --filters "Name=vpc-id,Values=$vpc" "Name=instance-state-name,Values=running,stopping,stopped,pending" --output json |
+            jq -c '[.Reservations[].Instances[] | {instanceId:.InstanceId,type:.InstanceType,state:.State.Name,reason:.StateReason.Code,transition:.StateTransitionReason,name:[.Tags[]? | select(.Key=="Name") | .Value][0]}]'
+          aws ec2 describe-route-tables --filters "Name=vpc-id,Values=$vpc" --output json |
+            jq -c '[.RouteTables[] | {table:.RouteTableId,default:[.Routes[] | select(.DestinationCidrBlock=="0.0.0.0/0") | {state:.State,nat:.NatGatewayId,interface:.NetworkInterfaceId,gateway:.GatewayId}]}]'
           for desired in RUNNING STOPPED; do
             listing="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status "$desired" --output json)"
             mapfile -t tasks < <(jq -r '.taskArns[:12][]' <<<"$listing")
@@ -77,6 +82,27 @@ jobs:
           from urllib.error import HTTPError, URLError
           from urllib.request import Request, urlopen
           import json
+          import socket
+          from urllib.parse import urlsplit
+
+          with open("/proc/1/environ", "rb") as process:
+              config = dict(entry.split(b"=", 1) for entry in process.read().split(b"\0") if b"=" in entry)
+          for key, port in (
+              ("DATABASE_URL", 5432),
+              ("DJANGO_CACHE_URL", 6379),
+              ("DJANGO_PUBLIC_CACHE_URL", 6379),
+              ("CELERY_BROKER_URL", 6379),
+          ):
+              value = config.get(key.encode())
+              if not value:
+                  print(key, "unavailable")
+                  continue
+              try:
+                  location = urlsplit(value.decode())
+                  with socket.create_connection((location.hostname, location.port or port), timeout=4):
+                      print(key, "TCP reachable")
+              except (OSError, ValueError) as error:
+                  print(key, type(error).__name__)
 
           for path in ("/health/live/", "/health/ready/", "/health/dependencies/"):
               request = Request("http://127.0.0.1:8000" + path, headers={
