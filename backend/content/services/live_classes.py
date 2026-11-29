@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -15,6 +16,7 @@ from django.utils import timezone
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
 
 from . import paystack
+from .booking_sms import queue_booking_sms
 from .payments import (
     DEFAULT_PUBLIC_SITE_URL,
     PAYFAST_LIVE_URL,
@@ -296,6 +298,7 @@ def process_paystack_live_class_payment(reference: str) -> str:
             from content.services.tutor_finance import record_live_class_sale
 
             record_live_class_sale(booking)
+            queue_booking_sms(booking)
         return booking.status
 
 
@@ -420,6 +423,8 @@ def process_live_class_notification(
             from content.services.tutor_finance import record_live_class_sale
 
             record_live_class_sale(booking)
+            if settings.BOOKING_SMS_ENABLED and _payfast_mode() == "live":
+                queue_booking_sms(booking)
 
     return NotificationResult(
         True,

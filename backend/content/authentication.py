@@ -17,6 +17,7 @@ from rest_framework.authentication import BaseAuthentication, get_authorization_
 from rest_framework.exceptions import APIException, AuthenticationFailed
 
 from .models import StudentRecord
+from .services.booking_sms import normalize_mobile
 
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_OIDC_JWKS = "https://token.actions.githubusercontent.com/.well-known/jwks"
@@ -251,6 +252,9 @@ class SupabaseStudentAuthentication(BaseAuthentication):
     @staticmethod
     def _get_or_create_student(payload: dict, user_id: str, email: str) -> StudentRecord:
         first_name, last_name = _registered_names(payload)
+        metadata = payload.get("user_metadata")
+        registered_mobile = metadata.get("mobile") if isinstance(metadata, dict) else None
+        mobile = normalize_mobile(registered_mobile) if isinstance(registered_mobile, str) else ""
 
         try:
             student, created = StudentRecord.objects.get_or_create(
@@ -259,6 +263,7 @@ class SupabaseStudentAuthentication(BaseAuthentication):
                     "email": email,
                     "first_name": first_name or "Student",
                     "last_name": last_name or "Learner",
+                    "mobile": mobile,
                 },
             )
         except (IntegrityError, ValueError) as exc:
@@ -267,6 +272,9 @@ class SupabaseStudentAuthentication(BaseAuthentication):
         if created:
             return student
         updated = []
+        if not student.mobile and mobile:
+            student.mobile = mobile
+            updated.append("mobile")
         if student.email != email:
             if StudentRecord.objects.exclude(pk=student.pk).filter(email=email).exists():
                 raise AuthenticationFailed("The authenticated email is already linked to another student profile.")

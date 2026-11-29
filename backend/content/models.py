@@ -687,6 +687,66 @@ class LiveClassBooking(TimeStampedModel):
         return self.reference
 
 
+class TutorBookingSmsContact(TimeStampedModel):
+    tutor = models.OneToOneField(
+        "auth.User",
+        related_name="booking_sms_contact",
+        on_delete=models.CASCADE,
+        limit_choices_to={"is_active": True, "groups__name": "Tutors"},
+    )
+    mobile = models.CharField(max_length=30, help_text="The tutor's confirmed South African mobile number.")
+    enabled = models.BooleanField(default=False, help_text="Enable after confirming this number with the tutor.")
+
+    class Meta:
+        verbose_name = "Tutor booking SMS contact"
+
+    def clean(self):
+        super().clean()
+        from .services.booking_sms import normalize_mobile
+
+        number = normalize_mobile(self.mobile)
+        if not number:
+            raise ValidationError({"mobile": "Enter a South African mobile number such as 071 234 5678."})
+        self.mobile = number
+
+    def __str__(self):
+        return str(self.tutor)
+
+
+class BookingSmsDelivery(TimeStampedModel):
+    class Recipient(models.TextChoices):
+        STUDENT = "student", "Student"
+        TUTOR = "tutor", "Tutor"
+        ADMIN = "admin", "Admin"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        SENDING = "sending", "Sending"
+        ACCEPTED = "accepted", "Accepted by SNS"
+        SKIPPED = "skipped", "Skipped"
+        FAILED = "failed", "Rejected by SNS"
+        REVIEW = "review", "Delivery uncertain"
+
+    booking = models.ForeignKey(
+        LiveClassBooking, related_name="booking_sms_deliveries", on_delete=models.CASCADE,
+    )
+    recipient = models.CharField(max_length=7, choices=Recipient.choices)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
+    sns_message_id = models.CharField(max_length=100, blank=True)
+    last_error_code = models.CharField(max_length=80, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=("status", "created_at"), name="booking_sms_queue_idx")]
+        constraints = [
+            models.UniqueConstraint(fields=("booking", "recipient"), name="booking_sms_unique_recipient"),
+        ]
+        verbose_name = "Booking SMS delivery"
+        verbose_name_plural = "Booking SMS deliveries"
+
+    def __str__(self):
+        return f"{self.booking.reference} / {self.recipient}"
+
+
 class VideoRequest(TimeStampedModel):
     class RequestType(models.TextChoices):
         CHAPTER_TOPIC = "chapter_topic", "Chapter or topic video"
