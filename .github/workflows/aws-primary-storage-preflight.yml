@@ -67,11 +67,12 @@ jobs:
             for service in "${services[@]}"; do
               [[ "$service" == amaris-* ]] || continue
               response="$(aws ecs describe-services --cluster "$cluster" --services "$service" --output json)"
-              jq '.services[] | {name:serviceName, state:status, task:taskDefinition,
-                desired:desiredCount, running:runningCount, pending:pendingCount,
+              jq '.services[] | {name:.serviceName, state:.status, task:.taskDefinition,
+                desired:.desiredCount, running:.runningCount, pending:.pendingCount,
                 recentEvents: [.events[:8][].message | ascii_downcase |
                   if contains("capacity") then "capacity"
                   elif contains("unable to place") then "placement"
+                  elif contains("network interface") or contains("eni") then "network interface allocation"
                   elif contains("unhealthy") then "target or container unhealthy"
                   elif contains("steady state") then "steady state"
                   else "service activity" end]}' <<< "$response"
