@@ -1,0 +1,55 @@
+name: Find the persistent configuration for staging private egress
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-ecs-staging-nat-config.yml]
+
+permissions: {}
+
+jobs:
+  placement:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Confirm the configured NAT service and its live egress interface
+        shell: bash
+        run: |
+          set -euo pipefail
+          edge=i-02855f007d15af597
+          data="$(jq -cn '{commands:["systemctl cat amaris-staging-private-nat.service; ip -4 route show default; ip -br -4 addr show; iptables -t nat -vnL POSTROUTING; systemctl is-active amaris-staging-private-nat.service"]}')"
+          command="$(aws ssm send-command --instance-ids "$edge" --document-name AWS-RunShellScript --parameters "$data" --query Command.CommandId --output text)"
+          aws ssm wait command-executed --command-id "$command" --instance-id "$edge"
+          aws ssm get-command-invocation --command-id "$command" --instance-id "$edge" --query StandardOutputContent --output text
+          aws ssm describe-instance-information --filters Key=InstanceIds,Values=i-02855f007d15af597,i-04918fba31c9802e5 \
+            --query 'InstanceInformationList[].{host:InstanceId,state:PingStatus}'
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-staging-singleton-jobs \
+            --query 'services[].{name:serviceName,running:runningCount,pending:pendingCount,events:events[0:3].[createdAt,message]}'
+          curl -sS --max-time 15 -w '\nHTTP %{http_code}\n' https://16.171.164.5/health/version/ || true
