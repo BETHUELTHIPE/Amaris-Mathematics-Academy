@@ -12,24 +12,28 @@ checksums in `manifests/current.json`.
 | `tutors/` | `amaris-tutor-files` | `amaris-tutor-files` |
 | `django-admin/` | `amaris-staging-admin` | `amaris-cms-files` |
 
-The staging installation is `amaris-staging-storage-mirror` in `eu-north-1`.
-The guarded staging workflow verifies privacy and versioning, restores every
-listed file to the runner's memory for hash verification, and checks that a
-repeat scan creates no additional file versions before enabling the schedule.
-The test never publishes file content or keys to logs.
+Both AWS S3 buckets are in Stockholm (`eu-north-1`). The installation
+workflows verified privacy and versioning, streamed each exact file version
+for hash verification, and checked that a repeat scan created no extra file
+versions before enabling the hourly schedule.
+
+| Environment | AWS S3 bucket | Initial verification |
+| --- | --- | --- |
+| Staging | `amaris-staging-storage-mirror-110156539003-eu-north-1` | [16 files and hourly schedule](https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy/actions/runs/46252816921) |
+| Production | `amaris-production-storage-mirror-110156539003-eu-north-1` | [6 files and hourly schedule](https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy/actions/runs/46253194446) |
 
 The S3 object versions and manifest are the recovery point for files. For a
 restore, select an eligible manifest version, download each indicated AWS
 object version, verify its checksum and byte count, and upload it to its
 original bucket and key using the Supabase Storage API. Test a restore in an
 isolated project before switching any application configuration. Production
-needs its own credentials, bucket, region decision and retention policy.
-PostgreSQL and Supabase Auth remain separate recovery jobs.
+uses its own credentials and bucket. PostgreSQL and Supabase Auth remain
+separate recovery jobs.
 
 When a source file is removed, the next complete manifest excludes it and
 older AWS versions remain recoverable. Retain those versions only for the
-applicable retention period. Production rollout must set a retention and
-erasure process for both copies. An incomplete scan retains the previous
+applicable retention period. Include both providers when processing a
+retention or erasure request. An incomplete scan retains the previous
 manifest. Check Lambda invocation errors and the last successful scan before
 using the recovery point. The current Lambda handles files up to 480 MiB;
 larger files fail visibly and require a larger copy job. AWS- or Vimeo-hosted
