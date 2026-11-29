@@ -81,15 +81,32 @@ jobs:
             jq -c '[.InstanceInformationList[]|{InstanceId,PingStatus,LastPingDateTime,AgentVersion}]'
           aws application-autoscaling describe-scalable-targets --service-namespace ecs --resource-ids "service/$cluster/$service" --output json |
             jq -c '[.ScalableTargets[]|{MinCapacity,MaxCapacity,SuspendedState}]' || echo 'Autoscaling inventory unavailable.'
-          task="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
-          [[ "$task" == arn:* ]] || exit 0
-          host_arn="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0].containerInstanceArn' --output text)"
-          [[ "$host_arn" == arn:* ]] || exit 0
-          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host_arn" --query 'containerInstances[0].ec2InstanceId' --output text)"
-          [[ "$instance" =~ ^i-[0-9a-f]+$ && "$task" =~ ^arn:[A-Za-z0-9:/_-]+$ ]]
-          ping="$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$instance" --query 'InstanceInformationList[0].PingStatus' --output text)"
-          if [[ "$ping" != Online ]]; then
-            echo "SSM host probe blocked: selected ECS host is not managed online."
+          # Report live deployment state independently of the host probe.
+          aws ecs list-service-deployments --cluster "$cluster" --service "$service" --max-results 5 --output json |
+            jq -c '[.serviceDeployments[]|{status,createdAt,startedAt,finishedAt}]'
+          curl -fsS --max-time 12 https://16.171.164.5/health/version/ | jq -c '{git_sha}'
+          curl -fsS --max-time 12 https://16.171.164.5/health/dependencies/ | jq -c '{dependencies}'
+          # Probe an online managed backend, but do not hide an unmanaged task host.
+          mapfile -t running < <(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --output json|jq -r '.taskArns[]')
+          (( ${#running[@]} > 0 ))
+          rows="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${running[@]}" --output json)"
+          task=""
+          missing=0
+          for candidate in "${running[@]}"; do
+            host_arn="$(jq -r --arg arn "$candidate" '.tasks[]|select(.taskArn==$arn and .lastStatus=="RUNNING")|.containerInstanceArn // empty' <<<"$rows")"
+            [[ "$host_arn" == arn:* ]] || continue
+            host="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host_arn" --query 'containerInstances[0].ec2InstanceId' --output text)"
+            [[ "$host" =~ ^i-[0-9a-f]+$ && "$candidate" =~ ^arn:[A-Za-z0-9:/_-]+$ ]]
+            ping="$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$host" --query 'InstanceInformationList[0].PingStatus' --output text)"
+            echo "Task host $host SSM: $ping"
+            if [[ "$ping" == Online ]]; then
+              if [[ -z "$task" ]]; then task="$candidate"; instance="$host"; fi
+            else
+              missing=1
+            fi
+          done
+          if [[ -z "$task" ]]; then
+            echo "BLOCKED: no online managed running backend."
             exit 1
           fi
           read_only_check="$(cat <<'HOST'
@@ -157,4 +174,7 @@ jobs:
           parameters="$(jq -nc --arg cmd "$command" '{commands:[$cmd],executionTimeout:["45"]}')"
           invocation="$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript --parameters "$parameters" --timeout-seconds 60 --comment 'Check staging backend readiness' --query Command.CommandId --output text)"
           aws ssm wait command-executed --command-id "$invocation" --instance-id "$instance" || true
-          aws ssm get-command-invocation --command-id "$invocation" --instance-id "$instance" --query '{status:Status,summary:StandardOutputContent}' --output json
+          result="$(aws ssm get-command-invocation --command-id "$invocation" --instance-id "$instance" --query '{status:Status,summary:StandardOutputContent}' --output json)"
+          jq -c . <<<"$result"
+          jq -e '.status=="Success"' <<<"$result" >/dev/null
+          if (( missing )); then echo "BLOCKED: at least one running task host is not managed by SSM."; exit 1; fi
