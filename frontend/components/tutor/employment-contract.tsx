@@ -55,7 +55,21 @@ export function TutorEmploymentContract() {
       setMessage({ kind: "error", text: error instanceof Error ? error.message : "Unable to load the contract." });
     } finally { setLoading(false); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/tutor/contracts", { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        const body = await response.json() as ContractResponse & { detail?: string };
+        if (!response.ok) throw new Error(body.detail || "Unable to load the employment contract.");
+        return body;
+      })
+      .then(body => { if (!controller.signal.aborted) setData(body); })
+      .catch(error => {
+        if (!controller.signal.aborted) setMessage({ kind: "error", text: error instanceof Error ? error.message : "Unable to load the contract." });
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -115,7 +129,7 @@ export function TutorEmploymentContract() {
               <p className="mt-1 break-all text-xs text-[#60708a]">Reference {term.contract_reference}</p>
             </div>)}
           </div>
-          <p className="mt-4 text-sm leading-6 text-[#263852]">For a R250 gross lesson payment, the split is R150 Admin / R75 Tutor / R25 platform operating costs, before any lawful payroll deductions. The platform allocation is not an additional deduction from the Tutor's 30% share. This revenue split does not remove employment-law protections. The Academy must meet at least <strong>R{data.offer.statutory_hourly_floor}/hour</strong>, or the later higher legal minimum. Pay frequency: {data.offer.pay_frequency}.</p>
+          <p className="mt-4 text-sm leading-6 text-[#263852]">For a R250 gross lesson payment, the split is R150 Admin / R75 Tutor / R25 platform operating costs, before any lawful payroll deductions. The platform allocation is not an additional deduction from the Tutor&apos;s 30% share. This revenue split does not remove employment-law protections. The Academy must meet at least <strong>R{data.offer.statutory_hourly_floor}/hour</strong>, or the later higher legal minimum. Pay frequency: {data.offer.pay_frequency}.</p>
         </> : <p role="alert" className="mt-3 text-sm text-[#9b2525]">{data.offer.detail}</p>}
       </div>
 

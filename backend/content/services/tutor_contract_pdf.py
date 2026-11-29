@@ -183,7 +183,7 @@ def render_tutor_contract(item, *, executed=False):
         title = _paragraph(site.site_name, size=15, color=NAVY, bold=True)
         title.wrap(CONTENT_WIDTH - 70, 30)
         title.drawOn(page, MARGIN + 66, HEIGHT - 47)
-        contact = _paragraph(f"{site.phone} · {site.email}<br/>{site.address}", size=7)
+        contact = _paragraph(f"{site.phone} · {site.email}\n{site.address}", size=7)
         contact.wrap(CONTENT_WIDTH - 70, 35)
         contact.drawOn(page, MARGIN + 66, HEIGHT - 78)
         page.setStrokeColor(LINE)

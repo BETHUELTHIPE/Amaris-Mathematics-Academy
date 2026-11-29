@@ -88,7 +88,7 @@ class TutorEmploymentContractTests(TestCase):
         text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(document)).pages)
         for value in ["Tutor contract of employment", "R30.23", "PAYE", "UIF", "POPIA", "ADMIN-RATE-001"]:
             self.assertIn(value, text)
-        self.assertIn("Platform operating costs 10.00%", text)
+        self.assertIn("Platform operating costs 10.00%", " ".join(text.split()))
         self.assertEqual(len(mail.outbox), 0)
         self.assertEqual(deliver_contract(item.pk), 1)
         self.assertEqual(deliver_contract(item.pk), 0)
@@ -120,7 +120,7 @@ class TutorEmploymentContractTests(TestCase):
                 "recipient": "attacker@example.test",
                 "status": "accepted",
             },
-            format="json",
+            format="json", secure=True,
         )
         self.assertEqual(response.status_code, 201, response.data)
         item = TutorEmploymentContract.objects.get()
@@ -129,12 +129,12 @@ class TutorEmploymentContractTests(TestCase):
         self.assertEqual(item.service_terms[0]["platform_percent"], "10.00")
         self.assertEqual(item.recipient, "admin@example.test")
         self.assertEqual(item.status, "submitted")
-        own = self.api.get(reverse("tutor-employment-contract-pdf", args=[item.pk]))
+        own = self.api.get(reverse("tutor-employment-contract-pdf", args=[item.pk]), secure=True)
         self.assertEqual(own.status_code, 200)
         other = get_user_model().objects.create_user(username="other", email="other@example.test")
         other.groups.add(Group.objects.get(name="Tutors"))
         self.api.force_authenticate(user=other)
-        self.assertEqual(self.api.get(reverse("tutor-employment-contract-pdf", args=[item.pk])).status_code, 404)
+        self.assertEqual(self.api.get(reverse("tutor-employment-contract-pdf", args=[item.pk]), secure=True).status_code, 404)
 
     def test_superuser_countersign_creates_executed_copy_and_final_decision_is_immutable(self):
         item, _ = submit_contract(tutor=self.tutor, key="employment-contract-003", values=self.values)
@@ -164,12 +164,12 @@ class TutorEmploymentContractTests(TestCase):
 
     def test_no_assigned_service_remuneration_blocks_signing(self):
         TutorContract.objects.all().delete()
-        response = self.api.get(reverse("tutor-employment-contracts"))
+        response = self.api.get(reverse("tutor-employment-contracts"), secure=True)
         self.assertFalse(response.data["offer"]["available"])
         post = self.api.post(
             reverse("tutor-employment-contracts"),
             {**self.values, "idempotency_key": "employment-no-rate"},
-            format="json",
+            format="json", secure=True,
         )
         self.assertEqual(post.status_code, 409)
         self.assertEqual(TutorEmploymentContract.objects.count(), 0)
@@ -184,7 +184,7 @@ class TutorEmploymentContractTests(TestCase):
                 self.assertEqual(terms[0]["academy_percent"], "60.00")
                 self.assertEqual(terms[0]["tutor_percent"], "30.00")
                 self.assertEqual(terms[0]["platform_percent"], "10.00")
-                offer = self.api.get(reverse("tutor-employment-contracts")).data["offer"]
+                offer = self.api.get(reverse("tutor-employment-contracts"), secure=True).data["offer"]
                 self.assertTrue(offer["available"])
                 self.assertEqual(offer["revenue_scope"], ALL_SERVICES_SCOPE)
 
@@ -206,7 +206,7 @@ class TutorEmploymentContractTests(TestCase):
         with self.assertRaises(ContractInputError):
             current_service_terms(self.tutor)
         self.assertEqual(str(TutorContract.objects.get(tutor=self.tutor).tutor_percent), "60.00")
-        response = self.api.get(reverse("tutor-employment-contracts"))
+        response = self.api.get(reverse("tutor-employment-contracts"), secure=True)
         self.assertFalse(response.data["offer"]["available"])
         self.assertIn("60% Admin / 30% Tutor / 10% platform operating costs", response.data["offer"]["detail"])
 
@@ -215,7 +215,7 @@ class TutorEmploymentContractTests(TestCase):
             response = self.api.post(
                 reverse("tutor-employment-contracts"),
                 {**self.values, "idempotency_key": "employment-storage-fail"},
-                format="json",
+                format="json", secure=True,
             )
         self.assertEqual(response.status_code, 503)
         self.assertEqual(TutorEmploymentContract.objects.count(), 0)
