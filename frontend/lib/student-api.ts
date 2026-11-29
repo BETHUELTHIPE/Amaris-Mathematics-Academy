@@ -342,6 +342,18 @@ export async function getStudentCourses(): Promise<StudentCourse[]> {
   return studentFetch<StudentCourse[]>("/student/courses/");
 }
 
+export type PaymentStatus = {
+  payment_reference: string;
+  status: "pending" | "paid" | "failed" | "cancelled" | "refunded" | string;
+  course_slug: string;
+  paid_at: string | null;
+  enrollment_status: string | null;
+};
+
+export async function getStudentPaymentStatus(reference: string): Promise<PaymentStatus> {
+  return studentFetch<PaymentStatus>(`/student/payments/${encodeURIComponent(reference)}/`);
+}
+
 export async function getStudentOrders(): Promise<StudentOrder[]> {
   if (__E2E_SYNTHETIC_STUDENT__) return __E2E_SYNTHETIC_WORKFLOWS__ ? visualTestOrders : [];
   return studentFetch<StudentOrder[]>("/student/orders/");
