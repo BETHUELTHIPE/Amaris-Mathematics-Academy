@@ -17,7 +17,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base="https://amaris-mathematics-academy-staging.onrender.com"
+          base="https://16.171.164.5"
           for attempt in $(seq 1 30); do
             live=$(curl --silent --show-error --output /tmp/live.json --write-out '%{http_code}' --max-time 15 "$base/health/live/" || true)
             ready=$(curl --silent --show-error --output /tmp/ready.json --write-out '%{http_code}' --max-time 15 "$base/health/ready/" || true)
@@ -35,7 +35,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base="https://amaris-mathematics-academy-staging.onrender.com"
+          base="https://16.171.164.5"
           for status in 400 403 404 429 500; do
             body=$(mktemp)
             headers=$(mktemp)
@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base="https://amaris-mathematics-academy-staging.onrender.com"
+          base="https://16.171.164.5"
           body=$(mktemp)
           code=$(curl --silent --show-error --output "$body" --write-out '%{http_code}' --max-time 15 "$base/health/dependencies/")
           test "$code" = "200"
@@ -61,7 +61,7 @@ jobs:
               payload = json.load(fh)
           dependencies = payload["dependencies"]
           assert dependencies["postgresql"] is True
-          assert isinstance(dependencies["redis"], bool)
+          assert dependencies["redis"] is True
           expected = "ok" if all(dependencies.values()) else "degraded"
           assert payload["status"] == expected
           PY
