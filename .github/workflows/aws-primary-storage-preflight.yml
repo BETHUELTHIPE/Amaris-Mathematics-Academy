@@ -1,0 +1,70 @@
+name: Check live prerequisites for AWS primary file storage
+
+on:
+  push:
+    branches: [ops/aws-primary-storage-cutover]
+    paths: [.github/workflows/aws-primary-storage-preflight.yml]
+permissions: {}
+
+jobs:
+  inventory:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-primary-storage-cutover'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [staging, production]
+    environment:
+      name: ${{ matrix.target }}
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      STAGING_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Authenticate with the AWS deployment role
+        if: env.STAGING_AWS_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ env.STAGING_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Authenticate with existing protected credentials
+        if: env.STAGING_AWS_ROLE == ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect the current mirror and application dependencies without writing
+        shell: bash
+        run: |
+          set -euo pipefail
+          stack="amaris-$TARGET-storage-mirror"
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == '110156539003' ]]
+          bucket="$stack-$account-eu-north-1"
+          aws s3api get-bucket-versioning --bucket "$bucket" --expected-bucket-owner "$account" --query Status --output text
+          aws s3api get-public-access-block --bucket "$bucket" --expected-bucket-owner "$account" --query PublicAccessBlockConfiguration --output json
+          aws events describe-rule --name "$stack" --query '{state:State,schedule:ScheduleExpression}' --output json
+          aws s3 cp "s3://$bucket/manifests/current.json" "$RUNNER_TEMP/manifest.json" --only-show-errors
+          jq '.folders | map_values(length)' "$RUNNER_TEMP/manifest.json"
+          if [[ "$TARGET" == staging ]]; then
+            aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-jobs-staging-stateless \
+              --query '{services:services[].{name:serviceName,state:status,task:taskDefinition,desired:desiredCount,running:runningCount,pending:pendingCount},failure:failures[].reason}' --output json
+            mapfile -t tasks < <(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless --desired-status RUNNING --output json | jq -r '.taskArns[]')
+            if (( ${#tasks[@]} )); then
+              aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${tasks[@]}" \
+                --query 'tasks[].{health:healthStatus,status:lastStatus,containers:containers[].{name:name,health:healthStatus,status:lastStatus}}' --output json
+            fi
+            printf 'AWS staging HTTP status: '
+            curl -s --max-time 15 -o /dev/null -w '%{http_code}\n' https://16.171.164.5/health/ready || true
+          fi
