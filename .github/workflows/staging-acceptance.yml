@@ -17,7 +17,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base="https://amaris-mathematics-academy-staging.onrender.com"
+          base="https://16.171.164.5"
           for attempt in $(seq 1 30); do
             live=$(curl --silent --show-error --output /tmp/live.json --write-out '%{http_code}' --max-time 15 "$base/health/live/" || true)
             ready=$(curl --silent --show-error --output /tmp/ready.json --write-out '%{http_code}' --max-time 15 "$base/health/ready/" || true)
@@ -35,23 +35,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base="https://amaris-mathematics-academy-staging.onrender.com"
+          base="https://16.171.164.5"
           for status in 400 403 404 429 500; do
             body=$(mktemp)
             headers=$(mktemp)
             code=$(curl --silent --show-error --dump-header "$headers" --output "$body" --write-out '%{http_code}' --max-time 15 "$base/errors/$status/")
-            test "$code" = "$status"
-            grep -qi "Amaris Mathematics Academy" "$body"
-            grep -qi "Support reference" "$body"
-            ! grep -Eqi "traceback|DJANGO_SECRET_KEY|database_url|postgresql://" "$body"
-            grep -qi '^x-correlation-id: AMR-' "$headers"
+            failed=0
+            if [ "$code" != "$status" ]; then echo "Error route $status returned HTTP $code"; failed=1; fi
+            if ! grep -qi "Amaris Mathematics Academy" "$body"; then echo "Error route $status missing academy branding"; failed=1; fi
+            if ! grep -qi "Support reference" "$body"; then echo "Error route $status missing support reference"; failed=1; fi
+            if grep -Eqi "traceback|DJANGO_SECRET_KEY|database_url|postgresql://" "$body"; then echo "Error route $status contains prohibited diagnostic text"; failed=1; fi
+            if ! grep -qi '^x-correlation-id: AMR-' "$headers"; then echo "Error route $status missing correlation header"; failed=1; fi
+            rm -f "$body" "$headers"
+            test "$failed" = 0
           done
 
       - name: Verify dependency reporting remains truthful and student-safe
         shell: bash
         run: |
           set -euo pipefail
-          base="https://amaris-mathematics-academy-staging.onrender.com"
+          base="https://16.171.164.5"
           body=$(mktemp)
           code=$(curl --silent --show-error --output "$body" --write-out '%{http_code}' --max-time 15 "$base/health/dependencies/")
           test "$code" = "200"
@@ -61,7 +64,7 @@ jobs:
               payload = json.load(fh)
           dependencies = payload["dependencies"]
           assert dependencies["postgresql"] is True
-          assert isinstance(dependencies["redis"], bool)
+          assert dependencies["redis"] is True
           expected = "ok" if all(dependencies.values()) else "degraded"
           assert payload["status"] == expected
           PY
