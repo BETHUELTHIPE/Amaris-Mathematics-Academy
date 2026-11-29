@@ -130,7 +130,7 @@ export default async function BookOnlineLiveClassPage({
           {registeredName ? (
             <p className="mt-2 text-sm text-[#60708a]">Registered student: <strong className="text-[#263852]">{registeredName.fullName}</strong>. This is taken from your verified account, not an editable booking field.</p>
           ) : (
-            <p role="alert" className="mt-2 text-sm text-[#9b2525]">Your verified account must contain your actual registered first and last name before you can reserve a class or pay. <Link href="/contact" className="font-semibold underline">Contact Amaris support to correct your registration details</Link>.</p>
+            <p role="alert" className="mt-2 text-sm text-[#9b2525]">Your verified account must contain your actual registered first and last name before you can reserve a class or pay. <Link href="/account/complete-profile" className="font-semibold underline">Complete your registered first and last name securely</Link> or <Link href="/contact" className="font-semibold underline">contact Amaris support</Link> if you need assistance.</p>
           )}
         </div>
 
@@ -197,6 +197,7 @@ export default async function BookOnlineLiveClassPage({
                     </dl>
                     <Link
                       href={checkoutUrl}
+                      prefetch={false}
                       className="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white"
                     >
                       Choose this slot <ArrowRight className="size-4" />
