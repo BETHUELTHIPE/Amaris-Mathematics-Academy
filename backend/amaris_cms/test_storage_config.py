@@ -86,6 +86,28 @@ class StorageRoutingTests(TestCase):
                 self.assertEqual(self.s3(alias).bucket_name, STUDENT_BUCKET)
                 self.assertNotEqual(self.s3(alias).bucket_name, self.s3("tutor_private").bucket_name)
 
+    def test_aws_staging_uses_existing_private_buckets(self):
+        config = self.config(
+            endpoint="https://atyhhjwwxgzeurnwayay.storage.supabase.co/storage/v1/s3",
+            region="eu-west-1",
+            admin_bucket="amaris-staging-admin",
+            student_bucket="amaris-staging-students",
+        )
+        with override_settings(STORAGES=config):
+            self.assertEqual(self.s3("admin_private").bucket_name, "amaris-staging-admin")
+            self.assertEqual(self.s3("student_private").bucket_name, "amaris-staging-students")
+            self.assertEqual(self.s3("tutor_qualifications").bucket_name, TUTOR_BUCKET)
+
+    def test_staging_and_production_bucket_names_cannot_be_mixed(self):
+        with self.assertRaises(RuntimeError):
+            self.config(endpoint="https://atyhhjwwxgzeurnwayay.storage.supabase.co/storage/v1/s3")
+        with self.assertRaises(RuntimeError):
+            self.config(
+                endpoint="https://epkcuseloinygkakxxdu.storage.supabase.co/storage/v1/s3",
+                admin_bucket="amaris-staging-admin",
+                student_bucket="amaris-staging-students",
+            )
+
     def test_swapped_shared_or_misspelled_buckets_are_rejected(self):
         for changes in (
             {"admin_bucket": STUDENT_BUCKET, "student_bucket": ADMIN_BUCKET},

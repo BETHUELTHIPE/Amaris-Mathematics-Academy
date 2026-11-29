@@ -1,10 +1,14 @@
 """Keep Admin, tutor and student files in their designated private Supabase buckets."""
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ADMIN_BUCKET = "amaris-cms-files"
 TUTOR_BUCKET = "amaris-tutor-files"
 STUDENT_BUCKET = "Amaris Mathematics Academy"
+STAGING_STORAGE_HOST = "atyhhjwwxgzeurnwayay.storage.supabase.co"
+STAGING_ADMIN_BUCKET = "amaris-staging-admin"
+STAGING_STUDENT_BUCKET = "amaris-staging-students"
 
 
 def build_storage_config(
@@ -28,8 +32,12 @@ def build_storage_config(
             raise RuntimeError(
                 "Three private Supabase S3 buckets, HTTPS endpoint, and server-side S3 keys are required."
             )
-        if admin_bucket != ADMIN_BUCKET or student_bucket != STUDENT_BUCKET or tutor_bucket != TUTOR_BUCKET:
-            raise RuntimeError(f"Admin: {ADMIN_BUCKET}; tutors: {TUTOR_BUCKET}; students: {STUDENT_BUCKET}.")
+        if urlsplit(endpoint).hostname == STAGING_STORAGE_HOST:
+            expected_admin, expected_student = STAGING_ADMIN_BUCKET, STAGING_STUDENT_BUCKET
+        else:
+            expected_admin, expected_student = ADMIN_BUCKET, STUDENT_BUCKET
+        if (admin_bucket, student_bucket, tutor_bucket) != (expected_admin, expected_student, TUTOR_BUCKET):
+            raise RuntimeError(f"Admin: {expected_admin}; tutors: {TUTOR_BUCKET}; students: {expected_student}.")
         options = {
             "endpoint_url": endpoint,
             "region_name": region,
@@ -45,7 +53,7 @@ def build_storage_config(
             "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
             "OPTIONS": {
                 **options,
-                "bucket_name": ADMIN_BUCKET,
+                "bucket_name": admin_bucket,
                 "file_overwrite": False,
                 # Preserve the existing key prefix for backwards-compatible reads.
                 "location": "cms" if legacy_cms_prefix else "",
@@ -53,11 +61,11 @@ def build_storage_config(
         }
         student = {
             "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
-            "OPTIONS": {**options, "bucket_name": STUDENT_BUCKET, "file_overwrite": True},
+            "OPTIONS": {**options, "bucket_name": student_bucket, "file_overwrite": True},
         }
         tutor = qualifications = {
             "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
-            "OPTIONS": {**options, "bucket_name": TUTOR_BUCKET, "file_overwrite": False},
+            "OPTIONS": {**options, "bucket_name": tutor_bucket, "file_overwrite": False},
         }
         admin_private = admin
     elif debug:
