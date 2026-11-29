@@ -96,6 +96,7 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "storages",
     "content",
+    "feedback.apps.FeedbackConfig",
 ]
 
 MIDDLEWARE = [
@@ -372,6 +373,7 @@ REST_FRAMEWORK = {
         "enquiries": "5/hour",
         "assistant": "30/hour",
         "video_requests": "20/hour",
+        "feedback": "8/hour",
     },
 }
 
@@ -461,6 +463,11 @@ if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
 CELERY_BEAT_SCHEDULE = {
+    "remind-due-student-feedback-followups": {
+        "task": "feedback.tasks.remind_due_followups",
+        "schedule": 3600.0,
+        "options": {"queue": "notifications"},
+    },
     "reconcile-tutor-earnings": {
         "task": "content.tutor_finance_tasks.reconcile_tutor_earnings",
         "schedule": 600.0,
