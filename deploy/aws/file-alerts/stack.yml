@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private Amaris file bucket notifications through SQS, Lambda and SNS
+Parameters:
+  StagingBucket: {Type: String}
+  ProductionBucket: {Type: String}
+  OperatorTopic: {Type: String}
+Resources:
+  FailedEvents:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  PendingEvents:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: {Fn::GetAtt: [FailedEvents, Arn]}
+        maxReceiveCount: 5
+  QueueAccess:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [{Ref: PendingEvents}]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: s3.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: {Fn::GetAtt: [PendingEvents, Arn]}
+            Condition:
+              StringEquals:
+                aws:SourceAccount: {Ref: 'AWS::AccountId'}
+              ArnEquals:
+                aws:SourceArn:
+                  - Fn::Sub: 'arn:${AWS::Partition}:s3:::${StagingBucket}'
+                  - Fn::Sub: 'arn:${AWS::Partition}:s3:::${ProductionBucket}'
+  FunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: {Fn::Sub: '/aws/lambda/${AWS::StackName}'}
+      RetentionInDays: 30
+  NotificationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SendPrivateFileAlerts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: {Fn::GetAtt: [PendingEvents, Arn]}
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: {Ref: OperatorTopic}
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: {Fn::GetAtt: [FunctionLogs, Arn]}
+  NotifyOperator:
+    Type: AWS::Lambda::Function
+    DependsOn: FunctionLogs
+    Properties:
+      FunctionName: {Ref: 'AWS::StackName'}
+      Role: {Fn::GetAtt: [NotificationRole, Arn]}
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          STAGING_BUCKET: {Ref: StagingBucket}
+          PRODUCTION_BUCKET: {Ref: ProductionBucket}
+          TOPIC_ARN: {Ref: OperatorTopic}
+      Code:
+        ZipFile: null
+  ProcessObjectEvents:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: {Fn::GetAtt: [PendingEvents, Arn]}
+      FunctionName: {Ref: NotifyOperator}
+      Enabled: true
+      BatchSize: 50
+      MaximumBatchingWindowInSeconds: 60
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig: {MaximumConcurrency: 2}
+  DeliveryFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: {Fn::Sub: '${AWS::StackName}-failed-events'}
+      AlarmDescription: Amaris file alerts need retry or operator review
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: {Fn::GetAtt: [FailedEvents, QueueName]}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [{Ref: OperatorTopic}]
+Outputs:
+  QueueArn: {Value: {Fn::GetAtt: [PendingEvents, Arn]}}
+  FunctionLogs: {Value: {Ref: FunctionLogs}}
+  FailedQueue: {Value: {Fn::GetAtt: [FailedEvents, QueueName]}}
