@@ -1,0 +1,64 @@
+name: Verify scheduled ECS Celery Beat traces
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-xray-ecs-beat-verify.yml]
+
+permissions: {}
+
+jobs:
+  placement:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Match a scheduled Beat trace to the active immutable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RELEASE_SHA=9b9c77e871897c598e8dcd9ef4de3c44c2561c48
+          start="$(date -u -d '15 minutes ago' +%FT%TZ)"
+          for attempt in {1..18}; do
+            now="$(date -u +%FT%TZ)"
+            ids="$(aws xray get-trace-summaries --start-time "$start" --end-time "$now" \
+              --filter-expression 'service("amaris-beat-staging")' --query 'TraceSummaries[].Id' --output text)"
+            for id in $ids; do
+              [[ "$id" =~ ^1-[a-f0-9]{8}-[a-f0-9]{24}$ ]] || continue
+              if aws xray batch-get-traces --trace-ids "$id" | jq -e --arg release "$RELEASE_SHA" '
+                any(.Traces[].Segments[].Document|fromjson;
+                  .name=="amaris-beat-staging" and .service.version==$release and .annotations.environment=="staging")' >/dev/null; then
+                echo "PASS: scheduled staging Celery Beat trace $id reached X-Ray."
+                exit 0
+              fi
+            done
+            sleep 8
+          done
+          echo "No scheduled Beat trace was sampled within the observation window."
+          exit 1
