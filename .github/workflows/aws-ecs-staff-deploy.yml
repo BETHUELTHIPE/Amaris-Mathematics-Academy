@@ -69,6 +69,15 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
+      - name: Require prior temporary capacity cleanup
+        run: |
+          set -euo pipefail
+          stack=amaris-staging-paystack-green-46279054309-2
+          if result="$(aws cloudformation describe-stacks --stack-name "$stack" --output json 2>&1)"; then
+            echo "Prior rollout stack still exists; no new capacity will be allocated." >&2
+            exit 1
+          fi
+          [[ "$result" == *"does not exist"* ]]
       - name: Register exact web, worker and migration revisions
         run: |
           set -euo pipefail
@@ -112,7 +121,14 @@ jobs:
           configure("deploy/aws/paystack/staging-green-probe.py", ((old_web, current_web), (paid_release, staff_release)))
           configure("deploy/aws/paystack/staging-native-rollout.py", ((old_baseline, paid_release),))
           configure("deploy/aws/paystack/staging-green-probe.sh", ((old_baseline, paid_release),))
+          # Retain the strict candidate revision check: the reused probe was pinned to the prior paid release.
+          configure("deploy/aws/paid-content/probe-on-host.sh", (
+              (paid_release, staff_release),
+              ('except Exception as error:\n    raise SystemExit(f"Paid-content proof failed: {type(error).__name__}.") from None',
+               'except AssertionError as error:\n    line = error.__traceback__\n    while line.tb_next:\n        line = line.tb_next\n    raise SystemExit(f"Paid-content assertion failed at probe line {line.tb_lineno}.") from None\nexcept Exception as error:\n    raise SystemExit(f"Paid-content proof failed: {type(error).__name__}.") from None'),
+          ))
           CONFIGURE
+          bash -n deploy/aws/paid-content/probe-on-host.sh
           bash -n deploy/aws/paystack/staging-green-probe.sh
           python deploy/aws/paid-content/setup.py prepare
       - name: Verify before shifting staging traffic and remove only the synthetic video
