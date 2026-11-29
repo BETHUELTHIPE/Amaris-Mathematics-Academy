@@ -15,6 +15,7 @@ from .models import (
     LIVE_CLASS_MAX_HOURS,
     Announcement,
     AnnouncementMedia,
+    BookingSmsDelivery,
     ContactEnquiry,
     Course,
     CourseCategory,
@@ -33,7 +34,6 @@ from .models import (
     StudentRecord,
     Testimonial,
     TutorAvailabilitySlot,
-    TutorBookingSms,
     TutorBookingSmsContact,
     VideoAsset,
     VideoRequest,
@@ -670,13 +670,15 @@ class TutorBookingSmsContactAdmin(SuperuserMarketingAdmin, TimeStampedAdmin):
     autocomplete_fields = ("tutor",)
 
 
-@admin.register(TutorBookingSms)
-class TutorBookingSmsAdmin(SuperuserMarketingAdmin, TimeStampedAdmin):
-    list_display = ("booking", "status", "last_error_code", "updated_at")
-    list_filter = ("status",)
+@admin.register(BookingSmsDelivery)
+class BookingSmsDeliveryAdmin(SuperuserMarketingAdmin, TimeStampedAdmin):
+    list_display = ("booking", "recipient", "status", "last_error_code", "updated_at")
+    list_filter = ("recipient", "status")
     search_fields = ("booking__reference", "sns_message_id")
     list_select_related = ("booking",)
-    readonly_fields = ("booking", "status", "sns_message_id", "last_error_code", "created_at", "updated_at")
+    readonly_fields = (
+        "booking", "recipient", "status", "sns_message_id", "last_error_code", "created_at", "updated_at",
+    )
 
     def has_add_permission(self, request):
         return False

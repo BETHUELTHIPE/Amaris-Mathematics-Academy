@@ -5,13 +5,13 @@ from django.conf import settings
 from django.db import migrations, models
 
 
-def protect_tutor_booking_sms(apps, schema_editor):
+def protect_booking_sms(apps, schema_editor):
     if schema_editor.connection.vendor != "postgresql":
         return
     with schema_editor.connection.cursor() as cursor:
         cursor.execute("SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated')")
         client_roles = [schema_editor.quote_name(role) for (role,) in cursor.fetchall()]
-    for name in ("TutorBookingSmsContact", "TutorBookingSms"):
+    for name in ("TutorBookingSmsContact", "BookingSmsDelivery"):
         model = apps.get_model("content", name)
         table = schema_editor.quote_name(model._meta.db_table)
         schema_editor.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
@@ -57,11 +57,17 @@ class Migration(migrations.Migration):
             },
         ),
         migrations.CreateModel(
-            name="TutorBookingSms",
+            name="BookingSmsDelivery",
             fields=[
                 ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
                 ("created_at", models.DateTimeField(auto_now_add=True)),
                 ("updated_at", models.DateTimeField(auto_now=True)),
+                (
+                    "recipient",
+                    models.CharField(
+                        choices=[("student", "Student"), ("tutor", "Tutor"), ("admin", "Admin")], max_length=7
+                    ),
+                ),
                 (
                     "status",
                     models.CharField(
@@ -81,18 +87,21 @@ class Migration(migrations.Migration):
                 ("last_error_code", models.CharField(blank=True, max_length=80)),
                 (
                     "booking",
-                    models.OneToOneField(
+                    models.ForeignKey(
                         on_delete=django.db.models.deletion.CASCADE,
-                        related_name="tutor_booking_sms",
+                        related_name="booking_sms_deliveries",
                         to="content.liveclassbooking",
                     ),
                 ),
             ],
             options={
-                "verbose_name": "Tutor booking SMS delivery",
-                "verbose_name_plural": "Tutor booking SMS deliveries",
-                "indexes": [models.Index(fields=["status", "created_at"], name="tutor_sms_queue_idx")],
+                "verbose_name": "Booking SMS delivery",
+                "verbose_name_plural": "Booking SMS deliveries",
+                "indexes": [models.Index(fields=["status", "created_at"], name="booking_sms_queue_idx")],
+                "constraints": [
+                    models.UniqueConstraint(fields=("booking", "recipient"), name="booking_sms_unique_recipient"),
+                ],
             },
         ),
-        migrations.RunPython(protect_tutor_booking_sms, migrations.RunPython.noop),
+        migrations.RunPython(protect_booking_sms, migrations.RunPython.noop),
     ]

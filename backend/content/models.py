@@ -713,7 +713,12 @@ class TutorBookingSmsContact(TimeStampedModel):
         return str(self.tutor)
 
 
-class TutorBookingSms(TimeStampedModel):
+class BookingSmsDelivery(TimeStampedModel):
+    class Recipient(models.TextChoices):
+        STUDENT = "student", "Student"
+        TUTOR = "tutor", "Tutor"
+        ADMIN = "admin", "Admin"
+
     class Status(models.TextChoices):
         QUEUED = "queued", "Queued"
         SENDING = "sending", "Sending"
@@ -722,20 +727,24 @@ class TutorBookingSms(TimeStampedModel):
         FAILED = "failed", "Rejected by SNS"
         REVIEW = "review", "Delivery uncertain"
 
-    booking = models.OneToOneField(
-        LiveClassBooking, related_name="tutor_booking_sms", on_delete=models.CASCADE,
+    booking = models.ForeignKey(
+        LiveClassBooking, related_name="booking_sms_deliveries", on_delete=models.CASCADE,
     )
+    recipient = models.CharField(max_length=7, choices=Recipient.choices)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
     sns_message_id = models.CharField(max_length=100, blank=True)
     last_error_code = models.CharField(max_length=80, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=("status", "created_at"), name="tutor_sms_queue_idx")]
-        verbose_name = "Tutor booking SMS delivery"
-        verbose_name_plural = "Tutor booking SMS deliveries"
+        indexes = [models.Index(fields=("status", "created_at"), name="booking_sms_queue_idx")]
+        constraints = [
+            models.UniqueConstraint(fields=("booking", "recipient"), name="booking_sms_unique_recipient"),
+        ]
+        verbose_name = "Booking SMS delivery"
+        verbose_name_plural = "Booking SMS deliveries"
 
     def __str__(self):
-        return self.booking.reference
+        return f"{self.booking.reference} / {self.recipient}"
 
 
 class VideoRequest(TimeStampedModel):

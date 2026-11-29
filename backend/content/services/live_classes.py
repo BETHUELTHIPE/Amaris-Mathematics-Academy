@@ -16,7 +16,7 @@ from django.utils import timezone
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
 
 from . import paystack
-from .booking_sms import queue_tutor_booking_sms
+from .booking_sms import queue_booking_sms
 from .payments import (
     DEFAULT_PUBLIC_SITE_URL,
     PAYFAST_LIVE_URL,
@@ -298,7 +298,7 @@ def process_paystack_live_class_payment(reference: str) -> str:
             from content.services.tutor_finance import record_live_class_sale
 
             record_live_class_sale(booking)
-            queue_tutor_booking_sms(booking)
+            queue_booking_sms(booking)
         return booking.status
 
 
@@ -423,8 +423,8 @@ def process_live_class_notification(
             from content.services.tutor_finance import record_live_class_sale
 
             record_live_class_sale(booking)
-            if settings.TUTOR_BOOKING_SMS_ENABLED and _payfast_mode() == "live":
-                queue_tutor_booking_sms(booking)
+            if settings.BOOKING_SMS_ENABLED and _payfast_mode() == "live":
+                queue_booking_sms(booking)
 
     return NotificationResult(
         True,

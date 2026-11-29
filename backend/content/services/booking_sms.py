@@ -11,7 +11,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from content.models import LiveClassBooking, TutorBookingSms, TutorBookingSmsContact
+from content.models import BookingSmsDelivery, LiveClassBooking, TutorBookingSmsContact
 
 GSM_TEXT = re.compile(r"[^A-Za-z0-9 .,:;!?@#%&*'\"()/+=<>-]")
 
@@ -27,36 +27,65 @@ def _plain_text(value: str) -> str:
     return " ".join(GSM_TEXT.sub(" ", text).split())
 
 
-def booking_message(booking: LiveClassBooking) -> str:
+def booking_message(booking: LiveClassBooking, recipient: str) -> str:
     starts = timezone.localtime(booking.slot.starts_at, ZoneInfo("Africa/Johannesburg")).strftime("%d %b %Y %H:%M")
     heading = f"Amaris booking confirmed. {starts} SAST ({booking.slot.duration_hours}h). "
     detail = _plain_text(
         f"{booking.get_programme_display()} {booking.get_subject_display()} {booking.level}: {booking.topic}"
     )
-    footer = f". Ref {_plain_text(booking.reference)}. See Tutor Dashboard."
+    destination = {
+        BookingSmsDelivery.Recipient.STUDENT: "Student Dashboard",
+        BookingSmsDelivery.Recipient.TUTOR: "Tutor Dashboard",
+        BookingSmsDelivery.Recipient.ADMIN: "Django Admin",
+    }[recipient]
+    footer = f". Ref {_plain_text(booking.reference)}. See {destination}."
     # Keep user-entered lesson details within two concatenated GSM segments.
     return heading + detail[: 300 - len(heading) - len(footer)].rstrip(" .") + footer
 
 
-def queue_tutor_booking_sms(booking: LiveClassBooking) -> None:
+def queue_booking_sms(booking: LiveClassBooking) -> None:
     """Called inside the verified live gateway settlement transaction."""
-    if settings.TUTOR_BOOKING_SMS_ENABLED:
-        TutorBookingSms.objects.get_or_create(booking=booking)
+    if settings.BOOKING_SMS_ENABLED:
+        BookingSmsDelivery.objects.bulk_create(
+            [
+                BookingSmsDelivery(booking=booking, recipient=recipient)
+                for recipient in BookingSmsDelivery.Recipient.values
+            ],
+            ignore_conflicts=True,
+        )
 
 
-def _save_outcome(delivery: TutorBookingSms, status: str, error: str = "", message_id: str = "") -> None:
+def _save_outcome(delivery: BookingSmsDelivery, status: str, error: str = "", message_id: str = "") -> None:
     delivery.status = status
     delivery.last_error_code = error
     delivery.sns_message_id = message_id
     delivery.save(update_fields=("status", "last_error_code", "sns_message_id", "updated_at"))
 
 
-def _claim_message(delivery_id: int) -> tuple[TutorBookingSms, str, str] | None:
+def _recipient_mobile(delivery: BookingSmsDelivery) -> str:
+    booking = delivery.booking
+    if delivery.recipient == BookingSmsDelivery.Recipient.STUDENT:
+        return booking.student.mobile if booking.student.is_active else ""
+    if delivery.recipient == BookingSmsDelivery.Recipient.ADMIN:
+        return settings.BOOKING_ADMIN_SMS_NUMBER
+    if delivery.recipient != BookingSmsDelivery.Recipient.TUTOR:
+        return ""
+    return (
+        TutorBookingSmsContact.objects.filter(
+            tutor_id=booking.slot.tutor_id, tutor__is_active=True, tutor__groups__name="Tutors", enabled=True
+        )
+        .values_list("mobile", flat=True)
+        .first()
+        or ""
+    )
+
+
+def _claim_message(delivery_id: int) -> tuple[BookingSmsDelivery, str, str] | None:
     with transaction.atomic():
         delivery = (
-            TutorBookingSms.objects.select_for_update(of=("self",))
-            .select_related("booking__slot")
-            .filter(pk=delivery_id, status=TutorBookingSms.Status.QUEUED)
+            BookingSmsDelivery.objects.select_for_update(of=("self",))
+            .select_related("booking__slot", "booking__student")
+            .filter(pk=delivery_id, status=BookingSmsDelivery.Status.QUEUED)
             .first()
         )
         if not delivery:
@@ -68,39 +97,32 @@ def _claim_message(delivery_id: int) -> tuple[TutorBookingSms, str, str] | None:
             or not booking.gateway_verified_at
             or booking.slot.starts_at <= timezone.now()
         ):
-            _save_outcome(delivery, TutorBookingSms.Status.SKIPPED, "booking_not_eligible")
+            _save_outcome(delivery, BookingSmsDelivery.Status.SKIPPED, "booking_not_eligible")
             return None
-        number = (
-            TutorBookingSmsContact.objects.filter(
-                tutor_id=booking.slot.tutor_id, tutor__is_active=True, tutor__groups__name="Tutors", enabled=True
-            )
-            .values_list("mobile", flat=True)
-            .first()
-        )
-        destination = normalize_mobile(number or "")
+        destination = normalize_mobile(_recipient_mobile(delivery))
         if not destination:
-            _save_outcome(delivery, TutorBookingSms.Status.SKIPPED, "tutor_mobile_not_configured")
+            _save_outcome(delivery, BookingSmsDelivery.Status.SKIPPED, "recipient_mobile_not_configured")
             return None
 
         # Persist this before calling SNS. A timeout or worker crash may happen
         # after acceptance, so an in-flight delivery must not be sent again.
-        _save_outcome(delivery, TutorBookingSms.Status.SENDING)
-        return delivery, destination, booking_message(booking)
+        _save_outcome(delivery, BookingSmsDelivery.Status.SENDING)
+        return delivery, destination, booking_message(booking, delivery.recipient)
 
 
 def _sns() -> object:
     return boto3.client(
         "sns",
-        region_name=settings.TUTOR_BOOKING_SMS_REGION,
+        region_name=settings.BOOKING_SMS_REGION,
         config=Config(connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 1}),
     )
 
 
 def deliver_queued_booking_sms() -> int:
-    if not settings.TUTOR_BOOKING_SMS_ENABLED:
+    if not settings.BOOKING_SMS_ENABLED:
         return 0
     pending = list(
-        TutorBookingSms.objects.filter(status=TutorBookingSms.Status.QUEUED)
+        BookingSmsDelivery.objects.filter(status=BookingSmsDelivery.Status.QUEUED)
         .order_by("created_at", "pk")
         .values_list("pk", flat=True)[:20]
     )
@@ -121,23 +143,23 @@ def deliver_queued_booking_sms() -> int:
                     "AWS.SNS.SMS.SMSType": {"DataType": "String", "StringValue": "Transactional"},
                     "AWS.MM.SMS.OriginationNumber": {
                         "DataType": "String",
-                        "StringValue": settings.TUTOR_BOOKING_SMS_ORIGINATION_NUMBER,
+                        "StringValue": settings.BOOKING_SMS_ORIGINATION_NUMBER,
                     },
                 },
             )
         except ClientError as error:
             status_code = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
-            status = TutorBookingSms.Status.FAILED if 400 <= status_code < 500 else TutorBookingSms.Status.REVIEW
+            status = BookingSmsDelivery.Status.FAILED if 400 <= status_code < 500 else BookingSmsDelivery.Status.REVIEW
             _save_outcome(
-                delivery, status, "sns_rejected" if status == TutorBookingSms.Status.FAILED else "sns_uncertain"
+                delivery, status, "sns_rejected" if status == BookingSmsDelivery.Status.FAILED else "sns_uncertain"
             )
         except BotoCoreError:
-            _save_outcome(delivery, TutorBookingSms.Status.REVIEW, "sns_uncertain")
+            _save_outcome(delivery, BookingSmsDelivery.Status.REVIEW, "sns_uncertain")
         else:
             message_id = result.get("MessageId")
             if message_id:
-                _save_outcome(delivery, TutorBookingSms.Status.ACCEPTED, message_id=message_id)
+                _save_outcome(delivery, BookingSmsDelivery.Status.ACCEPTED, message_id=message_id)
                 sent += 1
             else:
-                _save_outcome(delivery, TutorBookingSms.Status.REVIEW, "sns_missing_message_id")
+                _save_outcome(delivery, BookingSmsDelivery.Status.REVIEW, "sns_missing_message_id")
     return sent

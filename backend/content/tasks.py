@@ -233,7 +233,7 @@ def deliver_live_class_confirmation(_self) -> int:
 
 
 @shared_task(ignore_result=True, acks_late=True)
-def deliver_tutor_booking_sms() -> int:
+def deliver_booking_sms() -> int:
     return deliver_queued_booking_sms()
 
 
