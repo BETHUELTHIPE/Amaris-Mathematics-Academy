@@ -29,6 +29,15 @@ configure(
     (OLD_RELEASE, RELEASE),
     ("amaris-ecs-staging-alb-web:17", BASE_WEB),
     ("amaris-ecs-staging-singleton-jobs:3", "amaris-ecs-staging-singleton-jobs:10"),
+    (
+        "def jobs():\n",
+        '''def jobs():
+    if os.environ.get("JOBS_ALREADY_RELEASED") == "true":
+        assert service(JOBS)["taskDefinition"] == os.environ["JOBS_TASK"]
+        print("The singleton already runs the verified tracing release.")
+        return
+''',
+    ),
 )
 configure(
     "deploy/aws/paystack/staging-green-probe.py",

@@ -61,7 +61,12 @@ def definition(revision):
 
 def existing_capacity():
     service(WEB, BASE_WEB, 2)
-    service(JOBS, BASE_JOBS, 1)
+    digest = session.client("ecr").describe_images(
+        repositoryName="amaris-staging-frontend",
+        imageIds=[{"imageTag": "xray-backend-" + os.environ["BACKEND_SHA"]}],
+    )["imageDetails"][0]["imageDigest"]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+    jobs_revision(REPOSITORY + "@" + digest)
     arns = ecs.list_container_instances(cluster=CLUSTER, status="ACTIVE")["containerInstanceArns"]
     assert len(arns) == 2, "Expected exactly two original staging hosts"
     hosts = ecs.describe_container_instances(cluster=CLUSTER, containerInstances=arns)["containerInstances"]
@@ -139,18 +144,39 @@ def tracing_container(container, image, release):
     container["image"] = image
 
 
+def jobs_revision(image):
+    row, = ecs.describe_services(cluster=CLUSTER, services=[JOBS])["services"]
+    arn = row["taskDefinition"]
+    service(JOBS, arn.rsplit("/", 1)[-1], 1)
+    if arn.endswith("/" + BASE_JOBS):
+        return None
+    task = definition(arn)
+    assert task["taskRoleArn"] == f"arn:aws:iam::{ACCOUNT}:role/{CELERY_ROLE}"
+    assert {row["name"] for row in task["containerDefinitions"]} == {"celery-worker", "celery-beat"}
+    for row in task["containerDefinitions"]:
+        assert row["image"] == image
+        assert {"name": "AMARIS_OTEL_DESTINATION", "value": "xray"} in row["environment"]
+    return arn
+
+
 def prepare():
     service(WEB, BASE_WEB, 2)
-    service(JOBS, BASE_JOBS, 1)
     with urlopen("https://16.171.164.5/health/version/", timeout=12) as response:
         assert json.load(response)["git_sha"] == BASE_SHA
     release = os.environ["BACKEND_SHA"]
     digest = os.environ["BACKEND_DIGEST"]
     assert re.fullmatch(r"[0-9a-f]{40}", release) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
     image = REPOSITORY + "@" + digest
-    web, jobs = definition(BASE_WEB), definition(BASE_JOBS)
-    assert web["taskRoleArn"] == f"arn:aws:iam::{ACCOUNT}:role/{WEB_ROLE}" and not jobs.get("taskRoleArn")
-    for task, expected in ((web, {"backend"}), (jobs, {"celery-worker", "celery-beat"})):
+    live_jobs = jobs_revision(image)
+    web = definition(BASE_WEB)
+    assert web["taskRoleArn"] == f"arn:aws:iam::{ACCOUNT}:role/{WEB_ROLE}"
+    revisions = {"CANDIDATE_TASK": (web, {"backend"})}
+    if not live_jobs:
+        jobs = definition(BASE_JOBS)
+        assert not jobs.get("taskRoleArn")
+        jobs["taskRoleArn"] = celery_role()
+        revisions["JOBS_TASK"] = (jobs, {"celery-worker", "celery-beat"})
+    for task, expected in revisions.values():
         traced = set()
         for container in task["containerDefinitions"]:
             name = container["name"]
@@ -159,17 +185,18 @@ def prepare():
                 tracing_container(container, image, release)
                 traced.add(name)
             elif container["image"] == BASE_IMAGE:
-                assert task is jobs and not container.get("essential", True)
+                assert task is not web and not container.get("essential", True)
                 container["image"] = image
             elif name == "frontend":
                 assert task is web and container["image"] == FRONTEND
         assert traced == expected
-    jobs["taskRoleArn"] = celery_role()
     session.client("iam").put_role_policy(
         RoleName=WEB_ROLE, PolicyName=POLICY_NAME, PolicyDocument=json.dumps(POLICY)
     )
     with open(os.environ["GITHUB_ENV"], "a") as environment:
-        for variable, task in (("CANDIDATE_TASK", web), ("JOBS_TASK", jobs)):
+        if live_jobs:
+            environment.write(f"JOBS_ALREADY_RELEASED=true\nJOBS_TASK={live_jobs}\n")
+        for variable, (task, _expected) in revisions.items():
             revision = ecs.register_task_definition(**task, tags=[
                 {"key": "Environment", "value": "staging"},
                 {"key": "Purpose", "value": "xray-correlation"},
