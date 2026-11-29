@@ -1,0 +1,76 @@
+name: Verify the tutor booking SNS SMS workflow
+
+on:
+  push:
+    branches: [ops/aws-staging-tutor-booking-sms]
+    paths: [.github/workflows/aws-tutor-booking-sms-ci.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  booking-sms:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: amaris_sms_ci
+          POSTGRES_PASSWORD: sms-ci-fixture
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d amaris_sms_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DJANGO_DEBUG: 'true'
+      DATABASE_URL: postgresql://postgres:sms-ci-fixture@127.0.0.1:5432/amaris_sms_ci
+      TUTOR_BOOKING_SMS_ENABLED: 'false'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 503df5657e728759e33e97658310a9e0418a2071
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Create synthetic Data API roles and apply migrations
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+              connection.execute("CREATE ROLE anon NOLOGIN")
+              connection.execute("CREATE ROLE authenticated NOLOGIN")
+          PY
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py collectstatic --noinput
+      - name: Verify private tutor phone and delivery tables
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+              for table in ("content_tutorbookingsmscontact", "content_tutorbookingsms"):
+                  row = connection.execute(
+                      "SELECT relrowsecurity, has_table_privilege('anon', oid, 'SELECT'), "
+                      "has_table_privilege('authenticated', oid, 'SELECT') "
+                      "FROM pg_class WHERE oid = %s::regclass",
+                      (table,),
+                  ).fetchone()
+                  assert row == (True, False, False), f"Unexpected privacy controls for {table}"
+                  print(f"Verified PostgreSQL privacy controls on {table}.")
+          PY
+      - name: Test payment confirmations, notifications, and SNS calls with synthetic bookings
+        run: |
+          python manage.py test content.test_booking_sms content.test_live_classes content.test_live_class_paystack
