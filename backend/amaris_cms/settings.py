@@ -495,6 +495,11 @@ OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SEC
 WHATSAPP_NOTIFICATIONS_ENABLED = env_bool("WHATSAPP_NOTIFICATIONS_ENABLED", False)
 
 CELERY_BEAT_SCHEDULE = {
+    "tutor-contract-admin-alerts": {
+        "task": "content.tutor_contract_tasks.deliver_tutor_employment_contracts",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
     "tutor-personnel-admin-alerts": {
         "task": "content.tutor_personnel_tasks.deliver_tutor_personnel_forms",
         "schedule": 30.0,

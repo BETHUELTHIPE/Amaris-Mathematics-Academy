@@ -8,7 +8,7 @@ class ContentConfig(AppConfig):
 
     def import_models(self):
         super().import_models()
-        from . import chat_models, payment_models, tutor_finance_models, tutor_personnel_models  # noqa: F401
+        from . import chat_models, payment_models, tutor_finance_models, tutor_personnel_models, tutor_contract_models  # noqa: F401
 
     def ready(self):
-        from . import chat_admin, payment_admin, schema, signals, tutor_finance_admin, tutor_personnel_admin  # noqa: F401
+        from . import chat_admin, payment_admin, schema, signals, tutor_finance_admin, tutor_personnel_admin, tutor_contract_admin  # noqa: F401

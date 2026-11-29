@@ -132,6 +132,7 @@ class TutorSummarySerializer(serializers.Serializer):
 
 
 class TutorDashboardResponseSerializer(serializers.Serializer):
+    employment_contracts_enabled = serializers.BooleanField()
     personnel_forms_enabled = serializers.BooleanField()
     tutor = TutorIdentitySerializer()
     rate_per_hour = serializers.CharField()
@@ -294,6 +295,7 @@ class TutorDashboardView(TutorOnlyAPIView):
             )
         return Response(
             {
+                "employment_contracts_enabled": settings.TUTOR_PERSONNEL_FORMS_ENABLED,
                 "personnel_forms_enabled": settings.TUTOR_PERSONNEL_FORMS_ENABLED,
                 "tutor": {
                     "name": request.user.get_full_name().strip() or request.user.username,

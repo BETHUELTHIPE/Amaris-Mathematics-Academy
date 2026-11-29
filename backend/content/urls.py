@@ -44,6 +44,7 @@ from .tutor_application_views import (
     TutorApplicationView,
 )
 from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
+from .tutor_contract_views import TutorEmploymentContractPDFView, TutorEmploymentContractsView
 from .tutor_personnel_views import TutorPersonnelFormsView, TutorPersonnelPDFView
 from .tutor_views import TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
 from .video_request_views import (
@@ -84,6 +85,8 @@ router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
 urlpatterns = [
+    path("tutor/contracts/", TutorEmploymentContractsView.as_view(), name="tutor-employment-contracts"),
+    path("tutor/contracts/<uuid:contract_id>/pdf/", TutorEmploymentContractPDFView.as_view(), name="tutor-employment-contract-pdf"),
     path("tutor/forms/", TutorPersonnelFormsView.as_view(), name="tutor-personnel-forms"),
     path("tutor/forms/<uuid:form_id>/pdf/", TutorPersonnelPDFView.as_view(), name="tutor-personnel-pdf"),
     path("sponsor/checkout/", SponsorCheckoutView.as_view(), name="sponsor-checkout"),
