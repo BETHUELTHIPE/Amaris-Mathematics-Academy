@@ -11,7 +11,7 @@ def protect_booking_sms(apps, schema_editor):
     with schema_editor.connection.cursor() as cursor:
         cursor.execute("SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated')")
         client_roles = [schema_editor.quote_name(role) for (role,) in cursor.fetchall()]
-    for name in ("TutorBookingSmsContact", "BookingSmsDelivery"):
+    for name in ("StudentRecord", "TutorBookingSmsContact", "BookingSmsDelivery"):
         model = apps.get_model("content", name)
         table = schema_editor.quote_name(model._meta.db_table)
         schema_editor.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
