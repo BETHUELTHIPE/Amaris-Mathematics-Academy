@@ -29,7 +29,7 @@ jobs:
       - name: Check out the reviewed Django storage candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 49665ca2688d0cbcf3550498bf1fdb09c118a92c
+          ref: 681070821b4f5bd9d667c09e2e14d6647f081e89
           path: app
           persist-credentials: false
       - name: Authenticate with the staging deployment role
