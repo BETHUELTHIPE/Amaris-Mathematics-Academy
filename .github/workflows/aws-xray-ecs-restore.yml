@@ -1,0 +1,74 @@
+name: Restore the existing ECS staging hosts for the X-Ray deployment
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-xray-ecs-restore.yml]
+
+permissions: {}
+
+jobs:
+  restore:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Start only the two verified existing staging hosts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          instances=(i-02855f007d15af597 i-04918fba31c9802e5)
+          services=(amaris-web-staging-stateless amaris-staging-singleton-jobs)
+          registered="$(aws ecs list-container-instances --cluster "$cluster" --output json)"
+          mapfile -t containers < <(jq -r '.containerInstanceArns[]' <<<"$registered")
+          [[ "${#containers[@]}" == 2 ]]
+          pinned="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "${containers[@]}" --query 'sort(containerInstances[].ec2InstanceId)' --output json)"
+          jq -e --arg a "${instances[0]}" --arg b "${instances[1]}" '. == ([$a,$b]|sort)' <<<"$pinned" >/dev/null
+          details="$(aws ec2 describe-instances --instance-ids "${instances[@]}" --output json)"
+          jq -e '[.Reservations[].Instances[]] | length == 2 and all(.InstanceType == "t4g.small" and (.State.Name == "stopped" or .State.Name == "running" or .State.Name == "pending"))' <<<"$details" >/dev/null
+          mapfile -t stopped < <(jq -r '.Reservations[].Instances[] | select(.State.Name=="stopped") | .InstanceId' <<<"$details")
+          if (( ${#stopped[@]} )); then
+            aws ec2 start-instances --instance-ids "${stopped[@]}" --query 'StartingInstances[].{previous:PreviousState.Name,current:CurrentState.Name}'
+          fi
+          aws ec2 wait instance-running --instance-ids "${instances[@]}"
+          echo 'Both existing t4g.small staging hosts are running.'
+          for attempt in {1..48}; do
+            state="$(aws ecs describe-services --cluster "$cluster" --services "${services[@]}" --output json)"
+            if jq -e '.services|length == 2 and all(.runningCount == .desiredCount and .desiredCount > 0 and .pendingCount == 0)' <<<"$state" >/dev/null; then
+              if curl -fsS --max-time 10 https://16.171.164.5/health/version/ | jq -e '.git_sha == "e6b9d3858039aff9f5d1ec78241218421724d1a2"' >/dev/null; then
+                echo 'PASS: the existing Library website and singleton Celery service recovered.'
+                exit 0
+              fi
+            fi
+            sleep 12
+          done
+          jq '.services[]|{serviceName,desiredCount,runningCount,pendingCount,events:[.events[:5][].message]}' <<<"$state"
+          echo 'ECS staging did not recover during the allowed window.' >&2
+          exit 1
