@@ -1,0 +1,60 @@
+name: Inspect AWS ECS Django error route mapping
+
+on:
+  push:
+    branches: [ops/aws-ecs-staff-release-20261129]
+    paths: [.github/workflows/aws-ecs-error-route-audit.yml]
+
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE != ''
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect proxy routing and public response metadata
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          definition="$(aws ecs describe-services --cluster "$cluster" --services "$web" --query 'services[0].taskDefinition' --output text)"
+          aws ecs describe-task-definition --task-definition "$definition" --output json |
+            python -c 'import json,sys,re; c=next(x for x in json.load(sys.stdin)["taskDefinition"]["containerDefinitions"] if x["name"]=="cms"); s="\n".join(c.get("entryPoint",[])+c.get("command",[])); print("\n".join(re.findall(r"location\s+(?:[=~^*]+\s+)?[^\s{]+|proxy_pass\s+http://[a-zA-Z0-9_.:-]+",s)))'
+          for route in /errors/400/ /errors/400 /admin/login/ /health/ready/; do
+            echo "Checking $route"
+            headers="$(mktemp)"
+            body="$(mktemp)"
+            code="$(curl -sS --max-time 15 -D "$headers" -o "$body" -w '%{http_code}' "https://16.171.164.5$route")"
+            echo "HTTP $code"
+            grep -Ei '^(location|content-type|x-correlation-id):' "$headers" || true
+            for phrase in 'Amaris Mathematics Academy' 'Support reference'; do
+              if grep -qi "$phrase" "$body"; then echo "Present: $phrase"; else echo "Missing: $phrase"; fi
+            done
+            rm -f "$headers" "$body"
+          done
