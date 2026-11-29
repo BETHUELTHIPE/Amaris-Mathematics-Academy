@@ -7,6 +7,7 @@ import dj_database_url
 from dotenv import load_dotenv
 
 from amaris_cms.database_policy import assert_supabase_database
+from amaris_cms.storage import aws_file_storages
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -264,6 +265,9 @@ SUPABASE_S3_STUDENT_BUCKET = (
     or os.getenv("STUDENT_STORAGE_BUCKET_NAME")
     or ""
 ).strip()
+AMARIS_FILE_STORAGE = os.getenv("AMARIS_FILE_STORAGE", "supabase").strip()
+if AMARIS_FILE_STORAGE not in {"supabase", "aws"}:
+    raise RuntimeError("AMARIS_FILE_STORAGE must be supabase or aws.")
 _supabase_s3_values = (
     SUPABASE_S3_ENDPOINT_URL,
     SUPABASE_S3_ACCESS_KEY_ID,
@@ -271,7 +275,7 @@ _supabase_s3_values = (
     SUPABASE_S3_ADMIN_BUCKET,
     SUPABASE_S3_STUDENT_BUCKET,
 )
-if env_bool("SUPABASE_S3_REQUIRED", False) or any(_supabase_s3_values):
+if AMARIS_FILE_STORAGE == "supabase" and (env_bool("SUPABASE_S3_REQUIRED", False) or any(_supabase_s3_values)):
     if not all(_supabase_s3_values) or not SUPABASE_S3_ENDPOINT_URL.startswith("https://"):
         raise RuntimeError("Both private Supabase S3 buckets, HTTPS endpoint, and server-side S3 keys are required.")
     _s3_options = {
@@ -320,6 +324,19 @@ STORAGES["tutor_qualifications"] = (
         "OPTIONS": {"location": BASE_DIR / "private-tutor-qualifications"},
     }
 )
+if AMARIS_FILE_STORAGE == "aws":
+    aws_key = os.getenv("AMARIS_AWS_FILE_ACCESS_KEY_ID", "").strip()
+    if not aws_key and (os.getenv("AWS_ACCESS_KEY_ID") or os.getenv("AWS_SECRET_ACCESS_KEY")):
+        raise RuntimeError("Use an AWS runtime role or the dedicated AWS file storage credentials.")
+    STORAGES.update(
+        aws_file_storages(
+            SUPABASE_PROJECT_REF,
+            "cms" if env_bool("SUPABASE_STORAGE_ENABLED", False) else "",
+            access_key=aws_key,
+            secret_key=os.getenv("AMARIS_AWS_FILE_SECRET_ACCESS_KEY", "").strip(),
+            security_token=os.getenv("AMARIS_AWS_FILE_SESSION_TOKEN", "").strip(),
+        )
+    )
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

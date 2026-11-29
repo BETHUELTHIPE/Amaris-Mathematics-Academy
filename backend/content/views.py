@@ -14,6 +14,8 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
+from amaris_cms.storage import AWS_BACKEND, AWS_STORAGE_REGION, SUPABASE_BACKEND
+
 from .models import (
     FAQ,
     Announcement,
@@ -201,15 +203,18 @@ def public_marketing_media(request, pk):
     )
     if not asset:
         raise Http404()
-    if not getattr(settings, "SUPABASE_S3_ADMIN_BUCKET", ""):
-        raise Http404()
-    if settings.STORAGES["default"]["BACKEND"] != "amaris_cms.storage.SupabaseS3Storage":
+    default_storage = settings.STORAGES["default"]
+    options = default_storage.get("OPTIONS", {})
+    if default_storage["BACKEND"] == AWS_BACKEND:
+        expected_host = f"{options['bucket_name']}.s3.{AWS_STORAGE_REGION}.amazonaws.com"
+    elif default_storage["BACKEND"] == SUPABASE_BACKEND and settings.SUPABASE_S3_ADMIN_BUCKET:
+        expected_host = urlparse(settings.SUPABASE_S3_ENDPOINT_URL).hostname
+    else:
         raise Http404()
     url = asset.file.storage.url(asset.file.name, expire=120)
     # S3 backend signs this URL. Do not accept untrusted arbitrary redirect hosts.
     parsed = urlparse(url)
-    endpoint = urlparse(settings.SUPABASE_S3_ENDPOINT_URL)
-    if parsed.scheme != "https" or not endpoint.hostname or parsed.hostname != endpoint.hostname:
+    if parsed.scheme != "https" or not expected_host or parsed.netloc != expected_host:
         raise ImproperlyConfigured("Invalid CMS S3 storage endpoint for marketing media.")
     response = HttpResponseRedirect(url)
     response["Cache-Control"] = "private, no-store"
