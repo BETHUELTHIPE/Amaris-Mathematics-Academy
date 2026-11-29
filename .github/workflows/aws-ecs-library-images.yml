@@ -10,10 +10,10 @@ concurrency:
   group: amaris-ecs-library-candidate-images
   cancel-in-progress: false
 env:
-  BACKEND_SHA: f77e02391d4f9d231a2328fa786ea4c4eacdd7b9
-  FRONTEND_SHA: f77e02391d4f9d231a2328fa786ea4c4eacdd7b9
+  BACKEND_SHA: e6b9d3858039aff9f5d1ec78241218421724d1a2
+  FRONTEND_SHA: e6b9d3858039aff9f5d1ec78241218421724d1a2
   DOCKERFILE_SHA: 6b55b646e809c9547f88975047872936e632b803
-  BACKEND_CI_RUN: '46290108686'
+  BACKEND_CI_RUN: '46290657735'
   AWS_REGION: eu-north-1
   AWS_PAGER: ''
   ECR_REPO: 110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend
