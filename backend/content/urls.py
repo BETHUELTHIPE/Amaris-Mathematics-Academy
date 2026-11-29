@@ -62,6 +62,8 @@ from .views import (
     public_marketing_media,
 )
 
+from .whatsapp_views import StudentWhatsAppPreferenceView, TutorWhatsAppPreferenceView, meta_whatsapp_webhook
+
 router = DefaultRouter()
 router.register("navigation", NavigationViewSet, basename="navigation")
 router.register("pages", PageViewSet, basename="pages")
@@ -74,6 +76,9 @@ router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
 urlpatterns = [
+    path("student/whatsapp-preference/", StudentWhatsAppPreferenceView.as_view(), name="student-whatsapp-preference"),
+    path("tutor/whatsapp-preference/", TutorWhatsAppPreferenceView.as_view(), name="tutor-whatsapp-preference"),
+    path("whatsapp/webhook/", meta_whatsapp_webhook, name="whatsapp-webhook"),
     path("chat/rooms/", ChatRoomsView.as_view(), name="chat-rooms"),
     path("chat/rooms/support/messages/", ChatMessagesView.as_view(), name="chat-support-messages"),
     path("chat/rooms/<uuid:booking_id>/messages/", BookingChatMessagesView.as_view(), name="chat-booking-messages"),

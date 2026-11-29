@@ -462,7 +462,14 @@ if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
     OPENAI_ASSISTANT_MODEL = "gpt-4.1-mini"
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
+WHATSAPP_NOTIFICATIONS_ENABLED = env_bool("WHATSAPP_NOTIFICATIONS_ENABLED", False)
+
 CELERY_BEAT_SCHEDULE = {
+    "dispatch-whatsapp-booking-notifications": {
+        "task": "content.whatsapp.dispatch_whatsapp_booking_notifications",
+        "schedule": 60.0,
+        "options": {"queue": "notifications"},
+    },
     "remind-due-student-feedback-followups": {
         "task": "feedback.tasks.remind_due_followups",
         "schedule": 3600.0,

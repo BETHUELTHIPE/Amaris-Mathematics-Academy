@@ -8,10 +8,11 @@ import {
   LibraryBig,
   MessageSquare,
   Star,
+  MessageCircle,
   UserRound,
 } from "lucide-react";
 
-export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "messages" | "feedback";
+export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "messages" | "feedback" | "whatsapp";
 
 const items = [
   { key: "overview", label: "Overview", href: "/dashboard", icon: LayoutDashboard },
@@ -21,6 +22,7 @@ const items = [
   { key: "orders", label: "Orders & payments", href: "/dashboard/orders", icon: CreditCard },
   { key: "messages", label: "Messages", href: "/dashboard/messages", icon: MessageSquare },
   { key: "feedback", label: "Rate a service", href: "/dashboard/feedback", icon: Star },
+  { key: "whatsapp", label: "WhatsApp reminders", href: "/dashboard/whatsapp", icon: MessageCircle },
   { key: "notifications", label: "Notifications", href: "/dashboard/notifications", icon: Bell },
   { key: "profile", label: "Profile & security", href: "/reset-password", icon: UserRound },
 ] as const;
