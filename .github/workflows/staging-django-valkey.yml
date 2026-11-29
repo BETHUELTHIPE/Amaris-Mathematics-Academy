@@ -2,12 +2,12 @@ name: Staging Django integration tests
 
 on:
   push:
-    branches: [release/aws-paystack-media-candidate-20261127]
+    branches: [release/aws-paystack-media-candidate-20261127, release/aws-ecs-staff-paid-content-20261129]
     paths:
       - 'backend/**'
       - '.github/workflows/staging-django-valkey.yml'
   pull_request:
-    branches: [fix/staging-paid-tutor-admin-invoices-20261028]
+    branches: [fix/staging-paid-tutor-admin-invoices-20261028, release/aws-paystack-media-candidate-20261127]
     paths:
       - 'backend/**'
       - '.github/workflows/staging-django-valkey.yml'

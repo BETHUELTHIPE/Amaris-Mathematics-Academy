@@ -3,12 +3,16 @@ from datetime import timedelta
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
+from django.core.cache import caches
+from django.db import transaction
+from django.db.models import Q
 from django.template.response import TemplateResponse
 from django.urls import path
 from django.utils import timezone
 from django.utils.html import format_html
 from kombu.exceptions import OperationalError
 
+from .admin_invoices import ArchivedInvoiceAdminMixin
 from .admin_media import VideoAssetForm, begin_admin_upload
 from .models import (
     FAQ,
@@ -39,6 +43,9 @@ from .models import (
     WebVitalBucket,
     YouTubeLessonCopy,
 )
+from .services import paystack
+from .services.live_classes import process_paystack_live_class_payment
+from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
 from .tasks import upload_private_youtube_copy
 
@@ -57,14 +64,20 @@ class PublishableAdmin(TimeStampedAdmin):
     list_filter = ("is_published", "publish_at")
     actions = ("publish_selected", "unpublish_selected")
 
-    @admin.action(description="Publish selected items now")
+    def _update_publishing(self, queryset, **fields):
+        updated = queryset.update(updated_at=timezone.now(), **fields)
+        if updated:
+            transaction.on_commit(caches["public_content"].clear, using=queryset.db)
+        return updated
+
+    @admin.action(permissions=("change",), description="Publish selected items now")
     def publish_selected(self, request, queryset):
-        updated = queryset.update(is_published=True, publish_at=timezone.now())
+        updated = self._update_publishing(queryset, is_published=True, publish_at=timezone.now())
         self.message_user(request, f"Published {updated} item(s).", messages.SUCCESS)
 
-    @admin.action(description="Unpublish selected items")
+    @admin.action(permissions=("change",), description="Unpublish selected items")
     def unpublish_selected(self, request, queryset):
-        updated = queryset.update(is_published=False)
+        updated = self._update_publishing(queryset, is_published=False, publish_at=None)
         self.message_user(request, f"Unpublished {updated} item(s).", messages.SUCCESS)
 
 
@@ -82,7 +95,7 @@ class SiteSettingsAdmin(TimeStampedAdmin):
     )
 
     def has_add_permission(self, request):
-        return not SiteSettings.objects.exists()
+        return super().has_add_permission(request) and not SiteSettings.objects.exists()
 
     def has_delete_permission(self, request, obj=None):
         return False
@@ -180,18 +193,19 @@ class CourseAdmin(PublishableAdmin):
         ("Audit", {"fields": ("created_at", "updated_at"), "classes": ("collapse",)}),
     )
 
-    @admin.action(description="Publish selected courses now")
+    @admin.action(permissions=("change",), description="Publish selected courses now")
     def publish_selected(self, request, queryset):
-        updated = queryset.update(
+        updated = self._update_publishing(
+            queryset,
             status=Course.Status.PUBLISHED,
             is_published=True,
             publish_at=timezone.now(),
         )
         self.message_user(request, f"Published {updated} course(s).", messages.SUCCESS)
 
-    @admin.action(description="Return selected courses to draft")
+    @admin.action(permissions=("change",), description="Return selected courses to draft")
     def unpublish_selected(self, request, queryset):
-        updated = queryset.update(status=Course.Status.DRAFT, is_published=False)
+        updated = self._update_publishing(queryset, status=Course.Status.DRAFT, is_published=False, publish_at=None)
         self.message_user(request, f"Moved {updated} course(s) to draft.", messages.SUCCESS)
 
 
@@ -531,6 +545,12 @@ class PaymentAdmin(TimeStampedAdmin):
     def has_add_permission(self, request):
         return False
 
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if not request.user.is_superuser:
+            return [field for field in fields if field != "raw_response"]
+        return fields
+
     def has_delete_permission(self, request, obj=None):
         return False
 
@@ -563,7 +583,7 @@ class PaymentReconciliationRunAdmin(TimeStampedAdmin):
         return False
 
     def has_change_permission(self, request, obj=None):
-        return request.method in ("GET", "HEAD", "OPTIONS")
+        return False
 
     def has_delete_permission(self, request, obj=None):
         return False
@@ -660,8 +680,33 @@ class TutorAvailabilitySlotAdmin(TimeStampedAdmin):
     ordering = ("starts_at",)
 
 
+class BookingConfirmationFilter(admin.SimpleListFilter):
+    title = "confirmation emails"
+    parameter_name = "confirmations"
+
+    def lookups(self, request, model_admin):
+        return (("accepted", "All three accepted"), ("pending", "Awaiting one or more"))
+
+    def queryset(self, request, queryset):
+        pending = (
+            Q(confirmation_sent_at__isnull=True)
+            | Q(tutor_confirmation_sent_at__isnull=True)
+            | Q(admin_confirmation_sent_at__isnull=True)
+        )
+        if self.value() == "accepted":
+            return queryset.exclude(pending)
+        if self.value() == "pending":
+            return queryset.filter(
+                pending,
+                status=LiveClassBooking.Status.CONFIRMED,
+                paid_at__isnull=False,
+                gateway_verified_at__isnull=False,
+            )
+        return queryset
+
+
 @admin.register(LiveClassBooking)
-class LiveClassBookingAdmin(TimeStampedAdmin):
+class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
     list_display = (
         "reference",
         "student",
@@ -669,15 +714,17 @@ class LiveClassBookingAdmin(TimeStampedAdmin):
         "topic",
         "amount",
         "status",
-        "paid_at",
+        "payment_provider",
+        "gateway_verified_at",
         "confirmation_sent_at",
         "tutor_confirmation_sent_at",
         "admin_confirmation_sent_at",
         "reminder_sent_at",
     )
-    list_filter = ("status", "payment_provider", "programme", "subject", "slot__starts_at")
+    list_filter = (BookingConfirmationFilter, "status", "payment_provider", "programme", "subject", "slot__starts_at")
     search_fields = (
         "reference",
+        "provider_reference",
         "student__email",
         "student__first_name",
         "student__last_name",
@@ -703,12 +750,50 @@ class LiveClassBookingAdmin(TimeStampedAdmin):
         "paid_at",
         "gateway_verified_at",
         "invoice_number",
+        "archived_invoice",
         "confirmation_sent_at",
         "tutor_confirmation_sent_at",
         "admin_confirmation_sent_at",
         "reminder_sent_at",
         "created_at",
         "updated_at",
+    )
+    fieldsets = (
+        ("Booking", {"fields": ("reference", "student", "slot", "programme", "subject", "level", "topic", "status")}),
+        (
+            "Payment and invoice",
+            {
+                "fields": (
+                    "payment_provider",
+                    "provider_reference",
+                    "amount",
+                    "currency",
+                    "paid_at",
+                    "gateway_verified_at",
+                    "invoice_number",
+                    "archived_invoice",
+                )
+            },
+        ),
+        (
+            "Email delivery",
+            {
+                "description": "Each timestamp records when the email backend accepted that message.",
+                "fields": (
+                    "confirmation_sent_at",
+                    "tutor_confirmation_sent_at",
+                    "admin_confirmation_sent_at",
+                    "reminder_sent_at",
+                ),
+            },
+        ),
+        (
+            "Audit",
+            {
+                "fields": ("id", "idempotency_key", "hold_expires_at", "created_at", "updated_at"),
+                "classes": ("collapse",),
+            },
+        ),
     )
 
     def has_add_permission(self, request):
@@ -717,9 +802,43 @@ class LiveClassBookingAdmin(TimeStampedAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
-    actions = ("mark_verified_class_completed",)
+    actions = ("verify_paystack_payment", "mark_verified_class_completed")
 
-    @admin.action(description="Confirm completed class after payment and attendance review")
+    def has_verify_payment_permission(self, request):
+        return self.has_view_permission(request) and request.user.has_perm("content.verify_liveclassbooking")
+
+    @admin.action(permissions=("verify_payment",), description="Recheck one booking payment with Paystack")
+    def verify_paystack_payment(self, request, queryset):
+        bookings = list(queryset[:2])
+        if len(bookings) != 1:
+            self.message_user(request, "Select one booking to recheck.", messages.WARNING)
+            return
+        booking = bookings[0]
+        if booking.payment_provider != LiveClassBooking.PaymentProvider.PAYSTACK:
+            self.message_user(
+                request, "PayFast verification is recorded by its server payment notification.", messages.INFO
+            )
+            return
+        if booking.gateway_verified_at:
+            self.message_user(request, "Gateway verification is already recorded for this booking.", messages.INFO)
+            return
+        try:
+            result = process_paystack_live_class_payment(booking.reference)
+        except paystack.PaystackUnavailable:
+            self.message_user(request, "Paystack verification is temporarily unavailable.", messages.WARNING)
+        except PaymentSecurityError:
+            self.message_user(request, "Paystack has not verified this booking payment.", messages.WARNING)
+        else:
+            if result == LiveClassBooking.Status.CONFIRMED:
+                self.log_change(request, booking, "Rechecked and verified payment with Paystack.")
+                self.message_user(request, "Paystack payment verified and booking confirmed.", messages.SUCCESS)
+            elif result == LiveClassBooking.Status.PAYMENT_REVIEW:
+                self.log_change(request, booking, "Rechecked Paystack payment. Booking requires review.")
+                self.message_user(request, "Paystack payment verified. This booking requires review.", messages.WARNING)
+            else:
+                self.message_user(request, "The booking payment status could not be confirmed.", messages.WARNING)
+
+    @admin.action(permissions=("change",), description="Confirm completed class after payment and attendance review")
     def mark_verified_class_completed(self, request, queryset):
         if not request.user.is_superuser:
             self.message_user(request, "Superuser approval is required.", messages.ERROR)
@@ -777,7 +896,7 @@ class VideoRequestDocumentAdmin(TimeStampedAdmin):
 
 
 @admin.register(VideoRequest)
-class VideoRequestAdmin(TimeStampedAdmin):
+class VideoRequestAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
     list_display = (
         "ticket_number",
         "student",
@@ -824,6 +943,7 @@ class VideoRequestAdmin(TimeStampedAdmin):
         "priority_paid_at",
         "ticket_number",
         "invoice_number",
+        "archived_invoice",
         "confirmation_sent_at",
         "position_one_sent_at",
         "recording_sent_at",
@@ -875,6 +995,7 @@ class VideoRequestAdmin(TimeStampedAdmin):
                     "queue_entered_at",
                     "priority_paid_at",
                     "invoice_number",
+                    "archived_invoice",
                 ),
                 "classes": ("collapse",),
             },
