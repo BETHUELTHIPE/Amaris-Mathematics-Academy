@@ -45,7 +45,7 @@ jobs:
           mask-aws-account-id: true
       - name: Save and verify the separately approved admin mobile
         env:
-          APPROVED_ADMIN_BOOKING_MOBILE: +27714156665
+          APPROVED_ADMIN_BOOKING_MOBILE: '+27714156665'
         run: |
           python -m pip install --quiet boto3
           python - <<'PY'
