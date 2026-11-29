@@ -19,6 +19,14 @@ Parameters:
     Type: String
     Default: DISABLED
     AllowedValues: [DISABLED, ENABLED]
+  PrimaryProvider:
+    Type: String
+    Default: supabase
+    AllowedValues: [supabase, aws]
+
+Conditions:
+  SupabaseIsPrimary:
+    Fn::Equals: [{Ref: PrimaryProvider}, supabase]
 
 Resources:
   MirrorBucket:
@@ -98,12 +106,25 @@ Resources:
                 Resource:
                   Fn::GetAtt: [MirrorBucket, Arn]
               - Effect: Allow
-                Action: [s3:GetObject, s3:PutObject]
+                Action: [s3:GetObject, s3:GetObjectVersion]
                 Resource:
                   - Fn::Sub: '${MirrorBucket.Arn}/students/*'
                   - Fn::Sub: '${MirrorBucket.Arn}/tutors/*'
                   - Fn::Sub: '${MirrorBucket.Arn}/django-admin/*'
                   - Fn::Sub: '${MirrorBucket.Arn}/manifests/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  Fn::Sub: '${MirrorBucket.Arn}/manifests/*'
+              - Fn::If:
+                  - SupabaseIsPrimary
+                  - Effect: Allow
+                    Action: s3:PutObject
+                    Resource:
+                      - Fn::Sub: '${MirrorBucket.Arn}/students/*'
+                      - Fn::Sub: '${MirrorBucket.Arn}/tutors/*'
+                      - Fn::Sub: '${MirrorBucket.Arn}/django-admin/*'
+                  - Ref: 'AWS::NoValue'
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource:
@@ -127,6 +148,7 @@ Resources:
           SOURCE_REGION: {Ref: SourceRegion}
           SOURCE_BUCKETS: {Ref: SourceBuckets}
           SOURCE_PARAMETER: {Ref: SourceParameter}
+          PRIMARY_PROVIDER: {Ref: PrimaryProvider}
       Code:
         ZipFile: null
 

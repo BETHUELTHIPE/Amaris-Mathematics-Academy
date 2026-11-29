@@ -5,7 +5,16 @@ from datetime import datetime, timezone
 from urllib.parse import unquote, urlsplit
 
 from botocore.exceptions import ClientError
-from mirror import FOLDERS, MANIFEST, sha256_b64, source_client, sync
+
+from mirror import (
+    FOLDERS,
+    MANIFEST,
+    RECOVERY_MANIFEST,
+    sha256_b64,
+    source_client,
+    sync,
+    sync_to_supabase,
+)
 
 
 class Source:
@@ -43,10 +52,32 @@ class Destination:
     def __init__(self):
         self.objects = {}
 
-    def head_object(self, *, Bucket, Key, ChecksumMode):
+    def get_paginator(self, operation):
+        return self
+
+    def paginate(self, *, Bucket, Prefix):
+        yield {
+            "Contents": [
+                {
+                    "Key": key,
+                    "ETag": versions[-1]["ETag"],
+                    "Size": versions[-1]["ContentLength"],
+                }
+                for key, versions in self.objects.items()
+                if key.startswith(Prefix)
+            ]
+        }
+
+    def head_object(self, *, Bucket, Key, **options):
         if Key not in self.objects:
             raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
         return self.objects[Key][-1]
+
+    def get_object(self, *, Bucket, Key, **options):
+        return {
+            **self.objects[Key][-1],
+            "Body": io.BytesIO(self.objects[Key][-1]["Body"]),
+        }
 
     def put_object(self, *, Bucket, Key, Body, **options):
         versions = self.objects.setdefault(Key, [])
@@ -132,3 +163,26 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(self.manifest(), before)
         self.source.short_read = False
         self.assertEqual(self.scan()["copied"], 1)
+
+    def test_aws_primary_copies_to_supabase_and_never_writes_aws_file_keys(self):
+        recovery = Destination()
+        aws_key = "tutors/application/document.pdf"
+        supabase_key = aws_key.removeprefix("tutors/")
+        aws = self.destination
+        aws.put_object(Bucket="aws-test", Key="tutors/", Body=b"")
+        aws.put_object(Bucket="aws-test", Key=aws_key, Body=b"primary copy")
+        recovery.put_object(Bucket="tutors", Key=supabase_key, Body=b"older copy--")
+
+        def back_up():
+            return sync_to_supabase(
+                aws, "aws-test", recovery, "safe-project", self.scope
+            )
+
+        self.assertEqual(back_up()["copied"], 1)
+        self.assertEqual(recovery.objects[supabase_key][-1]["Body"], b"primary copy")
+        self.assertEqual(len(aws.objects[aws_key]), 1)
+        self.assertEqual(back_up()["copied"], 0)
+        self.assertEqual(len(aws.objects[RECOVERY_MANIFEST]), 1)
+        del aws.objects[aws_key]
+        self.assertEqual(back_up()["counts"]["tutors"], 0)
+        self.assertEqual(recovery.objects[supabase_key][-1]["Body"], b"primary copy")

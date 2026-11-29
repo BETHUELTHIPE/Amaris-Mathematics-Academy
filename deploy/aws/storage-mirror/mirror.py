@@ -15,6 +15,7 @@ from botocore.handlers import validate_bucket_name
 
 FOLDERS = ("students", "tutors", "django-admin")
 MANIFEST = "manifests/current.json"
+RECOVERY_MANIFEST = "manifests/aws-primary.json"
 LEASE = "manifests/lease.json"
 CHUNK_SIZE = 1024 * 1024
 MAX_OBJECT_SIZE = 480 * CHUNK_SIZE
@@ -130,6 +131,158 @@ def record(version, checksum, size):
     return {"version_id": version, "sha256": checksum, "bytes": size}
 
 
+def stream_sha256(body, size, output=None):
+    count = 0
+    digest = hashlib.sha256()
+    with closing(body):
+        for chunk in iter(lambda: body.read(CHUNK_SIZE), b""):
+            count += len(chunk)
+            if count > size:
+                raise ValueError("Object exceeded the declared size.")
+            digest.update(chunk)
+            if output is not None:
+                output.write(chunk)
+    if count != size:
+        raise ValueError("Object download was incomplete.")
+    return base64.b64encode(digest.digest()).decode("ascii")
+
+
+def recover_to_supabase(aws, bucket, supabase, recovery_bucket, item, role, previous):
+    aws_key = item["Key"]
+    key = aws_key.removeprefix(role + "/")
+    size = item["Size"]
+    if not 0 <= size <= MAX_OBJECT_SIZE:
+        raise ValueError("AWS object exceeds the recovery job's size limit.")
+    snapshot = aws.head_object(Bucket=bucket, Key=aws_key, IfMatch=item["ETag"])
+    version = snapshot.get("VersionId")
+    if version in (None, "null") or snapshot["ContentLength"] != size:
+        raise ValueError("AWS primary object does not have a verified version.")
+    try:
+        secondary = supabase.head_object(Bucket=recovery_bucket, Key=key)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] not in MISSING:
+            raise
+        secondary = {}
+    same_size = secondary.get("ContentLength") == size
+    if (
+        same_size
+        and version == previous.get("version_id")
+        and secondary["ETag"] == previous.get("recovery_etag")
+    ):
+        return previous, False
+
+    with tempfile.TemporaryFile() as file:
+        original = aws.get_object(
+            Bucket=bucket, Key=aws_key, VersionId=version, IfMatch=item["ETag"]
+        )
+        checksum = stream_sha256(original["Body"], size, file)
+        if same_size:
+            current = supabase.get_object(
+                Bucket=recovery_bucket, Key=key, IfMatch=secondary["ETag"]
+            )
+            if stream_sha256(current["Body"], size) == checksum:
+                return {
+                    **record(version, checksum, size),
+                    "recovery_etag": secondary["ETag"],
+                }, False
+        file.seek(0)
+        headers = {
+            field: original[field]
+            for field in (
+                "ContentType",
+                "CacheControl",
+                "ContentDisposition",
+                "ContentEncoding",
+                "ContentLanguage",
+            )
+            if field in original
+        }
+        supabase.put_object(
+            Bucket=recovery_bucket, Key=key, Body=file, ContentLength=size, **headers
+        )
+    copied = supabase.get_object(Bucket=recovery_bucket, Key=key)
+    if stream_sha256(copied["Body"], size) != checksum:
+        raise ValueError("Supabase returned a recovery copy with different bytes.")
+    return {**record(version, checksum, size), "recovery_etag": copied["ETag"]}, True
+
+
+def sync_to_supabase(aws, bucket, supabase, project, recovery_buckets):
+    lease = acquire_lease(aws, bucket)
+    if lease is None:
+        return {"status": "busy"}
+    try:
+        if head(aws, bucket, RECOVERY_MANIFEST):
+            response = aws.get_object(Bucket=bucket, Key=RECOVERY_MANIFEST)
+            with closing(response["Body"]) as body:
+                previous = json.load(body)
+            if (
+                previous["recovery_project"] != project
+                or previous["buckets"] != recovery_buckets
+            ):
+                raise ValueError(
+                    "The previous recovery manifest covers a different Supabase project."
+                )
+        else:
+            previous = {"folders": {}}
+        folders = {}
+        copied = 0
+        for role in FOLDERS:
+            prefix = f"{role}/"
+            prior = previous["folders"].get(role, {})
+            files = {}
+            for page in aws.get_paginator("list_objects_v2").paginate(
+                Bucket=bucket, Prefix=prefix
+            ):
+                for item in page.get("Contents", []):
+                    if item["Key"] == prefix:
+                        continue
+                    name = item["Key"].removeprefix(prefix)
+                    files[name], written = recover_to_supabase(
+                        aws,
+                        bucket,
+                        supabase,
+                        recovery_buckets[role],
+                        item,
+                        role,
+                        prior.get(name, {}),
+                    )
+                    copied += int(written)
+            folders[role] = files
+        manifest = {
+            "recovery_project": project,
+            "buckets": recovery_buckets,
+            "folders": folders,
+        }
+        if manifest != previous:
+            body = encoded(manifest)
+            checksum = sha256_b64(body)
+            result = aws.put_object(
+                Bucket=bucket,
+                Key=RECOVERY_MANIFEST,
+                Body=body,
+                ContentType="application/json",
+                ChecksumSHA256=checksum,
+            )
+            if (
+                result.get("VersionId") in (None, "null")
+                or result.get("ChecksumSHA256") != checksum
+            ):
+                raise ValueError("AWS did not confirm the new recovery manifest.")
+        return {
+            "status": "ok",
+            "counts": {role: len(files) for role, files in folders.items()},
+            "copied": copied,
+        }
+    finally:
+        aws.put_object(
+            Bucket=bucket,
+            Key=LEASE,
+            Body=b"0",
+            Metadata={"expires-at": "0"},
+            IfMatch=lease,
+        )
+
+
 def validate_source_bucket(params, **kwargs):
     # Supabase's legacy production student bucket contains spaces.
     validated = dict(params)
@@ -225,13 +378,16 @@ def lambda_handler(event, context):
         source_buckets = dict(
             zip(FOLDERS, json.loads(os.environ["SOURCE_BUCKETS"]), strict=True)
         )
-        result = sync(
-            source,
-            boto3.client("s3", config=config),
-            os.environ["DESTINATION_BUCKET"],
-            project,
-            source_buckets,
-        )
+        aws = boto3.client("s3", config=config)
+        bucket = os.environ["DESTINATION_BUCKET"]
+        provider = os.environ.get("PRIMARY_PROVIDER", "supabase")
+        if provider == "aws":
+            result = sync_to_supabase(aws, bucket, source, project, source_buckets)
+        elif provider == "supabase":
+            result = sync(source, aws, bucket, project, source_buckets)
+        else:
+            raise ValueError("Unknown primary storage provider.")
+        result["primary"] = provider
         print(json.dumps(result))
         return result
     except Exception as exc:  # noqa: BLE001 - redact provider URLs and object keys
