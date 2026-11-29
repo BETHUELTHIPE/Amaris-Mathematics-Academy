@@ -4,6 +4,7 @@ import secrets
 from pathlib import Path
 
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from amaris_cms.database_policy import assert_supabase_database
@@ -460,6 +461,16 @@ if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
     OPENAI_ASSISTANT_MODEL = "gpt-4.1-mini"
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
+TUTOR_BOOKING_SMS_ENABLED = env_bool("TUTOR_BOOKING_SMS_ENABLED", False)
+TUTOR_BOOKING_SMS_REGION = os.getenv("TUTOR_BOOKING_SMS_REGION", "eu-north-1").strip()
+TUTOR_BOOKING_SMS_ORIGINATION_NUMBER = os.getenv("TUTOR_BOOKING_SMS_ORIGINATION_NUMBER", "").strip()
+if TUTOR_BOOKING_SMS_ENABLED and (
+    not TUTOR_BOOKING_SMS_REGION or not re.fullmatch(r"\+27[678][0-9]{8}", TUTOR_BOOKING_SMS_ORIGINATION_NUMBER)
+):
+    raise ImproperlyConfigured(
+        "Tutor booking SMS requires an AWS region and a configured South African mobile origination number."
+    )
+
 CELERY_BEAT_SCHEDULE = {
     "reconcile-tutor-earnings": {
         "task": "content.tutor_finance_tasks.reconcile_tutor_earnings",
@@ -517,6 +528,14 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 300.0,
     },
 }
+
+
+if TUTOR_BOOKING_SMS_ENABLED:
+    CELERY_BEAT_SCHEDULE["deliver-tutor-booking-sms"] = {
+        "task": "content.tasks.deliver_tutor_booking_sms",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    }
 
 
 # A lightweight, two-container external deployment intentionally processes only

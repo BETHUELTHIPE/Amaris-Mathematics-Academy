@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from content.models import LiveClassBooking, SiteSettings, VideoRequest
 from content.payment_models import Invoice, NotificationOutbox
+from content.services.booking_sms import deliver_queued_booking_sms
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
 from content.services.official_letterhead import official_letterhead_html
 from content.services.reconciliation import reconcile_verified_payments
@@ -229,6 +230,11 @@ def deliver_live_class_confirmation(_self) -> int:
     if failed_delivery is not None:
         raise failed_delivery
     return delivered
+
+
+@shared_task(ignore_result=True, acks_late=True)
+def deliver_tutor_booking_sms() -> int:
+    return deliver_queued_booking_sms()
 
 
 def _pending_live_class_confirmations() -> QuerySet[LiveClassBooking]:
