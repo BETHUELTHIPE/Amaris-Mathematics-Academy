@@ -4,6 +4,7 @@ import argparse
 import json
 import time
 from collections import Counter
+from urllib.parse import unquote
 from uuid import uuid4
 
 import boto3
@@ -130,7 +131,25 @@ def normalized(config):
     for key, value in config.items():
         if key.endswith("Configurations"):
             if value:
-                rows = [{**row, "Events": sorted(row["Events"])} for row in value]
+                rows = []
+                for row in value:
+                    item = {**row, "Events": sorted(row["Events"])}
+                    if rules := row.get("Filter", {}).get("Key", {}).get("FilterRules"):
+                        item["Filter"] = {
+                            "Key": {
+                                "FilterRules": sorted(
+                                    (
+                                        {
+                                            "Name": rule["Name"].lower(),
+                                            "Value": unquote(rule["Value"]),
+                                        }
+                                        for rule in rules
+                                    ),
+                                    key=lambda rule: (rule["Name"], rule["Value"]),
+                                )
+                            }
+                        }
+                    rows.append(item)
                 result[key] = sorted(rows, key=lambda row: row.get("Id", ""))
         else:
             result[key] = value
@@ -151,7 +170,43 @@ def enable(session):
                 ExpectedBucketOwner=ACCOUNT,
                 NotificationConfiguration=target,
             )
-        if normalized(notification_configuration(s3, bucket)) != normalized(target):
+        expected = normalized(target)
+        for attempt in range(8):
+            saved = normalized(notification_configuration(s3, bucket))
+            if saved == expected:
+                break
+            if attempt < 7:
+                time.sleep(4)
+        else:
+            expected_rules = {
+                row["Id"]: row
+                for row in expected.get("QueueConfigurations", [])
+                if row["Id"].startswith(NOTIFICATION_PREFIX)
+            }
+            saved_rules = {
+                row["Id"]: row
+                for row in saved.get("QueueConfigurations", [])
+                if row["Id"].startswith(NOTIFICATION_PREFIX)
+            }
+            for identity, row in expected_rules.items():
+                actual = saved_rules.get(identity, {})
+                fields = sorted(
+                    field for field in row if row[field] != actual.get(field)
+                )
+                if fields:
+                    print(
+                        f"{environment} {identity}: provider differs in {fields}.",
+                        flush=True,
+                    )
+                    if "Events" in fields:
+                        print(
+                            f"Returned S3 events: {actual.get('Events', [])}",
+                            flush=True,
+                        )
+                    if "Filter" in fields:
+                        print(
+                            f"Returned folder rule: {actual.get('Filter')}", flush=True
+                        )
             raise RuntimeError(
                 "The saved S3 notification configuration differs from the expected destinations."
             )
