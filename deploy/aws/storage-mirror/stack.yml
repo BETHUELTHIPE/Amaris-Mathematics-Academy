@@ -1,0 +1,158 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private, versioned Amaris Supabase Storage recovery copy
+
+Parameters:
+  MirrorBucketName:
+    Type: String
+  SourceProject:
+    Type: String
+    AllowedPattern: '[a-z0-9]{20}'
+  SourceRegion:
+    Type: String
+  SourceBuckets:
+    Type: String
+    Description: JSON list of the student, tutor, and Django Admin Supabase bucket IDs
+  SourceParameter:
+    Type: String
+    AllowedPattern: /amaris/[a-z-]+/storage-mirror/source
+  ScheduleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [DISABLED, ENABLED]
+
+Resources:
+  MirrorBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: {Ref: MirrorBucketName}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpirePreviousLeaseVersions
+            Prefix: manifests/lease.json
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+            Status: Enabled
+
+  MirrorBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: {Ref: MirrorBucket}
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - Fn::GetAtt: [MirrorBucket, Arn]
+              - Fn::Sub: '${MirrorBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  MirrorLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: '/aws/lambda/${AWS::StackName}'
+      RetentionInDays: 14
+
+  MirrorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: MirrorStorageOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  Fn::Sub: 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SourceParameter}'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  Fn::GetAtt: [MirrorBucket, Arn]
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - Fn::Sub: '${MirrorBucket.Arn}/students/*'
+                  - Fn::Sub: '${MirrorBucket.Arn}/tutors/*'
+                  - Fn::Sub: '${MirrorBucket.Arn}/django-admin/*'
+                  - Fn::Sub: '${MirrorBucket.Arn}/manifests/*'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  Fn::Sub: 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}:*'
+
+  MirrorFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: [MirrorLogs, MirrorBucketPolicy]
+    Properties:
+      FunctionName: {Ref: 'AWS::StackName'}
+      Runtime: python3.13
+      Handler: index.lambda_handler
+      Role:
+        Fn::GetAtt: [MirrorRole, Arn]
+      Timeout: 600
+      MemorySize: 256
+      Environment:
+        Variables:
+          DESTINATION_BUCKET: {Ref: MirrorBucket}
+          SOURCE_PROJECT: {Ref: SourceProject}
+          SOURCE_REGION: {Ref: SourceRegion}
+          SOURCE_BUCKETS: {Ref: SourceBuckets}
+          SOURCE_PARAMETER: {Ref: SourceParameter}
+      Code:
+        ZipFile: null
+
+  HourlyMirror:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: {Ref: 'AWS::StackName'}
+      ScheduleExpression: rate(1 hour)
+      State: {Ref: ScheduleState}
+      Targets:
+        - Id: Mirror
+          Arn:
+            Fn::GetAtt: [MirrorFunction, Arn]
+          RetryPolicy:
+            MaximumRetryAttempts: 0
+            MaximumEventAgeInSeconds: 900
+
+  PermitScheduledInvocation:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: {Ref: MirrorFunction}
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn:
+        Fn::GetAtt: [HourlyMirror, Arn]
+
+Outputs:
+  Bucket: {Value: {Ref: MirrorBucket}}
+  Function: {Value: {Ref: MirrorFunction}}

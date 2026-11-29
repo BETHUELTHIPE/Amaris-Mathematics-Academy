@@ -1,0 +1,98 @@
+name: Provision and verify the AWS staging storage mirror
+
+on:
+  push:
+    branches: [ops/aws-staging-storage-mirror]
+    paths:
+      - '.github/workflows/aws-staging-storage-mirror.yml'
+      - 'deploy/aws/storage-mirror/**'
+
+permissions: {}
+
+concurrency:
+  group: amaris-staging-storage-mirror
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-staging-storage-mirror'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_RETRY_MODE: standard
+      STAGING_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Authenticate with the staging deployment role
+        if: env.STAGING_AWS_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.STAGING_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Authenticate with existing staging credentials
+        if: env.STAGING_AWS_ROLE == ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install pinned tooling and test version handling
+        run: |
+          python -m pip install boto3==1.40.43 PyYAML==6.0.2
+          python -m unittest discover -s deploy/aws/storage-mirror -v
+      - name: Prepare the encrypted staging-only source credential
+        run: python deploy/aws/storage-mirror/staging.py prepare
+      - name: Render and validate the CloudFormation template
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          import yaml
+
+          folder = Path("deploy/aws/storage-mirror")
+          template = yaml.safe_load((folder / "stack.yml").read_text())
+          template["Resources"]["MirrorFunction"]["Properties"]["Code"]["ZipFile"] = (folder / "mirror.py").read_text()
+          target = Path(os.environ["RUNNER_TEMP"]) / "storage-mirror-stack.json"
+          target.write_text(json.dumps(template))
+          PY
+          aws cloudformation validate-template --template-body "file://$RUNNER_TEMP/storage-mirror-stack.json" >/dev/null
+      - name: Apply the stack, verify recovery, and start the hourly schedule
+        shell: bash
+        run: |
+          set -euo pipefail
+          stack=amaris-staging-storage-mirror
+          deploy() {
+            aws cloudformation deploy --stack-name "$stack" \
+              --template-file "$RUNNER_TEMP/storage-mirror-stack.json" \
+              --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
+              --parameter-overrides \
+                'MirrorBucketName=amaris-staging-storage-mirror-110156539003-eu-north-1' \
+                'SourceProject=atyhhjwwxgzeurnwayay' 'SourceRegion=eu-west-1' \
+                'SourceBuckets=["amaris-staging-students","amaris-tutor-files","amaris-staging-admin"]' \
+                'SourceParameter=/amaris/aws-staging/storage-mirror/source' "ScheduleState=$1"
+          }
+          if ! deploy DISABLED; then
+            aws cloudformation describe-stack-events --stack-name "$stack" --max-items 12 \
+              --query 'StackEvents[?contains(ResourceStatus,`FAILED`)].[LogicalResourceId,ResourceStatusReason]' --output json
+            exit 1
+          fi
+          python deploy/aws/storage-mirror/staging.py verify
+          deploy ENABLED
+          python deploy/aws/storage-mirror/staging.py schedule
