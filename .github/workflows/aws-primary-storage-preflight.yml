@@ -70,7 +70,10 @@ jobs:
               jq '.services[] | {name:.serviceName, state:.status, task:.taskDefinition,
                 desired:.desiredCount, running:.runningCount, pending:.pendingCount,
                 recentEvents: [.events[:8][].message | ascii_downcase |
-                  if contains("capacity") then "capacity"
+                  if contains("insufficient memory") then "insufficient memory"
+                  elif contains("insufficient cpu") then "insufficient CPU"
+                  elif contains("network interface") or contains("eni attachment") then "network interface allocation"
+                  elif contains("capacity") then "capacity"
                   elif contains("unable to place") then "placement"
                   elif contains("network interface") or contains("eni") then "network interface allocation"
                   elif contains("unhealthy") then "target or container unhealthy"
@@ -88,6 +91,38 @@ jobs:
                 fi
               done
             done
+            task="$(aws ecs list-tasks --cluster "$cluster" --service-name amaris-web-staging-stateless --desired-status RUNNING --output json | jq -r '.taskArns[0] // empty')"
+            if [[ -n "$task" ]]; then
+              host_arn="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0].containerInstanceArn' --output text)"
+              if [[ "$host_arn" == arn:* ]]; then
+                instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host_arn" --query 'containerInstances[0].ec2InstanceId' --output text)"
+                if [[ "$instance" =~ ^i-[0-9a-f]+$ && "$task" =~ ^arn:[A-Za-z0-9:/_-]+$ ]]; then
+                  diagnostic="$(cat <<'HOST'
+          set -u
+          task="$1"
+          backend="$(docker ps -aq --filter "label=com.amazonaws.ecs.task-arn=$task" --filter 'label=com.amazonaws.ecs.container-name=backend' | head -n1)"
+          if [[ ! "$backend" =~ ^[0-9a-f]+$ ]]; then echo 'No matching backend container.'; exit 0; fi
+          echo "Local backend status: $(docker inspect --format '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$backend")"
+          sample="$(docker logs --tail 200 "$backend" 2>&1 || true)"
+          health="$(docker inspect --format '{{if .State.Health}}{{range .State.Health.Log}}{{println .Output}}{{end}}{{end}}' "$backend" || true)"
+          combined="$sample $health"
+          if grep -Eqi 'NodeNotFoundError|InconsistentMigrationHistory|Conflicting migrations' <<< "$combined"; then echo 'Backend signal: migration graph'; fi
+          if grep -Eqi 'OperationalError|password authentication failed|could not translate host|remaining connection slots' <<< "$combined"; then echo 'Backend signal: database connectivity'; fi
+          if grep -Eqi 'RedisError|Valkey|redis.exceptions' <<< "$combined"; then echo 'Backend signal: cache connectivity'; fi
+          if grep -Eqi 'ImproperlyConfigured|RuntimeError|Missing configuration|ModuleNotFoundError|ImportError' <<< "$combined"; then echo 'Backend signal: application configuration or imports'; fi
+          if grep -Eqi 'HTTP Error 503|502 Bad Gateway|connection refused' <<< "$combined"; then echo 'Backend signal: health check error'; fi
+          if grep -Eqi 'Booting worker|Application startup|Starting gunicorn' <<< "$combined"; then echo 'Backend signal: application process started'; fi
+          HOST
+          )"
+                  encoded="$(printf '%s' "$diagnostic" | base64 -w0)"
+                  command="printf '%s' '$encoded' | base64 -d | bash -s -- '$task'"
+                  parameters="$(jq -nc --arg cmd "$command" '{commands:[$cmd],executionTimeout:["45"]}')"
+                  invocation="$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript --parameters "$parameters" --timeout-seconds 60 --comment 'Inspect staging backend health' --query Command.CommandId --output text)"
+                  aws ssm wait command-executed --command-id "$invocation" --instance-id "$instance" || true
+                  aws ssm get-command-invocation --command-id "$invocation" --instance-id "$instance" --query '{status:Status,summary:StandardOutputContent}' --output json
+                fi
+              fi
+            fi
             printf 'AWS staging HTTP status: '
             curl -s --max-time 15 -o /dev/null -w '%{http_code}\n' https://16.171.164.5/health/ready || true
           fi
