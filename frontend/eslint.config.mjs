@@ -15,6 +15,8 @@ const eslintConfig = defineConfig([
     "dist/**",
     ".output/**",
     ".lighthouseci/**",
+    // Downloaded browser binaries and npm cache are not application source.
+    ".sites-runtime/**",
     "vendor/**",
     "next-env.d.ts",
   ]),
