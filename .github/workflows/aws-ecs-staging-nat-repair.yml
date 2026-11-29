@@ -1,0 +1,135 @@
+name: Restore staging ECS private network egress
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-ecs-staging-nat-repair.yml]
+
+permissions: {}
+
+jobs:
+  placement:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Repair only the verified existing NAT edge
+        shell: bash
+        run: |
+          set -euo pipefail
+          edge=i-02855f007d15af597
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          check="$(aws ec2 describe-instances --instance-ids "$edge" --query 'Reservations[0].Instances[0].[VpcId,PrivateIpAddress,SourceDestCheck,State.Name]' --output text)"
+          read -r vpc ip dest state <<<"$check"
+          [[ "$vpc" == vpc-0252538d2febd4641 && "$ip" == 10.86.0.38 && "$dest" == False && "$state" == running ]]
+          cat >"$RUNNER_TEMP/repair.sh" <<'REPAIR'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          script=/opt/amaris-staging/vpc/nat.sh
+          service=amaris-staging-private-nat.service
+          grep -Fx 'ExecStart=/opt/amaris-staging/vpc/nat.sh' "/etc/systemd/system/$service"
+          [[ "$(ip -o -4 address show to 10.86.0.38/32 | awk '{print $2}')" == ens5 ]]
+          [[ -z "$(ip -4 route show default dev ens7 2>/dev/null)" ]]
+          umask 077
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          python3 - "$script" "$tmp" <<'PY'
+          import pathlib
+          import sys
+          
+          original, output = (pathlib.Path(value) for value in sys.argv[1:])
+          text = original.read_text()
+          existing = """interface="$(ip -4 route show default | awk 'NR==1 {print $5}')"
+          [[ "$interface" =~ ^[a-z0-9]+$ ]]"""
+          pinned = """# Use the stable private address of the primary, EIP-backed staging interface.
+          for _ in {1..30}; do
+            interface="$(ip -o -4 address show to 10.86.0.38/32 | awk 'NR==1 {print $2}')"
+            if [[ "$interface" =~ ^[a-z0-9]+$ ]] && [[ -n "$(ip -4 route show default dev "$interface")" ]]; then
+              break
+            fi
+            sleep 1
+          done
+          [[ "$interface" =~ ^[a-z0-9]+$ ]]
+          [[ -n "$(ip -4 route show default dev "$interface")" ]]"""
+          for expected in ("private=10.86.0.128/25", "vpc=10.86.0.0/24", "ports=443,465,587,5432,6543"):
+              assert expected in text
+          if pinned in text:
+              output.write_text(text)
+          else:
+              assert text.count(existing) == 1
+              output.write_text(text.replace(existing, pinned))
+          PY
+          bash -n "$tmp"
+          if ! cmp -s "$script" "$tmp"; then
+            cp -p --no-clobber "$script" "$script.before-primary-uplink"
+            install -m 0755 "$tmp" "$script.new"
+            mv -f "$script.new" "$script"
+          fi
+          systemctl restart "$service"
+          systemctl is-active --quiet "$service"
+          private=10.86.0.128/25
+          vpc=10.86.0.0/24
+          ports=443,465,587,5432,6543
+          for interface in ens5 ens7; do
+            if [[ "$interface" == ens5 ]]; then op=-C; else op=-D; fi
+            if [[ "$op" == -D ]] && ! iptables -w -t nat -C POSTROUTING -s "$private" ! -d "$vpc" -o "$interface" -p tcp -m multiport --dports "$ports" -j MASQUERADE 2>/dev/null; then continue; fi
+            iptables -w -t nat "$op" POSTROUTING -s "$private" ! -d "$vpc" -o "$interface" -p tcp -m multiport --dports "$ports" -j MASQUERADE
+            iptables -w -t filter "$op" FORWARD -i "$interface" -o "$interface" -s "$private" ! -d "$vpc" -p tcp -m multiport --dports "$ports" -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
+            iptables -w -t filter "$op" FORWARD -i "$interface" -o "$interface" -d "$private" ! -s "$vpc" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          done
+          echo 'PASS: persistent private egress now uses the primary staging interface and the original ports.'
+          REPAIR
+          bash -n "$RUNNER_TEMP/repair.sh"
+          data="$(jq -cn --rawfile script "$RUNNER_TEMP/repair.sh" '{commands:[$script],executionTimeout:["100"]}')"
+          command="$(aws ssm send-command --instance-ids "$edge" --document-name AWS-RunShellScript --parameters "$data" --query Command.CommandId --output text)"
+          aws ssm wait command-executed --command-id "$command" --instance-id "$edge" || true
+          result="$(aws ssm get-command-invocation --command-id "$command" --instance-id "$edge")"
+          jq -r '.StandardOutputContent, .StandardErrorContent' <<<"$result"
+          jq -e '.Status=="Success"' <<<"$result"
+      - name: Confirm the original staging release and two ECS hosts recover
+        shell: bash
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          for attempt in {1..55}; do
+            state="$(aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless amaris-staging-singleton-jobs)"
+            if jq -e '(.services|length)==2 and all(.services[]; .runningCount==.desiredCount and .pendingCount==0)' <<<"$state" >/dev/null; then
+              if health="$(curl --fail --silent --max-time 8 https://16.171.164.5/health/version/)" &&
+                  jq -e '.git_sha=="e6b9d3858039aff9f5d1ec78241218421724d1a2"' <<<"$health" >/dev/null; then
+                curl --fail --silent --max-time 8 https://16.171.164.5/health/dependencies/ |
+                  jq -e '.dependencies.postgresql and .dependencies.redis'
+                jq -r '.services[] | "\(.serviceName) \(.runningCount)/\(.desiredCount) running"' <<<"$state"
+                echo "PASS: original staging release and dependencies are available."
+                exit 0
+              fi
+            fi
+            sleep 10
+          done
+          jq -r '.services[] | "\(.serviceName) \(.runningCount)/\(.desiredCount) running: \(.events[0].message)"' <<<"$state"
+          exit 1
