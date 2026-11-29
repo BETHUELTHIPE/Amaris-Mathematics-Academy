@@ -1086,3 +1086,4 @@ class WebVitalBucketAdmin(admin.ModelAdmin):
         return TemplateResponse(request, "admin/content/webvitalbucket/report.html", context)
 from . import library_admin  # noqa: E402,F401
 from . import whatsapp_admin  # noqa: E402,F401
+from . import sponsor_admin  # noqa: E402,F401

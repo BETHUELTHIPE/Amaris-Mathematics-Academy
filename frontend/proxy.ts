@@ -10,6 +10,7 @@ export const config = {
     "/tutor/:path*",
     "/api/tutor-applications/:path*",
     "/dashboard/:path*",
+    "/sponsor/:path*",
     "/api/chat/:path*",
     "/api/library/:path*",
     "/documents/:path*",

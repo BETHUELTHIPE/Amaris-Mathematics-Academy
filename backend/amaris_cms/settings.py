@@ -374,6 +374,7 @@ REST_FRAMEWORK = {
         "assistant": "30/hour",
         "video_requests": "20/hour",
         "feedback": "8/hour",
+        "sponsor_payments": "10/hour",
     },
 }
 

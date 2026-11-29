@@ -59,3 +59,11 @@ class ChatAuthenticationScheme(OpenApiAuthenticationExtension):
 
     def get_security_definition(self, auto_schema):
         return {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}
+
+
+class SupabaseSponsorAuthenticationScheme(OpenApiAuthenticationExtension):
+    target_class = "content.sponsor_views.SupabaseSponsorAuthentication"
+    name = "SupabaseSponsorBearerAuth"
+
+    def get_security_definition(self, auto_schema):
+        return {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}

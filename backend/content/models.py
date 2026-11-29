@@ -968,3 +968,4 @@ class WebVitalBucket(models.Model):
 from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .library_models import LibraryResource  # noqa: E402,F401
 from .whatsapp import WhatsAppDelivery, WhatsAppPreference  # noqa: E402,F401
+from .sponsor_models import SponsorAccount, SponsorAllocation, SponsorContribution  # noqa: E402,F401
