@@ -1,0 +1,64 @@
+name: Check ECS availability and task-role prerequisites for X-Ray
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-xray-ecs-live-preflight.yml]
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect the two services, existing ECS hosts and trace destinations
+        shell: bash
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          names=(amaris-web-staging-stateless amaris-staging-singleton-jobs)
+          description="$(aws ecs describe-services --cluster "$cluster" --services "${names[@]}" --output json)"
+          jq -e '.failures|length == 0' <<<"$description" >/dev/null
+          jq '.services[] | {name:.serviceName,revision:.taskDefinition,desired:.desiredCount,running:.runningCount,pending:.pendingCount,
+            strategy:.deploymentConfiguration.strategy,rollout:[.deployments[]|{status:.status,rolloutState:.rolloutState,running:.runningCount}],
+            latest:[.events[:6][].message]}' <<<"$description"
+          for definition in $(jq -r '.services[].taskDefinition' <<<"$description"); do
+            aws ecs describe-task-definition --task-definition "$definition" --query               'taskDefinition.{family:family,role:taskRoleArn,containers:containerDefinitions[].{name:name,image:image,logs:logConfiguration.logDriver,group:logConfiguration.options."awslogs-group"}}'
+          done
+          aws ecs describe-clusters --clusters "$cluster" --query 'clusters[].{registered:registeredContainerInstancesCount,running:runningTasksCount,pending:pendingTasksCount}'
+          aws autoscaling describe-auto-scaling-groups --query 'AutoScalingGroups[?contains(AutoScalingGroupName,`amaris`)].{group:AutoScalingGroupName,desired:DesiredCapacity,max:MaxSize,min:MinSize,instances:Instances[*].{instance:InstanceId,status:LifecycleState,health:HealthStatus}}' || true
+          aws ec2 describe-instances --filters 'Name=tag:Name,Values=*amaris*' 'Name=instance-state-name,Values=running,pending,stopped,stopping' \
+             --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,type:InstanceType,reason:StateReason.Code}' || true
+          aws ecs list-container-instances --cluster "$cluster" --query containerInstanceArns || true
+          aws logs describe-log-groups --query 'logGroups[?contains(logGroupName,`amaris`)].logGroupName' || true
+          aws xray get-trace-segment-destination --query '{destination:Destination,status:Status}'
+          printf 'Public staging readiness: '
+          curl -s --max-time 12 -o /dev/null -w '%{http_code}\n' https://16.171.164.5/health/ready || true
