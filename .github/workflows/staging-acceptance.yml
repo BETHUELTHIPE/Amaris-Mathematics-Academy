@@ -40,11 +40,14 @@ jobs:
             body=$(mktemp)
             headers=$(mktemp)
             code=$(curl --silent --show-error --dump-header "$headers" --output "$body" --write-out '%{http_code}' --max-time 15 "$base/errors/$status/")
-            test "$code" = "$status"
-            grep -qi "Amaris Mathematics Academy" "$body"
-            grep -qi "Support reference" "$body"
-            ! grep -Eqi "traceback|DJANGO_SECRET_KEY|database_url|postgresql://" "$body"
-            grep -qi '^x-correlation-id: AMR-' "$headers"
+            failed=0
+            if [ "$code" != "$status" ]; then echo "Error route $status returned HTTP $code"; failed=1; fi
+            if ! grep -qi "Amaris Mathematics Academy" "$body"; then echo "Error route $status missing academy branding"; failed=1; fi
+            if ! grep -qi "Support reference" "$body"; then echo "Error route $status missing support reference"; failed=1; fi
+            if grep -Eqi "traceback|DJANGO_SECRET_KEY|database_url|postgresql://" "$body"; then echo "Error route $status contains prohibited diagnostic text"; failed=1; fi
+            if ! grep -qi '^x-correlation-id: AMR-' "$headers"; then echo "Error route $status missing correlation header"; failed=1; fi
+            rm -f "$body" "$headers"
+            test "$failed" = 0
           done
 
       - name: Verify dependency reporting remains truthful and student-safe
