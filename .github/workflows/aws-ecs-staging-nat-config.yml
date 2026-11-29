@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           edge=i-02855f007d15af597
-          data="$(jq -cn '{commands:["systemctl cat amaris-staging-private-nat.service; ip -4 route show default; ip -br -4 addr show; iptables -t nat -vnL POSTROUTING; systemctl is-active amaris-staging-private-nat.service"]}')"
+          data="$(jq -cn '{commands:["test -f /opt/amaris-staging/vpc/nat.sh && sed -n '1,180p' /opt/amaris-staging/vpc/nat.sh; systemctl cat amaris-staging-private-nat.service; ip -4 route show default"]}')"
           command="$(aws ssm send-command --instance-ids "$edge" --document-name AWS-RunShellScript --parameters "$data" --query Command.CommandId --output text)"
           aws ssm wait command-executed --command-id "$command" --instance-id "$edge"
           aws ssm get-command-invocation --command-id "$command" --instance-id "$edge" --query StandardOutputContent --output text
