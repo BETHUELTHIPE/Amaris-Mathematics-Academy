@@ -1,0 +1,98 @@
+name: Reconcile temporary capacity after staff rollout rollback
+on:
+  push:
+    branches: [ops/aws-ecs-staff-release-20261129]
+    paths: [.github/workflows/aws-ecs-staff-capacity-cleanup.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-ecs-staff-release-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE != ''
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Remove only the completed staff rollout's idle temporary host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=46279054309
+          stack=amaris-staging-paystack-green-46279054309-2
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$release" | jq -e '.status=="completed" and .conclusion=="failure" and .run_attempt==2' >/dev/null
+          if ! stack_json="$(aws cloudformation describe-stacks --stack-name "$stack" --output json 2>&1)"; then
+            if [[ "$stack_json" == *"does not exist"* ]]; then
+              echo "PASS: prior temporary stack no longer exists."
+              exit 0
+            fi
+            exit 1
+          fi
+          spare="$(jq -er '.Stacks[0] | select(.StackStatus=="CREATE_COMPLETE" or .StackStatus=="DELETE_FAILED") |
+            select((.Tags|map({key:.Key,value:.Value})|from_entries)=={"Project":"Amaris","Environment":"staging","Purpose":"paystack-green-validation"}) |
+            .Outputs[]|select(.OutputKey=="InstanceId").OutputValue' <<<"$stack_json")"
+          [[ "$spare" == i-0f46dafd63499c394 ]]
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$web" --query 'services[0]' --output json)"
+          jq -e '{desiredCount,runningCount,pendingCount,taskDefinition,placementConstraints}' <<<"$state"
+          jq -e '.status=="ACTIVE" and .desiredCount==2 and .runningCount==2 and .pendingCount==0 and (.deployments|length)==1 and (.taskDefinition|endswith("/amaris-ecs-staging-alb-web:20")) and .placementConstraints==[{"type":"distinctInstance"}]' <<<"$state" >/dev/null
+          rule="$(jq -er '.loadBalancers[0].advancedConfiguration.productionListenerRule' <<<"$state")"
+          target="$(aws elbv2 describe-rules --rule-arns "$rule" --output json | jq -er '.Rules[0].Actions[]|select(.Type=="forward")|.ForwardConfig.TargetGroups|map(select(.Weight>0))|select(length==1)|.[0].TargetGroupArn')"
+          aws elbv2 describe-target-health --target-group-arn "$target" --output json | jq -e '[.TargetHealthDescriptions[]|select(.TargetHealth.State=="healthy")]|length==2' >/dev/null
+          curl -fsS --max-time 10 https://16.171.164.5/health/version/ | jq -e '.git_sha=="8f7b34f436c0c1da6cc0bace9c62c89d0712c5d2"' >/dev/null
+          curl -fsS --max-time 10 https://16.171.164.5/health/dependencies/ | jq -e '.dependencies.postgresql and .dependencies.redis' >/dev/null
+          mapfile -t tasks < <(aws ecs list-tasks --cluster "$cluster" --service-name "$web" --desired-status RUNNING --output json | jq -r '.taskArns[]')
+          [[ "${#tasks[@]}" == 2 ]]
+          task_rows="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${tasks[@]}" --output json)"
+          jq -e '.tasks|length==2 and all(.[];.lastStatus=="RUNNING" and .healthStatus=="HEALTHY")' <<<"$task_rows" >/dev/null
+          mapfile -t task_hosts < <(jq -r '.tasks[].containerInstanceArn' <<<"$task_rows" | sort -u)
+          [[ "${#task_hosts[@]}" == 2 ]]
+          aws ecs describe-container-instances --cluster "$cluster" --container-instances "${task_hosts[@]}" --output json |
+            jq -e '(.containerInstances|map(.ec2InstanceId)|sort)==["i-02855f007d15af597","i-04918fba31c9802e5"] and all(.containerInstances[];.agentConnected and .status=="ACTIVE")' >/dev/null
+          aws ec2 describe-instances --instance-ids "$spare" --output json |
+            jq -e '.Reservations[0].Instances[0]|.VpcId=="vpc-0252538d2febd4641" and .InstanceType=="t4g.small" and .PublicIpAddress==null' >/dev/null
+          for status in ACTIVE DRAINING REGISTERING DEREGISTERING REGISTRATION_FAILED; do
+            mapfile -t hosts < <(aws ecs list-container-instances --cluster "$cluster" --status "$status" --output json|jq -r '.containerInstanceArns[]')
+            if (( ${#hosts[@]} )); then
+              rows="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}" --output json)"
+              record="$(jq -c --arg spare "$spare" '.containerInstances[]|select(.ec2InstanceId==$spare)' <<<"$rows")"
+              if [[ -n "$record" ]]; then
+                jq -e '.status=="DRAINING" and .runningTasksCount==0 and .pendingTasksCount==0' <<<"$record" >/dev/null
+                arn="$(jq -er .containerInstanceArn <<<"$record")"
+                aws ecs deregister-container-instance --cluster "$cluster" --container-instance "$arn" --query containerInstance.status --output text
+              fi
+            fi
+          done
+          aws cloudformation delete-stack --stack-name "$stack"
+          aws cloudformation wait stack-delete-complete --stack-name "$stack"
+          echo "PASS: prior temporary host removed; both permanent web replicas verified before cleanup."
