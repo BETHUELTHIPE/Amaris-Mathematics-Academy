@@ -99,6 +99,11 @@ jobs:
                   continue
               try:
                   location = urlsplit(value.decode())
+                  if key == "DATABASE_URL":
+                      addresses = socket.getaddrinfo(location.hostname, location.port or port, type=socket.SOCK_STREAM)
+                      families = sorted({"IPv4" if entry[0] == socket.AF_INET else "IPv6" for entry in addresses})
+                      pooled = location.hostname.endswith(".pooler.supabase.com")
+                      print("PostgreSQL network", location.port or port, families, "pooler", pooled)
                   with socket.create_connection((location.hostname, location.port or port), timeout=4):
                       print(key, "TCP reachable")
               except (OSError, ValueError) as error:
