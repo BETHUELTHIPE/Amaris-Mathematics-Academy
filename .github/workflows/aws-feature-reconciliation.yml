@@ -1,0 +1,160 @@
+name: AWS feature reconciliation and isolated integration tests
+
+on:
+  push:
+    branches: [feat/aws-feature-reconciliation-20261129]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-feature-reconciliation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  django-integration:
+    name: Django with PostgreSQL and Valkey
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: amaris_ci
+          POSTGRES_USER: amaris_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U amaris_ci -d amaris_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      valkey:
+        image: valkey/valkey:8.1.12-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DJANGO_DEBUG: 'false'
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DATABASE_URL: postgresql://amaris_ci@127.0.0.1:5432/amaris_ci
+      DATABASE_SSL_REQUIRED: 'false'
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/2
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/3
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Generate a Django secret for this test run
+        run: |
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          printf 'DJANGO_SECRET_KEY=%s\n' "$secret" >> "$GITHUB_ENV"
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Check migrations and collect static files
+        run: |
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py collectstatic --noinput
+      - name: Run Django tests, including Redis and Celery
+        run: python manage.py test --noinput --verbosity 2
+
+  frontend:
+    name: Library and frontend regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm run install:ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+  reconcile:
+    name: Identify exact remaining feature conflicts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test historical changes without modifying the integration branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'Amaris integration audit'
+          git config user.email 'audit@example.invalid'
+          base="$(git rev-parse HEAD)"
+          mkdir -p "$RUNNER_TEMP/feature-audit"
+          report="$RUNNER_TEMP/feature-audit/report.md"
+          printf '# Historical feature patch reconciliation\n\nBase: %s\n\n' "$base" >"$report"
+          printf '| Feature | PR | Independent patch application | Conflicting paths |\n|---|---|---|---|\n' >>"$report"
+          while read -r name number expected; do
+            head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq .head.sha)"
+            [[ "$head" == "$expected" ]]
+            patch="$RUNNER_TEMP/feature-audit/pr-$number.diff"
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$number" -H 'Accept: application/vnd.github.v3.diff' >"$patch"
+            grep -q '^diff --git ' "$patch"
+            git reset --hard "$base" >/dev/null
+            git clean -fd >/dev/null
+            if git apply --3way --index --exclude='.github/**' --exclude='render.yaml' "$patch" >"$RUNNER_TEMP/feature-audit/pr-$number.log" 2>&1; then
+              status='Applies; needs schema and behavioral review'
+              conflicts='None'
+            else
+              status='Needs manual reconciliation'
+              conflicts="$(git diff --name-only --diff-filter=U | paste -sd ',' -)"
+              conflicts="${conflicts:-See patch log}"
+            fi
+            printf '| %s | #%s | %s | %s |\n' "$name" "$number" "$status" "$conflicts" >>"$report"
+          done <<'FEATURES'
+          Sponsor 439 d9244009c9c99aa7ff985d1eaaf42dd1c693a3e9
+          Tutor-forms 443 f28c243173ea01a232ef4d09735ee91caffea78e
+          Tutor-forms-UI 444 f5c83534f8c94af2924d3d1275b4a5be4a741aa0
+          Private-buckets 446 f756d254fb0d2c03cd2ca87ba701426b8f5a1cb0
+          Employment-contract 449 449db62ea39322a250a1db1d217aeb1a6cd6b314
+          Employment-contract-UI 448 cb881af6ef888c90a4ab17512ef6e8c223c9e622
+          Feedback 423 4ed17f5d3c47a0eeb75b787b20f01b26fcbd2c4a
+          Subscriptions 441 167eca64b7cf0b8b7d6a43ea763561ceaec53312
+          Subscriptions-UI 440 23bc156941efce3afd6dd748c6fb37c14001c72e
+          Messaging 455 a3b8d65e217b5ef1438f0b8190a46e383880024a
+          Messaging-UI 454 2b46f28dd12d67e291671805d8a44e8944bdf81d
+          WhatsApp 426 8db103e60b094e7c5e1038edaab6666a3b4e2d29
+          Trusted-Advisor 456 fb81ed871e8d26434f59ae3d32fd4896e2bad856
+          FEATURES
+          git reset --hard "$base" >/dev/null
+          git clean -fd >/dev/null
+          cat "$report" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: feature-conflict-report
+          path: |
+            ${{ runner.temp }}/feature-audit/report.md
+            ${{ runner.temp }}/feature-audit/*.log
+          retention-days: 7
