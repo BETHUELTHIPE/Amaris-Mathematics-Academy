@@ -28,6 +28,7 @@ class AwsPrimaryStorageTests(SimpleTestCase):
                 ):
                     with self.subTest(project=project, alias=alias):
                         storage = storages[alias]
+                        assert isinstance(storage, AwsPrimaryStorage)
                         aws_bucket = AWS_STORAGE_BUCKETS[project]
                         url = urlsplit(storage.url("reports/doc.pdf", expire=120))
                         self.assertEqual(url.netloc, f"{aws_bucket}.s3.eu-north-1.amazonaws.com")
@@ -50,6 +51,7 @@ class AwsPrimaryStorageTests(SimpleTestCase):
     @override_settings(STORAGES=configuration())
     def test_legacy_cms_prefix_and_expected_aws_bucket_owner(self):
         storage = storages["default"]
+        assert isinstance(storage, AwsPrimaryStorage)
         self.assertEqual(storage.location, "django-admin/cms")
         self.assertEqual(storage.get_object_parameters("guide.pdf")["ExpectedBucketOwner"], "110156539003")
 
