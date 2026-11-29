@@ -94,6 +94,10 @@ class StudentAPIView(APIView):
         return response
 
 
+from .services.subscription_reports import capture_study_activity
+from .services.subscriptions import accessible_enrollments, refresh_subscription_courses
+
+
 def _paid_enrollments(student):
     verified_purchase = Payment.objects.filter(
         student_id=OuterRef("student_id"),
@@ -103,7 +107,8 @@ def _paid_enrollments(student):
         amount__gt=0,
     )
     return Enrollment.objects.filter(
-        Exists(verified_purchase),
+        Q(Exists(verified_purchase))
+        | (Q(subscription_access__isnull=False, subscription_access__student_id=student.pk) & accessible_enrollments()),
         student=student,
         status__in=(Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED),
     )
@@ -112,6 +117,7 @@ def _paid_enrollments(student):
 class StudentCoursesView(StudentAPIView):
     @extend_schema(responses=StudentCourseEnrollmentSerializer(many=True))
     def get(self, request):
+        refresh_subscription_courses(self.student)
         enrollments = (
             _paid_enrollments(self.student)
             .select_related("course", "last_lesson", "last_lesson__module")
@@ -342,6 +348,7 @@ class StudentCourseInvoiceDownloadView(StudentAPIView):
 class StudentLessonView(StudentAPIView):
     @extend_schema(responses=StudentLessonResponseSerializer)
     def get(self, request, course_slug: str, lesson_slug: str):
+        refresh_subscription_courses(self.student, course_slug)
         enrollment = get_object_or_404(
             _paid_enrollments(self.student).select_related("course"),
             course__slug=course_slug,
@@ -355,6 +362,7 @@ class StudentLessonView(StudentAPIView):
             is_published=True,
         )
         video = lesson.video
+        capture_study_activity(enrollment, "lesson_opened", lesson=lesson)
         return Response(
             {
                 "course_slug": enrollment.course.slug,
@@ -577,10 +585,11 @@ class ProgressView(StudentAPIView):
         serializer = ProgressRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         values = serializer.validated_data
+        refresh_subscription_courses(self.student, values["course_slug"])
 
         with transaction.atomic():
             enrollment = get_object_or_404(
-                _paid_enrollments(self.student).select_for_update().select_related("course"),
+                _paid_enrollments(self.student).select_for_update(of=("self",)).select_related("course"),
                 course__slug=values["course_slug"],
             )
             lesson = get_object_or_404(
@@ -599,6 +608,7 @@ class ProgressView(StudentAPIView):
                 enrollment.progress_percent = max(enrollment.progress_percent, values["progress_percent"])
                 update_fields.append("progress_percent")
             enrollment.save(update_fields=update_fields)
+            capture_study_activity(enrollment)
 
         return Response(_resume_payload(enrollment))
 
@@ -606,6 +616,7 @@ class ProgressView(StudentAPIView):
 class ResumeView(StudentAPIView):
     @extend_schema(responses=ResumeSerializer)
     def get(self, request, course_slug: str):
+        refresh_subscription_courses(self.student, course_slug)
         enrollment = get_object_or_404(
             _paid_enrollments(self.student).select_related("course", "last_lesson", "last_lesson__module"),
             course__slug=course_slug,

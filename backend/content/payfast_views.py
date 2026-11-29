@@ -67,7 +67,10 @@ class PayFastITNView(APIView):
         payload = {str(key): str(value) for key, value in request.data.items()}
         gateway = HttpPayFastVerificationGateway()
         local_reference = str(payload.get("m_payment_id", ""))
-        if local_reference.startswith("SC-"):
+        if local_reference.startswith("SUB-"):
+            from .services.subscriptions import process_subscription_notification
+            result = process_subscription_notification(payload, gateway=gateway)
+        elif local_reference.startswith("SC-"):
             result = process_payfast_sponsor_notification(payload, gateway=gateway)
         elif local_reference.startswith("LCB-"):
             result = process_live_class_notification(payload, gateway=gateway)

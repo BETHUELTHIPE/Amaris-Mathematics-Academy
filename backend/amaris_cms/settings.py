@@ -494,7 +494,16 @@ OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SEC
 
 WHATSAPP_NOTIFICATIONS_ENABLED = env_bool("WHATSAPP_NOTIFICATIONS_ENABLED", False)
 
+COURSE_SUBSCRIPTIONS_ENABLED = env_bool("COURSE_SUBSCRIPTIONS_ENABLED", False)
+SUBSCRIPTION_REPORTS_EMAIL_ENABLED = env_bool("SUBSCRIPTION_REPORTS_EMAIL_ENABLED", False)
+if SUBSCRIPTION_REPORTS_EMAIL_ENABLED and not DEBUG and not SUPABASE_S3_ENDPOINT_URL:
+    raise RuntimeError("Subscription reports require private student storage.")
 CELERY_BEAT_SCHEDULE = {
+    "deliver-ended-subscription-reports": {
+        "task": "content.subscription_report_tasks.deliver_ended_subscription_reports",
+        "schedule": 600.0,
+        "options": {"queue": "notifications"},
+    },
     "tutor-contract-admin-alerts": {
         "task": "content.tutor_contract_tasks.deliver_tutor_employment_contracts",
         "schedule": 30.0,

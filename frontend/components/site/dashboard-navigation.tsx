@@ -12,7 +12,7 @@ import {
   UserRound,
 } from "lucide-react";
 
-export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "messages" | "feedback" | "whatsapp";
+export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "messages" | "feedback" | "whatsapp" | "subscriptions";
 
 const items = [
   { key: "overview", label: "Overview", href: "/dashboard", icon: LayoutDashboard },
@@ -23,6 +23,7 @@ const items = [
   { key: "messages", label: "Messages", href: "/dashboard/messages", icon: MessageSquare },
   { key: "feedback", label: "Rate a service", href: "/dashboard/feedback", icon: Star },
   { key: "whatsapp", label: "WhatsApp reminders", href: "/dashboard/whatsapp", icon: MessageCircle },
+  { key: "subscriptions", label: "My subscriptions", href: "/dashboard/subscriptions", icon: BookOpen },
   { key: "notifications", label: "Notifications", href: "/dashboard/notifications", icon: Bell },
   { key: "profile", label: "Profile & security", href: "/reset-password", icon: UserRound },
 ] as const;
