@@ -2,7 +2,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -100,6 +100,36 @@ class MarketingMediaTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response["Location"], signed_url)
         self.assertIn("no-store", response["Cache-Control"])
+
+    @override_settings(
+        STORAGES={
+            "default": {
+                "BACKEND": "amaris_cms.storage.AwsPrimaryStorage",
+                "OPTIONS": {"bucket_name": "amaris-production-storage-mirror-110156539003-eu-north-1"},
+            },
+            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+        },
+    )
+    def test_aws_primary_published_announcement_redirect_uses_the_exact_bucket_host(self):
+        obj = AnnouncementMedia.objects.create(
+            announcement=self.announcement, kind="pdf", title="Public guide", file="marketing/announcements/guide.pdf"
+        )
+        url = reverse("public-marketing-media", args=[obj.pk])
+        aws_url = (
+            "https://amaris-production-storage-mirror-110156539003-eu-north-1.s3.eu-north-1.amazonaws.com"
+            "/django-admin/marketing/announcements/guide.pdf?X-Amz-Signature=fake"
+        )
+        with patch.object(obj.file.storage, "url", return_value=aws_url):
+            response = self.client.get(url, secure=True)
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response["Location"], aws_url)
+        with (
+            patch.object(
+                obj.file.storage, "url", return_value="https://unrelated-bucket.s3.eu-north-1.amazonaws.com/x"
+            ),
+            self.assertRaisesMessage(ImproperlyConfigured, "Invalid CMS S3 storage endpoint"),
+        ):
+            self.client.get(url, secure=True)
 
     def test_anonymous_cannot_edit_marketing_admin(self):
         self.assertEqual(
