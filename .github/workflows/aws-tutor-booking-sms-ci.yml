@@ -1,4 +1,4 @@
-name: Verify the tutor booking SNS SMS workflow
+name: Verify SNS booking SMS for students, tutors and admin
 
 on:
   push:
@@ -28,14 +28,14 @@ jobs:
     env:
       DJANGO_DEBUG: 'true'
       DATABASE_URL: postgresql://postgres:sms-ci-fixture@127.0.0.1:5432/amaris_sms_ci
-      TUTOR_BOOKING_SMS_ENABLED: 'false'
+      BOOKING_SMS_ENABLED: 'false'
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 503df5657e728759e33e97658310a9e0418a2071
+          ref: 9cac5943788715701906e6ccad4d41a1d054aca6
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -55,13 +55,13 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
           python manage.py collectstatic --noinput
-      - name: Verify private tutor phone and delivery tables
+      - name: Verify private phone and delivery tables
         run: |
           python - <<'PY'
           import os
           import psycopg
           with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
-              for table in ("content_tutorbookingsmscontact", "content_tutorbookingsms"):
+              for table in ("content_tutorbookingsmscontact", "content_bookingsmsdelivery"):
                   row = connection.execute(
                       "SELECT relrowsecurity, has_table_privilege('anon', oid, 'SELECT'), "
                       "has_table_privilege('authenticated', oid, 'SELECT') "
@@ -73,4 +73,4 @@ jobs:
           PY
       - name: Test payment confirmations, notifications, and SNS calls with synthetic bookings
         run: |
-          python manage.py test content.test_booking_sms content.test_live_classes content.test_live_class_paystack
+          python manage.py test content.test_booking_sms content.test_live_classes content.test_live_class_paystack content.test_student_api
