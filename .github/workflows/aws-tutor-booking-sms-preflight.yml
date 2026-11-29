@@ -40,6 +40,23 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
+      - name: Check whether an explicit admin SMS recipient is configured
+        env:
+          BOOKING_ADMIN_SMS_NUMBER: ${{ secrets.BOOKING_ADMIN_SMS_NUMBER }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+
+          recipient = os.environ["BOOKING_ADMIN_SMS_NUMBER"].strip()
+          normalized = re.sub(r"[\s()-]", "", recipient)
+          if not recipient:
+              print("Admin SMS recipient configuration: missing from GitHub staging secrets.")
+          elif re.fullmatch(r"(?:0|\+27|0027)[678][0-9]{8}", normalized):
+              print("Admin SMS recipient configuration: present and formatted as a South African mobile.")
+          else:
+              print("Admin SMS recipient configuration: present but invalid.")
+          PY
       - name: Identify the AWS account plan and the blocking policy when readable
         run: |
           set -euo pipefail
