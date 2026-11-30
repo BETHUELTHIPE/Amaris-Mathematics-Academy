@@ -1,6 +1,6 @@
-"""Optional Celery sidecars supervised by the *single* paid Render web instance.
+"""Optional Celery sidecars supervised by the single web container.
 
-No additional Render services and no external Redis access are required.
+No additional worker services and no external Redis access are required.
 This feature defaults off; enable only after the booking migration, live SMTP
 credentials and queue access have been verified. This runtime-only release
 requires the existing 0016 schema and makes no database schema changes.
@@ -123,7 +123,7 @@ class NotificationSupervisor:
             self.log.warning("Amaris %s startup failed; retrying later", role)
 
     def _claim_beat(self) -> bool:
-        # Prevent overlapping Beat processes during Render rolling deploys.
+        # Prevent overlapping Beat processes during rolling deploys.
         # Lease lives in the existing private production Redis broker.
         try:
             from redis import Redis

@@ -12,7 +12,7 @@ test("Matric Upgrades shows a prominent shareable link and canonical Open Graph 
   assert.match(page, /share-matric-upgrades/);
   assert.match(page, /alternates:\s*\{ canonical: PUBLIC_MATRIC_UPGRADES_URL \}/);
   assert.match(page, /openGraph:/);
-  assert.match(urls, /https:\/\/amaris-mathematics-academy-live-students\.onrender\.com\/matric-upgrades/);
+  assert.match(urls, /PUBLIC_SITE_ORIGIN \+ "\/matric-upgrades"/);
   assert.match(share, /value=\{PUBLIC_MATRIC_UPGRADES_URL\}/);
   assert.match(share, /readOnly/);
 });

@@ -86,22 +86,6 @@ def _probe(tool, endpoint, time_bucket):
     if not is_private_monitoring_url(endpoint):
         return "invalid_config"
     try:
-        if tool == "render":
-            status, payload = _request(endpoint.rstrip("/") + "/metrics")
-            if status != 200:
-                return "unavailable"
-            healthy = re.search(
-                rb"(?m)^render_metrics_exporter_refresh_success\s+1(?:\.0+)?\s*$",
-                payload,
-            )
-            last = re.search(
-                rb"(?m)^render_metrics_exporter_last_success_timestamp_seconds\s+([0-9.]+)\s*$",
-                payload,
-            )
-            # A once-healthy exporter with stale data is not a live metric source.
-            if healthy and last and 0 <= time.time() - float(last.group(1)) <= 300:
-                return "reachable"
-            return "degraded"
         checks = {name: path for name, _, _, path in TOOL_SPECS}
         status, _ = _request(endpoint.rstrip("/") + checks[tool])
         if status != 200:
@@ -130,11 +114,7 @@ def _probe(tool, endpoint, time_bucket):
 def monitor_statuses():
     records = []
     enabled = settings.MONITORING_CONSOLE_ENABLED
-    names = (
-        *TOOL_SPECS,
-        ("render", "Render metrics", "MONITORING_RENDER_EXPORTER_URL", "/metrics"),
-    )
-    for name, title, setting, _ in names:
+    for name, title, setting, _ in TOOL_SPECS:
         endpoint = getattr(settings, setting, "")
         configured = bool(enabled and endpoint)
         records.append(
@@ -147,7 +127,6 @@ def monitor_statuses():
                     "grafana": "Dashboard panels (Django, Celery and host/service metrics).",
                     "prometheus": "PromQL, scrape targets and alert rules.",
                     "flower": "Celery task console (worker status needs separate validation).",
-                    "render": "Official Render metrics exporter; freshness based on its last refresh.",
                 }[name],
             }
         )
@@ -159,15 +138,7 @@ def monitor_statuses():
                 pool.submit(
                     _probe,
                     record["name"],
-                    getattr(
-                        settings,
-                        (
-                            "MONITORING_RENDER_EXPORTER_URL"
-                            if record["name"] == "render"
-                            else "MONITORING_" + str(record["name"]).upper() + "_URL"
-                        ),
-                        "",
-                    ),
+                    getattr(settings, "MONITORING_" + str(record["name"]).upper() + "_URL", ""),
                     bucket,
                 ): record
                 for record in pending

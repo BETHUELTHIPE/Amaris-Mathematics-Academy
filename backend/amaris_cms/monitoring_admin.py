@@ -1,4 +1,4 @@
-"""Superuser-only, read-only gateway to private Render monitoring services."""
+"""Superuser-only, read-only gateway to private monitoring services."""
 
 import json
 from urllib import error as urllib_error

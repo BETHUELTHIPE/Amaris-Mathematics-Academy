@@ -30,7 +30,7 @@
             <span>Unconfigured</span>
           {% endif %}
         </p>
-        {% if service.name != "render" and service.status == "reachable" or service.name == "flower" and service.status == "degraded" %}
+        {% if service.status == "reachable" or service.name == "flower" and service.status == "degraded" %}
           <p><a href="{% url 'admin:amaris_monitoring_console' tool=service.name %}"
               class="button">Open {{ service.title }} (read-only)</a></p>
         {% else %}
@@ -39,10 +39,8 @@
       </section>
     {% endfor %}
   </div>
-  <p><strong>Metric scope:</strong> On Render, host CPU, memory and HTTP metrics
-    originate from the official Render metrics API through the private exporter.
-    cAdvisor is available only on a Docker host and is not a truthful measurement
-    of Render-managed containers. A reachable Flower console does not prove
+  <p><strong>Metric scope:</strong> Prometheus and Grafana report the metrics the
+    private exporters expose. A reachable Flower console does not prove
     that Celery workers are processing tasks.</p>
   <p><strong>Refresh:</strong> Reload this page to recheck service availability;
     health results may be cached for up to 30 seconds. Unavailable measurements
