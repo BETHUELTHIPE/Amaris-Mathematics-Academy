@@ -27,7 +27,7 @@ jobs:
         run: |
           python -m compileall -q scripts/notifications
           python -m unittest discover -s scripts/notifications -p 'test_*.py' -v
-      - name: Confirm SMTP test and Render poll can be dry-run without credentials
+      - name: Confirm SMTP dry-run works without credentials
         run: |
           python scripts/notifications/release_alerts.py test --dry-run
           echo "PASS notification code validated; no real email or deployment change"

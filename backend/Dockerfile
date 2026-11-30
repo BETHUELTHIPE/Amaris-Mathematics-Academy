@@ -92,6 +92,5 @@ RUN python -m venv /opt/airflow-venv \
 USER amaris
 CMD ["python", "/app/ops/shared_airflow/run.py"]
 
-# Render can select the optional stage with the non-secret build argument
-# AMARIS_IMAGE_VARIANT=shared-airflow, without creating another Render service.
+# Select the optional image stage at build time with AMARIS_IMAGE_VARIANT=shared-airflow.
 FROM ${AMARIS_IMAGE_VARIANT} AS final

@@ -5,7 +5,7 @@
     <p>These consoles are proxied through Django Admin and require an active superuser session.</p>
     <div class="card mb-3"><div class="card-body">
       <h2>Grafana</h2>
-      <p>View Django, Celery and Render-native CPU, memory and HTTP metrics.</p>
+      <p>View Django, Celery and infrastructure metrics.</p>
       <a class="btn btn-primary" href="{% url 'admin:amaris_monitoring_console' tool='grafana' %}">Open Grafana</a>
     </div></div>
     <div class="card mb-3"><div class="card-body">
@@ -18,7 +18,6 @@
       <p>Inspect Celery workers and tasks in read-only mode.</p>
       <a class="btn btn-outline-primary" href="{% url 'admin:amaris_monitoring_console' tool='flower' %}">Open Flower</a>
     </div></div>
-    <p><strong>Host metrics:</strong> cAdvisor is not used on Render. Infrastructure measurements come from Render's official metrics API through the private Render metrics exporter.</p>
   {% else %}
     <p><strong>Unconfigured:</strong> monitoring services are not yet connected to this Django host.</p>
   {% endif %}

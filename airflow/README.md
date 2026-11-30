@@ -1,7 +1,5 @@
 # Amaris Apache Airflow — opt-in operations stack
 
-**Using only Render?** Use [the Render Docker Blueprint](render/README.md).
-It replaces Compose networking and bind mounts with Render services and baked-in
 DAGs. No VPS, SSH host or purchased domain is needed. Importing it provisions
 additional paid resources; source preparation does not deploy anything.
 
@@ -24,7 +22,6 @@ PayFast or tutor payout logic, or change Supabase database tables.
 1. An approved VPS with Docker Compose, capacity, disk and backups.
 2. Production Airflow RBAC / identity-provider authentication. The Simple
    Auth Manager example is for local evaluation ONLY, never public access.
-3. A secure HTTPS/TLS tunnel reachable from the Django Render backend,
    authenticated and restricted at ingress. The VPS API is bound to loopback.
 4. An authenticated read-only Airflow service identity and a short-lived
    API token rotation or renewal procedure.
@@ -47,7 +44,6 @@ docker compose --env-file .env -f compose.yml up -d airflow-api airflow-schedule
 The Airflow HTTP API binds to 127.0.0.1:8081. Never expose it unprotected.
 Do not run the stack on the live Django web service.
 
-## Django Render configuration (staging first)
 
 Set these server-side environment variables without adding secrets to GitHub:
 
@@ -66,7 +62,6 @@ the token expires, display unavailable rather than fabricated health.
 
 Airflow emits StatsD to statsd-exporter:9125 over UDP on the Docker network.
 Exporter metrics are at :9102. Attach a co-hosted Prometheus instance to the
-Airflow network and add the job below. If Prometheus is remote on Render,
 use a private authenticated metrics tunnel instead.
 
 ~~~yaml

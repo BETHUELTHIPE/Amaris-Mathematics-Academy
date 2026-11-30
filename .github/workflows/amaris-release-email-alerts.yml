@@ -1,4 +1,4 @@
-name: Amaris Deployment and Lighthouse Email Notifications
+name: Amaris Lighthouse Email Notifications
 
 on:
   # Event-driven: every completed Lighthouse-capable GitHub workflow,
@@ -9,12 +9,6 @@ on:
       - Quality Gates and Release
       - Nitro Production Compression Acceptance
     types: [completed]
-
-  # Render success emails are not supported by the platform's native Email
-  # notifications. Poll the Render REST API with the existing protected token.
-  # GitHub schedules may be delayed; this is approximately every 15 minutes.
-  schedule:
-    - cron: '7,22,37,52 * * * *'
 
   workflow_dispatch:
     inputs:
@@ -53,34 +47,6 @@ jobs:
           python-version: '3.13'
       - name: Email Lighthouse PASS, FAIL, CANCELLED or NOT RUN with logs
         run: python scripts/notifications/release_alerts.py lighthouse --event "$GITHUB_EVENT_PATH"
-
-  render-deployment-email:
-    name: Email newly completed Render deployments
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    environment: production
-    timeout-minutes: 10
-    env:
-      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-      AMARIS_NOTIFY_SMTP_USER: ${{ secrets.AMARIS_NOTIFY_SMTP_USER }}
-      AMARIS_NOTIFY_SMTP_APP_PASSWORD: ${{ secrets.AMARIS_NOTIFY_SMTP_APP_PASSWORD }}
-      AMARIS_NOTIFY_TO: ${{ secrets.AMARIS_NOTIFY_TO }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Restore last notified deployment IDs (deduplicate emails)
-        uses: actions/cache@v4
-        with:
-          path: .alerts/render-state.json
-          key: amaris-render-alerts-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            amaris-render-alerts-
-      - name: Poll real Render deployments, notify only new terminal results
-        run: python scripts/notifications/release_alerts.py render --state .alerts/render-state.json
 
   manual-test-email:
     name: Verify protected Gmail delivery

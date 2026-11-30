@@ -5,8 +5,9 @@ Additional service-specific workflows must be integrated explicitly.
 """
 import os
 from datetime import datetime, timedelta, timezone
-from urllib import error, request
+from urllib import request
 
+from airflow.exceptions import AirflowSkipException
 from airflow.sdk import dag, task
 
 
@@ -22,7 +23,9 @@ from airflow.sdk import dag, task
 def amaris_service_health():
     @task(retries=2, retry_delay=timedelta(minutes=1), execution_timeout=timedelta(seconds=20))
     def check_backend():
-        base = os.environ.get("AMARIS_BACKEND_PUBLIC_URL", "https://amaris-production-web.onrender.com").rstrip("/")
+        base = os.environ.get("AMARIS_BACKEND_PUBLIC_URL", "").rstrip("/")
+        if not base:
+            raise AirflowSkipException("Configure the ECS backend URL first.")
         with request.urlopen(f"{base}/health/ready/", timeout=10) as response:
             if response.status != 200:
                 raise RuntimeError("The Amaris backend readiness check failed.")
@@ -30,10 +33,9 @@ def amaris_service_health():
 
     @task(retries=2, retry_delay=timedelta(minutes=1), execution_timeout=timedelta(seconds=20))
     def check_student_site():
-        url = os.environ.get(
-            "AMARIS_STUDENT_PUBLIC_URL",
-            "https://amaris-mathematics-academy-live-students.onrender.com",
-        )
+        url = os.environ.get("AMARIS_STUDENT_PUBLIC_URL", "")
+        if not url:
+            raise AirflowSkipException("Configure the ECS website URL first.")
         with request.urlopen(url, timeout=10) as response:
             if response.status != 200:
                 raise RuntimeError("The Amaris student website check failed.")

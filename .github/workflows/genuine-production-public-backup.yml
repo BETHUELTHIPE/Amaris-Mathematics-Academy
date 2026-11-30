@@ -26,7 +26,7 @@ jobs:
     environment: production
     timeout-minutes: 45
     env:
-      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+      SUPABASE_PRODUCTION_DATABASE_URL: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL }}
       AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
     steps:
       - name: Require protected encryption passphrase
@@ -40,40 +40,33 @@ jobs:
               raise SystemExit("BLOCK: set AMARIS_BACKUP_PASSPHRASE to a unique secret of at least 32 characters in GitHub's protected production environment")
           print("PASS: protected durable-backup encryption key present (value not logged)")
           PY
-      - name: Retrieve production DB location directly from Render without logging secrets
+      - name: Verify the protected production Supabase connection
         shell: bash
         run: |
           set -euo pipefail
-          test -n "${RENDER_API_KEY:-}" || { echo "::error::RENDER_API_KEY secret absent"; exit 1; }
           umask 077
           mkdir -p "$RUNNER_TEMP/amaris-real-restore"
           python3 - <<'PY'
-          import json, os, urllib.request
+          import os
+          from pathlib import Path
           from urllib.parse import urlsplit
-          service = "srv-dapn6b3tqb8s73d3r7n0"
-          req = urllib.request.Request(
-              f"https://api.render.com/v1/services/{service}/env-vars/DATABASE_URL",
-              headers={"Authorization": "Bearer " + os.environ["RENDER_API_KEY"],
-                       "Accept": "application/json"},
-          )
-          try:
-              with urllib.request.urlopen(req, timeout=15) as response:
-                  data = json.load(response)
-          except Exception as exc:
-              raise SystemExit("BLOCK: unable to read Render production DATABASE_URL (" + type(exc).__name__ + ")")
-          value = data.get("value", "")
-          url = urlsplit(value)
+
+          value = os.getenv("SUPABASE_PRODUCTION_DATABASE_URL", "").strip()
           project = "epkcuseloinygkakxxdu"
-          host = (url.hostname or "").lower()
-          pooled = host.endswith(".pooler.supabase.com") and project in (url.username or "")
-          direct = host == f"db.{project}.supabase.co"
-          if url.scheme not in {"postgres", "postgresql"} or url.path != "/postgres" or not (pooled or direct):
-              raise SystemExit("BLOCK: Render DATABASE_URL does not identify the expected Supabase production project")
-          location = os.path.join(os.environ["RUNNER_TEMP"], "amaris-real-restore", "db.env")
-          with open(location, "w", encoding="utf-8") as file:
-              file.write("SOURCE_DATABASE_URL=" + value + "\n")
-          os.chmod(location, 0o600)
-          print("PASS: production Render service points to expected Supabase project; secret stored only on ephemeral runner")
+          try:
+              url = urlsplit(value)
+              host = url.hostname or ""
+              pooled = host.endswith(".pooler.supabase.com") and (url.username or "").endswith("." + project)
+              direct = host == f"db.{project}.supabase.co"
+          except ValueError:
+              raise SystemExit("Production Supabase connection settings are invalid.") from None
+          if url.scheme not in {"postgres", "postgresql"} or url.path != "/postgres" or not (direct or pooled):
+              raise SystemExit("Set SUPABASE_PRODUCTION_DATABASE_URL for the approved production Supabase project.")
+          if not url.username or not url.password or "\n" in value or "\r" in value:
+              raise SystemExit("Production Supabase credentials are missing or invalid.")
+          target = Path(os.environ["RUNNER_TEMP"]) / "amaris-real-restore" / "db.env"
+          target.write_text("SOURCE_DATABASE_URL=" + value + "\n", encoding="utf-8")
+          print("PASS: protected connection identifies the approved production Supabase project.")
           PY
 
       - name: Dump the genuine public application schema from production without writes
