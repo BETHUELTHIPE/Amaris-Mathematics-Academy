@@ -61,3 +61,47 @@ jobs:
               oldOriginKeys: [.environment[]? | select(.value | test("(^|[./])onrender\\.com([/:]|$)"; "i")) | .name]
             })' <<<"$definition"
           done
+
+      - name: Check AWS parameter sources and the staging Supabase project without logging secrets
+        run: |
+          set -euo pipefail
+          umask 077
+          directory="$(mktemp -d)"
+          trap 'rm -rf "$directory"' EXIT
+          for component in backend frontend; do
+            aws ssm get-parameter --name "/amaris/aws-staging/$component" --with-decryption \
+              --query Parameter.Value --output json > "$directory/$component.json"
+          done
+          python3 - "$directory" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          directory = Path(sys.argv[1])
+          project = "atyhhjwwxgzeurnwayay"
+          origin = "https://16.171.164.5"
+          for name, origin_key in (("backend", "PUBLIC_SITE_URL"), ("frontend", "SITE_URL")):
+              lines = json.loads((directory / f"{name}.json").read_text()).splitlines()
+              settings = {}
+              for line in lines:
+                  key, separator, value = line.partition("=")
+                  if separator and re.fullmatch(r"[A-Z0-9_]+", key.strip()):
+                      settings[key.strip()] = value.strip().strip("'").strip('"')
+              old_provider = sorted(key for key, value in settings.items()
+                                    if key.startswith(("RENDER_", "MONITORING_RENDER_"))
+                                    or re.search(r"(?:onrender|api\.render)\.com\b", value, re.I))
+              print(f"{name}: retired settings keys: {', '.join(old_provider) or 'none'}")
+              assert not old_provider
+              assert settings["SUPABASE_URL"].rstrip("/") == f"https://{project}.supabase.co"
+              print(f"{name}: staging site URL matches ECS: {settings.get(origin_key, '').rstrip('/') == origin}")
+              if name == "backend":
+                  dsn = urlsplit(settings["DATABASE_URL"])
+                  host = dsn.hostname or ""
+                  user = dsn.username or ""
+                  assert host == f"db.{project}.supabase.co" or (
+                      host.endswith(".pooler.supabase.com") and user.endswith("." + project)
+                  )
+          print("PASS: ECS backend PostgreSQL and website authentication target the isolated staging Supabase project.")
+          PY
