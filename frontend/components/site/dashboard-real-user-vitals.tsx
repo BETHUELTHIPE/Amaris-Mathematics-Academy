@@ -94,7 +94,7 @@ function reportDashboardVital(metric: Vital) {
   // Honor explicit browser privacy signals as a further safeguard.
   if (navigator.doNotTrack === "1" || (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true) return;
   // Run exactly one telemetry pipeline per browser navigation. Once the
-  // persistent cohort is enabled the legacy 25% Render log path is disabled.
+  // persistent cohort is enabled the legacy 25% server-log path is disabled.
   recordPublicVital(metric);
   if (process.env.NEXT_PUBLIC_ENABLE_WEB_VITALS === "true") return;
   if (included === undefined) included = Math.random() < SAMPLE_RATE;

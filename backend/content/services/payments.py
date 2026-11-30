@@ -28,7 +28,8 @@ PAYFAST_LIVE_VALIDATE_URL = "https://www.payfast.co.za/eng/query/validate"
 PAYFAST_SANDBOX_MERCHANT_ID = "10000100"
 PAYFAST_SANDBOX_MERCHANT_KEY = "46f0cd694581a"
 PAYFAST_SANDBOX_PASSPHRASE = "jt7NOE43FZPn"
-DEFAULT_PUBLIC_SITE_URL = "https://amaris-mathematics-academy-live-students.onrender.com"
+# Local-development fallback only; deployed environments must set PUBLIC_SITE_URL.
+DEFAULT_PUBLIC_SITE_URL = "http://localhost:3000"
 PAYMENT_CANCELLED = "cancelled"
 PAYMENT_WEBHOOK_MAX_AGE_HOURS = int(os.getenv("PAYMENT_WEBHOOK_MAX_AGE_HOURS", "168"))
 

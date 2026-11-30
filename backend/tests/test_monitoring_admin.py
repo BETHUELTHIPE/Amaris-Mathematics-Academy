@@ -248,7 +248,6 @@ class RealMonitoringStatusTests(SimpleTestCase):
         MONITORING_GRAFANA_URL="",
         MONITORING_PROMETHEUS_URL="",
         MONITORING_FLOWER_URL="http://amaris-monitoring-flower:10000",
-        MONITORING_RENDER_EXPORTER_URL="http://amaris-monitoring-render-metrics:10000",
     )
     @patch("amaris_cms.monitoring_status._request")
     def test_each_monitor_reports_actual_status_not_invented_online(self, request_probe):
@@ -257,21 +256,19 @@ class RealMonitoringStatusTests(SimpleTestCase):
                 return (200, b"<html>flower</html>")
             if url.endswith("/admin/monitoring/flower/api/workers?status=true"):
                 return (200, b'{"celery-worker-test": true}')
-            return (200, b"render_metrics_exporter_refresh_success 0\\n")
+            raise AssertionError("Unexpected probe target")
 
         request_probe.side_effect = inspect_target
         items = {r["name"]: r for r in monitor_statuses()}
         self.assertEqual(items["grafana"]["status"], "unconfigured")
         self.assertEqual(items["prometheus"]["status"], "unconfigured")
         self.assertEqual(items["flower"]["status"], "reachable")
-        self.assertEqual(items["render"]["status"], "degraded")
 
     @override_settings(
         MONITORING_CONSOLE_ENABLED=True,
         MONITORING_GRAFANA_URL="",
         MONITORING_PROMETHEUS_URL="",
         MONITORING_FLOWER_URL="http://amaris-monitoring-flower:10000",
-        MONITORING_RENDER_EXPORTER_URL="",
     )
     @patch("amaris_cms.monitoring_status._request")
     def test_flower_ui_without_live_workers_is_degraded(self, request_probe):
@@ -322,7 +319,6 @@ class RealMonitoringStatusTests(SimpleTestCase):
         MONITORING_GRAFANA_URL="http://grafana:3000",
         MONITORING_PROMETHEUS_URL="http://prometheus:9090",
         MONITORING_FLOWER_URL="http://flower:5555",
-        MONITORING_RENDER_EXPORTER_URL="http://exporter:10000",
     )
     @patch("amaris_cms.monitoring_status._request")
     def test_disabled_monitoring_never_probes_private_network(self, request_probe):
@@ -335,7 +331,6 @@ class RealMonitoringStatusTests(SimpleTestCase):
         MONITORING_GRAFANA_URL="http://grafana:3000",
         MONITORING_PROMETHEUS_URL="",
         MONITORING_FLOWER_URL="",
-        MONITORING_RENDER_EXPORTER_URL="",
     )
     @patch("amaris_cms.monitoring_status._request", return_value=(200, b"ok"))
     def test_live_only_when_server_really_responds(self, request_probe):
@@ -349,7 +344,6 @@ class RealMonitoringStatusTests(SimpleTestCase):
         MONITORING_GRAFANA_URL="http://user:secret@grafana:3000",
         MONITORING_PROMETHEUS_URL="",
         MONITORING_FLOWER_URL="",
-        MONITORING_RENDER_EXPORTER_URL="",
     )
     def test_invalid_proxy_upstream_is_denied(self):
         site = AmarisAdminSite()

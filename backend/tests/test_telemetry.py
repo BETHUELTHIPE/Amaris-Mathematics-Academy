@@ -189,7 +189,6 @@ class TelemetryTests(TestCase):
                 "OTEL_RESOURCE_ATTRIBUTES": "email=private@example.invalid",
                 "OTEL_DEPLOYMENT_ENVIRONMENT": "test",
                 "RELEASE_GIT_SHA": "a" * 40,
-                "RENDER_GIT_COMMIT": "",
             },
         ):
             self.assertEqual(

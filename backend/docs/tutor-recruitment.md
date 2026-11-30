@@ -27,7 +27,7 @@ Django Admin → Tutor applications lets staff with application view/change perm
 
 The application and documents commit before SMTP is attempted. The existing Django mail backend sends a plain-text/HTML acknowledgement to the authoritative verified account email, with the application reference and no qualification attachments. SMTP failure preserves the application with pending delivery, attempt count, next retry time and a non-sensitive error class. The applicant sees pending delivery and can retry after backoff.
 
-`content.tasks.deliver_tutor_application_acknowledgements` runs on notifications; beat retries every 30 seconds. Existing Render service discovery on 2026-10-15 returned no workers/cron services. Immediate submission/retry delivery works with the web service's configured SMTP; unattended outage recovery additionally requires a running notifications worker and beat, or an existing scheduler running:
+`content.tasks.deliver_tutor_application_acknowledgements` runs on notifications; beat retries every 30 seconds. The notification worker and Beat scheduler run together in the staging ECS singleton service. Immediate submission/retry delivery works with the web service's configured SMTP; unattended outage recovery additionally requires a running notifications worker and beat, or an existing scheduler running:
 
 ```sh
 cd backend
@@ -38,10 +38,4 @@ Do not mark external delivery verified until a controlled inbox receives the rea
 
 ## Release
 
-Backend PR targets production-release-20260923. Matching frontend PR targets render-live-current-20260918. Deploy backend/migration first and verify private storage/mail configuration, then frontend. An unauthenticated applicant may browse the page, but submission and downloads require verified authentication. Neither release is automatically authorised by preparation. Do not overwrite either production branch or mix their divergent histories.
-
-Before live release: required exact-head CI, current production backup/readiness, migration review, isolated staging upload/download/permission checks, controlled Supabase signup/login and SMTP inbox acceptance. No production database, file, Auth user or message was created during local implementation tests.
-
-## Local verification
-
-The full Django suite, formatting/lint/type checks, migration drift and strict OpenAPI validation are run for this change. Frontend unit tests exercise registration/verification/login redirects, duplicate-signup privacy, same-origin protection, authenticated multipart forwarding, size limits and JavaScript-free submission. The paired browser harness in `frontend/e2e/tutor_recruitment.py` runs real frontend/Django processes against isolated SQLite/private files, a fake Auth server and captured mail. It must not be represented as live Supabase or SMTP acceptance.
+Release the tested ECS task revisions through the protected AWS workflow. Verify private storage and mail configuration before promotion. Applicants may browse the page, while submission and downloads require verified authentication.

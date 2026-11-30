@@ -7,7 +7,7 @@ type AssistantResponse = {
   detail?: string;
 };
 
-function cmsBaseUrl(request: NextRequest): string {
+function cmsBaseUrl(): string {
   const configured = (process.env.CMS_API_URL || "").trim();
   if (configured) {
     try {
@@ -17,10 +17,7 @@ function cmsBaseUrl(request: NextRequest): string {
     }
   }
 
-  // Never send unconfigured staging traffic to production.
-  if (new URL(request.url).hostname === "amaris-mathematics-academy-live-students.onrender.com") {
-    return "https://amaris-production-web.onrender.com/api/v1";
-  }
+  // Never guess a backend: unconfigured environments get no assistant API.
   return "";
 }
 
@@ -82,7 +79,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ detail: "Keep your question under 1,200 characters." }, { status: 400 });
   }
 
-  const baseUrl = cmsBaseUrl(request);
+  const baseUrl = cmsBaseUrl();
   const fallback = publishedAnswer(message);
   if (!baseUrl) {
     return fallback ? publishedResponse(fallback) : NextResponse.json(

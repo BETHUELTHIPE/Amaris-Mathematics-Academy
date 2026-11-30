@@ -83,7 +83,7 @@ test("new dashboard component relies on student-owned API without Airflow secret
   assert.doesNotMatch(page + visual, /AIRFLOW_API_TOKEN|\/api\/v2\/dags|iframe|supabase\.service_role|GRAFANA_API_KEY/);
 });
 
-test("synthetic workflow records are impossible in the Render production build", async () => {
+test("synthetic workflow records are impossible in the production build", async () => {
   const localConfig = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
   const productionConfig = await readFile(new URL("../vite.node.config.ts", import.meta.url), "utf8");
   const api = await readFile(new URL("../lib/student-api.ts", import.meta.url), "utf8");

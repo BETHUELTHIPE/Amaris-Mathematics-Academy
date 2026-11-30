@@ -49,14 +49,14 @@ test("expiry display uses South African time independently of server timezone", 
 });
 
 test("marketing media URL must stay on the trusted CMS API origin", () => {
-  const base = "https://amaris-production-web.onrender.com/api/v1";
-  const good = "https://amaris-production-web.onrender.com/api/v1/marketing-media/12/";
+  const base = "https://api.example.test/api/v1";
+  const good = "https://api.example.test/api/v1/marketing-media/12/";
   assert.equal(safeCmsMediaUrl(good, base), good);
   for (const value of [
     "https://evil.example/api/v1/marketing-media/12/",
     "//evil.example/api/v1/marketing-media/12/",
-    "http://amaris-production-web.onrender.com/api/v1/marketing-media/12/",
-    "https://amaris-production-web.onrender.com/api/v1/marketing-media/12/?X-Amz-Signature=secret",
+    "http://api.example.test/api/v1/marketing-media/12/",
+    "https://api.example.test/api/v1/marketing-media/12/?X-Amz-Signature=secret",
     "javascript:alert(1)",
     "/api/v1/student/payments/12/",
   ]) {

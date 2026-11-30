@@ -12,7 +12,7 @@ test("Support Our Project offers the public shareable URL and social preview", (
   assert.match(page, /share-our-project/);
   assert.match(page, /alternates:\s*\{ canonical: PUBLIC_SUPPORT_URL \}/);
   assert.match(page, /openGraph:/);
-  assert.match(urls, /https:\/\/amaris-mathematics-academy-live-students\.onrender\.com\/support-our-project/);
+  assert.match(urls, /PUBLIC_SITE_ORIGIN \+ "\/support-our-project"/);
   assert.match(share, /value=\{PUBLIC_SUPPORT_URL\}/);
   assert.match(share, /readOnly/);
 });

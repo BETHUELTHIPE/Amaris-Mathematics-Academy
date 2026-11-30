@@ -30,7 +30,7 @@ Lists accept `q`, `resource_type`, `page`, return `{results, count, page, page_s
 
 ## Rollout and acceptance
 
-Deploy the backend migration and code before the paired frontend. Before promotion, verify CMS storage still uses the intended private admin bucket and the frontend points to the matching backend/auth project. Complete a real staging tutor upload, admin upload, student download and hide/permission check. Confirm downloaded bytes and original filename. Repeat at desktop/mobile widths and run accessibility checks. The Render services were observed suspended for billing during implementation, so live acceptance was not attempted.
+Deploy the backend migration and code before the paired frontend. Before promotion, verify CMS storage still uses the intended private admin bucket and the frontend points to the matching backend/auth project. Complete a real staging tutor upload, admin upload, student download and hide/permission check. Confirm downloaded bytes and original filename. Repeat at desktop/mobile widths and run accessibility checks.
 
 Rollback application code to the prior release while retaining the additive table and stored documents. Do not reverse the migration or delete learning resources as an application rollback.
 

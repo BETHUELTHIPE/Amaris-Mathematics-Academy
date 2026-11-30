@@ -34,8 +34,8 @@ def health_version(_request):
     return JsonResponse(
         {
             "status": "ok",
-            "git_sha": os.getenv("RENDER_GIT_COMMIT") or os.getenv("RELEASE_GIT_SHA") or "unknown",
-            "service": os.getenv("RENDER_SERVICE_NAME") or os.getenv("SERVICE_ROLE") or "amaris",
+            "git_sha": os.getenv("RELEASE_GIT_SHA") or "unknown",
+            "service": os.getenv("SERVICE_ROLE") or "amaris",
         }
     )
 
