@@ -1,0 +1,96 @@
+name: Stage the Amaris website CloudFront distribution
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-cloudfront-website-stage.yml]
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Provision the disabled website distribution and verify its $0 plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          aws --version
+          aws pricing-plan-manager list-subscriptions --region us-east-1 --max-items 20 >/dev/null
+          origin="$(aws elbv2 describe-load-balancers --names amaris-staging-alb --query 'LoadBalancers[0].DNSName' --output text)"
+          [[ "$origin" == amaris-staging-alb-*.eu-north-1.elb.amazonaws.com ]]
+          comment="Amaris Mathematics Academy AWS staging website"
+          config="$(mktemp)"
+          trap 'rm -f "$config"' EXIT
+          existing="$(aws cloudfront list-distributions --output json)"
+          matches="$(jq -ce --arg comment "$comment" '[.DistributionList.Items[]? | select(.Comment == $comment)]' <<<"$existing")"
+          if [[ "$(jq 'length' <<<"$matches")" == 0 ]]; then
+            jq -n --arg origin "$origin" --arg comment "$comment" '{
+              CallerReference: "amaris-staging-website-cloudfront-v1",
+              Comment: $comment,
+              Enabled: false,
+              HttpVersion: "http2and3",
+              IsIPV6Enabled: true,
+              Origins: {Quantity: 1, Items: [{
+                Id: "staging-website",
+                DomainName: $origin,
+                CustomOriginConfig: {
+                  HTTPPort: 80,
+                  HTTPSPort: 443,
+                  OriginProtocolPolicy: "https-only",
+                  OriginSslProtocols: {Quantity: 1, Items: ["TLSv1.2"]}
+                }
+              }]},
+              DefaultCacheBehavior: {
+                TargetOriginId: "staging-website",
+                ViewerProtocolPolicy: "redirect-to-https",
+                CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+              }
+            }' >"$config"
+            dist="$(aws cloudfront create-distribution --distribution-config "file://$config" --query Distribution --output json)"
+          else
+            dist="$(jq -ce 'select(length == 1) | .[0] | {Id, ARN, DomainName, DistributionConfig: {Enabled}}' <<<"$matches")"
+          fi
+          dist_id="$(jq -er 'select(.DistributionConfig.Enabled == false) | .Id' <<<"$dist")"
+          dist_arn="$(jq -er '.ARN' <<<"$dist")"
+          origin_host="$(jq -er '.DomainName' <<<"$dist")"
+          echo "Disabled distribution: $dist_id ($origin_host)"
+          aws cloudfront wait distribution-deployed --id "$dist_id"
+          plan="$(aws pricing-plan-manager list-subscriptions --region us-east-1 --output json |
+            jq -c --arg arn "$dist_arn" '[.subscriptions[]? | select(.resourceArns | index($arn))]')"
+          if [[ "$(jq 'length' <<<"$plan")" == 0 ]]; then
+            aws pricing-plan-manager create-subscription --region us-east-1 --plan-family CloudFront --plan-tier FREE \
+              --approval-mode MANUAL --resource-arns "$dist_arn" --client-token "amaris-staging-website-$dist_id" |
+              jq -e '.subscription | {arn, planTier, status} | select(.planTier == "FREE" and .status == "ACTIVE")'
+          else
+            jq -e '.[] | {arn, planTier, status} | select(.planTier == "FREE" and .status == "ACTIVE")' <<<"$plan"
+          fi
