@@ -46,7 +46,7 @@ jobs:
           cluster=amaris-ecs-staging
           service=amaris-web-staging-stateless
           stack=amaris-staging-paystack-green-46354240461-1
-          id="$(aws ecs list-service-deployments --cluster "$cluster" --service "$service" --max-items 1 \
+          id="$(aws ecs list-service-deployments --cluster "$cluster" --service "$service" --max-results 20 \
             --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
           aws ecs describe-service-deployments --service-deployment-arns "$id" \
             --query 'serviceDeployments[].{status:status,stage:lifecycleStage,reason:statusReason,rollback:rollback,alarm:alarms}'
