@@ -43,16 +43,20 @@ jobs:
       - name: Inspect the account's CloudFront distributions and staging origin
         shell: bash
         run: |
-          set -u
+          set -uo pipefail
           [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]] || exit 1
           echo 'CloudFront distributions'
-          aws cloudfront list-distributions --query 'DistributionList.{Quantity:Quantity,Distributions:Items[].{Id:Id,Comment:Comment,Enabled:Enabled,Status:Status,Domain:DomainName,Aliases:Aliases.Items,Origins:Origins.Items[].DomainName}}'
+          distributions="$(aws cloudfront list-distributions)" || exit 1
+          jq '{count: (.DistributionList.Quantity // 0), items: [(.DistributionList.Items // [])[] | {Id, Comment, Enabled, Status, DomainName, aliases: .Aliases.Items, origins: [.Origins.Items[].DomainName]}]}' <<<"$distributions"
           echo 'AWS account plan'
           aws freetier get-account-plan-state --region us-east-1 --query '{Plan:accountPlanType,Status:accountPlanStatus}'
           echo 'CloudFront stacks in Stockholm'
           aws cloudformation list-stacks --query "StackSummaries[?contains(StackName,'cdn') || contains(StackName,'cloudfront')].{Name:StackName,Status:StackStatus}"
           echo 'Prior lesson CDN distribution events'
-          aws cloudformation describe-stack-events --stack-name amaris-staging-course-video-cdn --no-paginate --query "StackEvents[?ResourceType=='AWS::CloudFront::Distribution'].{Status:ResourceStatus,Reason:ResourceStatusReason}"
+          old_stack="$(aws cloudformation list-stacks --query "reverse(sort_by(StackSummaries[?StackName=='amaris-staging-course-video-cdn'],&CreationTime))[0].StackId" --output text)"
+          if [[ -n "$old_stack" && "$old_stack" != None ]]; then
+            aws cloudformation describe-stack-events --stack-name "$old_stack" --no-paginate --query "StackEvents[?ResourceType=='AWS::CloudFront::Distribution'].{Time:Timestamp,Status:ResourceStatus,Reason:ResourceStatusReason}"
+          fi
           echo 'Staging load balancer and listeners'
           lb="$(aws elbv2 describe-load-balancers --names amaris-staging-alb --query 'LoadBalancers[0].{Arn:LoadBalancerArn,Name:DNSName,Scheme:Scheme,State:State.Code,IpType:IpAddressType}')"
           jq 'del(.Arn)' <<<"$lb"
@@ -72,3 +76,4 @@ jobs:
           timeout 15 openssl s_client -connect 16.171.164.5:443 </dev/null 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName
           echo 'Staging application version'
           curl -fsS --max-time 12 https://16.171.164.5/health/version/
+
