@@ -127,13 +127,12 @@ def _probe(tool, endpoint, time_bucket):
         return "unavailable"
 
 
-def monitor_statuses():
+def monitor_statuses(*, include_legacy=True):
     records = []
     enabled = settings.MONITORING_CONSOLE_ENABLED
-    names = (
-        *TOOL_SPECS,
-        ("render", "Render metrics", "MONITORING_RENDER_EXPORTER_URL", "/metrics"),
-    )
+    names = TOOL_SPECS
+    if include_legacy:
+        names += (("render", "Render metrics", "MONITORING_RENDER_EXPORTER_URL", "/metrics"),)
     for name, title, setting, _ in names:
         endpoint = getattr(settings, setting, "")
         configured = bool(enabled and endpoint)

@@ -1,6 +1,7 @@
-"""Superuser-only, read-only gateway to private Render monitoring services."""
+"""Superuser operations dashboard and read-only proxy for optional private consoles."""
 
 import json
+import re
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
@@ -14,6 +15,13 @@ from django.urls import path, reverse
 from django.views.decorators.csrf import csrf_exempt
 
 from .monitoring_status import is_private_monitoring_url, monitor_statuses
+
+AWS_MONITORING_LINKS = (
+    ("ECS services", "ecs", "/v2", "Running tasks, deployment history and service health."),
+    ("CloudWatch logs", "cloudwatch", "/home#logsV2:log-groups", "Application and worker log groups."),
+    ("CloudWatch alarms", "cloudwatch", "/home#alarmsV2:", "Alarm states and history for deployed services."),
+    ("X-Ray traces", "cloudwatch", "/home#xray:traces/query", "HTTP request and Celery task traces."),
+)
 
 PROXY_PREFIX = "/admin/monitoring/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -33,6 +41,20 @@ def _upstreams():
     }
 
 
+def _aws_monitoring_links():
+    region = settings.AMARIS_ADMIN_AWS_REGION
+    if not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+", region):
+        return []
+    links = []
+    for title, service, route, description in AWS_MONITORING_LINKS:
+        path, _, fragment = route.partition("#")
+        url = urllib_parse.urlunsplit(
+            ("https", f"{region}.console.aws.amazon.com", f"/{service}{path}", f"region={region}", fragment)
+        )
+        links.append({"title": title, "url": url, "description": description})
+    return links
+
+
 class AmarisAdminSite(AdminSite):
     index_template = "admin/amaris_index.html"
 
@@ -48,13 +70,12 @@ class AmarisAdminSite(AdminSite):
                     "has_module_perms": True,
                     "models": [
                         {
-                            "name": title,
-                            "object_name": tool,
-                            "admin_url": reverse("admin:amaris_monitoring_console", kwargs={"tool": tool}),
+                            "name": "Operations dashboard",
+                            "object_name": "dashboard",
+                            "admin_url": reverse("admin:amaris_monitoring_home"),
                             "perms": {"view": True},
                             "view_only": True,
                         }
-                        for tool, title in (("grafana", "Grafana"), ("prometheus", "Prometheus"), ("flower", "Flower"))
                     ],
                 }
             )
@@ -99,8 +120,12 @@ class AmarisAdminSite(AdminSite):
             {
                 **self.each_context(request),
                 "title": "Monitoring and operations",
-                "monitoring_enabled": settings.MONITORING_CONSOLE_ENABLED,
-                "monitoring_services": monitor_statuses(),
+                "aws_monitoring_links": _aws_monitoring_links(),
+                "monitoring_services": (
+                    [row for row in monitor_statuses(include_legacy=False) if row["configured"]]
+                    if settings.MONITORING_CONSOLE_ENABLED
+                    else []
+                ),
             },
         )
 
