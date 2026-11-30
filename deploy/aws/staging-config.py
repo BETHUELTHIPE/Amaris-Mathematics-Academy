@@ -5,42 +5,70 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
+import subprocess
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 PROJECT = "atyhhjwwxgzeurnwayay"
 SUPABASE_URL = f"https://{PROJECT}.supabase.co"
-RENDER_SERVICE = "srv-dam2iivcgkoc7383tq50"
+# One encrypted SecureString parameter per setting: <prefix>/<SETTING_NAME>.
+# Seed them with deploy/aws/put-staging-source.sh. Override only for tests/other accounts.
+SOURCE_PREFIX = os.environ.get("STAGING_SOURCE_SSM_PREFIX", "/amaris/aws-staging/source").rstrip("/")
+REQUIRED_SOURCE = (
+    "SUPABASE_URL",
+    "DATABASE_URL",
+    "SUPABASE_S3_ACCESS_KEY_ID",
+    "SUPABASE_S3_SECRET_ACCESS_KEY",
+)
+SETTING_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, fp, code, msg, headers, newurl):
-        return None
+def _json_documents(text):
+    """Yield every JSON document in text (the AWS CLI may print one per page)."""
+    decoder = json.JSONDecoder()
+    position = 0
+    while position < len(text):
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position >= len(text):
+            return
+        document, position = decoder.raw_decode(text, position)
+        yield document
 
 
-def read_render_staging():
-    request = urllib.request.Request(
-        f"https://api.render.com/v1/services/{RENDER_SERVICE}/env-vars?limit=100",
-        headers={"Authorization": f"Bearer {os.environ['RENDER_API_KEY']}"},
+def read_staging_source(prefix=SOURCE_PREFIX, run=subprocess.run):
+    """Read the staging source settings from AWS SSM Parameter Store (decrypted)."""
+    result = run(
+        ["aws", "ssm", "get-parameters-by-path", "--path", prefix, "--with-decryption", "--output", "json"],
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
     )
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
-        records = json.loads(response.read(1024 * 1024))
-    return {record["envVar"]["key"]: record["envVar"]["value"] for record in records}
+    if result.returncode != 0:
+        raise OSError("AWS SSM read failed")
+    values = {}
+    for document in _json_documents(result.stdout):
+        for parameter in document.get("Parameters", []):
+            name = parameter["Name"].rsplit("/", 1)[-1]
+            if SETTING_NAME.fullmatch(name) and isinstance(parameter.get("Value"), str):
+                values[name] = parameter["Value"]
+    return values
 
 
-def validate_database(render):
-    if render["SUPABASE_URL"].rstrip("/") != SUPABASE_URL:
+def validate_database(source):
+    if source["SUPABASE_URL"].rstrip("/") != SUPABASE_URL:
         raise ValueError("Unexpected staging Auth project.")
-    dsn = urllib.parse.urlsplit(render["DATABASE_URL"])
+    dsn = urllib.parse.urlsplit(source["DATABASE_URL"])
     host = dsn.hostname or ""
     user = urllib.parse.unquote(dsn.username or "")
     direct = host == f"db.{PROJECT}.supabase.co" and user == "postgres"
     pooled = host.endswith(".pooler.supabase.com") and user == f"postgres.{PROJECT}"
     if dsn.scheme not in {"postgres", "postgresql"} or not (direct or pooled):
         raise ValueError("Unexpected staging database project.")
-    if render.get("DATABASE_SCHEMA", "public") != "public":
+    if source.get("DATABASE_SCHEMA", "public") != "public":
         raise ValueError("Unexpected staging database schema.")
 
 
@@ -66,11 +94,16 @@ def main():
         parser.error("An AWS public IPv4 address is required.")
     os.umask(0o077)
     try:
-        render = read_render_staging()
-    except (OSError, KeyError, TypeError, ValueError):
-        raise SystemExit("Unable to read the Render staging configuration.") from None
+        source = read_staging_source()
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        raise SystemExit("Unable to read the staging source configuration from AWS SSM.") from None
+    missing = [name for name in REQUIRED_SOURCE if not source.get(name)]
+    if not (os.environ.get("STAGING_SUPABASE_PUBLISHABLE_KEY") or source.get("SUPABASE_PUBLISHABLE_KEY")):
+        missing.append("SUPABASE_PUBLISHABLE_KEY")
+    if missing:
+        raise SystemExit(f"Missing staging source parameters under {SOURCE_PREFIX}: {', '.join(missing)}.")
     try:
-        validate_database(render)
+        validate_database(source)
     except (KeyError, ValueError):
         raise SystemExit("The staging database isolation check failed.") from None
 
@@ -78,7 +111,7 @@ def main():
     site = f"https://{address}"
     key_file = args.directory / "django-key"
     django_secret = key_file.read_text().strip() if key_file.is_file() else secrets.token_urlsafe(64)
-    publishable_key = os.environ.get("STAGING_SUPABASE_PUBLISHABLE_KEY") or render["SUPABASE_PUBLISHABLE_KEY"]
+    publishable_key = os.environ.get("STAGING_SUPABASE_PUBLISHABLE_KEY") or source["SUPABASE_PUBLISHABLE_KEY"]
     frontend = {
         "SITE_URL": site,
         "SUPABASE_URL": SUPABASE_URL,
@@ -97,7 +130,7 @@ def main():
         "SERVICE_ROLE": "web",
         "PUBLIC_SITE_URL": site,
         "PUBLIC_API_URL": site,
-        "DATABASE_URL": render["DATABASE_URL"],
+        "DATABASE_URL": source["DATABASE_URL"],
         "DATABASE_SCHEMA": "public",
         "DATABASE_SSL_REQUIRED": "true",
         "DATABASE_CONN_MAX_AGE": "60",
@@ -121,8 +154,8 @@ def main():
         backend[f"PAYFAST_{suffix}"] = os.environ[f"PAYFAST_SANDBOX_{suffix}"]
     storage = {
         "SUPABASE_S3_ENDPOINT_URL": f"https://{PROJECT}.storage.supabase.co/storage/v1/s3",
-        "SUPABASE_S3_ACCESS_KEY_ID": render.get("SUPABASE_S3_ACCESS_KEY_ID", ""),
-        "SUPABASE_S3_SECRET_ACCESS_KEY": render.get("SUPABASE_S3_SECRET_ACCESS_KEY", ""),
+        "SUPABASE_S3_ACCESS_KEY_ID": source.get("SUPABASE_S3_ACCESS_KEY_ID", ""),
+        "SUPABASE_S3_SECRET_ACCESS_KEY": source.get("SUPABASE_S3_SECRET_ACCESS_KEY", ""),
         "SUPABASE_S3_ADMIN_BUCKET": "amaris-staging-admin",
         "SUPABASE_S3_STUDENT_BUCKET": "amaris-staging-students",
         "SUPABASE_S3_REGION": "eu-west-1",
@@ -131,11 +164,11 @@ def main():
         raise SystemExit("The staging Supabase S3 credentials are missing.")
     backend.update(storage, SUPABASE_S3_REQUIRED="true")
     for key in ("SUPABASE_STORAGE_ENABLED", "TUTOR_BANK_FERNET_KEY"):
-        if render.get(key):
-            backend[key] = render[key]
+        if source.get(key):
+            backend[key] = source[key]
     mail_fields = ("EMAIL_HOST", "EMAIL_PORT", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD",
                    "EMAIL_USE_TLS", "EMAIL_USE_SSL", "DEFAULT_FROM_EMAIL")
-    mail = {key: render[key] for key in mail_fields if render.get(key)}
+    mail = {key: source[key] for key in mail_fields if source.get(key)}
     if {"EMAIL_HOST", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD"} <= mail.keys():
         backend.update(mail, EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend")
     store_settings(args.directory / "backend.env", backend)
