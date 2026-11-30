@@ -1,0 +1,72 @@
+name: Diagnose the approved staging X-Ray rollout
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-xray-approved-rollout-status.yml]
+
+permissions: {}
+
+jobs:
+  placement:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect ECS rollback, X-Ray exports and temporary stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          stack=amaris-staging-paystack-green-46354240461-1
+          id="$(aws ecs list-service-deployments --cluster "$cluster" --service "$service" --max-items 1 \
+            --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
+          aws ecs describe-service-deployments --service-deployment-arns "$id" \
+            --query 'serviceDeployments[].{status:status,stage:lifecycleStage,reason:statusReason,rollback:rollback,alarm:alarms}'
+          aws ecs describe-services --cluster "$cluster" --services "$service" \
+            --query 'services[].{task:taskDefinition,count:runningCount,pending:pendingCount,deployments:deployments[].{status:status,rollout:rolloutState,reason:rolloutStateReason,running:runningCount}}'
+          if data="$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].StackStatus' --output text 2>&1)"; then
+            echo "Approved temporary stack status $data"
+          else
+            [[ "$data" == *"does not exist"* ]] || { printf '%s\n' "$data" >&2; exit 1; }
+            echo "Approved temporary stack no longer exists."
+          fi
+          aws ec2 describe-instances --filters "Name=tag:aws:cloudformation:stack-name,Values=$stack" \
+            --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name}'
+          aws ec2 describe-volumes --filters "Name=tag:aws:cloudformation:stack-name,Values=$stack" \
+            --query 'Volumes[].{id:VolumeId,state:State}'
+          ids="$(aws xray get-trace-summaries --start-time 2026-11-30T04:35:00Z --end-time "$(date -u +%FT%TZ)" \
+            --filter-expression 'service("amaris-web-staging")' --query 'TraceSummaries[].Id' --output text)"
+          for id in $ids; do
+            [[ "$id" =~ ^1-[a-f0-9]{8}-[a-f0-9]{24}$ ]] || continue
+            aws xray batch-get-traces --trace-ids "$id" | jq -c '
+              .Traces[].Segments[].Document | fromjson | select(.name == "amaris-web-staging") |
+              {trace_id, release: .service.version, operation: .annotations.operation, environment: .annotations.environment}'
+          done
