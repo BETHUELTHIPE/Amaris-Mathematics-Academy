@@ -90,8 +90,9 @@ def web_probe(mode, *nodes):
         script.write_text("""#!/usr/bin/env bash
 set -euo pipefail
 for index in {1..96}; do
-  curl --noproxy '*' --silent --show-error --fail --max-time 3 \\
-    -o /dev/null -H 'Host: 16.171.164.5' "http://$1:8081/api/v1/courses/"
+  code="$(curl --noproxy '*' --silent --show-error --max-time 3 \\
+    -o /dev/null -w '%{http_code}' -H 'Host: 16.171.164.5' "http://$1:8081/api/v1/student/library/")"
+  [[ "$code" == 401 || "$code" == 403 ]]
 done
 """)
         subprocess.run(["bash", "deploy/aws/ecs/run-on-host.sh", EDGE, str(script), nodes[0]], check=True)
