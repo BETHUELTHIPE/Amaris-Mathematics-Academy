@@ -1,0 +1,122 @@
+name: Rebuild and scan the tested ECS-only website images
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-ecs-only-image-recovery.yml]
+
+permissions: {}
+
+jobs:
+  image:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      RELEASE_SHA: 9dd736fbfdcac80db291de1f968c552a99c54cfc
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm that all tested source files match the recovery build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tested_sha=bac3619a1cdd174767053d2d354e030ee9b57937
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          git diff --exit-code "$tested_sha" "$RELEASE_SHA" -- backend frontend
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46462929122" |
+            jq -e --arg sha "$tested_sha" '.head_sha==$sha and .name=="Verify and publish the ECS-only staging website"' >/dev/null
+          for run in '46462929122 django' '46462929122 frontend'; do
+            read -r id check <<<"$run"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" |
+              jq -e --arg check "$check" '[.jobs[] | select(.name==$check and .conclusion=="success")] | length==1' >/dev/null
+          done
+          echo 'The identical Django and frontend source passed the application test gates.'
+      - name: Build the exact ARM64 website release
+        run: |
+          set -euo pipefail
+          docker build -f backend/Dockerfile -t amaris-ecs-backend:verified --label "org.opencontainers.image.revision=$RELEASE_SHA" backend
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-ecs-frontend:verified \
+            --label "org.opencontainers.image.revision=$RELEASE_SHA" --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 frontend
+          for image in amaris-ecs-backend:verified amaris-ecs-frontend:verified; do
+            [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" == arm64 ]]
+          done
+      - name: Verify the standalone frontend uses the staging origin
+        run: |
+          set -euo pipefail
+          docker run --rm --detach --name amaris-ecs-preview -p 127.0.0.1:3000:3000 amaris-ecs-frontend:verified
+          trap 'docker stop amaris-ecs-preview >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 5 http://127.0.0.1:3000/matric-upgrades -o "$RUNNER_TEMP/page.html"; then
+              grep -Fq 'https://16.171.164.5/matric-upgrades' "$RUNNER_TEMP/page.html"
+              grep -Fq 'href="/admin/"' "$RUNNER_TEMP/page.html"
+              ! grep -Fiq 'onrender.com' "$RUNNER_TEMP/page.html"
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Scan the backend for fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-ecs-backend:verified
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - name: Scan the frontend for fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-ecs-frontend:verified
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Publish the verified image to the existing staging ECR repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          repository=amaris-staging-frontend
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          for component in backend frontend; do
+            tag="ecs-only-verified-$component-$RELEASE_SHA"
+            docker tag "amaris-ecs-$component:verified" "$registry/$repository:$tag"
+            docker push "$registry/$repository:$tag"
+            digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf '%s release %s ECR digest %s\n' "$component" "$RELEASE_SHA" "$digest"
+          done
