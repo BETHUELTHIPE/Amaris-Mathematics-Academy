@@ -220,7 +220,13 @@ class TelemetryTests(TestCase):
         with self.assertRaisesRegex(ValueError, "unchanged"):
             call("fail")
 
-    def test_real_otlp_payload_and_web_to_celery_propagation(self):
+    def test_real_otlp_payload_and_wsgi_to_celery_propagation(self):
+        self._check_telemetry_through_entrypoint("wsgi")
+
+    def test_real_otlp_payload_and_asgi_to_celery_propagation(self):
+        self._check_telemetry_through_entrypoint("asgi")
+
+    def _check_telemetry_through_entrypoint(self, entrypoint):
         payloads = []
 
         class Receiver(BaseHTTPRequestHandler):
@@ -239,6 +245,7 @@ class TelemetryTests(TestCase):
         environment = {
             **os.environ,
             "PYTHONPATH": str(BACKEND),
+            "AMARIS_TEST_TELEMETRY_ENTRYPOINT": entrypoint,
             "DJANGO_DEBUG": "true",
             "DJANGO_SETTINGS_MODULE": "amaris_cms.settings",
             "DATABASE_URL": "sqlite:///:memory:",

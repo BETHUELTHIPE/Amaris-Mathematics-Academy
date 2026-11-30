@@ -50,6 +50,7 @@ OPERATIONS = frozenset(
 )
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 DB_OPERATIONS = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "COMMIT", "ROLLBACK", "BEGIN"})
+HTTP_EXCLUDED_URLS = r"/health(?:/|$),/metrics(?:/|$),/admin(?:/|$),/static/,/media/"
 
 
 def enabled() -> bool:
@@ -167,7 +168,7 @@ class PrivacyExporter(SpanExporter):
         self.delegate.shutdown()
 
 
-def initialize_tracing(role: str = "web") -> bool:
+def initialize_tracing(role: str = "web", *, instrument_django: bool = True) -> bool:
     global _provider, _initialized_pid
     if not enabled():
         return False
@@ -227,11 +228,12 @@ def initialize_tracing(role: str = "web") -> bool:
             CORRELATION.propagate = False
             if not CORRELATION.handlers:
                 CORRELATION.addHandler(logging.StreamHandler())
-        DjangoInstrumentor().instrument(
-            tracer_provider=provider,
-            excluded_urls=r"/health(?:/|$),/metrics(?:/|$),/admin(?:/|$),/static/,/media/",
-            response_hook=log_xray_response if destination == "xray" else None,
-        )
+        if instrument_django:
+            DjangoInstrumentor().instrument(
+                tracer_provider=provider,
+                excluded_urls=HTTP_EXCLUDED_URLS,
+                response_hook=log_xray_response if destination == "xray" else None,
+            )
         CeleryInstrumentor().instrument(tracer_provider=provider)
         PsycopgInstrumentor().instrument(tracer_provider=provider, capture_parameters=False)
         RedisInstrumentor().instrument(tracer_provider=provider)
@@ -243,7 +245,47 @@ def initialize_tracing(role: str = "web") -> bool:
         return False
 
 
+def instrument_asgi(application):
+    if not initialize_tracing("web", instrument_django=False):
+        return application
+
+    log_xray = os.getenv("AMARIS_OTEL_DESTINATION") == "xray"
+
+    async def correlate_response(scope, receive, send):
+        async def send_with_trace(message):
+            if log_xray and message["type"] == "http.response.start":
+                log_xray_status(trace.get_current_span(), message["status"])
+            await send(message)
+
+        await application(scope, receive, send_with_trace)
+
+    try:
+        from opentelemetry.instrumentation.asgi import OpenTelemetryMiddleware
+
+        instrumented = OpenTelemetryMiddleware(
+            correlate_response,
+            excluded_urls=HTTP_EXCLUDED_URLS,
+            tracer_provider=_provider,
+            exclude_spans=["receive", "send"],
+        )
+    except Exception:
+        LOGGER.warning("ASGI tracing could not start. Application processing continues.")
+        return application
+
+    async def traced_application(scope, receive, send):
+        if scope["type"] == "http":
+            await instrumented(scope, receive, send)
+        else:
+            await application(scope, receive, send)
+
+    return traced_application
+
+
 def log_xray_response(span, request, response):
+    log_xray_status(span, response.status_code)
+
+
+def log_xray_status(span, status):
     from .xray_exporter import xray_trace_id
 
     if span is not None and span.is_recording() and span.get_span_context().trace_flags.sampled:
@@ -252,7 +294,7 @@ def log_xray_response(span, request, response):
                 {
                     "event": "xray_request",
                     "xray_trace_id": xray_trace_id(span.get_span_context().trace_id),
-                    "status": response.status_code,
+                    "status": status,
                 }
             )
         )
