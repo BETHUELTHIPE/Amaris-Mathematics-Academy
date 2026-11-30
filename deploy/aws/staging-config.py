@@ -121,6 +121,9 @@ def main():
             django_secret.encode(), b"amaris/aws-staging/password-recovery", "sha256"
         ).hex(),
     }
+    # The web-vitals routes report the deployed commit; the release workflow pins it as FRONTEND_SHA.
+    if os.environ.get("FRONTEND_SHA"):
+        frontend["RELEASE_GIT_SHA"] = os.environ["FRONTEND_SHA"]
     backend = {
         "DJANGO_DEBUG": "false",
         "DJANGO_SECRET_KEY": django_secret,

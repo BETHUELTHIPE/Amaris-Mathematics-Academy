@@ -82,6 +82,19 @@ class MainTests(unittest.TestCase):
         self.assertIn("SUPABASE_S3_REQUIRED=true\n", files["backend.env"])
         self.assertIn("SITE_URL=https://16.171.164.5\n", files["frontend.env"])
 
+    def test_frontend_release_sha_comes_from_the_pinned_frontend_commit(self):
+        files = self.run_main(GOOD, {"FRONTEND_SHA": "b" * 40})
+        self.assertIn(f"RELEASE_GIT_SHA={'b' * 40}\n", files["frontend.env"])
+        self.assertIn(f"RELEASE_GIT_SHA={'a' * 40}\n", files["backend.env"])
+        self.assertNotIn("RELEASE_GIT_SHA", self.run_main(GOOD)["frontend.env"])
+
+    def test_staging_exports_every_url_the_release_code_requires(self):
+        files = self.run_main(GOOD)
+        for name in ("PUBLIC_SITE_URL", "PUBLIC_API_URL"):
+            self.assertIn(f"{name}=https://16.171.164.5\n", files["backend.env"])
+        self.assertIn("SITE_URL=https://16.171.164.5\n", files["frontend.env"])
+        self.assertIn("CMS_API_URL=http://amaris-gateway:8080/api/v1\n", files["frontend.env"])
+
     def test_publishable_key_may_come_from_the_workflow_secret(self):
         values = {key: value for key, value in GOOD.items() if key != "SUPABASE_PUBLISHABLE_KEY"}
         files = self.run_main(values, {"STAGING_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_FROM_SECRET"})
