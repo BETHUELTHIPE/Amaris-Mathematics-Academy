@@ -8,5 +8,3 @@ __pycache__
 *.crt
 logs
 tests
-render/README.md
-render/render.yaml
