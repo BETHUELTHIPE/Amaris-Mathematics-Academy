@@ -1,0 +1,74 @@
+name: Inspect CloudFront and the AWS staging origin
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-cloudfront-staging-audit.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect the account's CloudFront distributions and staging origin
+        shell: bash
+        run: |
+          set -u
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]] || exit 1
+          echo 'CloudFront distributions'
+          aws cloudfront list-distributions --query 'DistributionList.{Quantity:Quantity,Distributions:Items[].{Id:Id,Comment:Comment,Enabled:Enabled,Status:Status,Domain:DomainName,Aliases:Aliases.Items,Origins:Origins.Items[].DomainName}}'
+          echo 'AWS account plan'
+          aws freetier get-account-plan-state --region us-east-1 --query '{Plan:accountPlanType,Status:accountPlanStatus}'
+          echo 'CloudFront stacks in Stockholm'
+          aws cloudformation list-stacks --query "StackSummaries[?contains(StackName,'cdn') || contains(StackName,'cloudfront')].{Name:StackName,Status:StackStatus}"
+          echo 'Prior lesson CDN distribution events'
+          aws cloudformation describe-stack-events --stack-name amaris-staging-course-video-cdn --no-paginate --query "StackEvents[?ResourceType=='AWS::CloudFront::Distribution'].{Status:ResourceStatus,Reason:ResourceStatusReason}"
+          echo 'Staging load balancer and listeners'
+          lb="$(aws elbv2 describe-load-balancers --names amaris-staging-alb --query 'LoadBalancers[0].{Arn:LoadBalancerArn,Name:DNSName,Scheme:Scheme,State:State.Code,IpType:IpAddressType}')"
+          jq 'del(.Arn)' <<<"$lb"
+          lb_arn="$(jq -r '.Arn // empty' <<<"$lb")"
+          if [[ -n "$lb_arn" ]]; then
+            aws elbv2 describe-listeners --load-balancer-arn "$lb_arn" --query 'Listeners[].{Port:Port,Protocol:Protocol,Actions:DefaultActions[].Type,CertificateCount:length(Certificates || `[]`)}'
+          fi
+          echo 'Stockholm and CloudFront-issued certificate names'
+          for region in eu-north-1 us-east-1; do
+            aws acm list-certificates --region "$region" --certificate-statuses ISSUED --query 'CertificateSummaryList[].DomainName'
+          done
+          echo 'Public Route 53 zones'
+          aws route53 list-hosted-zones --query 'HostedZones[?Config.PrivateZone==`false`].Name'
+          echo 'Staging edge DNS entries'
+          aws ec2 describe-instances --filters Name=ip-address,Values=16.171.164.5 --query 'Reservations[].Instances[].{DNS:PublicDnsName,State:State.Name}'
+          echo 'Staging edge certificate names'
+          timeout 15 openssl s_client -connect 16.171.164.5:443 </dev/null 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName
+          echo 'Staging application version'
+          curl -fsS --max-time 12 https://16.171.164.5/health/version/
