@@ -1,4 +1,4 @@
-"""Read-only gate: do not deploy Render staging unless its *actual* DB credentials are isolated.
+"""Read-only gate: do not deploy staging unless its *actual* DB credentials are isolated.
 
 This is deliberately an independent connection using a staging-only protected GitHub
 environment secret. Never fall back to the production DATABASE_URL.
@@ -15,9 +15,6 @@ from psycopg.rows import dict_row
 
 EXPECTED_ROLE = "amaris_staging_app"
 EXPECTED_SCHEMA = "amaris_staging"
-RENDER_STAGE_HOST = "dpg-dam2gj6k1f9s73e81tmg-a"
-RENDER_STAGE_DATABASE = "amaris_staging_postgres"
-RENDER_STAGE_ROLE = "amaris_staging_postgres_user"
 
 
 STAGING_SUPABASE_PROJECT_REF = "atyhhjwwxgzeurnwayay"
@@ -52,32 +49,6 @@ def validate_dedicated_staging_facts(facts):
         facts
         and facts["database_name"] == "postgres"
         and facts["database_role"] == "postgres"
-        and facts["schema_name"] == "public"
-    )
-
-
-def is_isolated_render_staging_dsn(dsn: str) -> bool:
-    """Allow only the existing, independently identified Render staging resource."""
-    try:
-        parsed = urlsplit(dsn)
-        return bool(
-            parsed.scheme in ("postgres", "postgresql")
-            and parsed.hostname
-            in (RENDER_STAGE_HOST, RENDER_STAGE_HOST + ".frankfurt-postgres.render.com")
-            and parsed.port in (None, 5432)
-            and unquote(parsed.username or "") == RENDER_STAGE_ROLE
-            and parsed.password
-            and unquote(parsed.path).lstrip("/") == RENDER_STAGE_DATABASE
-        )
-    except ValueError:
-        return False
-
-
-def validate_render_facts(facts):
-    return bool(
-        facts
-        and facts["database_name"] == RENDER_STAGE_DATABASE
-        and facts["database_role"] == RENDER_STAGE_ROLE
         and facts["schema_name"] == "public"
     )
 
@@ -152,20 +123,6 @@ def main() -> int:
         # READ ONLY: this check does not run migrations, export records, or create objects.
         with psycopg.connect(dsn, connect_timeout=12, row_factory=dict_row) as conn:
             conn.execute("SET TRANSACTION READ ONLY")
-            if is_isolated_render_staging_dsn(dsn):
-                facts = conn.execute(
-                    "SELECT current_database() AS database_name, current_user AS database_role, current_schema() AS schema_name"
-                ).fetchone()
-                if not validate_render_facts(facts):
-                    print(
-                        "Staging release blocked: isolated Render database identity mismatch.",
-                        file=sys.stderr,
-                    )
-                    return 1
-                print(
-                    "PASS: actual Render connection uses the isolated staging database and role."
-                )
-                return 0
             if is_dedicated_supabase_staging_dsn(dsn):
                 facts = conn.execute(
                     "SELECT current_database() AS database_name, current_user AS database_role, current_schema() AS schema_name"

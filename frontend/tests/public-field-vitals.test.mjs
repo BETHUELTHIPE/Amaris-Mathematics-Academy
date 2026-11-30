@@ -35,7 +35,7 @@ test("rum beacon rejects cross-origin, unexpected fields and unconfigured backen
   assert.match(endpoint, /process\.env\.RUM_INGEST_TOKEN/);
   assert.match(endpoint, /process\.env\.RUM_FORWARD_ENABLED/);
   assert.match(endpoint, /X-Amaris-Rum-Release/);
-  assert.match(endpoint, /process\.env\.RENDER_GIT_COMMIT/);
+  assert.match(endpoint, /process\.env\.RELEASE_GIT_SHA/);
   assert.match(endpoint, /response\.status === 204 \? 204 : 503/);
   assert.match(endpoint, /AbortSignal\.timeout\(3000\)/);
   assert.doesNotMatch(endpoint, /console\.(log|info)\(|authorization|request\.headers\.get\("cookie"\)/);

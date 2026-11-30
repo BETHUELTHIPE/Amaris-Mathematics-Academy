@@ -4,8 +4,9 @@ import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { getManagedBrand } from "@/lib/cms";
 import { aiCurriculum, aiQualification } from "@/lib/ai-software-developer";
+import { PUBLIC_SITE_ORIGIN } from "@/lib/public-site";
 
-const pageUrl = "https://amaris-mathematics-academy-live-students.onrender.com/ai-software-developer";
+const pageUrl = PUBLIC_SITE_ORIGIN + "/ai-software-developer";
 export const metadata: Metadata = {
   title: "Artificial Intelligence Software Developer | NQF Level 5",
   description: "Explore the Occupational Certificate: Artificial Intelligence Software Developer, NQF Level 5, 209 credits. View all 26 modules. Amaris is not yet accredited; accreditation application in progress. Enquiries only.",

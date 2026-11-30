@@ -12,7 +12,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-LIVE_URL = "https://amaris-mathematics-academy-live-students.onrender.com"
+LIVE_URL = os.environ.get("AMARIS_BASE_URL", "http://127.0.0.1:3000").rstrip("/")
 OUT = Path("artifacts/live-student-dashboard")
 OUT.mkdir(parents=True, exist_ok=True)
 VIEWPORTS = {

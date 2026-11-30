@@ -1,6 +1,6 @@
 """Small, privacy-preserving first-party Web Vitals histogram collector.
 
-Only server-to-server requests holding the shared Render secret can write.
+Only server-to-server requests holding the shared private secret can write.
 The database stores *only* daily counters in fixed buckets. There are no
 session IDs, student identifiers, exact URLs, IP addresses or event logs.
 """

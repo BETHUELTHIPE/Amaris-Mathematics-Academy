@@ -1,9 +1,10 @@
+import { PUBLIC_SITE_ORIGIN } from "./public-site";
+
 /** The public, shareable address for Amaris's support page.
  * Keep this independent of browser location, which may be a staging URL or
  * contain private query parameters. Safe in React Server and Client Components.
  */
-export const PUBLIC_SUPPORT_URL =
-  "https://amaris-mathematics-academy-live-students.onrender.com/support-our-project";
+export const PUBLIC_SUPPORT_URL = PUBLIC_SITE_ORIGIN + "/support-our-project";
 
 export const SUPPORT_SHARE_TITLE = "Support Our Project | Amaris Mathematics Academy";
 export const SUPPORT_SHARE_MESSAGE =

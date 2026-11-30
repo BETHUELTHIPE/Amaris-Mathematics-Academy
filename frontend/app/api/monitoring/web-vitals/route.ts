@@ -60,11 +60,11 @@ export async function POST(request: Request) {
   }
   if (++acceptedInMinute > 300) return response(429);
 
-  // No identifier or exact URL is logged. Render logs are temporary; reporting
+  // No identifier or exact URL is logged. Container logs are temporary; reporting
   // p75 requires collecting enough real user samples for each route and metric.
-  // The release SHA is injected by Render SERVER-SIDE and is never accepted
+  // The release SHA is injected by the deployment SERVER-SIDE and is never accepted
   // from the browser. This permits accurate per-release p75 comparisons.
-  const release = (process.env.RENDER_GIT_COMMIT || "").slice(0, 12);
+  const release = (process.env.RELEASE_GIT_SHA || "").slice(0, 12);
   console.info("amaris_dashboard_vital", JSON.stringify({ page, device, metric, value, release }));
   return response(204);
 }

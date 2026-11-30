@@ -24,13 +24,13 @@ test("academic credentials distinguish complete degrees from partial studies", (
 });
 
 test("About page accurately represents the Amaris platform technology", () => {
-  for (const technology of ["Next.js", "TypeScript", "Django REST Framework", "Supabase", "Docker", "Render", "Celery", "PayFast", "Grafana", "Prometheus"]) {
+  for (const technology of ["Next.js", "TypeScript", "Django REST Framework", "Supabase", "Docker", "AWS ECS", "Celery", "PayFast", "Grafana", "Prometheus"]) {
     assert.ok(profile.includes(technology), "Missing platform technology: " + technology);
   }
   assert.match(profile, /in development or staging verification/);
 });
 
-test("About page explains Redis and separates AWS architecture experience from live hosting", () => {
+test("About page explains Redis and lists the AWS architecture experience", () => {
   for (const technology of [
     "Redis / Valkey broker", "Celery Beat", "Asynchronous notifications",
     "Amazon S3", "Amazon ECS Fargate", "Amazon RDS PostgreSQL", "Amazon CloudFront",
@@ -38,6 +38,5 @@ test("About page explains Redis and separates AWS architecture experience from l
   ]) {
     assert.ok(profile.includes(technology), "Missing Redis or AWS technology: " + technology);
   }
-  assert.match(profile, /Amaris runs on Render and Supabase/);
-  assert.match(profile, /AWS is not presented as/);
+  assert.match(profile, /Amaris runs on Amazon ECS and Supabase/);
 });
