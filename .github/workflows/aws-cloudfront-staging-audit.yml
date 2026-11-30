@@ -72,6 +72,15 @@ jobs:
           aws route53 list-hosted-zones --query 'HostedZones[?Config.PrivateZone==`false`].Name'
           echo 'Staging edge DNS entries'
           aws ec2 describe-instances --filters Name=ip-address,Values=16.171.164.5 --query 'Reservations[].Instances[].{DNS:PublicDnsName,State:State.Name}'
+          echo 'Staging network resources'
+          vpc="$(aws elbv2 describe-load-balancers --names amaris-staging-alb --query 'LoadBalancers[0].VpcId' --output text)"
+          if [[ "$vpc" == vpc-* ]]; then
+            aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" --query 'Subnets[].{Id:SubnetId,AZ:AvailabilityZone,Name:Tags[?Key==`Name`].Value|[0],FreeAddresses:AvailableIpAddressCount}'
+            aws ec2 describe-instances --filters "Name=vpc-id,Values=$vpc" Name=instance-state-name,Values=running --query 'Reservations[].Instances[].{Id:InstanceId,Name:Tags[?Key==`Name`].Value|[0],Subnet:SubnetId,Groups:SecurityGroups[].GroupId,PublicDNS:PublicDnsName}'
+            aws ec2 describe-route-tables --filters "Name=vpc-id,Values=$vpc" --query 'RouteTables[].{Subnets:Associations[].SubnetId,Main:Associations[].Main,InternetGateway:Routes[?DestinationCidrBlock==`0.0.0.0/0` || DestinationIpv6CidrBlock==`::/0`].GatewayId}'
+          fi
+          echo 'Existing CloudFront VPC origins'
+          aws cloudfront list-vpc-origins --query 'VpcOriginList.Items[].{Id:Id,Status:Status,Origin:OriginEndpointArn}'
           echo 'Staging edge certificate names'
           timeout 15 openssl s_client -connect 16.171.164.5:443 </dev/null 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName
           echo 'Staging application version'
