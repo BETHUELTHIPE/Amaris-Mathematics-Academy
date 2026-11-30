@@ -159,6 +159,7 @@ export type ProtectedLesson = {
     video: null | {
       provider: string;
       youtube_video_id: string;
+      playback_url?: string;
       duration_seconds: number;
     };
   };
@@ -339,6 +340,18 @@ export async function downloadStudentCourseInvoice(reference: string): Promise<R
 export async function getStudentCourses(): Promise<StudentCourse[]> {
   if (__E2E_SYNTHETIC_STUDENT__) return __E2E_SYNTHETIC_WORKFLOWS__ ? visualTestCourses : [];
   return studentFetch<StudentCourse[]>("/student/courses/");
+}
+
+export type PaymentStatus = {
+  payment_reference: string;
+  status: "pending" | "paid" | "failed" | "cancelled" | "refunded" | string;
+  course_slug: string;
+  paid_at: string | null;
+  enrollment_status: string | null;
+};
+
+export async function getStudentPaymentStatus(reference: string): Promise<PaymentStatus> {
+  return studentFetch<PaymentStatus>(`/student/payments/${encodeURIComponent(reference)}/`);
 }
 
 export async function getStudentOrders(): Promise<StudentOrder[]> {

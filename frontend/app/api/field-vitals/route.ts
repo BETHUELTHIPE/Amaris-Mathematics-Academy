@@ -33,7 +33,7 @@ export async function POST(request: NextRequest) {
     return new NextResponse(null, { status: 503, headers: cache });
   }
   const key = process.env.RUM_INGEST_TOKEN;
-  const release = (process.env.RENDER_GIT_COMMIT || "").slice(0, 12);
+  const release = (process.env.RELEASE_GIT_SHA || "").slice(0, 12);
   const base = process.env.CMS_API_URL?.replace(/\/$/, "");
   if (!key || key.length < 32 || !/^[a-f0-9]{12}$/.test(release) || !base || !base.startsWith("https://")) {
     return new NextResponse(null, { status: 503, headers: cache });

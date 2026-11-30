@@ -47,20 +47,16 @@ test("verified student identity uses the authoritative Supabase user record and 
   assert.doesNotMatch(identity, /claims\.email_verified/);
 });
 
-test("Google callback uses the current Render service origin unless SITE_URL overrides it", () => {
+test("Google callback uses SITE_URL when set and never reads a hosting-provider variable", () => {
   const originalSite = process.env.SITE_URL;
-  const originalRender = process.env.RENDER_EXTERNAL_URL;
   try {
-    delete process.env.SITE_URL;
-    process.env.RENDER_EXTERNAL_URL = "https://staging-students.onrender.com";
-    assert.equal(getSiteUrl(), "https://staging-students.onrender.com");
     process.env.SITE_URL = "https://students.example.test/";
     assert.equal(getSiteUrl(), "https://students.example.test");
+    delete process.env.SITE_URL;
+    assert.match(getSiteUrl(), /^https:\/\/[^/]+$/);
   } finally {
     if (originalSite === undefined) delete process.env.SITE_URL;
     else process.env.SITE_URL = originalSite;
-    if (originalRender === undefined) delete process.env.RENDER_EXTERNAL_URL;
-    else process.env.RENDER_EXTERNAL_URL = originalRender;
   }
 });
 

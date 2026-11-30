@@ -11,42 +11,14 @@ from amaris_cms.database_policy import assert_supabase_database
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-def _load_render_secret_env_files() -> None:
-    """Load Render secret files without overriding explicit environment variables."""
-    candidates = [
-        Path("/etc/secrets/.env"),
-        Path("/etc/secrets/env"),
-        BASE_DIR / ".env",
-        BASE_DIR.parent / ".env",
-    ]
-    secret_dir = Path("/etc/secrets")
-    if secret_dir.is_dir():
-        candidates.extend(sorted(secret_dir.glob(".env*")))
-        candidates.extend(sorted(secret_dir.glob("*.env")))
+def _load_local_env_files() -> None:
+    """Load optional local .env files without overriding explicit environment variables.
 
-        expected_markers = (
-            "OPENAI_API_KEY=",
-            "OPENAI_KEY=",
-            "OPENAI_APIKEY=",
-            "EMAIL_HOST_USER=",
-            "EMAIL_HOST_PASSWORD=",
-            "GMAIL_USER=",
-            "GMAIL_EMAIL=",
-            "GMAIL_APP_PASSWORD=",
-            "DEFAULT_FROM_EMAIL=",
-        )
-        for secret_file in sorted(secret_dir.iterdir()):
-            if not secret_file.is_file() or secret_file in candidates:
-                continue
-            try:
-                preview = secret_file.read_text(encoding="utf-8", errors="ignore")[:8192]
-            except OSError:
-                continue
-            if any(marker in preview for marker in expected_markers):
-                candidates.append(secret_file)
-
+    Deployed environments (AWS ECS) inject configuration as task-definition environment
+    variables and secrets, so this only matters for local development.
+    """
     seen: set[Path] = set()
-    for candidate in candidates:
+    for candidate in (BASE_DIR / ".env", BASE_DIR.parent / ".env"):
         try:
             resolved = candidate.resolve()
         except OSError:
@@ -57,7 +29,7 @@ def _load_render_secret_env_files() -> None:
         load_dotenv(candidate, override=False)
 
 
-_load_render_secret_env_files()
+_load_local_env_files()
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -194,13 +166,12 @@ CACHES = {
 }
 PUBLIC_CONTENT_CACHE_SECONDS = int(os.getenv("PUBLIC_CONTENT_CACHE_SECONDS", "300"))
 SITE_BOOTSTRAP_CACHE_SECONDS = int(os.getenv("SITE_BOOTSTRAP_CACHE_SECONDS", "60"))
-# Private Render-to-Render secret; absence disables all Web Vitals writes.
+# Private shared secret between the web and API services; absence disables all Web Vitals writes.
 RUM_INGEST_TOKEN = os.getenv("RUM_INGEST_TOKEN", "")
 RUM_PERSIST_ENABLED = env_bool("RUM_PERSIST_ENABLED", False)
-PUBLIC_SITE_URL = os.getenv(
-    "PUBLIC_SITE_URL",
-    "https://amaris-mathematics-academy-live-students.onrender.com",
-).rstrip("/")
+# Public origin of the student website. Set PUBLIC_SITE_URL in every deployed environment;
+# the localhost default only serves local development.
+PUBLIC_SITE_URL = os.getenv("PUBLIC_SITE_URL", "http://localhost:3000").rstrip("/")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
@@ -243,13 +214,13 @@ SUPABASE_S3_ENDPOINT_URL = (
 SUPABASE_S3_ACCESS_KEY_ID = (
     os.getenv("SUPABASE_S3_ACCESS_KEY_ID")
     or os.getenv("SUPABASE_STORAGE_S3_ACCESS_KEY_ID")
-    or os.getenv("AWS_ACCESS_KEY_ID")
+    or (os.getenv("AWS_ACCESS_KEY_ID") if SUPABASE_S3_ENDPOINT_URL else "")
     or ""
 ).strip()
 SUPABASE_S3_SECRET_ACCESS_KEY = (
     os.getenv("SUPABASE_S3_SECRET_ACCESS_KEY")
     or os.getenv("SUPABASE_STORAGE_S3_SECRET_ACCESS_KEY")
-    or os.getenv("AWS_SECRET_ACCESS_KEY")
+    or (os.getenv("AWS_SECRET_ACCESS_KEY") if SUPABASE_S3_ENDPOINT_URL else "")
     or ""
 ).strip()
 SUPABASE_S3_ADMIN_BUCKET = (
@@ -320,6 +291,28 @@ STORAGES["tutor_qualifications"] = (
         "OPTIONS": {"location": BASE_DIR / "private-tutor-qualifications"},
     }
 )
+
+ACADEMY_MEDIA_BUCKET = os.getenv("ACADEMY_MEDIA_BUCKET", "").strip()
+ACADEMY_MEDIA_REGION = os.getenv("ACADEMY_MEDIA_REGION", "eu-north-1")
+ACADEMY_VIMEO_TOKEN = os.getenv("ACADEMY_VIMEO_TOKEN", "").strip()
+ACADEMY_VIMEO_EMBED_DOMAINS = tuple(
+    domain.strip().lower() for domain in os.getenv("ACADEMY_VIMEO_EMBED_DOMAINS", "").split(",") if domain.strip()
+)
+if ACADEMY_MEDIA_BUCKET:
+    STORAGES["academy_media"] = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": ACADEMY_MEDIA_BUCKET,
+            "region_name": ACADEMY_MEDIA_REGION,
+            "endpoint_url": f"https://s3.{ACADEMY_MEDIA_REGION}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            "querystring_expire": 600,
+            "file_overwrite": False,
+        },
+    }
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -609,10 +602,9 @@ JAZZMIN_UI_TWEAKS = {
 }
 
 
-# Private Render monitoring consoles. These URLs are server-side only.
+# Private monitoring consoles. These URLs are server-side only.
 MONITORING_CONSOLE_ENABLED = env_bool("MONITORING_CONSOLE_ENABLED", False)
 MONITORING_GRAFANA_URL = os.getenv("MONITORING_GRAFANA_URL", "").rstrip("/")
 MONITORING_PROMETHEUS_URL = os.getenv("MONITORING_PROMETHEUS_URL", "").rstrip("/")
 MONITORING_FLOWER_URL = os.getenv("MONITORING_FLOWER_URL", "").rstrip("/")
 MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
-MONITORING_RENDER_EXPORTER_URL = os.getenv("MONITORING_RENDER_EXPORTER_URL", "").rstrip("/")

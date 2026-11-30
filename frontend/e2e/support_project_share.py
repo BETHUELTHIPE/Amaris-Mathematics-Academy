@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 
 FRONTEND = Path(__file__).resolve().parents[1]
 LOCAL = "http://127.0.0.1:4319"
-PUBLIC = "https://amaris-mathematics-academy-live-students.onrender.com/support-our-project"
+PUBLIC = os.environ.get("AMARIS_BASE_URL", "http://127.0.0.1:3000").rstrip("/") + "/support-our-project"
 
 
 def wait_for_render(process):

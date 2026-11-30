@@ -33,4 +33,5 @@ class OfficialLetterheadTests(SimpleTestCase):
     def test_formal_letterhead_never_links_to_localhost(self, _site):
         html = official_letterhead_html(heading="Account notice", body_lines=["Secure notice"])
         self.assertNotIn("localhost:3000", html)
-        self.assertIn("https://amaris-mathematics-academy-live-students.onrender.com", html)
+        self.assertNotIn("<img", html)
+        self.assertNotIn("<strong>Web:</strong>", html)

@@ -14,14 +14,14 @@ from django.conf import settings
 
 from content.models import SiteSettings
 
-DEFAULT_SITE_URL = "https://amaris-mathematics-academy-live-students.onrender.com"
 DEFAULT_ADDRESS = "27 Tshivhase Street, Atteridgeville, Pretoria, Gauteng, 0008"
 
 
 def _safe_site_url() -> str:
-    site_url = str(getattr(settings, "PUBLIC_SITE_URL", "") or DEFAULT_SITE_URL).rstrip("/")
+    """Return the configured public https origin, or an empty string when none is valid."""
+    site_url = str(getattr(settings, "PUBLIC_SITE_URL", "") or "").rstrip("/")
     parts = urlsplit(site_url)
-    return site_url if parts.scheme == "https" and parts.netloc else DEFAULT_SITE_URL
+    return site_url if parts.scheme == "https" and parts.netloc else ""
 
 
 def official_letterhead_html(
@@ -52,6 +52,13 @@ def official_letterhead_html(
         )
         for line in body_lines
     )
+    logo_html = (
+        f'<img src="{e(url)}/brand/amaris-academy-icon-192.png" alt="{e(name)} logo" '
+        'width="64" height="64" style="vertical-align:middle;display:inline-block;margin-right:16px">'
+        if url
+        else ""
+    )
+    web_html = f"<br><strong>Web:</strong> {e(url)}" if url else ""
     reference_html = (
         f'<p style="font-size:12px;color:#60708a;margin-top:18px">Reference: {e(reference)}</p>' if reference else ""
     )
@@ -62,15 +69,14 @@ def official_letterhead_html(
         'background:#fff;border:1px solid #dce4ef;border-radius:16px;overflow:hidden">'
         '<tr><td style="height:7px;background:#ffcc66"></td></tr>'
         '<tr><td style="padding:22px 28px 14px">'
-        f'<img src="{e(url)}/brand/amaris-academy-icon-192.png" alt="{e(name)} logo" '
-        'width="64" height="64" style="vertical-align:middle;display:inline-block;margin-right:16px">'
+        f"{logo_html}"
         f'<span style="color:#07152d;font-size:22px;font-weight:bold;vertical-align:middle">{e(name)}</span>'
         '<div style="font-size:11px;letter-spacing:1px;color:#1f5bbd;margin-top:12px">'
         "MATHEMATICS · LEARNING · PROGRESS</div></td></tr>"
         '<tr><td style="padding:12px 28px;background:#f6f8fc;border-top:1px solid #dce4ef;'
         'border-bottom:1px solid #dce4ef;color:#43526a;font-size:12px;line-height:1.7">'
         f"<strong>Cell:</strong> {e(phone)} &nbsp; <strong>Email:</strong> {e(email)}<br>"
-        f"<strong>Address:</strong> {e(address)}<br><strong>Web:</strong> {e(url)}"
+        f"<strong>Address:</strong> {e(address)}{web_html}"
         "</td></tr>"
         '<tr><td style="padding:28px">'
         f'<h1 style="font-size:22px;color:#07152d;margin:0 0 22px">{e(heading)}</h1>'

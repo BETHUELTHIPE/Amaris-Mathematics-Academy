@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 # Direct execution puts ops/, rather than backend/, on Python's import path.
-# Resolve the application root explicitly for Render and Docker startup.
+# Resolve the application root explicitly for container startup.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
