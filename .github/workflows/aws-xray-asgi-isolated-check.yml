@@ -1,4 +1,4 @@
-name: Isolate Django ASGI HTTP tracing
+name: Run all tracing regressions on the corrected Django image source
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 9b9c77e871897c598e8dcd9ef4de3c44c2561c48
+          ref: 250bb8e158962e81795b2e1177effa535037a6eb
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -25,26 +25,4 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --quiet -r requirements.txt
-          python - <<'PY'
-          from pathlib import Path
-          probe = Path("tests/telemetry_scenario.py")
-          source = probe.read_text()
-          assert source.count("from amaris_cms.wsgi import application") == 1
-          source = source.replace("from amaris_cms.wsgi import application", "from amaris_cms.asgi import application")
-          source = source.replace("from django.test import Client", "from asgiref.sync import async_to_sync\nfrom django.test import AsyncClient")
-          start = source.index("response = Client().get(")
-          end = source.index("assert response.status_code", start)
-          source = source[:start] + """response = async_to_sync(AsyncClient().get)(
-              "/synthetic/synthetic-private-path/?token=synthetic-private-query",
-              headers={
-                  "authorization": "Bearer synthetic-private-authorization",
-                  "cookie": "private=synthetic-private-cookie",
-                  "baggage": "email=synthetic-private-baggage@example.invalid",
-                  "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
-                  "tracestate": "test=synthetic-private-state",
-              },
-          )
-          """ + source[end:]
-          probe.write_text(source)
-          PY
-          python -m unittest discover -s tests -p test_telemetry.py -k test_real_otlp_payload_and_web_to_celery_propagation -v
+          python -m unittest discover -s tests -p test_telemetry.py -v
