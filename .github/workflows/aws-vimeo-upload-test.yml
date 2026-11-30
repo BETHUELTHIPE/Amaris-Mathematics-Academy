@@ -1,0 +1,101 @@
+name: Test Amaris Vimeo uploads in staging
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-vimeo-upload-test.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amaris-vimeo-staging-upload-test
+  cancel-in-progress: false
+
+jobs:
+  regression:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_ci
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ccbc64ee01b61a60ccacc7963fefdf36b0d1a5d5
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Test admin and tutor upload permissions and verification
+        run: |
+          python -m pip install --quiet -r requirements-dev.txt
+          python manage.py test content.test_course_media content.test_tutor_media --verbosity 2 --noinput
+
+  vimeo:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    needs: regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: ops
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ccbc64ee01b61a60ccacc7963fefdf36b0d1a5d5
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Prepare Django and the one-second synthetic MP4
+        working-directory: candidate/backend
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet -r requirements.txt
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install --yes --no-install-recommends ffmpeg >/dev/null
+          fi
+          ffmpeg -nostdin -loglevel error -f lavfi -i color=c=blue:s=160x90:r=24:d=1 \
+            -an -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$RUNNER_TEMP/amaris-staging-check.mp4"
+      - name: Check credentials, send the private synthetic video, and verify it
+        working-directory: candidate/backend
+        env:
+          ACADEMY_VIMEO_TOKEN: ${{ secrets.ACADEMY_VIMEO_TOKEN }}
+          ACADEMY_VIMEO_EMBED_DOMAINS: ${{ vars.ACADEMY_VIMEO_EMBED_DOMAINS || secrets.ACADEMY_VIMEO_EMBED_DOMAINS }}
+          BACKEND_SHA: ccbc64ee01b61a60ccacc7963fefdf36b0d1a5d5
+          DJANGO_DEBUG: 'true'
+          SUPABASE_DATABASE_REQUIRED: 'false'
+          DATABASE_URL: 'sqlite:///:memory:'
+          AMARIS_OTEL_ENABLED: 'false'
+          PYTHONPATH: ${{ github.workspace }}/candidate/backend
+        run: python "$GITHUB_WORKSPACE/ops/deploy/aws/xray/verify-vimeo-upload.py" "$RUNNER_TEMP/amaris-staging-check.mp4"
