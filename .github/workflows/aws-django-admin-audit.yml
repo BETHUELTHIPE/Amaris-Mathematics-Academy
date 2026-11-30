@@ -1,0 +1,77 @@
+name: Audit Django Admin on the deployed AWS staging release
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-django-admin-audit.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  admin:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: audit
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          path: release-tools
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check the current AWS hosting inventory and Django Admin role routes
+        working-directory: release-tools
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          for region in eu-north-1 af-south-1; do
+            aws ecs list-clusters --region "$region" --query clusterArns --output json || echo "AWS cluster inventory not available in $region"
+          done
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          curl -fsS --max-time 12 https://16.171.164.5/health/version/ |
+            jq -e '.git_sha=="250bb8e158962e81795b2e1177effa535037a6eb"'
+          live="$(aws ecs describe-services --cluster "$cluster" --services "$service")"
+          jq -e '.services[0] | .runningCount==2 and .pendingCount==0 and (.taskDefinition|endswith(":26"))' <<<"$live" >/dev/null
+          read -ra tasks <<<"$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+          records="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${tasks[@]}")"
+          for instance in i-02855f007d15af597 i-04918fba31c9802e5; do
+            read -ra hosts <<<"$(aws ecs list-container-instances --cluster "$cluster" --status ACTIVE --query containerInstanceArns --output text)"
+            host="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}" |
+              jq -er --arg instance "$instance" '.containerInstances[] | select(.ec2InstanceId==$instance and .agentConnected) | .containerInstanceArn')"
+            task="$(jq -er --arg host "$host" '.tasks[] | select(.containerInstanceArn==$host and .healthStatus=="HEALTHY") | .taskArn' <<<"$records")"
+            bash deploy/aws/ecs/run-on-host.sh "$instance" "$GITHUB_WORKSPACE/audit/deploy/aws/xray/verify-django-admin.sh" "${task##*/}"
+            break
+          done
