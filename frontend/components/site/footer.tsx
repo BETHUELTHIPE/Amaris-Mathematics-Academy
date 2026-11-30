@@ -19,7 +19,7 @@ function getDjangoAdminUrl(): string {
       // An invalid optional environment variable must not break the public footer.
     }
   }
-  return "https://amaris-production-web.onrender.com/admin/";
+  return "/admin/";
 }
 
 export async function Footer() {

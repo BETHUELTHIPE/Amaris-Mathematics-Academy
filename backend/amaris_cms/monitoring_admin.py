@@ -122,7 +122,7 @@ class AmarisAdminSite(AdminSite):
                 "title": "Monitoring and operations",
                 "aws_monitoring_links": _aws_monitoring_links(),
                 "monitoring_services": (
-                    [row for row in monitor_statuses(include_legacy=False) if row["configured"]]
+                    [row for row in monitor_statuses() if row["configured"]]
                     if settings.MONITORING_CONSOLE_ENABLED
                     else []
                 ),

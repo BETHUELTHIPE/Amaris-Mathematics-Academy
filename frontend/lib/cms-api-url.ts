@@ -1,5 +1,5 @@
 /**
- * Django routes are mounted under /api/v1/ even when the Render origin is
+ * Django routes are mounted under /api/v1/ even when the API origin is
  * supplied without that prefix. Keep all server-to-server callers consistent.
  */
 export function normalizeCmsApiBaseUrl(value: string): string {

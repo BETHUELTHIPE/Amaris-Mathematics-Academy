@@ -15,7 +15,7 @@ from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
 
-STAGING_BACKEND = "https://amaris-mathematics-academy-staging.onrender.com"
+STAGING_BACKEND = os.environ.get("AMARIS_STAGING_BACKEND", "").rstrip("/")
 STAGING_AUTH = "https://atyhhjwwxgzeurnwayay.supabase.co"
 LOCAL = "http://127.0.0.1:38117"
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +39,7 @@ def guard() -> tuple[str, str, str]:
         raise RuntimeError("BLOCK: never use real payments")
     if any(os.getenv(key) for key in ("DATABASE_URL", "PAYFAST_MERCHANT_KEY", "PAYFAST_PASSPHRASE", "SUPABASE_SERVICE_ROLE_KEY")):
         raise RuntimeError("BLOCK: browser job received unnecessary privileged secrets")
-    if os.environ.get("CMS_API_URL") != STAGING_BACKEND:
+    if not STAGING_BACKEND or os.environ.get("CMS_API_URL") != STAGING_BACKEND:
         raise RuntimeError("BLOCK: candidate does not target deployed staging backend")
     if os.environ.get("SUPABASE_URL") != STAGING_AUTH:
         raise RuntimeError("BLOCK: candidate does not target staging Supabase Auth")

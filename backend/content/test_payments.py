@@ -45,14 +45,14 @@ class MockPayFastGateway:
 class PayFastUrlConfigurationTests(TestCase):
     def test_notify_url_accepts_backend_origin(self):
         self.assertEqual(
-            build_payfast_notify_url("https://amaris-production-web.onrender.com"),
-            "https://amaris-production-web.onrender.com/api/v1/payfast/itn/",
+            build_payfast_notify_url("https://api.example.test"),
+            "https://api.example.test/api/v1/payfast/itn/",
         )
 
     def test_notify_url_does_not_duplicate_api_prefix(self):
         self.assertEqual(
-            build_payfast_notify_url("https://amaris-production-web.onrender.com/api/v1/"),
-            "https://amaris-production-web.onrender.com/api/v1/payfast/itn/",
+            build_payfast_notify_url("https://api.example.test/api/v1/"),
+            "https://api.example.test/api/v1/payfast/itn/",
         )
 
 

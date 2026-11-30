@@ -9,14 +9,14 @@ payout. No bank transfer is performed and no payment receipt is fabricated.
 
 ## Managed configuration
 
-Set merchant credentials privately in the **staging backend** Render service
+Set merchant credentials privately in the **staging backend** service (ECS task-definition secrets)
 `srv-dam2iivcgkoc7383tq50`, never in frontend public variables or Git:
 
 - `PAYFAST_ENV=sandbox` (the existing `PAYFAST_MODE` name also works).
 - `PAYFAST_MERCHANT_ID`, `PAYFAST_MERCHANT_KEY`, `PAYFAST_PASSPHRASE` from the
   sandbox account. Credentials for a live account are not sandbox credentials.
-- `PUBLIC_API_URL=https://amaris-mathematics-academy-staging.onrender.com`.
-- `PUBLIC_SITE_URL=https://amaris-mathematics-academy-staging-x4ax.onrender.com`.
+- `PUBLIC_API_URL=https://api.staging.example.com`.
+- `PUBLIC_SITE_URL=https://staging.example.com`.
 
 If both environment names are present they must agree. Invalid or conflicting
 values reject checkout/verification; synthetic acceptance completion also fails
@@ -25,8 +25,8 @@ The HTTP verifier rejects a missing or different merchant identity before
 checking the signature and contacting PayFast's validation endpoint.
 
 Rotate credentials exposed in chat in the appropriate PayFast dashboard, then
-update Render privately. Do not copy staging credentials or sandbox mode onto
-the production backend `srv-dapn6b3tqb8s73d3r7n0`. Code compatibility can deploy
+update the ECS secrets privately. Do not copy staging credentials or sandbox mode onto
+the production backend. Code compatibility can deploy
 without changing production merchant configuration. Direct-variable preflight
 reports presence and a validated mode only; linked groups and secret files can
 change the effective runtime environment and require separate verification.
@@ -51,7 +51,7 @@ Automated tests use synthetic credentials and mocked HTTP validation, check
 both mode names, conflicting settings, merchant binding, signatures,
 idempotent invoices/notifications and tutor settlement holds. These tests do
 not establish that an actual PayFast sandbox account accepted a checkout, an
-ITN reached Render, a live inbox received an Amaris email, or a tutor was paid.
+ITN reached the backend, a live inbox received an Amaris email, or a tutor was paid.
 Record each of those separately when observed. No schema migration is needed.
 
 Official references:

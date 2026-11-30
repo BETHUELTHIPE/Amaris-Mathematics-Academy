@@ -5,12 +5,12 @@ import { normalizeCmsApiBaseUrl } from "../lib/cms-api-url.ts";
 
 test("Django CMS origin is normalized to the live /api/v1 endpoint", () => {
   assert.equal(
-    normalizeCmsApiBaseUrl("https://amaris-production-web.onrender.com"),
-    "https://amaris-production-web.onrender.com/api/v1",
+    normalizeCmsApiBaseUrl("https://api.example.test"),
+    "https://api.example.test/api/v1",
   );
   assert.equal(
-    normalizeCmsApiBaseUrl("https://amaris-production-web.onrender.com/api/v1/"),
-    "https://amaris-production-web.onrender.com/api/v1",
+    normalizeCmsApiBaseUrl("https://api.example.test/api/v1/"),
+    "https://api.example.test/api/v1",
   );
   assert.equal(
     normalizeCmsApiBaseUrl("http://127.0.0.1:8000/"),

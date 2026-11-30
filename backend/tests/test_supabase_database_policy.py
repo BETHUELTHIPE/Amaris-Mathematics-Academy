@@ -26,12 +26,12 @@ class SupabaseDatabasePolicyTests(SimpleTestCase):
             self.project_ref,
         )
 
-    def test_rejects_render_postgres(self):
+    def test_rejects_non_supabase_postgres(self):
         with self.assertRaises(RuntimeError):
             assert_supabase_database(
                 {
                     "ENGINE": "django.db.backends.postgresql",
-                    "HOST": "dpg-example-a.frankfurt-postgres.render.com",
+                    "HOST": "dpg-example-a.frankfurt-postgres.example.test",
                     "USER": "amaris",
                 },
                 self.project_ref,
