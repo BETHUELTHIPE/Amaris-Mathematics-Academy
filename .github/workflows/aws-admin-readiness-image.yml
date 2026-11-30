@@ -54,7 +54,7 @@ jobs:
           python manage.py migrate --noinput
           python manage.py collectstatic --noinput --verbosity 0
           python manage.py test --noinput
-          python -m unittest discover -s tests -p 'test_monitoring_admin.py' -v
+          python manage.py test tests --pattern test_monitoring_admin.py --verbosity 2 --noinput
 
   image:
     needs: django
