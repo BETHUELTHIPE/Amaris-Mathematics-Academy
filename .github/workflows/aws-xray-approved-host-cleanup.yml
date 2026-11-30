@@ -1,0 +1,124 @@
+name: Finish cleanup of the approved staging rollout host
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-xray-approved-host-cleanup.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  placement:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify healthy permanent replicas and remove only the approved temporary stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          jobs=amaris-staging-singleton-jobs
+          stack=amaris-staging-paystack-green-46354240461-1
+          spare=i-0c6eb2f92e81fa7c6
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          if ! state="$(aws cloudformation describe-stacks --stack-name "$stack" 2>&1)"; then
+            [[ "$state" == *"does not exist"* ]] || { printf '%s\n' "$state" >&2; exit 1; }
+            echo "The approved temporary stack is already deleted."
+            aws ec2 describe-instances --instance-ids "$spare" --query 'Reservations[].Instances[].State.Name' --output json |
+              jq -e '.==["terminated"]'
+            exit 0
+          fi
+          jq -e --arg stack "$stack" --arg host "$spare" '
+            .Stacks | length==1 and .[0].StackName==$stack and .[0].StackStatus=="CREATE_COMPLETE"
+            and any(.[0].Outputs[]; .OutputKey=="InstanceId" and .OutputValue==$host)
+            and any(.[0].Tags[]; .Key=="Environment" and .Value=="staging")
+            and any(.[0].Tags[]; .Key=="Purpose" and .Value=="paystack-green-validation")' <<<"$state" >/dev/null
+          services="$(aws ecs describe-services --cluster "$cluster" --services "$web" "$jobs" --output json)"
+          jq -e --arg web "$web" --arg jobs "$jobs" '
+            (.services|length)==2 and all(.services[];
+              .status=="ACTIVE" and .pendingCount==0 and
+              (.deployments|length)==1 and
+              ((.serviceName==$web and .runningCount==2 and
+                (.taskDefinition|endswith("/amaris-ecs-staging-alb-web:24"))) or
+               (.serviceName==$jobs and .runningCount==1 and
+                (.taskDefinition|endswith("/amaris-ecs-staging-singleton-jobs:11")))))' <<<"$services" >/dev/null
+          curl -fsS --max-time 12 https://16.171.164.5/health/version/ |
+            jq -e '.git_sha=="e6b9d3858039aff9f5d1ec78241218421724d1a2"' >/dev/null
+          curl -fsS --max-time 12 https://16.171.164.5/health/dependencies/ |
+            jq -e '.dependencies.postgresql and .dependencies.redis' >/dev/null
+          group="$(jq -er --arg web "$web" '.services[] | select(.serviceName==$web) |
+            .loadBalancers[0].advancedConfiguration.productionListenerRule' <<<"$services")"
+          active="$(aws elbv2 describe-rules --rule-arns "$group" | jq -er '
+            [.Rules[].Actions[] | select(.Type=="forward") |
+             (.ForwardConfig.TargetGroups // [{TargetGroupArn: .TargetGroupArn, Weight: 1}])[] |
+             select(.Weight>0)] | select(length==1) | .[0].TargetGroupArn')"
+          aws elbv2 describe-target-health --target-group-arn "$active" --output json |
+            jq -e '[.TargetHealthDescriptions[] | select(.TargetHealth.State=="healthy")]|length==2' >/dev/null
+          mapfile -t hosts < <(
+            for status in ACTIVE DRAINING; do
+              aws ecs list-container-instances --cluster "$cluster" --status "$status" |
+                jq -r '.containerInstanceArns[]'
+            done
+          )
+          (("${#hosts[@]}" >= 2))
+          inventory="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}")"
+          for permanent in i-02855f007d15af597 i-04918fba31c9802e5; do
+            jq -e --arg host "$permanent" 'any(.containerInstances[];
+              .ec2InstanceId==$host and .status=="ACTIVE" and .agentConnected and .runningTasksCount>=1)' <<<"$inventory" >/dev/null
+          done
+          arn="$(jq -r --arg host "$spare" '.containerInstances[] | select(.ec2InstanceId==$host) | .containerInstanceArn' <<<"$inventory")"
+          if [[ -n "$arn" ]]; then
+            jq -e --arg arn "$arn" 'any(.containerInstances[];
+              .containerInstanceArn==$arn and .runningTasksCount==0 and .pendingTasksCount==0)' <<<"$inventory" >/dev/null
+            if jq -e --arg arn "$arn" 'any(.containerInstances[];
+              .containerInstanceArn==$arn and .status=="ACTIVE")' <<<"$inventory" >/dev/null; then
+              aws ecs update-container-instances-state --cluster "$cluster" --container-instances "$arn" \
+                --status DRAINING --query 'containerInstances[0].status' --output text | grep -Fx DRAINING
+            fi
+            aws ecs describe-container-instances --cluster "$cluster" --container-instances "$arn" |
+              jq -e '.containerInstances[0] | .status=="DRAINING" and .runningTasksCount==0 and .pendingTasksCount==0' >/dev/null
+            aws ecs deregister-container-instance --cluster "$cluster" --container-instance "$arn" \
+              --query 'containerInstance.status' --output text
+          fi
+          instance="$(aws ec2 describe-instances --instance-ids "$spare")"
+          jq -e --arg stack "$stack" '[.Reservations[].Instances[]] | length==1 and
+            .[0].InstanceType=="t4g.small" and
+            any(.[0].Tags[]; .Key=="aws:cloudformation:stack-name" and .Value==$stack) and
+            (.[0].BlockDeviceMappings|length==1 and .[0].Ebs.DeleteOnTermination)' <<<"$instance" >/dev/null
+          volume="$(jq -er '.Reservations[0].Instances[0].BlockDeviceMappings[0].Ebs.VolumeId' <<<"$instance")"
+          aws cloudformation delete-stack --stack-name "$stack"
+          aws cloudformation wait stack-delete-complete --stack-name "$stack"
+          aws ec2 wait instance-terminated --instance-ids "$spare"
+          aws ec2 wait volume-deleted --volume-ids "$volume"
+          echo "PASS: the approved temporary EC2 instance and its encrypted root volume were removed."
