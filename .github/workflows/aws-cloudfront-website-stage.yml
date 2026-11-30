@@ -51,6 +51,7 @@ jobs:
           config="$(mktemp)"
           trap 'rm -f "$config"' EXIT
           existing="$(aws cloudfront list-distributions --output json)"
+          if [[ -z "$existing" ]]; then existing='{}'; fi
           matches="$(jq -ce --arg comment "$comment" '[.DistributionList.Items[]? | select(.Comment == $comment)]' <<<"$existing")"
           if [[ "$(jq 'length' <<<"$matches")" == 0 ]]; then
             jq -n --arg origin "$origin" --arg comment "$comment" '{
