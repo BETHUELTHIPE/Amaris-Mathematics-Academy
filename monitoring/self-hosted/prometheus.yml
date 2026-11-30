@@ -5,7 +5,7 @@ global:
     environment: self-hosted
 
 # Only this collector is reachable before host-specific private connectivity
-# is configured. Do not imply that Render application metrics are connected.
+# is configured. Do not imply that application metrics are connected.
 scrape_configs:
   - job_name: prometheus
     static_configs:

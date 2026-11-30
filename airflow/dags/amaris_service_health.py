@@ -10,6 +10,13 @@ from urllib import error, request
 from airflow.sdk import dag, task
 
 
+def _required_url(name: str) -> str:
+    value = os.environ.get(name, "").strip().rstrip("/")
+    if not value.startswith("https://"):
+        raise RuntimeError(f"{name} must be set to the public https URL.")
+    return value
+
+
 @dag(
     dag_id="amaris_service_health",
     description="Periodic public checks for the Amaris backend and student website",
@@ -22,7 +29,7 @@ from airflow.sdk import dag, task
 def amaris_service_health():
     @task(retries=2, retry_delay=timedelta(minutes=1), execution_timeout=timedelta(seconds=20))
     def check_backend():
-        base = os.environ.get("AMARIS_BACKEND_PUBLIC_URL", "https://amaris-production-web.onrender.com").rstrip("/")
+        base = _required_url("AMARIS_BACKEND_PUBLIC_URL")
         with request.urlopen(f"{base}/health/ready/", timeout=10) as response:
             if response.status != 200:
                 raise RuntimeError("The Amaris backend readiness check failed.")
@@ -30,10 +37,7 @@ def amaris_service_health():
 
     @task(retries=2, retry_delay=timedelta(minutes=1), execution_timeout=timedelta(seconds=20))
     def check_student_site():
-        url = os.environ.get(
-            "AMARIS_STUDENT_PUBLIC_URL",
-            "https://amaris-mathematics-academy-live-students.onrender.com",
-        )
+        url = _required_url("AMARIS_STUDENT_PUBLIC_URL")
         with request.urlopen(url, timeout=10) as response:
             if response.status != 200:
                 raise RuntimeError("The Amaris student website check failed.")

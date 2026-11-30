@@ -2,7 +2,7 @@
 
 This is an automated **monthly** backup policy, not a weekly backup requirement.
 
-- Source: production PostgreSQL `public` application schema, read-only from the Render-managed production database URL
+- Source: production PostgreSQL `public` application schema, read-only, using the `PRODUCTION_DATABASE_URL` secret in the protected `production` environment
 - Frequency: **1st day of every month at 04:17 SAST** (`17 2 1 * *`, UTC)
 - Backup format: PostgreSQL 17 custom dump encrypted with GPG AES-256
 - Validation: decrypt a copy and restore into an isolated, network-disabled PostgreSQL 17 container; compare restored and source application record counts
