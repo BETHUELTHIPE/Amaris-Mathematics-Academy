@@ -24,9 +24,9 @@ jobs:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
-      BACKEND_SHA: 802f8f13c70a93bc792ab8d58f58f4bd49b5178c
+      BACKEND_SHA: ccbc64ee01b61a60ccacc7963fefdf36b0d1a5d5
       BASE_SHA: 250bb8e158962e81795b2e1177effa535037a6eb
-      IMAGE_RUN: '46362938818'
+      IMAGE_RUN: '46363144708'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

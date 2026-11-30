@@ -5,6 +5,7 @@ backend="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:e
 [[ "$backend" =~ ^[a-f0-9]{12,64}$ ]]
 docker exec -i "$backend" python - "$2" <<'PY'
 import os
+import secrets
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -54,17 +55,34 @@ with transaction.atomic():
         print("PASS: anonymous index redirects to the working admin login.")
         auth = get_user_model().objects
         prefix = "admin-audit-" + uuid4().hex[:14]
+        password = secrets.token_urlsafe(32)
         for role, group in (
             ("superuser", None),
             ("publisher", "Academy Content Publishers"),
             ("billing", "Academy Booking and Billing Reviewers"),
             ("student", None),
         ):
-            user = auth.create_user(username=f"{prefix}-{role}", is_staff=role != "student", is_superuser=role == "superuser")
+            user = auth.create_user(
+                username=f"{prefix}-{role}", password=password if role == "superuser" else None,
+                is_staff=role != "student", is_superuser=role == "superuser",
+            )
             if group:
                 user.groups.add(Group.objects.get(name=group))
-            client = Client(raise_request_exception=False)
-            client.force_login(user)
+            client = Client(raise_request_exception=False, enforce_csrf_checks=role == "superuser")
+            if role == "superuser":
+                login = reverse("admin:login")
+                assert status(client, "admin:login") == 200
+                reply = client.post(
+                    login,
+                    {"username": user.username, "password": password, "csrfmiddlewaretoken": client.cookies["csrftoken"].value},
+                    secure=True,
+                    HTTP_HOST="16.171.164.5",
+                    HTTP_ORIGIN="https://16.171.164.5",
+                )
+                assert reply.status_code == 302 and "_auth_user_id" in client.session
+                print("PASS: the real Django Admin login accepted the synthetic superuser with CSRF protection.")
+            else:
+                client.force_login(user)
             for tool, view in (
                 ("index", "admin:index"),
                 ("monitoring", "admin:amaris_monitoring_home"),
