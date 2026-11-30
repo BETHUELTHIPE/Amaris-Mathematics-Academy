@@ -26,7 +26,8 @@ jobs:
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
       BACKEND_SHA: 9dd736fbfdcac80db291de1f968c552a99c54cfc
       BASE_SHA: ccbc64ee01b61a60ccacc7963fefdf36b0d1a5d5
-      IMAGE_RUN: '46464245810'
+      IMAGE_RUN: '46466523114'
+      IMAGE_WORKFLOW_SHA: bbd3e3e8e5206bb86a9e0a539b09052d95d2c5dd
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,7 +45,7 @@ jobs:
           set -euo pipefail
           for attempt in {1..150}; do
             row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$IMAGE_RUN")"
-            jq -e --arg sha "$BACKEND_SHA" '.head_sha==$sha and .name=="Verify and publish the ECS-only staging website"' <<<"$row" >/dev/null
+            jq -e --arg sha "$IMAGE_WORKFLOW_SHA" '.head_sha==$sha and .name=="Rebuild and scan the tested ECS-only website images"' <<<"$row" >/dev/null
             if [[ "$(jq -r .status <<<"$row")" == completed ]]; then
               jq -e '.conclusion=="success"' <<<"$row" >/dev/null
               break
@@ -84,7 +85,7 @@ jobs:
           printf 'XRAY_RELEASE_DIR=%s\n' "$XRAY_RELEASE_DIR" >>"$GITHUB_ENV"
           for component in backend frontend; do
             digest="$(aws ecr describe-images --repository-name amaris-staging-frontend \
-              --image-ids "imageTag=ecs-only-$component-$BACKEND_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+              --image-ids "imageTag=ecs-only-verified-$component-$BACKEND_SHA" --query 'imageDetails[0].imageDigest' --output text)"
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             name="${component^^}_RELEASE_DIGEST"
             printf -v "$name" '%s' "$digest"
@@ -110,7 +111,7 @@ jobs:
               replace(path, f'{variable} = "e6b9d3858039aff9f5d1ec78241218421724d1a2"', f'{variable} = "{baseline}"')
           rollout = "ecs-existing-host-rollout.py"
           replace(rollout, ' + ":25"', ' + ":27"')
-          replace(rollout, 'f"xray-backend-{sha}"', 'f"ecs-only-backend-{sha}"')
+          replace(rollout, 'f"xray-backend-{sha}"', 'f"ecs-only-verified-backend-{sha}"')
           replace(rollout, '"sha256:4e4d9c4b3e428669be36a6ccc6c853e8d551d3de139d7d1dd8f96b0a7ecd4309"', 'os.environ["BACKEND_RELEASE_DIGEST"]')
           replace(rollout, '    assert frontend["image"] == release["FRONTEND"]', '''
               assert frontend["image"] == release["FRONTEND"]
