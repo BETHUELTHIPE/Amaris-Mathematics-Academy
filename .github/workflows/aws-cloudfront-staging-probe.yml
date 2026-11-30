@@ -1,0 +1,82 @@
+name: Verify CloudFront creation eligibility for staging
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-cloudfront-staging-probe.yml]
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check whether AWS allows a disabled CloudFront distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          plan="$(aws freetier get-account-plan-state --region us-east-1)"
+          jq -e '.accountPlanType == "FREE" and .accountPlanStatus == "ACTIVE"' <<<"$plan" >/dev/null
+
+          origin="$(aws elbv2 describe-load-balancers --names amaris-staging-alb --query 'LoadBalancers[0].DNSName' --output text)"
+          [[ "$origin" == amaris-staging-alb-*.eu-north-1.elb.amazonaws.com ]]
+          caller="amaris-staging-eligibility-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          config="$(mktemp)"
+          trap 'rm -f "$config"' EXIT
+          jq -n --arg origin "$origin" --arg caller "$caller" '{
+            CallerReference: $caller,
+            Comment: "Amaris staging account eligibility check (disabled)",
+            Enabled: false,
+            Origins: {Quantity: 1, Items: [{
+              Id: "staging-alb",
+              DomainName: $origin,
+              CustomOriginConfig: {
+                HTTPPort: 80,
+                HTTPSPort: 443,
+                OriginProtocolPolicy: "https-only",
+                OriginSslProtocols: {Quantity: 1, Items: ["TLSv1.2"]}
+              }
+            }]},
+            DefaultCacheBehavior: {
+              TargetOriginId: "staging-alb",
+              ViewerProtocolPolicy: "https-only",
+              CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+              AllowedMethods: {Quantity: 2, Items: ["HEAD", "GET"]}
+            }
+          }' >"$config"
+          result="$(aws cloudfront create-distribution --distribution-config "file://$config" --query 'Distribution.{Id:Id,Enabled:DistributionConfig.Enabled}')"
+          id="$(jq -er 'select(.Enabled == false) | .Id' <<<"$result")"
+          echo "AWS accepted creation of the disabled staging probe: $id"
+          aws cloudfront wait distribution-deployed --id "$id"
+          etag="$(aws cloudfront get-distribution-config --id "$id" --query ETag --output text)"
+          aws cloudfront delete-distribution --id "$id" --if-match "$etag"
+          echo 'Deleted the disabled staging probe.'
