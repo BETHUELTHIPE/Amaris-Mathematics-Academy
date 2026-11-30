@@ -1,0 +1,226 @@
+name: Release the verified Django Admin dashboard to AWS staging
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-django-admin-release.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Release the verified Django Admin dashboard on the original AWS staging hosts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    environment: staging
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      BACKEND_SHA: ccbc64ee01b61a60ccacc7963fefdf36b0d1a5d5
+      BASE_SHA: 250bb8e158962e81795b2e1177effa535037a6eb
+      IMAGE_RUN: '46363144708'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: xray-release
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          path: release-tools
+          persist-credentials: false
+      - name: Verify the successful tested and scanned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..90}; do
+            row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$IMAGE_RUN")"
+            jq -e --arg sha "$BACKEND_SHA" '.head_sha==$sha and .name=="Verify Django Admin and publish the staging image"' <<<"$row" >/dev/null
+            if [[ "$(jq -r .status <<<"$row")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<<"$row" >/dev/null
+              break
+            fi
+            (( attempt < 90 ))
+            sleep 10
+          done
+          diff="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$BACKEND_SHA")"
+          jq -e --arg baseline "$BASE_SHA" '(.merge_base_commit.sha == $baseline) and
+            (.files|length > 0 and length < 30 and all(.[];
+            (.filename|startswith("backend/") or .==".github/workflows/aws-admin-readiness-image.yml") and
+            (.filename|contains("/migrations/")|not)))' <<<"$diff" >/dev/null
+          for check in "46363209933:440ab563fa378a362a8709eedcd5396019108e55" "46363304860:1cac9e7e1d199511020d926ee5866b16c38366fc"; do
+            run="${check%%:*}"
+            commit="${check#*:}"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg commit "$commit" '.head_sha==$commit and .status=="completed" and .conclusion=="success"' >/dev/null
+          done
+          echo "PASS: pinned Admin build, runtime acceptance and provider inventory passed. No database migrations."
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Roll out on the two original hosts and resume staging Celery
+        working-directory: release-tools
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          python -m pip install --quiet 'boto3>=1.43.119,<2'
+          export XRAY_RELEASE_DIR="$GITHUB_WORKSPACE/xray-release/deploy/aws/xray"
+          printf 'XRAY_RELEASE_DIR=%s\n' "$XRAY_RELEASE_DIR" >>"$GITHUB_ENV"
+          python - <<'PY'
+          from pathlib import Path
+          import os
+
+          root = Path(os.environ["XRAY_RELEASE_DIR"])
+          def replace(name, before, after):
+              path = root / name
+              source = path.read_text()
+              if source.count(before) != 1:
+                  raise ValueError(f"Expected one pinned entry in {name}")
+              output = source.replace(before, after)
+              compile(output, str(path), "exec")
+              path.write_text(output)
+
+          baseline = os.environ["BASE_SHA"]
+          replace("ecs-release.py", 'BASE_WEB = "amaris-ecs-staging-alb-web:24"', 'BASE_WEB = "amaris-ecs-staging-alb-web:26"')
+          replace("ecs-release.py", 'BASE_SHA = "e6b9d3858039aff9f5d1ec78241218421724d1a2"', f'BASE_SHA = "{baseline}"')
+          replace("ecs-configure.py", 'BASE_WEB = "amaris-ecs-staging-alb-web:24"', 'BASE_WEB = "amaris-ecs-staging-alb-web:26"')
+          replace("ecs-configure.py", 'BASE = "e6b9d3858039aff9f5d1ec78241218421724d1a2"', f'BASE = "{baseline}"')
+          replace("ecs-existing-host-rollout.py", ' + ":25"', ' + ":26"')
+          replace("ecs-existing-host-rollout.py", 'f"xray-backend-{sha}"', 'f"admin-backend-{sha}"')
+          replace("ecs-existing-host-rollout.py", "4e4d9c4b3e428669be36a6ccc6c853e8d551d3de139d7d1dd8f96b0a7ecd4309",
+                  "4de193d9d29b9ea4b27519e012e13d8952ad4963b940f2a6909196078b2f83e4")
+          PY
+          python "$XRAY_RELEASE_DIR/ecs-configure.py"
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("deploy/aws/paystack/staging-native-rollout.py")
+          source = path.read_text()
+          placement = 'placementConstraints=constraints if spare == "existing" else [],'
+          restore = 'placement_changed = spare != "existing"'
+          assert source.count(placement) == source.count(restore) == 1
+          source = source.replace(placement, 'placementConstraints=[],').replace(restore, 'placement_changed = True')
+          compile(source, str(path), "exec")
+          path.write_text(source)
+          PY
+          python "$XRAY_RELEASE_DIR/ecs-existing-host-rollout.py" deploy
+      - name: Align staging monitoring with the current public listener
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          stack=amaris-staging-monitoring
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --output json)"
+          rule="$(jq -er '.services[0] | select(.taskDefinition == env.CANDIDATE_TASK) |
+            select(.runningCount==2 and .pendingCount==0 and (.deployments|length)==1 and
+            .deploymentConfiguration.strategy=="BLUE_GREEN" and .deploymentConfiguration.alarms.rollback) |
+            .loadBalancers[0].advancedConfiguration.productionListenerRule' <<< "$state")"
+          [[ "$rule" == arn:aws:elasticloadbalancing:eu-north-1:110156539003:listener-rule/app/amaris-staging-alb/* ]]
+          target="$(aws elbv2 describe-rules --rule-arns "$rule" --output json |
+            jq -er '.Rules[0].Actions | map(select(.Type=="forward")) | .[0].ForwardConfig.TargetGroups |
+            map(select(.Weight>0)) | select(length==1 and .[0].Weight==100) | .[0].TargetGroupArn')"
+          [[ "$target" == arn:aws:elasticloadbalancing:eu-north-1:110156539003:targetgroup/amaris-staging-web-green/* ||
+             "$target" == arn:aws:elasticloadbalancing:eu-north-1:110156539003:targetgroup/amaris-staging-stateless/* ]]
+          aws elbv2 describe-target-health --target-group-arn "$target" --output json |
+            jq -e '[.TargetHealthDescriptions[] | select(.TargetHealth.State=="healthy")]|length==2' >/dev/null
+          target_dimension="targetgroup/${target#*:targetgroup/}"
+          parameters="$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Parameters' --output json)"
+          jq -e '(map(.ParameterKey)|sort)==(["OperatorEmail","ClusterName","ServiceName","LoadBalancerFullName","ActiveTargetGroupFullName"]|sort)' <<< "$parameters" >/dev/null
+          if ! jq -e --arg target "$target_dimension" 'any(.[]; .ParameterKey=="ActiveTargetGroupFullName" and .ParameterValue==$target)' <<< "$parameters" >/dev/null; then
+            aws cloudformation update-stack --stack-name "$stack" --use-previous-template --parameters \
+              ParameterKey=OperatorEmail,UsePreviousValue=true ParameterKey=ClusterName,UsePreviousValue=true \
+              ParameterKey=ServiceName,UsePreviousValue=true ParameterKey=LoadBalancerFullName,UsePreviousValue=true \
+              "ParameterKey=ActiveTargetGroupFullName,ParameterValue=$target_dimension" --query StackId --output text >/dev/null
+            aws cloudformation wait stack-update-complete --stack-name "$stack"
+          fi
+          alarms="$(aws cloudwatch describe-alarms --alarm-names amaris-staging-no-healthy-targets amaris-staging-unhealthy-targets --output json)"
+          jq -e --arg target "$target_dimension" '.MetricAlarms | length==2 and
+            all(.[]; .ActionsEnabled and any(.Dimensions[]; .Name=="TargetGroup" and .Value==$target))' <<< "$alarms" >/dev/null
+          echo "PASS: healthy/unhealthy target alarms now follow the staging target group serving public traffic."
+      - name: Match a live public Django HTTP trace in CloudWatch Logs and X-Ray
+        working-directory: release-tools
+        run: python "$XRAY_RELEASE_DIR/ecs-verify.py" public
+      - name: Confirm the restarted Celery worker still exports traces
+        working-directory: release-tools
+        env:
+          BACKEND_SHA: 9b9c77e871897c598e8dcd9ef4de3c44c2561c48
+        run: python "$XRAY_RELEASE_DIR/ecs-verify.py" worker
+
+      - name: Verify sign-in and permissions on the deployed Django Admin
+        working-directory: release-tools
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          curl -fsS --max-time 15 https://16.171.164.5/admin/login/ -o /dev/null
+          read -ra arns <<<"$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+          [[ "${#arns[@]}" == 2 ]]
+          tasks="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${arns[@]}")"
+          jq -e 'all(.tasks[]; .healthStatus=="HEALTHY" and .taskDefinitionArn==env.CANDIDATE_TASK)' <<<"$tasks" >/dev/null
+          host="$(jq -r .tasks[0].containerInstanceArn <<<"$tasks")"
+          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          task="$(jq -r .tasks[0].taskArn <<<"$tasks")"
+          bash deploy/aws/ecs/run-on-host.sh "$instance" "$XRAY_RELEASE_DIR/verify-django-admin-candidate.sh" "${task##*/}" "$BACKEND_SHA"
+
+  restore:
+    needs: staging
+    if: always() && github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && needs.staging.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify staging Celery is healthy and recover it if the rollout runner stopped
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet 'boto3>=1.43.119,<2'
+          python deploy/aws/xray/ecs-existing-host-rollout.py restore
