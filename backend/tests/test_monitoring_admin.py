@@ -35,11 +35,31 @@ class MonitoringAdminTests(SimpleTestCase):
         request = self.factory.get("/admin/")
         request.user = self.superuser
         links = self.site.get_app_list(request)[0]["models"]
-        self.assertEqual([link["name"] for link in links], ["Grafana", "Prometheus", "Flower"])
-        self.assertEqual(links[0]["admin_url"], "/admin/monitoring/grafana/")
+        self.assertEqual([link["name"] for link in links], ["Operations dashboard"])
+        self.assertEqual(links[0]["admin_url"], "/admin/monitoring/")
         self.assertEqual(self.site.get_app_list(request, "content"), [])
         request.user = self.staff
         self.assertEqual(self.site.get_app_list(request), [])
+
+    @override_settings(AMARIS_ADMIN_AWS_REGION="eu-north-1", MONITORING_CONSOLE_ENABLED=False)
+    @patch("django.contrib.admin.AdminSite.each_context", return_value={})
+    def test_aws_dashboard_exposes_console_links_without_private_upstreams(self, _context):
+        request = self.factory.get("/admin/monitoring/")
+        request.user = self.superuser
+        response = self.site.monitoring_home(request)
+        links = response.context_data["aws_monitoring_links"]
+        self.assertEqual([row["title"] for row in links], [
+            "ECS services", "CloudWatch logs", "CloudWatch alarms", "X-Ray traces"
+        ])
+        self.assertTrue(all(row["url"].startswith("https://eu-north-1.console.aws.amazon.com/") for row in links))
+        self.assertEqual(response.context_data["monitoring_services"], [])
+
+    @override_settings(AMARIS_ADMIN_AWS_REGION="eu-north-1.attacker.invalid", MONITORING_CONSOLE_ENABLED=False)
+    @patch("django.contrib.admin.AdminSite.each_context", return_value={})
+    def test_invalid_region_does_not_generate_external_links(self, _context):
+        request = self.factory.get("/admin/monitoring/")
+        request.user = self.superuser
+        self.assertEqual(self.site.monitoring_home(request).context_data["aws_monitoring_links"], [])
 
     def test_non_superuser_is_denied(self):
         request = self.factory.get("/admin/monitoring/")
