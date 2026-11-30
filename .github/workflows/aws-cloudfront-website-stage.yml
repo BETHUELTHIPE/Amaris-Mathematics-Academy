@@ -45,7 +45,6 @@ jobs:
           set -euo pipefail
           [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
           aws --version
-          aws pricing-plan-manager list-subscriptions --region us-east-1 --max-items 20 >/dev/null
           origin="$(aws elbv2 describe-load-balancers --names amaris-staging-alb --query 'LoadBalancers[0].DNSName' --output text)"
           [[ "$origin" == amaris-staging-alb-*.eu-north-1.elb.amazonaws.com ]]
           comment="Amaris Mathematics Academy AWS staging website"
@@ -84,10 +83,10 @@ jobs:
           dist_arn="$(jq -er '.ARN' <<<"$dist")"
           origin_host="$(jq -er '.DomainName' <<<"$dist")"
           echo "Disabled distribution: $dist_id ($origin_host)"
-          aws cloudfront wait distribution-deployed --id "$dist_id"
           plan="$(aws pricing-plan-manager list-subscriptions --region us-east-1 --output json |
             jq -c --arg arn "$dist_arn" '[.subscriptions[]? | select(.resourceArns | index($arn))]')"
           if [[ "$(jq 'length' <<<"$plan")" == 0 ]]; then
+            aws cloudfront wait distribution-deployed --id "$dist_id"
             aws pricing-plan-manager create-subscription --region us-east-1 --plan-family CloudFront --plan-tier FREE \
               --approval-mode MANUAL --resource-arns "$dist_arn" --client-token "amaris-staging-website-$dist_id" |
               jq -e '.subscription | {arn, planTier, status} | select(.planTier == "FREE" and .status == "ACTIVE")'
