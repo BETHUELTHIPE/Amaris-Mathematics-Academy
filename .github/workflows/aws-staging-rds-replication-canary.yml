@@ -1,0 +1,274 @@
+name: Prove authenticated Supabase IPv6 logical replication to private RDS
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-rds-replication-canary.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Run isolated staging replication canary with a narrowly scoped temporary task role
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import copy
+          import json
+          import os
+          import time
+          import boto3
+
+          account, region = "110156539003", "eu-north-1"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          ecs, iam, rds, logs = session.client("ecs"), session.client("iam"), session.client("rds"), session.client("logs")
+          cluster="amaris-ecs-staging"
+          db,=rds.describe_db_instances(DBInstanceIdentifier="amaris-staging-postgres-secondary")["DBInstances"]
+          assert db["DBInstanceStatus"]=="available" and db["NetworkType"]=="DUAL" and not db["PubliclyAccessible"] and db["StorageEncrypted"]
+          assert db["DBSubnetGroup"]["VpcId"]=="vpc-0252538d2febd4641" and db["DBInstanceClass"]=="db.t4g.micro"
+          secret=db["MasterUserSecret"]["SecretArn"]
+          assert secret.startswith(f"arn:aws:secretsmanager:{region}:{account}:secret:rds!")
+          service,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert service["runningCount"]==service["desiredCount"]==2 and not service["pendingCount"] and len(service["deployments"])==1
+          original=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          assert original["family"]=="amaris-ecs-staging-alb-web" and original["runtimePlatform"]["cpuArchitecture"]=="ARM64"
+          backend,=[c for c in original["containerDefinitions"] if c["name"]=="backend"]
+          assert any(s["name"]=="AMARIS_RUNTIME_ENV" for s in backend["secrets"])
+          assert "269bd65b4c568ece8c6cb470296c79f17538a905" in " ".join(backend.get("entryPoint",[]))
+          run=os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
+          role="amaris-staging-rds-canary-"+run
+          policy_name="ReadOnlyExactSecondarySecret"
+          role_created=False
+          policy_created=False
+          revision=None
+          task_arn=None
+          program=r'''
+          import json
+          import os
+          import secrets
+          import ssl
+          import time
+          import urllib.request
+          from pathlib import Path
+          import boto3
+          import django
+          import psycopg
+          from psycopg import sql
+          from psycopg.conninfo import make_conninfo
+          from django.db import connection
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          django.setup()
+          from django.conf import settings
+          assert settings.SUPABASE_PROJECT_REF=="atyhhjwwxgzeurnwayay"
+          assert connection.vendor=="postgresql"
+          source_host="db.atyhhjwwxgzeurnwayay.supabase.co"
+          region="eu-north-1"
+          db_secret=json.loads(boto3.client("secretsmanager",region_name=region).get_secret_value(SecretId=os.environ["RDS_CANARY_SECRET_ARN"])["SecretString"])
+          cert=Path("/tmp/amaris-rds-canary-ca.pem")
+          with urllib.request.urlopen("https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem",timeout=15) as response:
+              cert.write_bytes(response.read())
+          suffix=os.environ["RDS_CANARY_RUN"].replace("-","_")
+          name="amaris_rds_qa_"+suffix
+          password=secrets.token_urlsafe(40)
+          identifier=sql.Identifier(name)
+          table=sql.SQL("{}.probe").format(identifier)
+          source_role=False
+          source_schema=False
+          source_pub=False
+          target_schema=False
+          sub=False
+          remote=None
+          def source(statement,args=None):
+              with connection.cursor() as c:
+                  c.execute(statement,args)
+                  if c.description:
+                      return c.fetchall()
+          def wait_for(expected):
+              deadline=time.monotonic()+100
+              while time.monotonic()<deadline:
+                  if remote.execute(sql.SQL("SELECT id, payload FROM {} ORDER BY id").format(table)).fetchall()==expected:
+                      return
+                  time.sleep(2)
+              raise RuntimeError("Replication canary did not reach expected state")
+          stage="connect"
+          try:
+              remote=psycopg.connect(host=os.environ["RDS_CANARY_ENDPOINT"],port=5432,dbname="amaris_secondary",user=db_secret["username"],password=db_secret["password"],sslmode="verify-full",sslrootcert=str(cert),connect_timeout=10,autocommit=True)
+              assert remote.execute("SELECT current_database()").fetchone()[0]=="amaris_secondary"
+              print("PASS: authenticated ECS to private RDS SQL with verified TLS.",flush=True)
+              stage="source-preflight"
+              assert source("SELECT current_setting('wal_level')")[0][0]=="logical"
+              assert source("SELECT count(*) < current_setting('max_replication_slots')::int FROM pg_replication_slots")[0][0]
+              assert not source("SELECT 1 FROM pg_roles WHERE rolname=%s",[name])
+              assert not remote.execute("SELECT 1 FROM pg_subscription WHERE subname=%s",(name,)).fetchone()
+              stage="source-create"
+              source(sql.SQL("CREATE SCHEMA {}").format(identifier))
+              source_schema=True
+              source(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC, anon, authenticated").format(identifier))
+              source(sql.SQL("CREATE TABLE {} (id integer PRIMARY KEY, payload text NOT NULL)").format(table))
+              source(sql.SQL("REVOKE ALL ON {} FROM PUBLIC, anon, authenticated").format(table))
+              source(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(table))
+              source(sql.SQL("CREATE ROLE {} LOGIN REPLICATION PASSWORD {}").format(identifier,sql.Literal(password)))
+              source_role=True
+              source(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(identifier,identifier))
+              source(sql.SQL("GRANT SELECT ON {} TO {}").format(table,identifier))
+              source(sql.SQL("CREATE POLICY {} ON {} FOR SELECT TO {} USING (true)").format(identifier,table,identifier))
+              source(sql.SQL("INSERT INTO {} VALUES (1,'initial')").format(table))
+              source(sql.SQL("CREATE PUBLICATION {} FOR TABLE {}").format(identifier,table))
+              source_pub=True
+              stage="target-create"
+              remote.execute(sql.SQL("CREATE SCHEMA {}").format(identifier))
+              target_schema=True
+              remote.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(identifier))
+              remote.execute(sql.SQL("CREATE TABLE {} (id integer PRIMARY KEY, payload text NOT NULL)").format(table))
+              # Temporary replication credentials only. TLS and SCRAM channel binding
+              # required; never print statements or connection strings on error.
+              conninfo=make_conninfo(host=source_host,port=5432,dbname="postgres",user=name,password=password,sslmode="require",channel_binding="require",connect_timeout=10,application_name=name)
+              stage="subscribe"
+              remote.execute(sql.SQL("CREATE SUBSCRIPTION {} CONNECTION {} PUBLICATION {} WITH (copy_data=true,create_slot=true,slot_name={})").format(identifier,sql.Literal(conninfo),identifier,sql.Literal(name)))
+              sub=True
+              stage="initial-copy"
+              wait_for([(1,"initial")])
+              print("PASS: initial synthetic row copied from Supabase over authenticated logical replication.",flush=True)
+              stage="insert"
+              source(sql.SQL("INSERT INTO {} VALUES (2,'inserted')").format(table))
+              wait_for([(1,"initial"),(2,"inserted")])
+              stage="update"
+              source(sql.SQL("UPDATE {} SET payload='updated' WHERE id=1").format(table))
+              wait_for([(1,"updated"),(2,"inserted")])
+              stage="delete"
+              source(sql.SQL("DELETE FROM {} WHERE id=2").format(table))
+              wait_for([(1,"updated")])
+              print("PASS: real Supabase-to-RDS logical INSERT, UPDATE and DELETE replicated over IPv6.",flush=True)
+          except Exception as exc:
+              print("BLOCK: replication canary failed at "+stage+" ("+type(exc).__name__+", SQLSTATE="+str(getattr(exc,"sqlstate",None))+").",flush=True)
+              raise SystemExit(1) from None
+          finally:
+              failed=False
+              # Remove the subscription before the source publication and role.
+              if remote is not None:
+                  try:
+                      if sub or remote.execute("SELECT 1 FROM pg_subscription WHERE subname=%s",(name,)).fetchone():
+                          remote.execute(sql.SQL("ALTER SUBSCRIPTION {} DISABLE").format(identifier))
+                          remote.execute(sql.SQL("ALTER SUBSCRIPTION {} SET (slot_name=NONE)").format(identifier))
+                          remote.execute(sql.SQL("DROP SUBSCRIPTION {}").format(identifier))
+                      if target_schema:
+                          remote.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
+                  except Exception:
+                      failed=True
+                  finally:
+                      remote.close()
+              try:
+                  for _ in range(15):
+                      slots=source("SELECT active FROM pg_replication_slots WHERE slot_name=%s",[name])
+                      if not slots or not slots[0][0]:
+                          break
+                      time.sleep(2)
+                  if slots:
+                      assert not slots[0][0]
+                      source("SELECT pg_drop_replication_slot(%s)",[name])
+                  if source_pub:
+                      source(sql.SQL("DROP PUBLICATION {}").format(identifier))
+                  if source_schema:
+                      source(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
+                  if source_role:
+                      source(sql.SQL("DROP OWNED BY {}").format(identifier))
+                      source(sql.SQL("DROP ROLE {}").format(identifier))
+              except Exception:
+                  failed=True
+              cert.unlink(missing_ok=True)
+              if failed:
+                  print("BLOCK: canary cleanup needs operator review; check only the exact run-specific objects.",flush=True)
+                  raise SystemExit(2)
+              print("PASS: temporary replication objects and credentials removed; no application rows copied.",flush=True)
+          '''
+          try:
+              trust={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":account},"ArnLike":{"aws:SourceArn":f"arn:aws:ecs:{region}:{account}:*"}}}]}
+              created=iam.create_role(RoleName=role,AssumeRolePolicyDocument=json.dumps(trust),Tags=[{"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"temporary-rds-replication-canary"}])["Role"]
+              role_created=True
+              iam.put_role_policy(RoleName=role,PolicyName=policy_name,PolicyDocument=json.dumps({"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":secret}]}))
+              policy_created=True
+              task={k:copy.deepcopy(v) for k,v in original.items() if k in ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members and v is not None}
+              task["family"]="amaris-ecs-staging-rds-canary"
+              task["taskRoleArn"]=created["Arn"]
+              for k in ("healthCheck","portMappings","dependsOn","links"):
+                  backend.pop(k,None)
+              backend["command"]=["python","-c",program]
+              values={"RDS_CANARY_SECRET_ARN":secret,"RDS_CANARY_ENDPOINT":db["Endpoint"]["Address"],"RDS_CANARY_RUN":run}
+              backend["environment"]=[e for e in backend.get("environment",[]) if e["name"] not in values]+[{"name":k,"value":v} for k,v in values.items()]
+              task["containerDefinitions"]=[backend]
+              time.sleep(15)
+              revision=ecs.register_task_definition(**task,tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"rds-replication-canary"}])["taskDefinition"]["taskDefinitionArn"]
+              result=ecs.run_task(cluster=cluster,taskDefinition=revision,launchType="EC2",networkConfiguration=service["networkConfiguration"],count=1,startedBy="rds-canary-"+run)
+              assert not result["failures"] and len(result["tasks"])==1,"No spare ECS capacity; existing service not interrupted"
+              task_arn=result["tasks"][0]["taskArn"]
+              deadline=time.monotonic()+660
+              while time.monotonic()<deadline:
+                  state,=ecs.describe_tasks(cluster=cluster,tasks=[task_arn])["tasks"]
+                  if state["lastStatus"]=="STOPPED":
+                      container,=state["containers"]
+                      cfg=backend["logConfiguration"]["options"]
+                      stream=cfg["awslogs-stream-prefix"]+"/backend/"+task_arn.rsplit("/",1)[-1]
+                      try:
+                          time.sleep(4)
+                          for row in logs.get_log_events(logGroupName=cfg["awslogs-group"],logStreamName=stream,startFromHead=True)["events"]:
+                              for line in row["message"].splitlines():
+                                  if line.startswith(("PASS:","BLOCK:")):
+                                      print(line)
+                      except Exception:
+                          print("Canary evidence logs unavailable; inspect task exit status.")
+                      assert container.get("exitCode")==0,f"Replication canary failed (exit {container.get('exitCode')})."
+                      print("PASS: isolated canary succeeded; existing ECS services untouched.")
+                      break
+                  time.sleep(8)
+              else:
+                  raise RuntimeError("Canary timed out")
+          finally:
+              if task_arn:
+                  state,=ecs.describe_tasks(cluster=cluster,tasks=[task_arn])["tasks"]
+                  if state["lastStatus"]!="STOPPED":
+                      ecs.stop_task(cluster=cluster,task=task_arn,reason="Replication canary timeout")
+                      ecs.get_waiter("tasks_stopped").wait(cluster=cluster,tasks=[task_arn],WaiterConfig={"Delay":6,"MaxAttempts":30})
+              if revision:
+                  ecs.deregister_task_definition(taskDefinition=revision)
+              if policy_created:
+                  iam.delete_role_policy(RoleName=role,PolicyName=policy_name)
+              if role_created:
+                  iam.delete_role(RoleName=role)
+          PY
