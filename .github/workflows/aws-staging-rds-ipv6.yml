@@ -1,0 +1,169 @@
+name: Enable no-add-on private IPv6 path for staging RDS replication
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-rds-ipv6.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  ipv6:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Add outbound-only IPv6 to the existing private subnets and switch only secondary RDS to dual-stack
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import ipaddress
+          import socket
+          import time
+          import boto3
+
+          account, region = "110156539003", "eu-north-1"
+          vpc, sg = "vpc-0252538d2febd4641", "sg-0be95f7d4404e41fd"
+          source_sg = "sg-030f8f05d8da5e044"
+          subnets = ["subnet-0f4422980fa309a1c","subnet-041cecdd7bd182d11"]
+          instance = "amaris-staging-postgres-secondary"
+          source = "db.atyhhjwwxgzeurnwayay.supabase.co"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          ec2, rds, ecs = session.client("ec2"), session.client("rds"), session.client("ecs")
+          service, = ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"]
+          cfg=service["networkConfiguration"]["awsvpcConfiguration"]
+          assert service["status"]=="ACTIVE" and service["desiredCount"]==service["runningCount"]==2 and not service["pendingCount"]
+          assert set(cfg["subnets"])==set(subnets) and cfg["assignPublicIp"]=="DISABLED" and source_sg in cfg["securityGroups"]
+          db,=rds.describe_db_instances(DBInstanceIdentifier=instance)["DBInstances"]
+          assert db["DBInstanceStatus"]=="available" and db["DBSubnetGroup"]["VpcId"]==vpc and not db["PubliclyAccessible"] and db["StorageEncrypted"]
+          assert db["DBInstanceClass"]=="db.t4g.micro" and not db["MultiAZ"]
+          assert {s["SubnetIdentifier"] for s in db["DBSubnetGroup"]["Subnets"]}==set(subnets)
+          assert {g["VpcSecurityGroupId"] for g in db["VpcSecurityGroups"]}=={sg}
+          assert not db.get("PendingModifiedValues"),"Unrelated RDS changes pending"
+          group,=ec2.describe_security_groups(GroupIds=[sg])["SecurityGroups"]
+          rule,=group["IpPermissions"]
+          assert group["VpcId"]==vpc and rule["IpProtocol"]=="tcp" and rule["FromPort"]==rule["ToPort"]==5432
+          assert not rule["IpRanges"] and not rule["Ipv6Ranges"] and not rule["PrefixListIds"]
+          assert {x["GroupId"] for x in rule["UserIdGroupPairs"]}=={source_sg}
+          # Restrict the new IPv6 route and outbound security rule to the
+          # current direct Supabase address; no IPv4 routes are modified.
+          destinations=sorted({str(ipaddress.IPv6Address(a[4][0]))+"/128" for a in socket.getaddrinfo(source,5432,socket.AF_INET6,socket.SOCK_STREAM)})
+          assert destinations and all(ipaddress.ip_network(d).network_address.is_global for d in destinations)
+          def get_vpc():
+              return ec2.describe_vpcs(VpcIds=[vpc])["Vpcs"][0]
+          def await_association(fetch,field):
+              for _ in range(60):
+                  rows=fetch()
+                  blocks=[r["Ipv6CidrBlock"] for r in rows if r.get(field,{}).get("State")=="associated"]
+                  if blocks:
+                      return blocks
+                  assert not any(r.get(field,{}).get("State") in ("failed","failing") for r in rows)
+                  time.sleep(5)
+              raise RuntimeError("IPv6 association did not complete")
+          route_ids=set()
+          for s in ec2.describe_subnets(SubnetIds=subnets)["Subnets"]:
+              assert s["VpcId"]==vpc and not s["MapPublicIpOnLaunch"]
+              tables=ec2.describe_route_tables(Filters=[{"Name":"association.subnet-id","Values":[s["SubnetId"]]}])["RouteTables"]
+              if not tables:
+                  tables=ec2.describe_route_tables(Filters=[{"Name":"vpc-id","Values":[vpc]},{"Name":"association.main","Values":["true"]}])["RouteTables"]
+              table,=tables
+              assert not any(r.get("GatewayId","").startswith("igw-") for r in table["Routes"])
+              route_ids.add(table["RouteTableId"])
+          print("PASS: existing private IPv4 network and RDS security boundaries verified.",flush=True)
+          if not get_vpc().get("Ipv6CidrBlockAssociationSet"):
+              ec2.associate_vpc_cidr_block(VpcId=vpc,AmazonProvidedIpv6CidrBlock=True)
+          blocks=await_association(lambda:get_vpc().get("Ipv6CidrBlockAssociationSet",[]),"Ipv6CidrBlockState")
+          assert len(blocks)==1,"Multiple IPv6 ranges require separate review"
+          network=ipaddress.IPv6Network(blocks[0])
+          assert network.prefixlen<=64 and network.network_address.is_global
+          used=[]
+          for row in ec2.describe_subnets(Filters=[{"Name":"vpc-id","Values":[vpc]}])["Subnets"]:
+              used.extend(ipaddress.IPv6Network(x["Ipv6CidrBlock"]) for x in row.get("Ipv6CidrBlockAssociationSet",[]) if x.get("Ipv6CidrBlockState",{}).get("State") in ("associated","associating"))
+          for subnet in subnets:
+              def associations():
+                  return ec2.describe_subnets(SubnetIds=[subnet])["Subnets"][0].get("Ipv6CidrBlockAssociationSet",[])
+              if not associations():
+                  chosen=next(n for n in network.subnets(new_prefix=64) if not any(n.overlaps(old) for old in used))
+                  ec2.associate_subnet_cidr_block(SubnetId=subnet,Ipv6CidrBlock=str(chosen))
+                  used.append(chosen)
+              await_association(associations,"Ipv6CidrBlockState")
+          # Do not enable subnet-wide automatic IPv6 assignment or modify ECS tasks.
+          gateways=ec2.describe_egress_only_internet_gateways(Filters=[{"Name":"attachment.vpc-id","Values":[vpc]}])["EgressOnlyInternetGateways"]
+          if not gateways:
+              gateway=ec2.create_egress_only_internet_gateway(VpcId=vpc,TagSpecifications=[{"ResourceType":"egress-only-internet-gateway","Tags":[{"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"supabase-replication-ipv6"}]}])["EgressOnlyInternetGateway"]
+          else:
+              gateway,=gateways
+          gateway_id=gateway["EgressOnlyInternetGatewayId"]
+          for table_id in sorted(route_ids):
+              table=ec2.describe_route_tables(RouteTableIds=[table_id])["RouteTables"][0]
+              for destination in destinations:
+                  routes=[r for r in table["Routes"] if r.get("DestinationIpv6CidrBlock")==destination]
+                  if not routes:
+                      ec2.create_route(RouteTableId=table_id,DestinationIpv6CidrBlock=destination,EgressOnlyInternetGatewayId=gateway_id)
+                  else:
+                      assert len(routes)==1 and routes[0].get("EgressOnlyInternetGatewayId")==gateway_id,"Existing route conflicts"
+          # Add only the replication destination /128, TCP 5432, to the RDS SG.
+          for destination in destinations:
+              group=ec2.describe_security_groups(GroupIds=[sg])["SecurityGroups"][0]
+              permitted=any(p["IpProtocol"] in ("-1","tcp") and (p["IpProtocol"]=="-1" or p["FromPort"]<=5432<=p["ToPort"]) and any(ipaddress.ip_network(destination).subnet_of(ipaddress.ip_network(x["CidrIpv6"])) for x in p.get("Ipv6Ranges",[])) for p in group["IpPermissionsEgress"])
+              if not permitted:
+                  ec2.authorize_security_group_egress(GroupId=sg,IpPermissions=[{"IpProtocol":"tcp","FromPort":5432,"ToPort":5432,"Ipv6Ranges":[{"CidrIpv6":destination,"Description":"Staging Supabase direct PostgreSQL"}]}])
+          # Network ACLs are not weakened. A custom blocking ACL requires review.
+          for _ in range(30):
+              subnet_group=rds.describe_db_subnet_groups(DBSubnetGroupName="amaris-staging-rds-secondary")["DBSubnetGroups"][0]
+              if "DUAL" in subnet_group.get("SupportedNetworkTypes",[]):
+                  break
+              time.sleep(10)
+          else:
+              raise RuntimeError("RDS subnet group has not become dual-stack capable")
+          print("PASS: IPv6 addresses and narrowly scoped egress-only route configured, IPv4 unchanged.",flush=True)
+          if db["NetworkType"]!="DUAL":
+              rds.modify_db_instance(DBInstanceIdentifier=instance,NetworkType="DUAL",ApplyImmediately=True)
+              # Only the unused staging secondary can restart; primary is untouched.
+              time.sleep(20)
+          for _ in range(80):
+              current=rds.describe_db_instances(DBInstanceIdentifier=instance)["DBInstances"][0]
+              if current["DBInstanceStatus"]=="available" and current["NetworkType"]=="DUAL":
+                  break
+              time.sleep(15)
+          else:
+              raise RuntimeError("RDS dual-stack modification has not completed")
+          assert not current["PubliclyAccessible"] and current["DBSubnetGroup"]["VpcId"]==vpc
+          assert current["StorageEncrypted"] and {g["VpcSecurityGroupId"] for g in current["VpcSecurityGroups"]}=={sg}
+          print("PASS: existing private RDS secondary is available in dual-stack mode.")
+          print("No Supabase add-on, new EC2/RDS instance, new NAT gateway, public database access, production change or primary database cutover.")
+          print("Actual RDS-to-Supabase authenticated IPv6 connection and logical replication remain separate acceptance gates.")
+          PY
