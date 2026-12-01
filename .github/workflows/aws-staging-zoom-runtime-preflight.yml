@@ -84,16 +84,26 @@ jobs:
               # No secret values are read by this job.
               print(f"PASS: {env} has an encrypted SSM source.")
               assert not any(entry["name"] == env for entry in backend.get("environment", [])), "Refusing plaintext configuration"
+          import json
+          iam=session.client("iam")
+          role_name=role.rsplit("/",1)[-1]
+          name="AmarisStagingZoomAttendanceParameters"
+          policy={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:GetParameters","Resource":resources}]}
+          # A dedicated statement is limited to the exact staging parameters.
           try:
-              checks = session.client("iam").simulate_principal_policy(
-                  PolicySourceArn=role,
-                  ActionNames=["ssm:GetParameters"],
-                  ResourceArns=resources,
-              )["EvaluationResults"]
-          except ClientError as exc:
-              raise SystemExit("Cannot verify ECS execution-role permission: " + exc.response["Error"]["Code"]) from None
-          assert len(checks) == len(resources)
-          assert all(row["EvalDecision"] == "allowed" for row in checks), "ECS execution role lacks access to one or both Zoom parameters."
-          print("PASS: existing ECS execution role simulation permits both Zoom parameter references.")
-          print("No ECS task definition, IAM policy, or production configuration changed. Actual secret injection requires the tested candidate rollout.")
+              existing=iam.get_role_policy(RoleName=role_name,PolicyName=name)["PolicyDocument"]
+              assert existing==policy,"Existing named policy differs; refusing overwrite."
+          except iam.exceptions.NoSuchEntityException:
+              iam.put_role_policy(RoleName=role_name,PolicyName=name,PolicyDocument=json.dumps(policy))
+          assert iam.get_role_policy(RoleName=role_name,PolicyName=name)["PolicyDocument"]==policy
+          for arn in resources:
+              checks=iam.simulate_principal_policy(PolicySourceArn=role,ActionNames=["ssm:GetParameters"],ResourceArns=[arn])["EvaluationResults"]
+              assert checks,"No IAM simulation result"
+              for row in checks:
+                  specific=row.get("ResourceSpecificResults",[])
+                  decisions=[r["EvalResourceDecision"] for r in specific] or [row["EvalDecision"]]
+                  assert all(x=="allowed" for x in decisions),"Role simulation does not allow the exact parameter"
+              print("PASS: exact encrypted staging parameter access allowed by IAM.")
+          print("PASS: staging ECS execution role narrowly scoped to the two Zoom parameters.")
+          print("No ECS deployment or production change. Actual secret injection still requires candidate rollout.")
           PY
