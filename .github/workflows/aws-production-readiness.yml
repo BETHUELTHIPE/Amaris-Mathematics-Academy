@@ -1,0 +1,76 @@
+name: Dedicated AWS production configuration readiness (read only)
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-readiness.yml]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  readiness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: {name: production, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: ${{ vars.AWS_PRODUCTION_REGION }}
+      AWS_CLUSTER: ${{ vars.AWS_PRODUCTION_CLUSTER }}
+      AWS_WEB_SERVICE: ${{ vars.AWS_PRODUCTION_WEB_SERVICE }}
+      AWS_JOBS_SERVICE: ${{ vars.AWS_PRODUCTION_JOBS_SERVICE }}
+      AWS_SITE_URL: ${{ vars.AWS_PRODUCTION_SITE_URL }}
+      AWS_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME }}
+      DB_URL: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL }}
+    steps:
+      - name: Inventory dedicated production settings without printing values
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlsplit,unquote
+          keys=("AWS_REGION","AWS_CLUSTER","AWS_WEB_SERVICE","AWS_JOBS_SERVICE","AWS_SITE_URL","AWS_ROLE","DB_URL")
+          missing=[k for k in keys if not os.getenv(k,"").strip()]
+          for k in keys:print(k, "MISSING" if k in missing else "CONFIGURED")
+          if missing:raise SystemExit("BLOCK: dedicated production configuration is incomplete")
+          url=urlsplit(os.environ["AWS_SITE_URL"])
+          assert url.scheme=="https" and url.hostname and not url.username and not url.password and url.hostname!="16.171.164.5" and not url.hostname.endswith(".onrender.com"),"BLOCK: dedicated production HTTPS site required"
+          for k in ("AWS_CLUSTER","AWS_WEB_SERVICE","AWS_JOBS_SERVICE"):
+              assert "staging" not in os.environ[k].lower(),"BLOCK: staging identity cannot serve as production"
+          role=os.environ["AWS_ROLE"]
+          assert role.startswith("arn:aws:iam::110156539003:role/") and "staging" not in role.lower(),"BLOCK: separate production role required"
+          d=urlsplit(os.environ["DB_URL"])
+          project="epkcuseloinygkakxxdu"
+          assert d.scheme in ("postgres","postgresql") and d.username and d.password and d.path=="/postgres"
+          assert d.hostname==f"db.{project}.supabase.co" or (d.hostname.endswith(".pooler.supabase.com") and unquote(d.username).endswith("."+project)),"BLOCK: incorrect production database identity"
+          print("PASS: independent production configuration and database project identity.")
+          PY
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Confirm existing healthy production services and their distinct task definitions
+        run: |
+          set -euo pipefail
+          aws ecs describe-services --cluster "$AWS_CLUSTER" --services "$AWS_WEB_SERVICE" "$AWS_JOBS_SERVICE" > "$RUNNER_TEMP/services.json"
+          jq -e --arg w "$AWS_WEB_SERVICE" --arg j "$AWS_JOBS_SERVICE" '
+            (.failures|length)==0 and (.services|length)==2 and
+            all(.services[]; .status=="ACTIVE" and .runningCount==.desiredCount and .pendingCount==0 and (.taskDefinition|contains("staging")|not)) and
+            any(.services[]; .serviceName==$w and .runningCount>=2 and .deploymentConfiguration.strategy=="BLUE_GREEN" and .deploymentConfiguration.alarms.enable and .deploymentConfiguration.alarms.rollback) and
+            any(.services[]; .serviceName==$j and .runningCount==1)
+          ' "$RUNNER_TEMP/services.json" >/dev/null
+          curl -fsS --max-time 15 "$AWS_SITE_URL/health/ready/" >/dev/null
+          curl -fsS --max-time 15 "$AWS_SITE_URL/health/dependencies/" | jq -e '.dependencies.postgresql and .dependencies.redis' >/dev/null
+          echo 'PASS: dedicated existing production ECS services and readiness; no deployment performed.'
+      - name: Verify independent production backup connection without database writes
+        run: |
+          python -m pip install --quiet 'psycopg[binary]==3.2.10'
+          python - <<'PY'
+          import os,psycopg
+          try:
+              with psycopg.connect(os.environ["DB_URL"],sslmode="require",connect_timeout=12,options="-c default_transaction_read_only=on") as conn:
+                  with conn.cursor() as cur:
+                      cur.execute("select current_database(), current_setting('transaction_read_only')")
+                      assert cur.fetchone()==("postgres","on")
+              print("PASS: approved production database backup connection accepts read-only TLS session.")
+          except Exception:
+              raise SystemExit("BLOCK: independent production backup connection failed (details suppressed)")
+          PY
