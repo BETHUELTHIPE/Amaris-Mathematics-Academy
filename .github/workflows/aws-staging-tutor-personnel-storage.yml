@@ -1,0 +1,153 @@
+name: Provision private AWS primary personnel storage for staging
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-tutor-personnel-storage.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  storage:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Provision a dedicated encrypted and private staging bucket
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import uuid
+          import hashlib
+          import boto3
+          from botocore.exceptions import ClientError
+
+          account = "110156539003"
+          region = "eu-north-1"
+          bucket = f"amaris-staging-tutor-personnel-{account}-{region}"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          s3 = session.client("s3")
+          owner = {"ExpectedBucketOwner": account}
+          try:
+              s3.head_bucket(Bucket=bucket, **owner)
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] not in ("404", "NoSuchBucket"):
+                  raise
+              s3.create_bucket(
+                  Bucket=bucket, CreateBucketConfiguration={"LocationConstraint": region},
+                  ObjectOwnership="BucketOwnerEnforced",
+              )
+          assert s3.get_bucket_location(Bucket=bucket, **owner)["LocationConstraint"] == region
+          # Do not modify an existing bucket belonging to another purpose.
+          try:
+              tags = {row["Key"]: row["Value"] for row in s3.get_bucket_tagging(Bucket=bucket, **owner)["TagSet"]}
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] != "NoSuchTagSet":
+                  raise
+              tags = {}
+          assert not tags or tags.get("Environment") == "staging" and tags.get("Purpose") == "tutor-personnel-primary"
+          s3.put_bucket_tagging(Bucket=bucket, **owner, Tagging={"TagSet": [
+              {"Key": "Environment", "Value": "staging"}, {"Key": "Purpose", "Value": "personnel-primary"},
+          ]})
+          public_block = dict.fromkeys(("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"), True)
+          s3.put_public_access_block(Bucket=bucket, **owner, PublicAccessBlockConfiguration=public_block)
+          s3.put_bucket_ownership_controls(Bucket=bucket, **owner, OwnershipControls={"Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]})
+          s3.put_bucket_encryption(Bucket=bucket, **owner, ServerSideEncryptionConfiguration={"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]})
+          s3.put_bucket_versioning(Bucket=bucket, **owner, VersioningConfiguration={"Status": "Enabled"})
+          policy = {"Version": "2012-10-17", "Statement": [{
+              "Sid": "DenyInsecureTransport", "Effect": "Deny", "Principal": "*",
+              "Action": "s3:*", "Resource": [f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/*"],
+              "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+          }]}
+          try:
+              existing = json.loads(s3.get_bucket_policy(Bucket=bucket, **owner)["Policy"])
+              assert existing == policy, "Existing policy requires separate review"
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] != "NoSuchBucketPolicy":
+                  raise
+              s3.put_bucket_policy(Bucket=bucket, **owner, Policy=json.dumps(policy))
+          assert s3.get_public_access_block(Bucket=bucket, **owner)["PublicAccessBlockConfiguration"] == public_block
+          assert s3.get_bucket_versioning(Bucket=bucket, **owner)["Status"] == "Enabled"
+          assert not s3.get_bucket_policy_status(Bucket=bucket, **owner)["PolicyStatus"]["IsPublic"]
+          print("PASS: private staging personnel bucket, TLS policy, AES256 encryption and versioning configured.")
+          # Test only synthetic content with the deployment identity, not a student's file.
+          key = f"personnel/qa-{uuid.uuid4().hex}.txt"
+          data = b"Amaris staging synthetic personnel storage test"
+          version = None
+          try:
+              version = s3.put_object(Bucket=bucket, Key=key, Body=data, ServerSideEncryption="AES256", **owner).get("VersionId")
+              assert version and version != "null"
+              response = s3.get_object(Bucket=bucket, Key=key, **owner)
+              with response["Body"] as body:
+                  assert hashlib.sha256(body.read()).digest() == hashlib.sha256(data).digest()
+              assert response["ServerSideEncryption"] == "AES256"
+              print("PASS: AWS synthetic upload/read checksum verified.")
+          finally:
+              if version:
+                  s3.delete_object(Bucket=bucket, Key=key, VersionId=version, **owner)
+          print(f"AMARIS_TUTOR_PERSONNEL_S3_BUCKET={bucket}")
+          ecs, iam = session.client("ecs"), session.client("iam")
+          cluster = "amaris-ecs-staging"
+          policy_name = "AmarisStagingPrivateTutorPersonnelS3"
+          roles = {}
+          for service_name, family, expected_role, actions in (
+              ("amaris-web-staging-stateless", "amaris-ecs-staging-alb-web", "amaris-staging-course-media-MediaTaskRole-H5dYl9GFCupC", ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]),
+              ("amaris-staging-singleton-jobs", "amaris-ecs-staging-singleton-jobs", "amaris-staging-celery-xray", ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]),
+          ):
+              service, = ecs.describe_services(cluster=cluster, services=[service_name])["services"]
+              assert service["status"] == "ACTIVE" and service["runningCount"] == service["desiredCount"]
+              assert not service["pendingCount"] and len(service["deployments"]) == 1
+              definition = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+              assert definition["family"] == family
+              assert definition["taskRoleArn"] == f"arn:aws:iam::{account}:role/{expected_role}"
+              role = iam.get_role(RoleName=expected_role)["Role"]
+              assert role["Arn"] == definition["taskRoleArn"]
+              roles[expected_role] = actions
+          for role, actions in roles.items():
+              policy = {"Version": "2012-10-17", "Statement": [
+                  {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": f"arn:aws:s3:::{bucket}"},
+                  {"Effect": "Allow", "Action": actions, "Resource": f"arn:aws:s3:::{bucket}/personnel/*"},
+              ]}
+              try:
+                  existing = iam.get_role_policy(RoleName=role, PolicyName=policy_name)["PolicyDocument"]
+                  assert existing == policy, "Existing policy differs; separate review required."
+              except iam.exceptions.NoSuchEntityException:
+                  iam.put_role_policy(RoleName=role, PolicyName=policy_name, PolicyDocument=json.dumps(policy))
+              assert iam.get_role_policy(RoleName=role, PolicyName=policy_name)["PolicyDocument"] == policy
+              print(f"PASS: scoped personnel S3 access configured for {role}.")
+          print("PASS: dedicated staging personnel bucket and exact-prefix ECS role permissions verified. No ECS services or production resources modified.")
+          PY
