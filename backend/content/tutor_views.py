@@ -154,6 +154,36 @@ class TutorHistorySerializer(serializers.Serializer):
     monthly = TutorHistoryMonthSerializer(many=True)
 
 
+class TutorActivityWeekSerializer(serializers.Serializer):
+    week = serializers.DateField()
+    sessions = serializers.IntegerField()
+    hours = serializers.FloatField()
+
+
+class TutorActivityTopicSerializer(serializers.Serializer):
+    topic = serializers.CharField()
+    sessions = serializers.IntegerField()
+    hours = serializers.FloatField()
+
+
+class TutorActivityStudentSerializer(serializers.Serializer):
+    student = serializers.CharField()
+    course = serializers.CharField()
+    sessions = serializers.IntegerField()
+
+
+class TutorActivitySerializer(serializers.Serializer):
+    start = serializers.DateField()
+    as_of = serializers.DateField()
+    sessions = serializers.IntegerField()
+    active_students = serializers.IntegerField()
+    hours = serializers.FloatField()
+    weekly = TutorActivityWeekSerializer(many=True)
+    topics = TutorActivityTopicSerializer(many=True)
+    students = TutorActivityStudentSerializer(many=True)
+    student_rows = serializers.IntegerField()
+
+
 class TutorDashboardResponseSerializer(serializers.Serializer):
     tutor = TutorIdentitySerializer()
     rate_per_hour = serializers.CharField()
@@ -162,6 +192,7 @@ class TutorDashboardResponseSerializer(serializers.Serializer):
     bookings = TutorBookingResponseSerializer(many=True)
     summary = TutorSummarySerializer()
     analytics = TutorHistorySerializer()
+    teaching_activity = TutorActivitySerializer()
 
 
 class TutorEarningsCategorySerializer(serializers.Serializer):
@@ -285,6 +316,7 @@ class TutorDashboardView(TutorOnlyAPIView):
     @extend_schema(responses={200: TutorDashboardResponseSerializer})
     def get(self, request):
         from content.services.tutor_history import tutor_history
+        from content.services.tutor_teaching_activity import tutor_teaching_activity
 
         now = timezone.now()
         slots = (
@@ -334,6 +366,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                 "slots": [_slot_data(s) for s in slots],
                 "bookings": items,
                 "analytics": tutor_history(request.user, now=now),
+                "teaching_activity": tutor_teaching_activity(request.user, now=now),
                 "summary": {
                     "upcoming_slots": TutorAvailabilitySlot.objects.filter(
                         tutor=request.user, starts_at__gt=now, is_active=True

@@ -53,6 +53,18 @@ export type TutorHistory = {
   monthly: TutorHistoryMonth[];
 };
 
+export type TutorTeachingActivity = {
+  start: string;
+  as_of: string;
+  sessions: number;
+  active_students: number;
+  hours: number;
+  weekly: { week: string; sessions: number; hours: number }[];
+  topics: { topic: string; sessions: number; hours: number }[];
+  students: { student: string; course: string; sessions: number }[];
+  student_rows: number;
+};
+
 export type TutorDashboard = {
   tutor: { name: string; email: string };
   rate_per_hour: string;
@@ -61,6 +73,7 @@ export type TutorDashboard = {
   bookings: TutorBooking[];
   summary: { upcoming_slots: number; confirmed_classes: number };
   analytics?: TutorHistory;
+  teaching_activity?: TutorTeachingActivity;
 };
 
 export class TutorApiError extends Error {
