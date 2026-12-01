@@ -36,6 +36,23 @@ export type TutorBooking = {
   zoom_join_url: string;
 };
 
+export type TutorHistoryMonth = {
+  month: string;
+  slots: number;
+  bookings: number;
+  completed_bookings: number;
+  completed_sessions: number;
+  scheduled_teaching_hours: number;
+  earnings: string;
+};
+
+export type TutorHistory = {
+  currency: "ZAR";
+  timezone: string;
+  totals: Omit<TutorHistoryMonth, "month"> & { students: number };
+  monthly: TutorHistoryMonth[];
+};
+
 export type TutorDashboard = {
   tutor: { name: string; email: string };
   rate_per_hour: string;
@@ -43,6 +60,7 @@ export type TutorDashboard = {
   slots: TutorSlot[];
   bookings: TutorBooking[];
   summary: { upcoming_slots: number; confirmed_classes: number };
+  analytics?: TutorHistory;
 };
 
 export class TutorApiError extends Error {

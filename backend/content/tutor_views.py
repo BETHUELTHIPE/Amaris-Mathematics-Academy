@@ -127,6 +127,33 @@ class TutorSummarySerializer(serializers.Serializer):
     confirmed_classes = serializers.IntegerField()
 
 
+class TutorHistoryTotalsSerializer(serializers.Serializer):
+    slots = serializers.IntegerField()
+    bookings = serializers.IntegerField()
+    completed_bookings = serializers.IntegerField()
+    students = serializers.IntegerField()
+    completed_sessions = serializers.IntegerField()
+    scheduled_teaching_hours = serializers.FloatField()
+    earnings = serializers.CharField()
+
+
+class TutorHistoryMonthSerializer(serializers.Serializer):
+    month = serializers.CharField()
+    slots = serializers.IntegerField()
+    bookings = serializers.IntegerField()
+    completed_bookings = serializers.IntegerField()
+    completed_sessions = serializers.IntegerField()
+    scheduled_teaching_hours = serializers.FloatField()
+    earnings = serializers.CharField()
+
+
+class TutorHistorySerializer(serializers.Serializer):
+    currency = serializers.CharField()
+    timezone = serializers.CharField()
+    totals = TutorHistoryTotalsSerializer()
+    monthly = TutorHistoryMonthSerializer(many=True)
+
+
 class TutorDashboardResponseSerializer(serializers.Serializer):
     tutor = TutorIdentitySerializer()
     rate_per_hour = serializers.CharField()
@@ -134,6 +161,7 @@ class TutorDashboardResponseSerializer(serializers.Serializer):
     slots = TutorSlotResponseSerializer(many=True)
     bookings = TutorBookingResponseSerializer(many=True)
     summary = TutorSummarySerializer()
+    analytics = TutorHistorySerializer()
 
 
 class TutorEarningsCategorySerializer(serializers.Serializer):
@@ -248,8 +276,16 @@ def _save_tutor_slot(tutor, attrs, *, slot=None):
 
 
 class TutorDashboardView(TutorOnlyAPIView):
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["Vary"] = "Authorization"
+        return response
+
     @extend_schema(responses={200: TutorDashboardResponseSerializer})
     def get(self, request):
+        from content.services.tutor_history import tutor_history
+
         now = timezone.now()
         slots = (
             TutorAvailabilitySlot.objects.filter(tutor=request.user)
@@ -297,6 +333,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                 "max_hours": LIVE_CLASS_MAX_HOURS,
                 "slots": [_slot_data(s) for s in slots],
                 "bookings": items,
+                "analytics": tutor_history(request.user, now=now),
                 "summary": {
                     "upcoming_slots": TutorAvailabilitySlot.objects.filter(
                         tutor=request.user, starts_at__gt=now, is_active=True
