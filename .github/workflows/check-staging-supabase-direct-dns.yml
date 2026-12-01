@@ -1,0 +1,33 @@
+name: Check staging Supabase direct database DNS
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/check-staging-supabase-direct-dns.yml]
+  workflow_dispatch:
+
+permissions: {}
+jobs:
+  dns:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Query public DNS without any database credentials
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.parse
+          import urllib.request
+          host="db.atyhhjwwxgzeurnwayay.supabase.co"
+          for kind, number in (("A",1),("AAAA",28)):
+              url="https://dns.google/resolve?"+urllib.parse.urlencode({"name":host,"type":kind})
+              with urllib.request.urlopen(url,timeout=12) as response:
+                  data=json.load(response)
+              assert data["Status"]==0, f"DNS lookup returned status {data['Status']}"
+              count=sum(row["type"]==number for row in data.get("Answer",[]))
+              print(f"{kind} records: {count}")
+              if kind=="A" and count==0:
+                  print("No direct IPv4 address published.")
+          print("DNS only: no billing or database configuration changed.")
+          PY
