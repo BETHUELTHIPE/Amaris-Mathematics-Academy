@@ -1096,7 +1096,8 @@ class TutorAcademicRecordAdmin(admin.ModelAdmin):
 
     list_display = ("booking", "recorded_by", "attendance", "homework", "score", "updated_at")
     list_filter = ("attendance", "homework")
-    readonly_fields = ("booking", "recorded_by", "attendance", "homework", "score", "updated_at")
+    readonly_fields = ("booking", "recorded_by", "attendance", "homework", "score", "homework_original_name", "homework_submitted_at", "zoom_joined_at", "updated_at")
+    fields = readonly_fields
     list_select_related = ("booking", "recorded_by")
 
     def has_module_permission(self, request):

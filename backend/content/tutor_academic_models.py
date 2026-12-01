@@ -1,10 +1,22 @@
 """Private academic observations, independent of payment and payout records."""
 
+import uuid
+from pathlib import Path
+
 from django.conf import settings
+from django.core.files.storage import storages
 from django.core.validators import MaxValueValidator
 from django.db import models
 
 from .models import LiveClassBooking
+
+
+def homework_storage():
+    return storages["student_private"]
+
+
+def homework_path(instance, filename):
+    return f"homework/{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
 
 
 class TutorAcademicRecord(models.Model):
@@ -22,6 +34,10 @@ class TutorAcademicRecord(models.Model):
     attendance = models.CharField(max_length=12, choices=Attendance.choices, blank=True, default="")
     homework = models.CharField(max_length=12, choices=Homework.choices, blank=True, default="")
     score = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(100)])
+    homework_file = models.FileField(upload_to=homework_path, storage=homework_storage, blank=True)
+    homework_original_name = models.CharField(max_length=255, blank=True)
+    homework_submitted_at = models.DateTimeField(null=True, blank=True)
+    zoom_joined_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

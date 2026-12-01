@@ -119,9 +119,15 @@ class TutorAcademicBookingView(TutorOnlyAPIView):
             booking = eligible_bookings(request.user, timezone.now()).select_for_update().filter(reference=reference).first()
             if booking is None:
                 return Response({"detail": "Eligible tutor booking not found."}, status=status.HTTP_404_NOT_FOUND)
-            record, _ = TutorAcademicRecord.objects.update_or_create(
-                booking=booking, defaults={**serializer.validated_data, "recorded_by": request.user},
-            )
+            record, _ = TutorAcademicRecord.objects.get_or_create(booking=booking, defaults={"recorded_by": request.user})
+            for key, value in serializer.validated_data.items():
+                if key == "homework" and record.homework_file:
+                    continue
+                if key == "attendance" and not value and record.zoom_joined_at:
+                    value = "attended"
+                setattr(record, key, value)
+            record.recorded_by = request.user
+            record.save(update_fields=["attendance", "homework", "score", "recorded_by", "updated_at"])
         response = Response(TutorAcademicWriteSerializer(record).data)
         response["Cache-Control"] = "private, no-store"
         response["Vary"] = "Authorization"
@@ -144,6 +150,8 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     zoom_join_url = serializers.URLField(allow_blank=True)
     academic_editable = serializers.BooleanField()
     academic_record = TutorAcademicWriteSerializer(allow_null=True)
+    homework_uploaded = serializers.BooleanField()
+    zoom_joined_at = serializers.DateTimeField(allow_null=True)
 
 
 class TutorIdentitySerializer(serializers.Serializer):
@@ -445,6 +453,8 @@ class TutorDashboardView(TutorOnlyAPIView):
                     "zoom_join_url": booking.slot.zoom_join_url if paid else "",
                     "academic_editable": academic_editable,
                     "academic_record": TutorAcademicWriteSerializer(academic_record).data if academic_record else None,
+                    "homework_uploaded": bool(academic_record and academic_record.homework_file),
+                    "zoom_joined_at": academic_record.zoom_joined_at if academic_record else None,
                 }
             )
         return Response(
