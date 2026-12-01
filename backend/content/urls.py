@@ -36,7 +36,7 @@ from .tutor_application_views import (
     TutorApplicationView,
 )
 from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
-from .tutor_views import TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+from .tutor_views import TutorAcademicBookingView, TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
 from .video_request_views import (
     VideoRequestCheckoutView,
     VideoRequestInvoiceDownloadView,
@@ -98,6 +98,7 @@ urlpatterns = [
     path("assistant/", AmarisAssistantView.as_view(), name="amaris-assistant"),
     path("live-classes/slots/", LiveClassSlotView.as_view(), name="live-class-slots"),
     path("tutor/dashboard/", TutorDashboardView.as_view(), name="tutor-dashboard"),
+    path("tutor/bookings/<str:reference>/academic/", TutorAcademicBookingView.as_view(), name="tutor-academic-booking"),
     path("tutor/earnings/", TutorEarningsView.as_view(), name="tutor-earnings"),
     path("tutor/videos/", TutorVideoUploadView.as_view(), name="tutor-video-list"),
     path("tutor/videos/start/", TutorVideoUploadStartView.as_view(), name="tutor-video-start"),

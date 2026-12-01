@@ -1,0 +1,41 @@
+"""Private academic observations, independent of payment and payout records."""
+
+from django.conf import settings
+from django.core.validators import MaxValueValidator
+from django.db import models
+
+from .models import LiveClassBooking
+
+
+class TutorAcademicRecord(models.Model):
+    class Attendance(models.TextChoices):
+        ATTENDED = "attended", "Attended"
+        MISSED = "missed", "Missed"
+        EXCUSED = "excused", "Excused"
+
+    class Homework(models.TextChoices):
+        ASSIGNED = "assigned", "Assigned, not submitted"
+        SUBMITTED = "submitted", "Submitted"
+
+    booking = models.OneToOneField(LiveClassBooking, on_delete=models.PROTECT, related_name="academic_record")
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, editable=False)
+    attendance = models.CharField(max_length=12, choices=Attendance.choices, blank=True, default="")
+    homework = models.CharField(max_length=12, choices=Homework.choices, blank=True, default="")
+    score = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(100)])
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(score__isnull=True) | models.Q(score__lte=100),
+                name="tutor_academic_score_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attendance__in=("", "attended", "missed", "excused")),
+                name="tutor_academic_attendance_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(homework__in=("", "assigned", "submitted")),
+                name="tutor_academic_homework_valid",
+            ),
+        ]

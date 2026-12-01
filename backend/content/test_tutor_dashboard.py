@@ -257,3 +257,40 @@ class TutorSelfServiceTests(TestCase):
         self.assertEqual(other.data["analytics"]["totals"]["bookings"], 0)
         self.assertEqual(other.data["analytics"]["totals"]["earnings"], "0.00")
         self.assertTrue(all(row["earnings"] == "0.00" for row in other.data["analytics"]["monthly"]))
+
+    def test_academic_records_require_owned_verified_ended_booking(self):
+        now = timezone.now()
+        start = now - timedelta(hours=4)
+        slot = TutorAvailabilitySlot.objects.create(
+            tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
+            starts_at=start, ends_at=start + timedelta(hours=1), zoom_join_url="https://zoom.example.test/j/1",
+        )
+        student = StudentRecord.objects.create(
+            supabase_user_id=uuid.uuid4(), email="academic@example.test", first_name="Test", last_name="Student",
+        )
+        booking = LiveClassBooking.objects.create(
+            reference="academic-test", idempotency_key="academic-test", student=student, slot=slot,
+            programme=slot.programme, subject=slot.subject, level=slot.level, topic="Algebra",
+            amount=Decimal("250"), status=LiveClassBooking.Status.CONFIRMED,
+        )
+        route = reverse("tutor-academic-booking", args=[booking.reference])
+        payload = {"attendance": "attended", "homework": "submitted", "score": 0}
+        self.assertEqual(self.request("patch", route, data=payload).status_code, 404)
+        booking.gateway_verified_at = start
+        booking.save(update_fields=["gateway_verified_at"])
+        self.assertEqual(self.request("patch", route, data=payload, email=self.other_tutor.email).status_code, 404)
+        self.assertEqual(self.request("patch", route, data={**payload, "score": 101}).status_code, 400)
+        self.assertEqual(self.request("patch", route, data=payload).status_code, 200)
+        activity = self.request("get", reverse("tutor-dashboard")).data["academic_activity"]
+        self.assertEqual(activity["totals"]["average_score"], 0)
+        self.assertEqual(activity["totals"]["attendance_rate"], 100)
+        self.assertEqual(activity["totals"]["homework_completion"], 100)
+        self.assertEqual(activity["students"][0]["average_score"], 0)
+        self.assertIsNone(activity["students"][0]["change"])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)
+        other = self.request("get", reverse("tutor-dashboard"), email=self.other_tutor.email).data["academic_activity"]
+        self.assertIsNone(other["totals"]["average_score"])
+        self.assertIsNone(other["totals"]["attendance_rate"])
+        self.assertEqual(other["topics"], [])
+        self.assertEqual(other["students"], [])
