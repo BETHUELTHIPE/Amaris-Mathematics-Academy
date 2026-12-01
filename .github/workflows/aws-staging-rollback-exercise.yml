@@ -1,0 +1,161 @@
+name: Exercise actual CloudWatch automatic rollback on isolated ECS staging service
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-rollback-exercise.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  rollback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Test alarm-triggered rollback without live traffic or additional hosts
+        run: |
+          python -u - <<'PY'
+          import os
+          import time
+          import boto3
+          s=boto3.Session(region_name="eu-north-1")
+          assert s.client("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs=s.client("ecs")
+          cw=s.client("cloudwatch")
+          cluster="amaris-ecs-staging"
+          web="amaris-web-staging-stateless"
+          jobs="amaris-staging-singleton-jobs"
+          marker=os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
+          name="amaris-staging-rollback-qa-"+marker
+          alarm=name
+          namespace="Amaris/Staging/RollbackExercise"
+          family=name
+          revisions=[]
+          service_created=False
+          alarm_created=False
+          def describe(n):
+              return ecs.describe_services(cluster=cluster,services=[n])["services"][0]
+          def wait(label,fn,seconds):
+              deadline=time.monotonic()+seconds
+              while time.monotonic()<deadline:
+                  value=fn()
+                  if value:
+                      return value
+                  time.sleep(8)
+              raise RuntimeError(label+" timed out")
+          def healthy():
+              w=describe(web)
+              j=describe(jobs)
+              return w["runningCount"]==w["desiredCount"]==2 and not w["pendingCount"] and len(w["deployments"])==1 and j["runningCount"]==j["desiredCount"]==1 and not j["pendingCount"]
+          assert healthy(),"Live staging services are not settled; do not start exercise"
+          original=describe(web)
+          assert original["deploymentConfiguration"]["strategy"]=="BLUE_GREEN" and original["deploymentConfiguration"]["alarms"]["enable"] and original["deploymentConfiguration"]["alarms"]["rollback"]
+          base=ecs.describe_task_definition(taskDefinition=original["taskDefinition"])["taskDefinition"]
+          backend,=[c for c in base["containerDefinitions"] if c["name"]=="backend"]
+          assert "@sha256:" in backend["image"] and base["runtimePlatform"]["cpuArchitecture"]=="ARM64"
+          hosts=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          assert len(hosts)==2
+          capacities=ecs.describe_container_instances(cluster=cluster,containerInstances=hosts)["containerInstances"]
+          assert all(c["agentConnected"] for c in capacities)
+          remaining=[{x["name"]:x.get("integerValue",0) for x in c["remainingResources"]} for c in capacities]
+          assert sum(min(r.get("CPU",0)//64,r.get("MEMORY",0)//128) for r in remaining)>=2,"No spare capacity for two tiny isolated canaries"
+          def register(label):
+              definition=ecs.register_task_definition(family=family,networkMode="bridge",requiresCompatibilities=["EC2"],runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},executionRoleArn=base["executionRoleArn"],containerDefinitions=[{"name":"canary","image":backend["image"],"essential":True,"cpu":64,"memory":128,"entryPoint":["python","-c"],"command":["import time; time.sleep(3600)"],"environment":[{"name":"EXERCISE_REVISION","value":label}],"healthCheck":{"command":["CMD","python","-c","import sys; sys.exit(0)"],"interval":10,"timeout":5,"retries":3,"startPeriod":5},"readonlyRootFilesystem":True,"linuxParameters":{"capabilities":{"drop":["ALL"]}}}],tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"temporary-rollback-exercise"}])["taskDefinition"]["taskDefinitionArn"]
+              revisions.append(definition)
+              return definition
+          def history():
+              return ecs.list_service_deployments(cluster=cluster,service=name)["serviceDeployments"]
+          def tasks():
+              arns=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+              return ecs.describe_tasks(cluster=cluster,tasks=arns)["tasks"] if arns else []
+          def alarm_state():
+              rows=cw.describe_alarms(AlarmNames=[alarm])["MetricAlarms"]
+              return rows[0]["StateValue"] if rows else None
+          def metric(value):
+              cw.put_metric_data(Namespace=namespace,MetricData=[{"MetricName":"SyntheticFailure","Dimensions":[{"Name":"Exercise","Value":marker}],"Value":value,"Unit":"Count"}])
+          try:
+              cw.put_metric_alarm(AlarmName=alarm,AlarmDescription="Isolated staging rollback exercise; no SNS or production actions",ActionsEnabled=True,Namespace=namespace,MetricName="SyntheticFailure",Dimensions=[{"Name":"Exercise","Value":marker}],Statistic="Maximum",Period=60,EvaluationPeriods=1,DatapointsToAlarm=1,Threshold=1,ComparisonOperator="GreaterThanOrEqualToThreshold",TreatMissingData="notBreaching")
+              alarm_created=True
+              metric(0)
+              wait("Alarm baseline OK",lambda:alarm_state()=="OK",150)
+              baseline=register("baseline")
+              candidate=register("candidate")
+              ecs.create_service(cluster=cluster,serviceName=name,taskDefinition=baseline,desiredCount=1,launchType="EC2",deploymentController={"type":"ECS"},deploymentConfiguration={"strategy":"ROLLING","minimumHealthyPercent":100,"maximumPercent":200},tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"temporary-rollback-exercise"}])
+              service_created=True
+              def initial():
+                  row=describe(name)
+                  ts=tasks()
+                  return row["runningCount"]==1 and not row["pendingCount"] and len(ts)==1 and ts[0].get("healthStatus")=="HEALTHY" and any(h["status"]=="SUCCESSFUL" for h in history())
+              wait("Healthy completed baseline",initial,300)
+              print("PASS: isolated ECS baseline healthy and deployment successful.",flush=True)
+              previous={x["serviceDeploymentArn"] for x in history()}
+              assert alarm_state()=="OK" and healthy()
+              ecs.update_service(cluster=cluster,service=name,taskDefinition=candidate,deploymentConfiguration={"strategy":"BLUE_GREEN","minimumHealthyPercent":100,"maximumPercent":200,"bakeTimeInMinutes":5,"alarms":{"alarmNames":[alarm],"enable":True,"rollback":True}})
+              def candidate_ready():
+                  assert healthy(),"Live staging services changed; abort isolated exercise"
+                  newer=[x for x in history() if x["serviceDeploymentArn"] not in previous]
+                  ts=tasks()
+                  if len(newer)==1 and newer[0]["status"] in ("IN_PROGRESS","PENDING") and {x["taskDefinitionArn"] for x in ts if x["lastStatus"]=="RUNNING" and x.get("healthStatus")=="HEALTHY"}=={baseline,candidate}:
+                      return newer[0]["serviceDeploymentArn"]
+              deployment=wait("Both blue and green isolated revisions healthy",candidate_ready,260)
+              print("PASS: separate blue and green tasks healthy; starting synthetic failure metric.",flush=True)
+              end=time.monotonic()+180
+              while time.monotonic()<end:
+                  metric(1)
+                  if alarm_state()=="ALARM":
+                      break
+                  time.sleep(15)
+              assert alarm_state()=="ALARM","Synthetic CloudWatch alarm did not enter ALARM"
+              print("PASS: genuine CloudWatch metric breach activated the dedicated rollback alarm.",flush=True)
+              def rollback_done():
+                  row=ecs.describe_service_deployments(serviceDeploymentArns=[deployment])["serviceDeployments"][0]
+                  status=row["status"]
+                  if status in ("ROLLBACK_FAILED","SUCCESSFUL","STOPPED"):
+                      raise RuntimeError("Unexpected deployment terminal state "+status)
+                  if status=="ROLLBACK_SUCCESSFUL":
+                      return row
+              wait("Automatic ECS rollback",rollback_done,480)
+              metric(0)
+              def restored():
+                  row=describe(name)
+                  ts=tasks()
+                  return row["taskDefinition"]==baseline and row["runningCount"]==1 and not row["pendingCount"] and len(ts)==1 and ts[0]["taskDefinitionArn"]==baseline and ts[0].get("healthStatus")=="HEALTHY"
+              wait("Original healthy task restored",restored,150)
+              assert healthy() and describe(web)["taskDefinition"]==original["taskDefinition"]
+              print("PASS: ECS reports ROLLBACK_SUCCESSFUL after CloudWatch breach; original revision healthy, live staging unchanged.",flush=True)
+          finally:
+              if service_created:
+                  ecs.update_service(cluster=cluster,service=name,desiredCount=0)
+                  ecs.delete_service(cluster=cluster,service=name,force=True)
+              for revision in revisions:
+                  ecs.deregister_task_definition(taskDefinition=revision)
+              if alarm_created:
+                  cw.delete_alarms(AlarmNames=[alarm])
+              print("Temporary service cleanup requested and temporary alarm removed; no additional EC2 instances created.",flush=True)
+          PY
