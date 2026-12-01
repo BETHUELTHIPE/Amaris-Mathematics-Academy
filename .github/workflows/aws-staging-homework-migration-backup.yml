@@ -1,0 +1,155 @@
+name: Verify encrypted staging database backup before homework migration
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-homework-migration-backup.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      STAGING_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
+      AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Resolve the protected staging database without logging credentials
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/homework-backup"
+          python -m pip install --quiet 'python-dotenv>=1.0,<2'
+          python - <<'PY'
+          import io
+          import os
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          import boto3
+          from dotenv import dotenv_values
+
+          folder = Path(os.environ["RUNNER_TEMP"]) / "homework-backup"
+          project = "atyhhjwwxgzeurnwayay"
+          key = os.getenv("AMARIS_BACKUP_PASSPHRASE", "")
+          if len(key) < 32:
+              raise SystemExit("BLOCK: encrypted backup requires AMARIS_BACKUP_PASSPHRASE in the protected staging or repository secrets.")
+          value = os.getenv("STAGING_DATABASE_URL", "").strip()
+          if not value:
+              session = boto3.Session(region_name="eu-north-1")
+              assert session.client("sts").get_caller_identity()["Account"] == "110156539003"
+              ecs = session.client("ecs")
+              svc, = ecs.describe_services(cluster="amaris-ecs-staging", services=["amaris-web-staging-stateless"])["services"]
+              assert svc["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:29")
+              definition = ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+              backend, = [c for c in definition["containerDefinitions"] if c["name"] == "backend"]
+              ref, = [s["valueFrom"] for s in backend["secrets"] if s["name"] == "AMARIS_RUNTIME_ENV"]
+              try:
+                  if ref.startswith("arn:aws:secretsmanager:eu-north-1:110156539003:secret:"):
+                      raw = session.client("secretsmanager").get_secret_value(SecretId=ref)["SecretString"]
+                  elif ref.startswith("arn:aws:ssm:eu-north-1:110156539003:parameter/") or ref.startswith("/amaris/"):
+                      raw = session.client("ssm").get_parameter(Name=ref, WithDecryption=True)["Parameter"]["Value"]
+                  else:
+                      raise ValueError("Unsupported secret reference")
+                  value = (dotenv_values(stream=io.StringIO(raw), interpolate=False).get("DATABASE_URL") or "").strip()
+              except Exception:
+                  raise SystemExit("BLOCK: cannot resolve the existing protected staging database configuration.") from None
+          try:
+              url = urlsplit(value)
+              host = url.hostname or ""
+              valid = host == f"db.{project}.supabase.co" or (host.endswith(".pooler.supabase.com") and (url.username or "").endswith("." + project))
+              assert valid and url.scheme in ("postgres", "postgresql") and url.path == "/postgres" and url.password and "\n" not in value and "\r" not in value
+          except Exception:
+              raise SystemExit("BLOCK: database URL does not identify the authorized staging project.") from None
+          (folder / "db.env").write_text("SOURCE_DATABASE_URL=" + value + "\n")
+          (folder / "key").write_text(key)
+          print("PASS: protected staging database and encryption configuration verified without logging values.")
+          PY
+      - name: Dump actual staging application data and encrypt it
+        run: |
+          set -euo pipefail
+          folder="$RUNNER_TEMP/homework-backup"
+          docker run --rm --user "$(id -u):$(id -g)" --env-file "$folder/db.env" \
+            -e PGSSLMODE=require -e PGOPTIONS='-c default_transaction_read_only=on' \
+            -v "$folder:/backup" postgres:17-alpine \
+            sh -ec 'pg_dump --format=custom --no-owner --no-acl --schema=public --file=/backup/staging.dump "$SOURCE_DATABASE_URL"' >/dev/null 2>&1
+          test -s "$folder/staging.dump"
+          gpg --batch --yes --pinentry-mode loopback --cipher-algo AES256 --passphrase-file "$folder/key" \
+            --symmetric --output "$folder/staging.dump.gpg" "$folder/staging.dump"
+          shred -u "$folder/staging.dump"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$folder/key" \
+            --decrypt --output "$folder/restore.dump" "$folder/staging.dump.gpg"
+          echo 'PASS: real staging public application dump encrypted and decrypted.'
+      - name: Restore into disposable network-isolated PostgreSQL
+        run: |
+          set -euo pipefail
+          folder="$RUNNER_TEMP/homework-backup"
+          docker run -d --name amaris-staging-homework-restore --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
+          for n in {1..40}; do
+            if docker exec amaris-staging-homework-restore pg_isready -U postgres >/dev/null; then break; fi
+            test "$n" -lt 40
+            sleep 2
+          done
+          docker cp "$folder/restore.dump" amaris-staging-homework-restore:/tmp/restore.dump
+          docker exec amaris-staging-homework-restore psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c 'DROP SCHEMA IF EXISTS public CASCADE;' >/dev/null
+          docker exec amaris-staging-homework-restore pg_restore --exit-on-error --no-owner --no-acl \
+            --section=pre-data --section=data -U postgres -d postgres /tmp/restore.dump >/dev/null
+          docker exec amaris-staging-homework-restore psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c 'CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY); CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE RETURN NULL::uuid;' >/dev/null
+          if docker exec amaris-staging-homework-restore psql -U postgres -d postgres -AtXqc "SELECT to_regclass('public.student_profiles') IS NOT NULL" | grep -qx t; then
+            docker exec amaris-staging-homework-restore psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+              -c 'INSERT INTO auth.users(id) SELECT id FROM public.student_profiles ON CONFLICT DO NOTHING;' >/dev/null
+          fi
+          docker exec amaris-staging-homework-restore pg_restore --exit-on-error --no-owner --no-acl \
+            --section=post-data -U postgres -d postgres /tmp/restore.dump >/dev/null
+          docker exec amaris-staging-homework-restore psql -U postgres -d postgres -AtXqc \
+            "SELECT count(*) > 0 FROM public.django_migrations" | grep -qx t
+          echo 'PASS: staging public application schema, data and constraints restored in isolation. Managed Auth and Storage are outside this backup.'
+      - name: Retain encrypted staging recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-staging-homework-pre-migration-${{ github.run_id }}
+          path: ${{ runner.temp }}/homework-backup/staging.dump.gpg
+          retention-days: 14
+          if-no-files-found: error
+      - name: Remove temporary database files and restore container
+        if: always()
+        run: |
+          docker rm -f amaris-staging-homework-restore >/dev/null 2>&1 || true
+          if [ -d "$RUNNER_TEMP/homework-backup" ]; then
+            find "$RUNNER_TEMP/homework-backup" -type f -exec shred -u {} + 2>/dev/null || true
+            rm -rf "$RUNNER_TEMP/homework-backup"
+          fi
