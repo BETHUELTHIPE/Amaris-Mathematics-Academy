@@ -2,7 +2,7 @@ name: Verify and publish the ECS-only staging website
 
 on:
   push:
-    branches: [chore/ecs-only-staging, fix/tutor-uncapped-historical-analytics-20261201]
+    branches: [chore/ecs-only-staging, fix/tutor-uncapped-historical-analytics-20261201, feat/tutor-academic-records-20261201]
 
 permissions:
   contents: read
@@ -52,7 +52,7 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
           python manage.py collectstatic --noinput --verbosity 0
-          python manage.py test content.test_tutor_dashboard --verbosity 2 --noinput
+          python manage.py test content.test_tutor_dashboard content.test_tutor_personnel --verbosity 2 --noinput
           python manage.py test --noinput
           python manage.py test tests --pattern test_monitoring_admin.py --verbosity 2 --noinput
 
@@ -75,7 +75,7 @@ jobs:
 
   image:
     needs: [django, frontend]
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && (github.ref == 'refs/heads/chore/ecs-only-staging' || github.ref == 'refs/heads/fix/tutor-uncapped-historical-analytics-20261201')
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && (github.ref == 'refs/heads/chore/ecs-only-staging' || github.ref == 'refs/heads/fix/tutor-uncapped-historical-analytics-20261201' || github.ref == 'refs/heads/feat/tutor-academic-records-20261201')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     environment:

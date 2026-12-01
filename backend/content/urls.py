@@ -36,7 +36,10 @@ from .tutor_application_views import (
     TutorApplicationView,
 )
 from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
-from .tutor_views import TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
+from .zoom_attendance_views import ZoomAttendanceWebhook
+from .tutor_personnel_views import TutorPersonnelListView, TutorContractAcceptView, TutorPersonnelDownloadView
+from .tutor_views import TutorAcademicBookingView, TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
 from .video_request_views import (
     VideoRequestCheckoutView,
     VideoRequestInvoiceDownloadView,
@@ -73,6 +76,9 @@ router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
 urlpatterns = [
+    path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
+    path("tutor/personnel/<uuid:record_id>/accept/", TutorContractAcceptView.as_view(), name="tutor-personnel-accept"),
+    path("tutor/personnel/<uuid:record_id>/download/", TutorPersonnelDownloadView.as_view(), name="tutor-personnel-download"),
     path("student/library/", LibraryListView.as_view(), name="student-library"),
     path(
         "student/library/<uuid:resource_id>/download/", LibraryDownloadView.as_view(), name="student-library-download"
@@ -98,6 +104,10 @@ urlpatterns = [
     path("assistant/", AmarisAssistantView.as_view(), name="amaris-assistant"),
     path("live-classes/slots/", LiveClassSlotView.as_view(), name="live-class-slots"),
     path("tutor/dashboard/", TutorDashboardView.as_view(), name="tutor-dashboard"),
+    path("student/live-classes/bookings/<str:reference>/homework/", StudentHomeworkView.as_view(), name="student-homework"),
+    path("tutor/bookings/<str:reference>/homework/", TutorHomeworkDownloadView.as_view(), name="tutor-homework"),
+    path("webhooks/zoom/attendance/", ZoomAttendanceWebhook.as_view(), name="zoom-attendance-webhook"),
+    path("tutor/bookings/<str:reference>/academic/", TutorAcademicBookingView.as_view(), name="tutor-academic-booking"),
     path("tutor/earnings/", TutorEarningsView.as_view(), name="tutor-earnings"),
     path("tutor/videos/", TutorVideoUploadView.as_view(), name="tutor-video-list"),
     path("tutor/videos/start/", TutorVideoUploadStartView.as_view(), name="tutor-video-start"),

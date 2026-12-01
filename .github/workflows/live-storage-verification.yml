@@ -1,8 +1,8 @@
-name: Live Storage Verification
+name: AWS and Supabase private storage configuration checks
 
 on:
   push:
-    branches: [render-live-current-20260918]
+    branches: [feat/tutor-academic-records-20261201]
     paths:
       - "frontend/app/documents/**"
       - "frontend/lib/student-storage.ts"
@@ -17,7 +17,6 @@ on:
       - "backend/content/migrations/**"
       - "backend/requirements.txt"
       - "backend/.env.example"
-      - "render.yaml"
       - ".github/workflows/live-storage-verification.yml"
   workflow_dispatch:
 
@@ -41,12 +40,10 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked dependencies
         run: npm ci
-      - name: Install Render build-only dependencies
-        run: npm install --no-save nitro @tailwindcss/vite@4.3.3
       - name: TypeScript checks
         run: npm run typecheck
       - name: Student storage unit checks
-        run: node --test tests/student-storage.test.mjs
+        run: node --test tests/library-routes.test.mjs
 
   backend-storage:
     name: Django Supabase storage configuration
@@ -71,12 +68,16 @@ jobs:
       - name: Verify Supabase S3 storage settings
         env:
           DJANGO_DEBUG: "true"
-          SUPABASE_URL: https://epkcuseloinygkakxxdu.supabase.co
+          SUPABASE_URL: https://atyhhjwwxgzeurnwayay.supabase.co
           SUPABASE_STORAGE_ENABLED: "true"
           SUPABASE_STORAGE_BUCKET_NAME: amaris-cms-files
           SUPABASE_STUDENT_DOCUMENTS_BUCKET_NAME: Amaris Mathematics Academy
-          SUPABASE_STORAGE_S3_ENDPOINT: https://epkcuseloinygkakxxdu.storage.supabase.co/storage/v1/s3
-          SUPABASE_STORAGE_S3_REGION: us-east-1
+          SUPABASE_STORAGE_S3_ENDPOINT: https://atyhhjwwxgzeurnwayay.storage.supabase.co/storage/v1/s3
+          SUPABASE_S3_REGION: us-east-1
+          SUPABASE_S3_TUTOR_BUCKET: amaris-tutor-files
+          AMARIS_HOMEWORK_S3_BUCKET: synthetic-qa-homework
+          AMARIS_TUTOR_PERSONNEL_S3_BUCKET: synthetic-qa-personnel
+          AMARIS_HOMEWORK_S3_REGION: eu-north-1
           SUPABASE_STORAGE_S3_ACCESS_KEY_ID: synthetic-ci-access-key
           SUPABASE_STORAGE_S3_SECRET_ACCESS_KEY: synthetic-ci-secret-key
         run: |
@@ -88,26 +89,41 @@ jobs:
           from django.conf import settings
 
           storage = settings.STORAGES["default"]
-          assert storage["BACKEND"] == "storages.backends.s3.S3Storage"
+          assert storage["BACKEND"] == "amaris_cms.storage.SupabaseS3Storage"
           options = storage["OPTIONS"]
           assert options["bucket_name"] == "amaris-cms-files"
-          assert options["endpoint_url"] == "https://epkcuseloinygkakxxdu.storage.supabase.co/storage/v1/s3"
+          assert options["endpoint_url"] == "https://atyhhjwwxgzeurnwayay.storage.supabase.co/storage/v1/s3"
           assert options["region_name"] == "us-east-1"
           assert options["addressing_style"] == "path"
           assert options["location"] == "cms"
           assert options["querystring_auth"] is True
 
           student_storage = settings.STORAGES["student_documents"]
-          assert student_storage["BACKEND"] == "storages.backends.s3.S3Storage"
+          assert student_storage["BACKEND"] == "amaris_cms.storage.SupabaseS3Storage"
           student_options = student_storage["OPTIONS"]
           assert student_options["bucket_name"] == "Amaris Mathematics Academy"
           assert student_options["file_overwrite"] is True
-          assert student_options["endpoint_url"] == "https://epkcuseloinygkakxxdu.storage.supabase.co/storage/v1/s3"
-          print("Supabase S3 storage configuration validated.")
+          assert student_options["endpoint_url"] == "https://atyhhjwwxgzeurnwayay.storage.supabase.co/storage/v1/s3"
+          assert settings.STORAGES["student_documents"] == settings.STORAGES["student_private"]
+          for alias,bucket in (("homework_primary","synthetic-qa-homework"),("tutor_personnel_primary","synthetic-qa-personnel")):
+              config=settings.STORAGES[alias]
+              assert config["BACKEND"]=="amaris_cms.storage.HomeworkPrimaryS3Storage"
+              assert config["OPTIONS"]["bucket_name"]==bucket
+              assert config["OPTIONS"]["endpoint_url"]=="https://s3.eu-north-1.amazonaws.com"
+              assert config["OPTIONS"]["default_acl"] is None
+              assert config["OPTIONS"]["querystring_auth"]
+              assert config["OPTIONS"]["object_parameters"]["ServerSideEncryption"]=="AES256"
+              assert not {"access_key","secret_key"} & config["OPTIONS"].keys()
+          assert settings.STORAGES["homework_secondary"]==settings.STORAGES["student_private"]
+          tutor=settings.STORAGES["tutor_personnel_secondary"]
+          assert tutor["BACKEND"]=="amaris_cms.storage.SupabaseS3Storage"
+          assert tutor["OPTIONS"]["bucket_name"]=="amaris-tutor-files"
+          assert tutor["OPTIONS"]["querystring_auth"] and tutor["OPTIONS"]["default_acl"] is None
+          print("PASS: separate private AWS primary and Supabase secondary configuration; no real storage request.")
           PY
       - name: Invoice archive migration and tests
         env:
           DJANGO_DEBUG: "true"
         run: |
           python manage.py makemigrations --check --dry-run
-          python manage.py test content.test_invoice_archive
+          python manage.py test amaris_cms.test_storage content.test_invoice_archive content.test_library content.test_tutor_personnel

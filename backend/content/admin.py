@@ -1085,3 +1085,34 @@ class WebVitalBucketAdmin(admin.ModelAdmin):
         }
         return TemplateResponse(request, "admin/content/webvitalbucket/report.html", context)
 from . import library_admin  # noqa: E402,F401
+
+
+from .tutor_academic_models import TutorAcademicRecord  # noqa: E402
+
+
+@admin.register(TutorAcademicRecord)
+class TutorAcademicRecordAdmin(admin.ModelAdmin):
+    """Superuser-only academic audit. Changes go through the tutor-owned API."""
+
+    list_display = ("booking", "recorded_by", "attendance", "homework", "score", "updated_at")
+    list_filter = ("attendance", "homework")
+    readonly_fields = ("booking", "recorded_by", "attendance", "homework", "score", "homework_original_name", "homework_submitted_at", "homework_primary_at", "homework_backup_at", "homework_backup_attempts", "homework_backup_retry_at", "zoom_joined_at", "updated_at")
+    fields = readonly_fields
+    list_select_related = ("booking", "recorded_by")
+
+    def has_module_permission(self, request):
+        return bool(request.user.is_active and request.user.is_superuser)
+
+    def has_view_permission(self, request, obj=None):
+        return self.has_module_permission(request)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+from . import tutor_personnel_admin  # noqa: E402,F401

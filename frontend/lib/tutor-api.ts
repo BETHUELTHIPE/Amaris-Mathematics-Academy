@@ -20,6 +20,28 @@ export type TutorSlot = {
   editable: boolean;
 };
 
+export type TutorAcademicRecord = {
+  attendance: "" | "attended" | "missed" | "excused";
+  homework: "" | "assigned" | "submitted";
+  score: number | null;
+};
+
+export type TutorAcademicMetrics = {
+  average_score: number | null; assessed: number; attended: number; missed: number;
+  excused: number; attendance_rate: number | null; homework_assigned: number;
+  homework_submitted: number; homework_completion: number | null;
+};
+
+export type TutorAcademicActivity = {
+  totals: TutorAcademicMetrics & { eligible_bookings: number; score_change: number | null };
+  weekly: (TutorAcademicMetrics & { week: string })[];
+  topics: { topic: string; average_score: number | null; assessed: number }[];
+  missed_weekdays: { day: number; missed: number }[];
+  individual_progress: { student: string; weekly: { week: string; average_score: number | null }[] }[];
+  students: { student: string; course: string; sessions: number; average_score: number | null; change: number | null }[];
+  student_rows: number;
+};
+
 export type TutorBooking = {
   reference: string;
   status: string;
@@ -34,6 +56,10 @@ export type TutorBooking = {
   student_name: string;
   student_email: string;
   zoom_join_url: string;
+  academic_editable?: boolean;
+  academic_record?: TutorAcademicRecord | null;
+  homework_uploaded?: boolean;
+  zoom_joined_at?: string | null;
 };
 
 export type TutorHistoryMonth = {
@@ -74,6 +100,7 @@ export type TutorDashboard = {
   summary: { upcoming_slots: number; confirmed_classes: number };
   analytics?: TutorHistory;
   teaching_activity?: TutorTeachingActivity;
+  academic_activity?: TutorAcademicActivity;
 };
 
 export class TutorApiError extends Error {
@@ -186,4 +213,8 @@ export type TutorVideoLibrary = { providers: Record<TutorVideo["provider"], bool
 
 export function getTutorVideoLibrary(): Promise<TutorVideoLibrary> {
   return tutorFetch<TutorVideoLibrary>("/tutor/videos/");
+}
+
+export function saveTutorAcademicRecord(reference: string, record: TutorAcademicRecord): Promise<TutorAcademicRecord> {
+  return tutorFetch<TutorAcademicRecord>(`/tutor/bookings/${encodeURIComponent(reference)}/academic/`, "PATCH", record);
 }

@@ -390,3 +390,7 @@ export async function saveStudentProgress(input: {
     }),
   });
 }
+
+export function getStudentHomework(reference: string): Promise<{assigned: boolean; submitted: boolean; filename: string}> {
+  return studentFetch(`/student/live-classes/bookings/${encodeURIComponent(reference)}/homework/`);
+}

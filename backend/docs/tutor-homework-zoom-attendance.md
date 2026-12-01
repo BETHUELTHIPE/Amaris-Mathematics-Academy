@@ -1,0 +1,7 @@
+# Private homework and Zoom attendance
+
+Homework: after a tutor assigns work for a verified booking, the student opens the booking confirmation from their order history and uploads a document (10 MB maximum). The assigned tutor can download the file through an authenticated API; it is not a Library resource. One submission per booking, no overwrite. The homework completion metric includes tutor-recorded submissions and direct uploads.
+
+Zoom: configure `ZOOM_ATTENDANCE_WEBHOOK_SECRET` and `ZOOM_ATTENDANCE_ACCOUNT_ID` only in the staging/production secret store, never in source. Subscribe a Zoom account app to meeting.participant_joined and validate its endpoint at `/api/v1/webhooks/zoom/attendance/` on the correct HTTPS website. The signed event must contain an email matching the verified booking student and a join time within the booked slot for the same numeric Zoom meeting ID. Meeting links must be managed by the subscribed account. Missing or ambiguous identity remains unknown; no automatic absence determination. A join is not proof of full duration. Manual explicit attendance decisions are retained. Event replays are idempotent. Test with an actual authenticated student before declaring provider acceptance.
+
+Release: additive migrations 0027 and 0028 must be applied to staging first, with backup/restore verification and RLS checked. No production migration or provider activation without the appropriate release gates.

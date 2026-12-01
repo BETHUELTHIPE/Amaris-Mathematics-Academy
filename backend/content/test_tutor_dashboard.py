@@ -257,3 +257,165 @@ class TutorSelfServiceTests(TestCase):
         self.assertEqual(other.data["analytics"]["totals"]["bookings"], 0)
         self.assertEqual(other.data["analytics"]["totals"]["earnings"], "0.00")
         self.assertTrue(all(row["earnings"] == "0.00" for row in other.data["analytics"]["monthly"]))
+
+    def test_academic_records_require_owned_verified_ended_booking(self):
+        now = timezone.now()
+        start = now - timedelta(hours=4)
+        slot = TutorAvailabilitySlot.objects.create(
+            tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
+            starts_at=start, ends_at=start + timedelta(hours=1), zoom_join_url="https://zoom.example.test/j/1",
+        )
+        student = StudentRecord.objects.create(
+            supabase_user_id=uuid.uuid4(), email="academic@example.test", first_name="Test", last_name="Student",
+        )
+        booking = LiveClassBooking.objects.create(
+            reference="academic-test", idempotency_key="academic-test", student=student, slot=slot,
+            programme=slot.programme, subject=slot.subject, level=slot.level, topic="Algebra",
+            amount=Decimal("250"), status=LiveClassBooking.Status.CONFIRMED,
+        )
+        route = reverse("tutor-academic-booking", args=[booking.reference])
+        payload = {"attendance": "attended", "homework": "submitted", "score": 0}
+        self.assertEqual(self.request("patch", route, data=payload).status_code, 404)
+        booking.gateway_verified_at = start
+        booking.save(update_fields=["gateway_verified_at"])
+        self.assertEqual(self.request("patch", route, data=payload, email=self.other_tutor.email).status_code, 404)
+        self.assertEqual(self.request("patch", route, data={**payload, "score": 101}).status_code, 400)
+        self.assertEqual(self.request("patch", route, data=payload).status_code, 200)
+        activity = self.request("get", reverse("tutor-dashboard")).data["academic_activity"]
+        self.assertEqual(activity["totals"]["average_score"], 0)
+        self.assertEqual(activity["totals"]["attendance_rate"], 100)
+        self.assertEqual(activity["totals"]["homework_completion"], 100)
+        self.assertEqual(activity["students"][0]["average_score"], 0)
+        self.assertIsNone(activity["students"][0]["change"])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)
+        other = self.request("get", reverse("tutor-dashboard"), email=self.other_tutor.email).data["academic_activity"]
+        self.assertIsNone(other["totals"]["average_score"])
+        self.assertIsNone(other["totals"]["attendance_rate"])
+        self.assertEqual(other["topics"], [])
+        self.assertEqual(other["students"], [])
+
+    def test_homework_upload_and_zoom_join_are_private_and_idempotent(self):
+        import hashlib
+        import hmac
+        import json
+        import tempfile
+        import time
+
+        from django.core.files.storage import FileSystemStorage
+
+        from content.tutor_academic_models import TutorAcademicRecord
+
+        now = timezone.now()
+        start = now - timedelta(hours=3)
+        slot = TutorAvailabilitySlot.objects.create(
+            tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
+            starts_at=start, ends_at=start + timedelta(hours=1),
+            zoom_join_url="https://us02web.zoom.us/j/12345678901",
+        )
+        student = StudentRecord.objects.create(
+            supabase_user_id=uuid.uuid4(), email="homework@example.test", first_name="Test", last_name="Student",
+        )
+        booking = LiveClassBooking.objects.create(
+            reference="homework-test", idempotency_key="homework-test", student=student, slot=slot,
+            programme=slot.programme, subject=slot.subject, level=slot.level, topic="Algebra",
+            amount=Decimal("250"), status=LiveClassBooking.Status.CONFIRMED, gateway_verified_at=start,
+        )
+        academic_route = reverse("tutor-academic-booking", args=[booking.reference])
+        self.assertEqual(self.request("patch", academic_route, data={"attendance": "", "homework": "assigned", "score": None}).status_code, 200)
+        route = reverse("student-homework", args=[booking.reference])
+        download = reverse("tutor-homework", args=[booking.reference])
+        principal = {"id": str(student.supabase_user_id), "email": student.email, "email_confirmed_at": now.isoformat()}
+        field = TutorAcademicRecord._meta.get_field("homework_file")
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as backup_dir:
+            primary = FileSystemStorage(location=directory)
+            secondary = FileSystemStorage(location=backup_dir)
+            self._check_homework_storage_roundtrip(
+                field, primary, secondary, booking, student, principal, route, download,
+            )
+        event = {"event": "meeting.participant_joined", "payload": {"account_id": "academy", "object": {"id": 12345678901, "participant": {"email": student.email, "join_time": (start + timedelta(minutes=5)).isoformat()}}}}
+        raw = json.dumps(event).encode()
+        stamp = str(int(time.time()))
+        signature = "v0=" + hmac.new(b"unit-test-secret", b"v0:" + stamp.encode() + b":" + raw, hashlib.sha256).hexdigest()
+        webhook = reverse("zoom-attendance-webhook")
+        with patch.dict("os.environ", {"ZOOM_ATTENDANCE_WEBHOOK_SECRET": "unit-test-secret", "ZOOM_ATTENDANCE_ACCOUNT_ID": "academy"}):
+            self.assertEqual(self.client.post(webhook, raw, content_type="application/json", HTTP_X_ZM_REQUEST_TIMESTAMP=stamp, HTTP_X_ZM_SIGNATURE="bad", secure=True).status_code, 403)
+            for _ in range(2):
+                self.assertEqual(self.client.post(webhook, raw, content_type="application/json", HTTP_X_ZM_REQUEST_TIMESTAMP=stamp, HTTP_X_ZM_SIGNATURE=signature, secure=True).status_code, 204)
+        record = TutorAcademicRecord.objects.get(booking=booking)
+        self.assertEqual(record.attendance, "attended")
+        self.assertEqual(record.homework, "submitted")
+        self.assertIsNotNone(record.zoom_joined_at)
+        self.assertEqual(TutorAcademicRecord.objects.filter(booking=booking).count(), 1)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)
+
+
+    def _check_homework_storage_roundtrip(self, field, primary, secondary, booking, student, principal, route, download):
+        import hashlib
+        from django.core.files.base import ContentFile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.core.signals import request_finished
+        from django.db import close_old_connections
+        from content.tutor_academic_models import TutorAcademicRecord
+        from content.services.homework_storage import replicate_one, homework_download
+
+        with patch.object(field, "storage", primary), patch("content.services.homework_storage.storages", {"homework_secondary": secondary}):
+            with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=principal):
+                auth = {"HTTP_AUTHORIZATION": "Bearer unit-test", "secure": True}
+                self.assertEqual(self.client.get(route, **auth).status_code, 200)
+                with patch.object(primary, "_save", side_effect=OSError("S3 unavailable")):
+                    failed = self.client.post(route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth)
+                    self.assertEqual(failed.status_code, 503)
+                self.assertFalse(TutorAcademicRecord.objects.get(booking=booking).homework_file)
+                response = self.client.post(route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth)
+                self.assertEqual(response.status_code, 201, response.data)
+                self.assertTrue(response.data["submitted"])
+                self.assertEqual(self.client.post(route, {"file": SimpleUploadedFile("duplicate.txt", b"Duplicate")}, format="multipart", **auth).status_code, 409)
+            record = TutorAcademicRecord.objects.get(booking=booking)
+            key = record.homework_file.name
+            self.assertEqual(record.homework_sha256, hashlib.sha256(b"Algebra solution").hexdigest())
+            self.assertIsNotNone(record.homework_primary_at)
+            self.assertIsNone(record.homework_backup_at)
+            self.assertTrue(primary.exists(key))
+            self.assertFalse(secondary.exists(key))
+            with patch.object(secondary, "_save", side_effect=OSError("Secondary unavailable")):
+                self.assertFalse(replicate_one(record.pk))
+            record.refresh_from_db()
+            self.assertEqual(record.homework_backup_attempts, 1)
+            self.assertIsNone(record.homework_backup_at)
+            self.assertTrue(primary.exists(key))
+            TutorAcademicRecord.objects.filter(pk=record.pk).update(homework_backup_retry_at=None)
+            self.assertTrue(replicate_one(record.pk))
+            self.assertFalse(replicate_one(record.pk))
+            record.refresh_from_db()
+            self.assertIsNotNone(record.homework_backup_at)
+            with secondary.open(key, "rb") as copied:
+                self.assertEqual(copied.read(), b"Algebra solution")
+            with patch.object(primary, "_open", side_effect=OSError("Primary unavailable")):
+                self.assertEqual(homework_download(record).read(), b"Algebra solution")
+            unrelated = {**principal, "id": str(uuid.uuid4()), "email": "unrelated@example.test"}
+            with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=unrelated):
+                self.assertEqual(self.client.get(route, HTTP_AUTHORIZATION="Bearer unit-test", secure=True).status_code, 404)
+            self.assertEqual(self.request("get", download, email=self.other_tutor.email).status_code, 404)
+            response = self.request("get", download)
+            self.assertEqual(response.status_code, 200)
+            request_finished.disconnect(close_old_connections)
+            try:
+                self.assertEqual(b"".join(response.streaming_content), b"Algebra solution")
+            finally:
+                request_finished.connect(close_old_connections)
+            # Existing Supabase-primary objects must be promoted without loss.
+            primary.delete(key)
+            TutorAcademicRecord.objects.filter(pk=record.pk).update(homework_primary_at=None, homework_backup_at=None, homework_sha256="")
+            self.assertTrue(replicate_one(record.pk))
+            record.refresh_from_db()
+            self.assertIsNotNone(record.homework_primary_at)
+            self.assertIsNotNone(record.homework_backup_at)
+            self.assertTrue(primary.exists(key))
+            # Corrupt secondary content must never be returned as a fallback.
+            secondary.delete(key)
+            secondary.save(key, ContentFile(b"wrong contents"))
+            with patch.object(primary, "_open", side_effect=OSError("Primary unavailable")):
+                with self.assertRaises(OSError):
+                    homework_download(record)

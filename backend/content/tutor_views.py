@@ -101,6 +101,39 @@ class TutorSlotResponseSerializer(serializers.Serializer):
     editable = serializers.BooleanField()
 
 
+class TutorAcademicWriteSerializer(serializers.Serializer):
+    attendance = serializers.ChoiceField(choices=("", "attended", "missed", "excused"), allow_blank=True)
+    homework = serializers.ChoiceField(choices=("", "assigned", "submitted"), allow_blank=True)
+    score = serializers.IntegerField(min_value=0, max_value=100, allow_null=True)
+
+
+class TutorAcademicBookingView(TutorOnlyAPIView):
+    @extend_schema(request=TutorAcademicWriteSerializer, responses={200: TutorAcademicWriteSerializer})
+    def patch(self, request, reference):
+        from content.services.tutor_academic_activity import eligible_bookings
+        from content.tutor_academic_models import TutorAcademicRecord
+
+        serializer = TutorAcademicWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            booking = eligible_bookings(request.user, timezone.now()).select_for_update().filter(reference=reference).first()
+            if booking is None:
+                return Response({"detail": "Eligible tutor booking not found."}, status=status.HTTP_404_NOT_FOUND)
+            record, _ = TutorAcademicRecord.objects.get_or_create(booking=booking, defaults={"recorded_by": request.user})
+            for key, value in serializer.validated_data.items():
+                if key == "homework" and record.homework_file:
+                    continue
+                if key == "attendance" and not value and record.zoom_joined_at:
+                    value = "attended"
+                setattr(record, key, value)
+            record.recorded_by = request.user
+            record.save(update_fields=["attendance", "homework", "score", "recorded_by", "updated_at"])
+        response = Response(TutorAcademicWriteSerializer(record).data)
+        response["Cache-Control"] = "private, no-store"
+        response["Vary"] = "Authorization"
+        return response
+
+
 class TutorBookingResponseSerializer(serializers.Serializer):
     reference = serializers.CharField()
     status = serializers.CharField()
@@ -115,6 +148,10 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     student_name = serializers.CharField(allow_blank=True)
     student_email = serializers.EmailField(allow_blank=True)
     zoom_join_url = serializers.URLField(allow_blank=True)
+    academic_editable = serializers.BooleanField()
+    academic_record = TutorAcademicWriteSerializer(allow_null=True)
+    homework_uploaded = serializers.BooleanField()
+    zoom_joined_at = serializers.DateTimeField(allow_null=True)
 
 
 class TutorIdentitySerializer(serializers.Serializer):
@@ -184,6 +221,63 @@ class TutorActivitySerializer(serializers.Serializer):
     student_rows = serializers.IntegerField()
 
 
+class TutorAcademicMetricsSerializer(serializers.Serializer):
+    average_score = serializers.FloatField(allow_null=True)
+    assessed = serializers.IntegerField()
+    attended = serializers.IntegerField()
+    missed = serializers.IntegerField()
+    excused = serializers.IntegerField()
+    attendance_rate = serializers.FloatField(allow_null=True)
+    homework_assigned = serializers.IntegerField()
+    homework_submitted = serializers.IntegerField()
+    homework_completion = serializers.FloatField(allow_null=True)
+
+
+class TutorAcademicTotalsSerializer(TutorAcademicMetricsSerializer):
+    eligible_bookings = serializers.IntegerField()
+    score_change = serializers.FloatField(allow_null=True)
+
+
+class TutorAcademicWeekSerializer(TutorAcademicMetricsSerializer):
+    week = serializers.DateField()
+
+
+class TutorAcademicTopicSerializer(serializers.Serializer):
+    topic = serializers.CharField()
+    average_score = serializers.FloatField(allow_null=True)
+    assessed = serializers.IntegerField()
+
+
+class TutorAcademicDaySerializer(serializers.Serializer):
+    day = serializers.IntegerField()
+    missed = serializers.IntegerField()
+
+
+class TutorAcademicProgressWeekSerializer(serializers.Serializer):
+    week = serializers.DateField()
+    average_score = serializers.FloatField(allow_null=True)
+
+
+class TutorAcademicProgressSerializer(serializers.Serializer):
+    student = serializers.CharField()
+    weekly = TutorAcademicProgressWeekSerializer(many=True)
+
+
+class TutorAcademicStudentSerializer(TutorActivityStudentSerializer):
+    average_score = serializers.FloatField(allow_null=True)
+    change = serializers.FloatField(allow_null=True)
+
+
+class TutorAcademicActivitySerializer(serializers.Serializer):
+    totals = TutorAcademicTotalsSerializer()
+    weekly = TutorAcademicWeekSerializer(many=True)
+    topics = TutorAcademicTopicSerializer(many=True)
+    missed_weekdays = TutorAcademicDaySerializer(many=True)
+    individual_progress = TutorAcademicProgressSerializer(many=True)
+    students = TutorAcademicStudentSerializer(many=True)
+    student_rows = serializers.IntegerField()
+
+
 class TutorDashboardResponseSerializer(serializers.Serializer):
     tutor = TutorIdentitySerializer()
     rate_per_hour = serializers.CharField()
@@ -193,6 +287,7 @@ class TutorDashboardResponseSerializer(serializers.Serializer):
     summary = TutorSummarySerializer()
     analytics = TutorHistorySerializer()
     teaching_activity = TutorActivitySerializer()
+    academic_activity = TutorAcademicActivitySerializer()
 
 
 class TutorEarningsCategorySerializer(serializers.Serializer):
@@ -315,6 +410,7 @@ class TutorDashboardView(TutorOnlyAPIView):
 
     @extend_schema(responses={200: TutorDashboardResponseSerializer})
     def get(self, request):
+        from content.services.tutor_academic_activity import tutor_academic_activity
         from content.services.tutor_history import tutor_history
         from content.services.tutor_teaching_activity import tutor_teaching_activity
 
@@ -326,7 +422,7 @@ class TutorDashboardView(TutorOnlyAPIView):
         )
         bookings = (
             LiveClassBooking.objects.filter(slot__tutor=request.user)
-            .select_related("slot", "student")
+            .select_related("slot", "student", "academic_record")
             .order_by("-slot__starts_at")[:120]
         )
         items = []
@@ -336,6 +432,8 @@ class TutorDashboardView(TutorOnlyAPIView):
                 LiveClassBooking.Status.CONFIRMED,
                 LiveClassBooking.Status.COMPLETED,
             )
+            academic_editable = bool(paid and booking.gateway_verified_at and booking.slot.ends_at <= now)
+            academic_record = getattr(booking, "academic_record", None) if academic_editable else None
             items.append(
                 {
                     "reference": booking.reference,
@@ -353,6 +451,10 @@ class TutorDashboardView(TutorOnlyAPIView):
                     ),
                     "student_email": booking.student.email if paid else "",
                     "zoom_join_url": booking.slot.zoom_join_url if paid else "",
+                    "academic_editable": academic_editable,
+                    "academic_record": TutorAcademicWriteSerializer(academic_record).data if academic_record else None,
+                    "homework_uploaded": bool(academic_record and academic_record.homework_file),
+                    "zoom_joined_at": academic_record.zoom_joined_at if academic_record else None,
                 }
             )
         return Response(
@@ -367,6 +469,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                 "bookings": items,
                 "analytics": tutor_history(request.user, now=now),
                 "teaching_activity": tutor_teaching_activity(request.user, now=now),
+                "academic_activity": tutor_academic_activity(request.user, now),
                 "summary": {
                     "upcoming_slots": TutorAvailabilitySlot.objects.filter(
                         tutor=request.user, starts_at__gt=now, is_active=True

@@ -8,7 +8,7 @@ import { signOutAction } from "@/app/auth/actions";
 import { getStudentIdentity } from "@/lib/auth";
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
-import { createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction } from "@/app/tutor/actions";
+import { createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction, saveTutorAcademicAction } from "@/app/tutor/actions";
 import { getTutorDashboard, getTutorEarnings, getTutorVideoLibrary, TutorApiError, type TutorEarnings } from "@/lib/tutor-api";
 import { TutorLessonVideos } from "@/components/tutor/lesson-videos";
 import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
@@ -139,9 +139,10 @@ export default async function TutorDashboardPage({
 
       <div className="mx-auto max-w-7xl space-y-8 px-5 py-10 lg:px-8 lg:py-14">
         <Link href="/tutor/dashboard/library" className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
+        <Link href="/tutor/dashboard/personnel" className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
         <TutorDashboardTabs
           teaching={<TutorTeachingDashboard activity={dashboard.teaching_activity} />}
-          performance={<TutorTeachingDashboard activity={dashboard.teaching_activity} mode="performance" />}
+          performance={<TutorTeachingDashboard activity={dashboard.teaching_activity} academic={dashboard.academic_activity} mode="performance" />}
           earnings={<div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense><TutorHistoryPanel history={dashboard.analytics} /></div>}
         />
         <Suspense fallback={<p role="status">Loading lesson videos…</p>}><TutorVideoDetails /></Suspense>
@@ -226,6 +227,18 @@ export default async function TutorDashboardPage({
                     </a>
                   )}
                   {!booking.student_email && <p className="mt-3 text-xs text-[#60708a]">Student details and Zoom access are shown after verified payment.</p>}
+                  {booking.academic_editable && <details className="mt-4 rounded-xl border border-[#dce4ef] p-4">
+                    <summary className="cursor-pointer font-semibold text-[#1f5bbd]">Record attendance, assessment and homework</summary>
+                    {booking.zoom_joined_at && <p className="mt-3 text-sm text-[#13715f]">Zoom confirmed a student join at {formatSessionTime(booking.zoom_joined_at)}. This does not verify full-session attendance.</p>}
+                    {booking.homework_uploaded && <a href={`/api/homework/${encodeURIComponent(booking.reference)}?role=tutor`} className="mt-3 inline-block font-semibold text-[#1f5bbd] underline">Download submitted homework</a>}
+                    <form action={saveTutorAcademicAction} className="mt-4 grid gap-3 text-sm">
+                      <input type="hidden" name="reference" value={booking.reference} />
+                      <label className="grid gap-1">Attendance (tutor recorded)<select name="attendance" defaultValue={booking.academic_record?.attendance ?? ""} className="min-h-11 rounded border p-2"><option value="">Not recorded</option><option value="attended">Attended</option><option value="missed">Missed</option><option value="excused">Excused</option></select></label>
+                      <label className="grid gap-1">Assessment score (%)<input name="score" type="number" min={0} max={100} step={1} defaultValue={booking.academic_record?.score ?? ""} className="min-h-11 rounded border p-2" /></label>
+                      <label className="grid gap-1">Homework submission (tutor recorded)<select name="homework" defaultValue={booking.academic_record?.homework ?? ""} className="min-h-11 rounded border p-2"><option value="">Not assigned / not recorded</option><option value="assigned">Assigned, not submitted</option><option value="submitted">Submitted</option></select></label>
+                      <button type="submit" className="min-h-11 rounded-full bg-[#0b2a5b] px-4 font-semibold text-white">Save academic results</button>
+                    </form>
+                  </details>}
                 </article>
               ))}
             </div>
