@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 18
     environment: tutor-production-verification
     env:
+      AMARIS_LIVE_SITE_URL: ${{ vars.AWS_PRODUCTION_SITE_URL }}
       AMARIS_LIVE_TEST_TUTOR_EMAIL: ${{ secrets.AMARIS_LIVE_TEST_TUTOR_EMAIL }}
       AMARIS_LIVE_TEST_TUTOR_PASSWORD: ${{ secrets.AMARIS_LIVE_TEST_TUTOR_PASSWORD }}
     steps:

@@ -10,7 +10,7 @@ import os
 
 from playwright.sync_api import sync_playwright
 
-URL = "https://amaris-mathematics-academy-live-students.onrender.com"
+URL = os.environ["AMARIS_LIVE_SITE_URL"].rstrip("/")
 
 
 def verify(condition: bool, message: str) -> None:
