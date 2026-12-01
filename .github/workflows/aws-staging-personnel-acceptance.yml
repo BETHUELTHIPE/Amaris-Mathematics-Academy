@@ -1,0 +1,247 @@
+name: Verify staging personnel private archives and administrator notification
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-personnel-acceptance.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  acceptance:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - name: Require successful tested image and fresh recovery backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for run in 46623528403 46625057068 46620082333 46621454000; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.status=="completed" and .conclusion=="success"' >/dev/null
+          done
+          for attempt in {1..60}; do
+            status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46625212177")"
+            jq -e '.head_sha=="e3d720c4d77798766b2ab6a190634a192fa34aff"' <<<"$status" >/dev/null
+            if [[ "$(jq -r .status <<<"$status")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<<"$status" >/dev/null
+              exit 0
+            fi
+            sleep 8
+          done
+          exit 1
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Test the exact release with real staging PostgreSQL, private AWS and Supabase stores and configured admin mailbox
+        run: |
+          python -u - <<'PY'
+          import copy,os,re,time,boto3
+          account="110156539003"
+          region="eu-north-1"
+          release="9e6bba6cabeacb90044e8cd27c07f981e167459e"
+          digest="sha256:0b9921fe539798680a3ec092968e1ef1f77a71a0315638fe9dcc122cec592460"
+          s=boto3.Session(region_name=region)
+          assert s.client("sts").get_caller_identity()["Account"]==account
+          ecs=s.client("ecs")
+          cluster="amaris-ecs-staging"
+          svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert svc["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:31")
+          assert svc["desiredCount"]==svc["runningCount"]==2 and not svc["pendingCount"] and len(svc["deployments"])==1
+          base=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+          backend,=[x for x in base["containerDefinitions"] if x["name"]=="backend"]
+          assert base["taskRoleArn"]==f"arn:aws:iam::{account}:role/amaris-staging-course-media-MediaTaskRole-H5dYl9GFCupC"
+          assert s.client("ecr").describe_images(repositoryName="amaris-staging-frontend",imageIds=[{"imageTag":"ecs-only-backend-"+release}])["imageDetails"][0]["imageDigest"]==digest
+          backend["image"]=f"{account}.dkr.ecr.{region}.amazonaws.com/amaris-staging-frontend@{digest}"
+          wrapper=backend["entryPoint"]
+          assert wrapper[:2]==["/bin/sh","-ec"]
+          wrapper[2],count=re.subn(r"export RELEASE_GIT_SHA=[0-9a-f]{40}\n",f"export RELEASE_GIT_SHA={release}\n",wrapper[2])
+          assert count==1 and "export PAYSTACK_ENABLED=false" in wrapper[2]
+          values={"AMARIS_TUTOR_PERSONNEL_S3_BUCKET":f"amaris-staging-tutor-personnel-{account}-{region}","SUPABASE_S3_TUTOR_BUCKET":"amaris-tutor-files","TUTOR_PERSONNEL_ADMIN_EMAIL":"bethuelmoukangwe8@gmail.com"}
+          assert not any(x["name"] in values for x in backend.get("secrets",[]))
+          backend["environment"]=[x for x in backend.get("environment",[]) if x["name"] not in values]+[{"name":k,"value":v} for k,v in values.items()]
+          for k in ("healthCheck","portMappings","dependsOn","links"):
+              backend.pop(k,None)
+          program=r'''
+          import hashlib,os,uuid,urllib.request,urllib.error
+          from datetime import timedelta
+          import boto3,django
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          django.setup()
+          from django.conf import settings
+          from django.contrib.auth import get_user_model
+          from django.contrib.auth.models import Group
+          from django.core.files.storage import storages
+          from django.core.management import call_command
+          from django.db import connection,transaction
+          from django.db.migrations.executor import MigrationExecutor
+          from django.utils import timezone
+          from rest_framework.test import APIRequestFactory,force_authenticate
+          from content.tutor_personnel_models import TutorPersonnelRecord as Record
+          from content.tutor_personnel_views import TutorPersonnelListView,TutorPersonnelDownloadView,TutorContractAcceptView
+          from content.services.tutor_personnel import agreement_version,deliver_one
+          from content.services.homework_storage import read_verified
+          assert settings.SUPABASE_PROJECT_REF=="atyhhjwwxgzeurnwayay" and connection.vendor=="postgresql"
+          assert os.environ["RELEASE_GIT_SHA"]=="9e6bba6cabeacb90044e8cd27c07f981e167459e"
+          assert settings.TUTOR_PERSONNEL_ADMIN_EMAIL=="bethuelmoukangwe8@gmail.com"
+          primary=storages["tutor_personnel_primary"]
+          secondary=storages["tutor_personnel_secondary"]
+          assert primary.bucket_name.startswith("amaris-staging-tutor-personnel-") and secondary.bucket_name=="amaris-tutor-files"
+          assert ".supabase.co" in secondary.endpoint_url
+          identity=boto3.client("sts").get_caller_identity()
+          assert identity["Account"]=="110156539003" and ":assumed-role/amaris-staging-course-media-MediaTaskRole-" in identity["Arn"]
+          with connection.cursor() as c:
+              c.execute("SET lock_timeout='4s'")
+              c.execute("SET statement_timeout='45s'")
+              c.execute("SELECT pg_try_advisory_lock(hashtext('amaris-personnel-staging-migration'))")
+              assert c.fetchone()[0]
+          executor=MigrationExecutor(connection)
+          plan=executor.migration_plan(executor.loader.graph.leaf_nodes())
+          assert [(m.app_label,m.name,back) for m,back in plan] in ([],[("content","0030_tutor_personnel_forms",False)])
+          call_command("migrate",interactive=False,verbosity=0)
+          call_command("migrate",check_unapplied=True,interactive=False,verbosity=0)
+          with connection.cursor() as c:
+              c.execute("SELECT relrowsecurity FROM pg_class WHERE oid='public.content_tutorpersonnelrecord'::regclass")
+              assert c.fetchone()[0]
+              for role in ("anon","authenticated"):
+                  c.execute("SELECT has_table_privilege(%s,'public.content_tutorpersonnelrecord','SELECT,INSERT,UPDATE,DELETE')",[role])
+                  assert not c.fetchone()[0]
+          print("PASS: additive personnel migration applied; RLS and client grants denied.",flush=True)
+          User=get_user_model()
+          permanent=User.objects.filter(is_active=True,is_superuser=True,email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL).exists()
+          print("Designated permanent active superuser exists:",permanent,flush=True)
+          factory=APIRequestFactory()
+          tag=uuid.uuid4().hex
+          keys=[]
+          try:
+              with transaction.atomic():
+                  tutor=User.objects.create_user(username="qa-hr-"+tag,email=tag+"@example.test")
+                  other=User.objects.create_user(username="qa-hr-other-"+tag,email="other-"+tag+"@example.test")
+                  group,_=Group.objects.get_or_create(name="Tutors")
+                  tutor.groups.add(group)
+                  other.groups.add(group)
+                  admin=User.objects.filter(is_active=True,is_superuser=True,email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL).first()
+                  if not admin:
+                      # Only an uncommitted, unusable-password test record; invisible to other sessions.
+                      admin=User.objects.create_user(username="qa-hr-admin-"+tag,email=settings.TUTOR_PERSONNEL_ADMIN_EMAIL,is_staff=True,is_superuser=True)
+                      assert not admin.has_usable_password()
+                  for kind in ("contract","leave","resignation"):
+                      if kind=="contract":
+                          record=Record.objects.create(tutor=tutor,kind=kind,body="Synthetic acceptance exercise only. Not a real agreement.",issued_by=admin)
+                          request=factory.post("/accept/",{"signed_name":"Synthetic QA Tutor","consent":True,"version":agreement_version(record)},format="json",secure=True)
+                          force_authenticate(request,user=tutor)
+                          result=TutorContractAcceptView.as_view()(request,record_id=record.pk)
+                          assert result.status_code==200
+                      else:
+                          ident=uuid.uuid4()
+                          day=timezone.localdate()+timedelta(days=2)
+                          request=factory.post("/personnel/",{"id":str(ident),"kind":kind,"body":"Synthetic staging QA form only.","start_date":str(day),"end_date":str(day) if kind=="leave" else None,"signed_name":"Synthetic QA Tutor","consent":True},format="json",secure=True)
+                          force_authenticate(request,user=tutor)
+                          result=TutorPersonnelListView.as_view()(request)
+                          assert result.status_code==201
+                          record=Record.objects.get(pk=ident)
+                      record.refresh_from_db()
+                      keys.append(record.document_key)
+                      data=bytes(record.pdf)
+                      assert data.startswith(b"%PDF-") and hashlib.sha256(data).hexdigest()==record.sha256
+                      # One actual admin email only; other forms still prove both storage paths.
+                      if kind=="contract":
+                          assert deliver_one(record.pk),"Actual dual archive or admin mail failed"
+                          assert not deliver_one(record.pk),"Duplicate notification"
+                          record.refresh_from_db()
+                          assert record.primary_at and record.backup_at and record.emailed_at
+                          print("PASS: genuine administrator notification with letterhead PDF accepted by SMTP; reference",str(record),flush=True)
+                      else:
+                          from content.services.homework_storage import copy_verified
+                          copy_verified(primary,record.document_key,data,record.sha256)
+                          copy_verified(secondary,record.document_key,data,record.sha256)
+                      assert read_verified(primary,record.document_key,record.sha256)==data
+                      assert read_verified(secondary,record.document_key,record.sha256)==data
+                      for storage in (primary,secondary):
+                          from urllib.parse import urlsplit,urlunsplit
+                          signed=storage.url(record.document_key)
+                          parts=urlsplit(signed)
+                          assert parts.scheme=="https" and parts.query
+                          bare=urlunsplit((parts.scheme,parts.netloc,parts.path,"",""))
+                          try:
+                              urllib.request.urlopen(bare,timeout=10)
+                              raise AssertionError("Unsigned private file was readable")
+                          except urllib.error.HTTPError as exc:
+                              assert exc.code in (400,401,403,404)
+                      for user,expected in ((tutor,200),(other,404)):
+                          request=factory.get("/download/",secure=True)
+                          force_authenticate(request,user=user)
+                          response=TutorPersonnelDownloadView.as_view()(request,record_id=record.pk)
+                          assert response.status_code==expected
+                          if expected==200:
+                              assert b"".join(response.streaming_content)==data
+                              response.close()
+                      print("PASS:",kind,"real AWS/Supabase checksum, unsigned denial and tutor ownership.",flush=True)
+                  transaction.set_rollback(True)
+              assert not User.objects.filter(username__in=["qa-hr-"+tag,"qa-hr-other-"+tag,"qa-hr-admin-"+tag]).exists()
+          finally:
+              for key in keys:
+                  for storage in (primary,secondary):
+                      storage.delete(key)
+          print("PASS: all synthetic database records rolled back and test objects deleted.",flush=True)
+          if not permanent:
+              print("BLOCK: production release requires a real active designated Django superuser; temporary QA user was rolled back.",flush=True)
+          '''
+          backend["command"]=["python","-c",program]
+          backend["logConfiguration"]={"logDriver":"awslogs","options":{"awslogs-group":"/amaris/mathematics-academy/staging","awslogs-region":region,"awslogs-stream-prefix":"personnel-acceptance"}}
+          task={k:copy.deepcopy(v) for k,v in base.items() if k in ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members and v is not None}
+          task["family"]="amaris-ecs-staging-personnel-acceptance"
+          task["containerDefinitions"]=[backend]
+          rev=ecs.register_task_definition(**task,tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"personnel-acceptance"}])["taskDefinition"]["taskDefinitionArn"]
+          arn=None
+          try:
+              response=ecs.run_task(cluster=cluster,taskDefinition=rev,launchType="EC2",networkConfiguration=svc["networkConfiguration"],count=1,startedBy="personnel-"+os.environ["GITHUB_RUN_ID"])
+              assert not response["failures"] and len(response["tasks"])==1,"No spare task placement; no service interrupted"
+              arn=response["tasks"][0]["taskArn"]
+              for _ in range(80):
+                  row,=ecs.describe_tasks(cluster=cluster,tasks=[arn])["tasks"]
+                  if row["lastStatus"]=="STOPPED":
+                      time.sleep(5)
+                      stream="personnel-acceptance/backend/"+arn.rsplit("/",1)[-1]
+                      try:
+                          rows=s.client("logs").get_log_events(logGroupName="/amaris/mathematics-academy/staging",logStreamName=stream,startFromHead=True)["events"]
+                          for item in rows:
+                              for line in item["message"].splitlines():
+                                  if line.startswith(("PASS:","BLOCK:","Designated permanent")):
+                                      print(line)
+                      except Exception:
+                          print("Evidence logs unavailable; inspect task status.")
+                      assert row["containers"][0].get("exitCode")==0,"Personnel acceptance failed"
+                      print("PASS: isolated actual personnel acceptance task exited zero; live web and jobs service unchanged.")
+                      break
+                  time.sleep(7)
+              else:
+                  raise RuntimeError("Personnel acceptance timed out")
+          finally:
+              if arn and ecs.describe_tasks(cluster=cluster,tasks=[arn])["tasks"][0]["lastStatus"]!="STOPPED":
+                  ecs.stop_task(cluster=cluster,task=arn,reason="Personnel acceptance timeout")
+              ecs.deregister_task_definition(taskDefinition=rev)
+          PY
