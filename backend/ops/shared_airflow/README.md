@@ -1,6 +1,6 @@
 # Share the existing website container with Airflow
 
-This is an **optional image variant**, not a new Render service. Django,
+This is an optional ECS-compatible image variant. Django,
 Airflow API, scheduler and DAG processor run as separate processes inside one
 container and share its existing CPU/RAM. Docker-in-Docker, another VPS, paid
 Airflow services, new disks and new database instances are not required by it.
@@ -11,19 +11,7 @@ Airflow and Django use different Python dependency environments.
 - Existing default Docker builds remain Django-only.
 - Build the combined variant with:
   `docker build --target shared-airflow -t amaris-shared-airflow backend`.
-- On Render, use the existing backend service, `backend/Dockerfile`, Docker
-  context `backend`, and non-secret build argument
-  `AMARIS_IMAGE_VARIANT=shared-airflow`. Render translates declared env vars
-  to Docker build args. Clear the old native Python start command so the image
-  CMD starts the process supervisor. Do not import `airflow/render/render.yaml`;
-  that alternative creates separate paid services.
-- The Airflow API binds **only to 127.0.0.1:8443**, with a container-local
-  certificate explicitly trusted by Django and the task SDK. It is not an
-  additional public service or a frontend iframe. Only Django binds `$PORT`.
-- Only the bundled website health DAG is included and it starts paused.
-- Website secrets (PayFast, Supabase service key, AI key, etc.) are not passed
-  to Airflow child processes. Processes still share a container/user; this is
-  not the isolation provided by separate services.
+- Build `backend/Dockerfile` with `AMARIS_IMAGE_VARIANT=shared-airflow` and configure runtime credentials through ECS task secrets. The image CMD starts the process supervisor.
 
 ## Existing persistent database required
 
@@ -65,11 +53,7 @@ Only superusers may view `/admin/airflow/`.
 
 ## Capacity and release gate
 
-The current live backend is a **native Python** Render service, with a 2 GB
-allocation. It does not currently run this Docker image. Render supports
-changing the runtime of an existing non-static service; confirm the reviewed
-source and keep the existing plan, URL and environment. Do not create a
-replacement paid service or upgrade the plan without approval.
+Verify the selected image and ECS task memory before using this optional variant.
 
 Airflow recommends at least 4 GB for its own typical deployment. Sharing a
 2 GB container is therefore an experiment requiring actual measurement,

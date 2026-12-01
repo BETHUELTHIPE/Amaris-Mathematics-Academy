@@ -1,8 +1,6 @@
 # Private Prometheus and Grafana on an existing Docker host
 
-This standalone stack adds no Render services and purchases no hosting. Prometheus and Grafana run on a server or computer the owner already controls. Hardware, electricity, storage and any existing hosting bills remain the owner's responsibility. Docker does not make Render private instances free: Render has no free private-service plan.
-
-The two services use a private Docker bridge network, persistent named volumes, and ports bound only to `127.0.0.1`. The bridge permits outbound traffic for configured scrape targets; it does not publish dashboards publicly. Grafana requires a login; anonymous access and signup are disabled. A Compose secret file supplies the initial admin password. No production database, Celery queue, Flower service or Render service is changed by this stack.
+Prometheus and Grafana run on an existing Docker host. The services use a private bridge network, persistent volumes, and ports bound to `127.0.0.1`. Grafana requires authentication and uses a Compose secret for the initial password.
 
 ## Start on the selected host
 
@@ -35,14 +33,12 @@ Open `http://localhost:3000` for Grafana and `http://localhost:9090` for Prometh
 
 Run `docker compose ps`, inspect `http://localhost:9090/-/ready`, and confirm the `prometheus` target is UP. In Grafana Explore, query `up{job="prometheus"}` using the provisioned Amaris Prometheus datasource. A value of 1 verifies only this collector, not the application's monitoring integration.
 
-Initially Prometheus scrapes only itself. Render's internal hostnames are reachable only from its private network, so an external Docker host cannot scrape the existing Flower or Render exporter directly. Keep them private. Configure an authenticated private tunnel/VPN or an outbound metrics-forwarding path after the host is selected, then add the actual targets and credentials. Do not use invented hostnames or pretend empty application graphs are healthy. Verify that the Docker bridge can route to that private path.
+Prometheus initially scrapes itself. Use CloudWatch for live ECS infrastructure and alarms. Add ECS application or worker metrics only through an authenticated private path. The Django superuser proxy can use the private Grafana and Prometheus origins once the ECS task can reach them.
 
-The Django superuser proxy requires a backend-reachable private origin for Grafana and Prometheus. `localhost` on Render means the Render backend itself, not this Docker host. Leave the production origin variables unconfigured until that path and authentication are verified. This stack alone does not complete the authenticated Django admin verification or Celery worker verification.
+Reusable Supabase reporting SQL and Grafana business dashboards are in `grafana/`. Use a restricted read-only reporting role.
 
 ## Data and operations
 
 Prometheus retains seven days with a 1 GB block-retention limit; the WAL and head can require additional disk. Grafana uses its persistent local SQLite database for this single-instance installation. Back up both volumes and monitor host disk usage before relying on historical data. `docker compose down` preserves volumes; `docker compose down --volumes` deletes them. Changing the initial password file does not rotate an existing Grafana database password; use Grafana's supported password-reset procedure.
 
-Keep the paid Render proposal in `../render/pending-services.yaml` unapplied while the owner requires no new hosting subscription. Deployment and real production integration remain pending selection of an accessible Docker host.
-
-References: [Render free instance limitations](https://render.com/docs/free), [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/), [Grafana Docker configuration](https://grafana.com/docs/grafana/latest/setup-grafana/configure-docker/).
+References: [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) and [Grafana Docker configuration](https://grafana.com/docs/grafana/latest/setup-grafana/configure-docker/).

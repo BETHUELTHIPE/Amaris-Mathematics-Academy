@@ -1,5 +1,5 @@
 # Dedicated Airflow 3 stack for a separately approved self-hosted VPS.
-# NO public API binding, NO production data writes, NO new Render services.
+# Keep the API private and use read-only checks.
 name: amaris-airflow
 
 x-airflow-common: &airflow-common
@@ -22,8 +22,8 @@ x-airflow-common: &airflow-common
     AIRFLOW__METRICS__STATSD_HOST: "statsd-exporter"
     AIRFLOW__METRICS__STATSD_PORT: "9125"
     AIRFLOW__METRICS__STATSD_PREFIX: "airflow"
-    AMARIS_BACKEND_PUBLIC_URL: "https://amaris-production-web.onrender.com"
-    AMARIS_STUDENT_PUBLIC_URL: "https://amaris-mathematics-academy-live-students.onrender.com"
+    AMARIS_BACKEND_PUBLIC_URL: "${AMARIS_BACKEND_PUBLIC_URL:-}"
+    AMARIS_STUDENT_PUBLIC_URL: "${AMARIS_STUDENT_PUBLIC_URL:-}"
   volumes:
     - ./dags:/opt/airflow/dags:ro
     - airflow_logs:/opt/airflow/logs

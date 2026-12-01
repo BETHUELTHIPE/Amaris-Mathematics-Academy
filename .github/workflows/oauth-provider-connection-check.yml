@@ -14,17 +14,24 @@ jobs:
   public-provider-check:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    env:
+      AMARIS_LIVE_SITE_URL: ${{ vars.AWS_PRODUCTION_SITE_URL }}
     steps:
       - name: Verify configured GitHub/Google provider redirect without sign-in or secrets
         shell: bash
         run: |
           python3 - <<'PY'
+          import os
           import urllib.error
           import urllib.parse
           import urllib.request
 
           project = "epkcuseloinygkakxxdu"
-          site = "https://amaris-mathematics-academy-live-students.onrender.com"
+          site = os.environ.get("AMARIS_LIVE_SITE_URL", "").strip().rstrip("/")
+          target = urllib.parse.urlsplit(site)
+          if target.scheme != "https" or not target.hostname or target.username or target.password:
+              print("Skipped: AWS_PRODUCTION_SITE_URL is not configured.")
+              raise SystemExit(0)
           endpoint = f"https://{project}.supabase.co/auth/v1/authorize"
           redirect_to = f"{site}/auth/callback?next=/dashboard"
           expected = {
