@@ -12,7 +12,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, status
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed
@@ -23,6 +23,7 @@ from rest_framework.views import APIView
 from .authentication import SupabaseStudentAuthentication
 from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorAvailabilitySlot
 from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
+from .services.tutor_analytics import DEFAULT_WEEKS, MAX_WEEKS, MIN_WEEKS, build_tutor_analytics
 
 TUTOR_GROUP = "Tutors"
 RESERVED_STATUSES = (
@@ -245,6 +246,82 @@ def _save_tutor_slot(tutor, attrs, *, slot=None):
                 raise serializers.ValidationError({"detail": "; ".join(exc.messages)}) from exc
             raise serializers.ValidationError({"detail": "This tutor time is no longer available."}) from exc
         return slot
+
+
+class _AnalyticsOverviewSerializer(serializers.Serializer):
+    hours_delivered_total = serializers.FloatField()
+    hours_delivered_period = serializers.FloatField()
+    sessions_delivered = serializers.IntegerField()
+    sessions_completed = serializers.IntegerField()
+    sessions_awaiting_completion = serializers.IntegerField()
+    sessions_upcoming = serializers.IntegerField()
+    sessions_cancelled = serializers.IntegerField()
+    delivery_rate = serializers.FloatField(allow_null=True)
+    students_total = serializers.IntegerField()
+    students_active = serializers.IntegerField()
+    average_session_hours = serializers.FloatField()
+
+
+class _AnalyticsWeekSerializer(serializers.Serializer):
+    week_start = serializers.DateField()
+    completed = serializers.IntegerField()
+    awaiting = serializers.IntegerField()
+    cancelled = serializers.IntegerField()
+    hours = serializers.FloatField()
+
+
+class _AnalyticsHoursSerializer(serializers.Serializer):
+    label = serializers.CharField()
+    hours = serializers.FloatField()
+
+
+class _AnalyticsMonthSerializer(serializers.Serializer):
+    month = serializers.CharField()
+    sessions = serializers.IntegerField()
+
+
+class _AnalyticsStudentSerializer(serializers.Serializer):
+    ref = serializers.CharField()
+    name = serializers.CharField()
+    sessions_delivered = serializers.IntegerField()
+    sessions_upcoming = serializers.IntegerField()
+    sessions_cancelled = serializers.IntegerField()
+    hours = serializers.FloatField()
+    subjects = serializers.ListField(child=serializers.CharField())
+    first_session = serializers.DateField(allow_null=True)
+    last_session = serializers.DateField(allow_null=True)
+    recent_topics = serializers.ListField(child=serializers.CharField())
+    monthly_sessions = _AnalyticsMonthSerializer(many=True)
+
+
+class TutorAnalyticsResponseSerializer(serializers.Serializer):
+    generated_at = serializers.DateTimeField()
+    weeks = serializers.IntegerField()
+    timezone = serializers.CharField()
+    note = serializers.CharField()
+    overview = _AnalyticsOverviewSerializer()
+    weekly = _AnalyticsWeekSerializer(many=True)
+    hours_by_subject = _AnalyticsHoursSerializer(many=True)
+    hours_by_level = _AnalyticsHoursSerializer(many=True)
+    students = _AnalyticsStudentSerializer(many=True)
+
+
+class TutorAnalyticsView(TutorOnlyAPIView):
+    """Private analytics for the signed-in tutor's own bookings only."""
+
+    @extend_schema(
+        parameters=[OpenApiParameter("weeks", int, description=f"Weeks to chart ({MIN_WEEKS}-{MAX_WEEKS}).")],
+        responses={200: TutorAnalyticsResponseSerializer},
+    )
+    def get(self, request):
+        raw = request.query_params.get("weeks", str(DEFAULT_WEEKS))
+        try:
+            weeks = int(raw)
+        except (TypeError, ValueError):
+            return Response({"detail": "weeks must be a whole number."}, status=status.HTTP_400_BAD_REQUEST)
+        response = Response(build_tutor_analytics(request.user, weeks=weeks))
+        response["Cache-Control"] = "private, no-store"
+        return response
 
 
 class TutorDashboardView(TutorOnlyAPIView):

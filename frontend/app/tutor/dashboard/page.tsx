@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { BookOpen, CalendarDays, CheckCircle2, Clock3, LogOut, Plus, ShieldCheck, Video } from "lucide-react";
+import { BarChart3, BookOpen, CalendarDays, CheckCircle2, Clock3, LogOut, Plus, ShieldCheck, Video } from "lucide-react";
 import { signOutAction } from "@/app/auth/actions";
 import { getStudentIdentity } from "@/lib/auth";
 import { Footer } from "@/components/site/footer";
@@ -115,11 +115,16 @@ export default async function TutorDashboardPage({
               <h1 className="text-4xl font-semibold tracking-tight">Welcome, {dashboard.tutor.name}.</h1>
               <p className="mt-3 max-w-2xl text-sm leading-7 text-white/70">Manage your Zoom class timetable, booking details and teaching hours from one secure dashboard.</p>
             </div>
-            <form action={signOutAction}>
-              <button type="submit" className="flex min-h-11 items-center gap-2 rounded-full border border-white/25 px-5 text-sm font-semibold hover:bg-white/10">
-                <LogOut className="size-4" /> Sign out
-              </button>
-            </form>
+            <div className="flex flex-wrap gap-3">
+              <Link href="/tutor/dashboard/analytics" className="flex min-h-11 items-center gap-2 rounded-full bg-[#ffcc66] px-5 text-sm font-bold text-[#07152d] hover:bg-[#ffd886]">
+                <BarChart3 className="size-4" /> Analytics
+              </Link>
+              <form action={signOutAction}>
+                <button type="submit" className="flex min-h-11 items-center gap-2 rounded-full border border-white/25 px-5 text-sm font-semibold hover:bg-white/10">
+                  <LogOut className="size-4" /> Sign out
+                </button>
+              </form>
+            </div>
           </div>
           <div className="mt-8 grid gap-4 sm:grid-cols-3">
             {[

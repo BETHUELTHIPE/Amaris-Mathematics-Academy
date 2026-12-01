@@ -156,3 +156,29 @@ export type TutorVideoLibrary = { providers: Record<TutorVideo["provider"], bool
 export function getTutorVideoLibrary(): Promise<TutorVideoLibrary> {
   return tutorFetch<TutorVideoLibrary>("/tutor/videos/");
 }
+
+export type TutorAnalyticsWeek = {
+  week_start: string; completed: number; awaiting: number; cancelled: number; hours: number;
+};
+export type TutorAnalyticsStudent = {
+  ref: string; name: string; sessions_delivered: number; sessions_upcoming: number; sessions_cancelled: number;
+  hours: number; subjects: string[]; first_session: string | null; last_session: string | null;
+  recent_topics: string[]; monthly_sessions: Array<{ month: string; sessions: number }>;
+};
+export type TutorAnalytics = {
+  generated_at: string; weeks: number; timezone: string; note: string;
+  overview: {
+    hours_delivered_total: number; hours_delivered_period: number; sessions_delivered: number;
+    sessions_completed: number; sessions_awaiting_completion: number; sessions_upcoming: number;
+    sessions_cancelled: number; delivery_rate: number | null; students_total: number; students_active: number;
+    average_session_hours: number;
+  };
+  weekly: TutorAnalyticsWeek[];
+  hours_by_subject: Array<{ label: string; hours: number }>;
+  hours_by_level: Array<{ label: string; hours: number }>;
+  students: TutorAnalyticsStudent[];
+};
+
+export function getTutorAnalytics(weeks = 12): Promise<TutorAnalytics> {
+  return tutorFetch<TutorAnalytics>(`/tutor/analytics/?weeks=${encodeURIComponent(String(weeks))}`);
+}
