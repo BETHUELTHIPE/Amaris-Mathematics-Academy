@@ -228,6 +228,8 @@ export default async function TutorDashboardPage({
                   {!booking.student_email && <p className="mt-3 text-xs text-[#60708a]">Student details and Zoom access are shown after verified payment.</p>}
                   {booking.academic_editable && <details className="mt-4 rounded-xl border border-[#dce4ef] p-4">
                     <summary className="cursor-pointer font-semibold text-[#1f5bbd]">Record attendance, assessment and homework</summary>
+                    {booking.zoom_joined_at && <p className="mt-3 text-sm text-[#13715f]">Zoom confirmed a student join at {formatSessionTime(booking.zoom_joined_at)}. This does not verify full-session attendance.</p>}
+                    {booking.homework_uploaded && <a href={`/api/homework/${encodeURIComponent(booking.reference)}?role=tutor`} className="mt-3 inline-block font-semibold text-[#1f5bbd] underline">Download submitted homework</a>}
                     <form action={saveTutorAcademicAction} className="mt-4 grid gap-3 text-sm">
                       <input type="hidden" name="reference" value={booking.reference} />
                       <label className="grid gap-1">Attendance (tutor recorded)<select name="attendance" defaultValue={booking.academic_record?.attendance ?? ""} className="min-h-11 rounded border p-2"><option value="">Not recorded</option><option value="attended">Attended</option><option value="missed">Missed</option><option value="excused">Excused</option></select></label>

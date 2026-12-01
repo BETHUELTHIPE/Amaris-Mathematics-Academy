@@ -294,3 +294,69 @@ class TutorSelfServiceTests(TestCase):
         self.assertIsNone(other["totals"]["attendance_rate"])
         self.assertEqual(other["topics"], [])
         self.assertEqual(other["students"], [])
+
+    def test_homework_upload_and_zoom_join_are_private_and_idempotent(self):
+        import hashlib
+        import hmac
+        import json
+        import tempfile
+        import time
+
+        from django.core.files.storage import FileSystemStorage
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from content.tutor_academic_models import TutorAcademicRecord
+
+        now = timezone.now()
+        start = now - timedelta(hours=3)
+        slot = TutorAvailabilitySlot.objects.create(
+            tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
+            starts_at=start, ends_at=start + timedelta(hours=1),
+            zoom_join_url="https://us02web.zoom.us/j/12345678901",
+        )
+        student = StudentRecord.objects.create(
+            supabase_user_id=uuid.uuid4(), email="homework@example.test", first_name="Test", last_name="Student",
+        )
+        booking = LiveClassBooking.objects.create(
+            reference="homework-test", idempotency_key="homework-test", student=student, slot=slot,
+            programme=slot.programme, subject=slot.subject, level=slot.level, topic="Algebra",
+            amount=Decimal("250"), status=LiveClassBooking.Status.CONFIRMED, gateway_verified_at=start,
+        )
+        academic_route = reverse("tutor-academic-booking", args=[booking.reference])
+        self.assertEqual(self.request("patch", academic_route, data={"attendance": "", "homework": "assigned", "score": None}).status_code, 200)
+        route = reverse("student-homework", args=[booking.reference])
+        download = reverse("tutor-homework", args=[booking.reference])
+        principal = {"id": str(student.supabase_user_id), "email": student.email, "email_confirmed_at": now.isoformat()}
+        field = TutorAcademicRecord._meta.get_field("homework_file")
+        with tempfile.TemporaryDirectory() as directory, patch.object(field, "storage", FileSystemStorage(location=directory)):
+            with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=principal):
+                auth = {"HTTP_AUTHORIZATION": "Bearer unit-test", "secure": True}
+                self.assertEqual(self.client.get(route, **auth).status_code, 200)
+                response = self.client.post(route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth)
+                self.assertEqual(response.status_code, 201, response.data)
+                self.assertTrue(response.data["submitted"])
+                self.assertEqual(self.client.post(route, {"file": SimpleUploadedFile("duplicate.txt", b"Duplicate")}, format="multipart", **auth).status_code, 409)
+            unrelated = {**principal, "id": str(uuid.uuid4()), "email": "unrelated@example.test"}
+            with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=unrelated):
+                self.assertEqual(self.client.get(route, HTTP_AUTHORIZATION="Bearer unit-test", secure=True).status_code, 404)
+            self.assertEqual(self.request("get", download, email=self.other_tutor.email).status_code, 404)
+            response = self.request("get", download)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(b"".join(response.streaming_content), b"Algebra solution")
+            response.close()
+        event = {"event": "meeting.participant_joined", "payload": {"account_id": "academy", "object": {"id": 12345678901, "participant": {"email": student.email, "join_time": (start + timedelta(minutes=5)).isoformat()}}}}
+        raw = json.dumps(event).encode()
+        stamp = str(int(time.time()))
+        signature = "v0=" + hmac.new(b"unit-test-secret", b"v0:" + stamp.encode() + b":" + raw, hashlib.sha256).hexdigest()
+        webhook = reverse("zoom-attendance-webhook")
+        with patch.dict("os.environ", {"ZOOM_ATTENDANCE_WEBHOOK_SECRET": "unit-test-secret", "ZOOM_ATTENDANCE_ACCOUNT_ID": "academy"}):
+            self.assertEqual(self.client.post(webhook, raw, content_type="application/json", HTTP_X_ZM_REQUEST_TIMESTAMP=stamp, HTTP_X_ZM_SIGNATURE="bad", secure=True).status_code, 403)
+            for _ in range(2):
+                self.assertEqual(self.client.post(webhook, raw, content_type="application/json", HTTP_X_ZM_REQUEST_TIMESTAMP=stamp, HTTP_X_ZM_SIGNATURE=signature, secure=True).status_code, 204)
+        record = TutorAcademicRecord.objects.get(booking=booking)
+        self.assertEqual(record.attendance, "attended")
+        self.assertEqual(record.homework, "submitted")
+        self.assertIsNotNone(record.zoom_joined_at)
+        self.assertEqual(TutorAcademicRecord.objects.filter(booking=booking).count(), 1)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)

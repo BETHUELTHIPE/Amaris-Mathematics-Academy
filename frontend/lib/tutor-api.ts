@@ -58,6 +58,8 @@ export type TutorBooking = {
   zoom_join_url: string;
   academic_editable?: boolean;
   academic_record?: TutorAcademicRecord | null;
+  homework_uploaded?: boolean;
+  zoom_joined_at?: string | null;
 };
 
 export type TutorHistoryMonth = {
