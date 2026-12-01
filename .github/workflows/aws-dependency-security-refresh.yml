@@ -2,7 +2,7 @@ name: Resolve and verify AWS frontend dependency remediation
 on:
   push:
     branches: [fix/aws-dependency-security-20261201]
-    paths: [frontend/package.json, .github/workflows/aws-dependency-security-refresh.yml]
+    paths: [frontend/package.json, frontend/worker/index.ts, .github/workflows/aws-dependency-security-refresh.yml]
   workflow_dispatch:
 permissions: {}
 concurrency:
