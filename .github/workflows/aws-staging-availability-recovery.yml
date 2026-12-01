@@ -1,0 +1,97 @@
+name: Inspect and recover existing AWS staging ECS availability
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-availability-recovery.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Check original host power state, placement, budget and stop-event evidence
+        run: |
+          python -u - <<'PY'
+          import boto3,time
+          from botocore.exceptions import ClientError
+          from urllib.request import urlopen
+          account="110156539003"
+          s=boto3.Session(region_name="eu-north-1")
+          assert s.client("sts").get_caller_identity()["Account"]==account
+          ec2=s.client("ec2");ecs=s.client("ecs")
+          ids=["i-02855f007d15af597","i-04918fba31c9802e5"]
+          cluster="amaris-ecs-staging"
+          web="amaris-web-staging-stateless";jobs="amaris-staging-singleton-jobs"
+          def instances():
+              return [i for r in ec2.describe_instances(InstanceIds=ids)["Reservations"] for i in r["Instances"]]
+          rows=instances()
+          assert {i["InstanceId"] for i in rows}==set(ids)
+          for row in rows:
+              tags={t["Key"]:t["Value"] for t in row.get("Tags",[])}
+              print("Original host:",row["InstanceId"],row["InstanceType"],row["State"]["Name"],"state reason:",row.get("StateReason",{}).get("Code"),"name:",tags.get("Name",""))
+          def states():
+              return ecs.describe_services(cluster=cluster,services=[web,jobs])["services"]
+          for row in states():
+              print("ECS desired/running/pending:",row["serviceName"],row["desiredCount"],row["runningCount"],row["pendingCount"])
+              for event in row.get("events",[])[:4]:
+                  msg=event["message"].lower()
+                  markers=("no container instances","unable to place","insufficient","stopped","draining","unhealthy","registered","successfully","steady state")
+                  print("Recent service event categories:",[x for x in markers if x in msg])
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          if arns:
+              for h in ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]:
+                  print("ECS host agent:",h["ec2InstanceId"],h["agentConnected"],h["status"],h["runningTasksCount"])
+          stopped=[i["InstanceId"] for i in rows if i["State"]["Name"]=="stopped"]
+          if stopped:
+              try:
+                  trail=s.client("cloudtrail")
+                  for instance in stopped:
+                      found=trail.lookup_events(LookupAttributes=[{"AttributeKey":"ResourceName","AttributeValue":instance}],MaxResults=30)["Events"]
+                      for ev in [e for e in found if e["EventName"] in ("StopInstances","TerminateInstances","StartInstances")][:3]:
+                          import json
+                          entry=json.loads(ev["CloudTrailEvent"])
+                          ident=entry.get("userIdentity",{})
+                          print("Host lifecycle event:",instance,ev["EventName"],str(ev["EventTime"]),ident.get("type"),ident.get("invokedBy",""),"budget-related:", "budget" in json.dumps(ident).lower())
+              except ClientError as e:
+                  print("Stop-event lookup blocked:",e.response["Error"]["Code"])
+              raise SystemExit("BLOCK: existing staging hosts are stopped. Respect possible intentional shutdown or budget action; no restart without confirming cause.")
+          assert all(i["State"]["Name"]=="running" for i in rows),"BLOCK: original host state is not running"
+          assert all(i["InstanceType"]=="t4g.small" for i in rows)
+          for _ in range(30):
+              current={r["serviceName"]:r for r in states()}
+              if all(current[n]["desiredCount"]==current[n]["runningCount"]==count and not current[n]["pendingCount"] for n,count in ((web,2),(jobs,1))):
+                  with urlopen("https://16.171.164.5/health/ready/",timeout=15) as response:assert response.status==200
+                  print("PASS: two web replicas and singleton jobs recovered on existing hosts; public HTTPS ready.")
+                  break
+              time.sleep(8)
+          else:
+              raise SystemExit("BLOCK: running hosts did not recover desired ECS task count; inspect agent/placement evidence before changing service.")
+          PY
