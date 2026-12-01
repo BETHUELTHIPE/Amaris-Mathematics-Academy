@@ -1,0 +1,85 @@
+name: Diagnose tutor login reverse proxy and release safeguards
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-tutor-login-proxy-diagnostics.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Inspect safe Nginx buffer directives, redacted errors and rollback configuration
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/proxy-diagnostic.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          inspect() {
+            local container="$1"
+            docker exec "$container" nginx -t 2>&1 | tail -2
+            docker exec "$container" nginx -T 2>/dev/null | grep -E '^\s*(proxy_buffer_size|proxy_buffers|proxy_busy_buffers_size|large_client_header_buffers|proxy_set_header (Host|X-Forwarded-Host|X-Forwarded-Proto)|proxy_pass |listen )' || true
+            docker logs --since 2h "$container" 2>&1 | python3 -c 'import sys; text=sys.stdin.read().lower(); patterns=("upstream sent too big header","upstream prematurely closed connection","connect() failed","upstream timed out","invalid header","upstream sent invalid"); print({p:text.count(p) for p in patterns})'
+          }
+          if [[ "$1" == gateway ]]; then
+            inspect amaris-gateway
+          else
+            [[ "$1" =~ ^[a-f0-9]{32}$ ]]
+            for name in cms frontend; do
+              cid="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter "label=com.amazonaws.ecs.container-name=$name")"
+              [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]]
+              if [[ "$name" == cms ]]; then inspect "$cid"; else
+                docker logs --since 2h "$cid" 2>&1 | python3 -c 'import sys; s=sys.stdin.read().lower(); print({p:s.count(p) for p in ("invalid server actions","failed to find server action","x-forwarded-host","invalid origin","fetch failed","out of memory")})'
+              fi
+            done
+          fi
+          SH
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.runningCount==2 and .pendingCount==0 and .deploymentConfiguration.strategy=="BLUE_GREEN" and .deploymentConfiguration.alarms.enable and .deploymentConfiguration.alarms.rollback' <<<"$state" >/dev/null
+          echo "PASS: two web replicas and native blue-green rollback alarms enabled."
+          mapfile -t alarms < <(jq -r '.deploymentConfiguration.alarms.alarmNames[]' <<<"$state")
+          aws cloudwatch describe-alarms --alarm-names "${alarms[@]}" --query 'MetricAlarms[].{name:AlarmName,state:StateValue,actions:ActionsEnabled}' --output json
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$RUNNER_TEMP/proxy-diagnostic.sh" gateway
+          read -ra tasks <<<"$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+          [[ "${#tasks[@]}" == 2 ]]
+          for task in "${tasks[@]}"; do
+            row="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)"
+            host="$(jq -er .containerInstanceArn <<<"$row")"
+            instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+            bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/proxy-diagnostic.sh" "${task##*/}"
+          done
+          echo "PASS: diagnostics complete; no live proxy settings or authentication controls changed."
