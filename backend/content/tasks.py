@@ -663,3 +663,12 @@ def deliver_tutor_application_acknowledgements() -> int:
         if not count:
             break
     return delivered
+
+
+@shared_task(ignore_result=True)
+def replicate_private_homework() -> int:
+    """Periodically process durable pending backups, including legacy promotion."""
+    from content.services.homework_storage import pending_homework, replicate_one
+
+    ids = list(pending_homework(timezone.now()).order_by("homework_backup_retry_at", "pk").values_list("pk", flat=True)[:5])
+    return sum(replicate_one(pk) for pk in ids)

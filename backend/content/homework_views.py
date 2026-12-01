@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 from .authentication import SupabaseStudentAuthentication
 from .library_models import validate_library_file
 from .models import LiveClassBooking
+from .services.homework_storage import digest, homework_download, read_verified
 from .tutor_academic_models import TutorAcademicRecord
 from .tutor_views import SupabaseTutorAuthentication
 
@@ -105,12 +106,18 @@ class StudentHomeworkView(PrivateHomeworkView):
                     return Response({"detail": "No homework has been assigned for this booking."}, status=409)
                 if record.homework_file:
                     return Response({"detail": "Homework has already been uploaded."}, status=409)
+                upload.seek(0)
+                expected = digest(upload.read())
+                upload.seek(0)
                 record.homework_file.save(upload.name, upload, save=False)
                 stored = (record.homework_file.storage, record.homework_file.name)
+                read_verified(*stored, expected)
+                record.homework_sha256 = expected
+                record.homework_primary_at = timezone.now()
                 record.homework_original_name = Path(upload.name).name[:255]
                 record.homework_submitted_at = timezone.now()
                 record.homework = "submitted"
-                record.save(update_fields=["homework_file", "homework_original_name", "homework_submitted_at", "homework", "updated_at"])
+                record.save(update_fields=["homework_file", "homework_original_name", "homework_submitted_at", "homework", "homework_sha256", "homework_primary_at", "updated_at"])
             return Response(self.state(record), status=201)
         except Exception as exc:
             if stored:
@@ -136,7 +143,7 @@ class TutorHomeworkDownloadView(PrivateHomeworkView):
             raise NotFound()
         try:
             return FileResponse(
-                record.homework_file.open("rb"), as_attachment=True,
+                homework_download(record), as_attachment=True,
                 filename=record.homework_original_name, content_type="application/octet-stream",
             )
         except (OSError, BotoCoreError, ClientError) as exc:

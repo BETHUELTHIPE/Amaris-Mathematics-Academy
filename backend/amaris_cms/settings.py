@@ -301,6 +301,33 @@ if ACADEMY_MEDIA_BUCKET:
         },
     }
 
+# Homework is an independent private AWS bucket. Never reuse Supabase endpoint
+# or credentials for the AWS primary. The ECS task role supplies AWS credentials.
+HOMEWORK_S3_BUCKET = os.getenv("AMARIS_HOMEWORK_S3_BUCKET", "").strip()
+HOMEWORK_S3_REGION = os.getenv("AMARIS_HOMEWORK_S3_REGION", "eu-north-1").strip()
+STORAGES["homework_primary"] = {
+    "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+    "OPTIONS": {
+        "bucket_name": HOMEWORK_S3_BUCKET,
+        "region_name": HOMEWORK_S3_REGION,
+        "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
+        "addressing_style": "virtual",
+        "signature_version": "s3v4",
+        "default_acl": None,
+        "querystring_auth": True,
+        "querystring_expire": 300,
+        "file_overwrite": True,
+        "object_parameters": {"ServerSideEncryption": "AES256"},
+    },
+} if HOMEWORK_S3_BUCKET else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+
+# A local secondary is permissible only in isolated tests/development;
+# production replication fails closed when Supabase S3 is not configured.
+STORAGES["homework_secondary"] = (
+    STORAGES["student_private"] if all(_supabase_s3_values)
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 STORAGES["student_data"] = STORAGES["student_private"]
@@ -415,6 +442,11 @@ if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
 CELERY_BEAT_SCHEDULE = {
+    "replicate-private-homework": {
+        "task": "content.tasks.replicate_private_homework",
+        "schedule": 300.0,
+        "options": {"queue": "notifications"},
+    },
     "reconcile-tutor-earnings": {
         "task": "content.tutor_finance_tasks.reconcile_tutor_earnings",
         "schedule": 600.0,

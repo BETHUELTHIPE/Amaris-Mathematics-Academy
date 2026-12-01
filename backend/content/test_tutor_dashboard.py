@@ -303,7 +303,6 @@ class TutorSelfServiceTests(TestCase):
         import time
 
         from django.core.files.storage import FileSystemStorage
-        from django.core.files.uploadedfile import SimpleUploadedFile
 
         from content.tutor_academic_models import TutorAcademicRecord
 
@@ -328,30 +327,12 @@ class TutorSelfServiceTests(TestCase):
         download = reverse("tutor-homework", args=[booking.reference])
         principal = {"id": str(student.supabase_user_id), "email": student.email, "email_confirmed_at": now.isoformat()}
         field = TutorAcademicRecord._meta.get_field("homework_file")
-        with tempfile.TemporaryDirectory() as directory, patch.object(field, "storage", FileSystemStorage(location=directory)):
-            with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=principal):
-                auth = {"HTTP_AUTHORIZATION": "Bearer unit-test", "secure": True}
-                self.assertEqual(self.client.get(route, **auth).status_code, 200)
-                response = self.client.post(route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth)
-                self.assertEqual(response.status_code, 201, response.data)
-                self.assertTrue(response.data["submitted"])
-                self.assertEqual(self.client.post(route, {"file": SimpleUploadedFile("duplicate.txt", b"Duplicate")}, format="multipart", **auth).status_code, 409)
-            unrelated = {**principal, "id": str(uuid.uuid4()), "email": "unrelated@example.test"}
-            with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=unrelated):
-                self.assertEqual(self.client.get(route, HTTP_AUTHORIZATION="Bearer unit-test", secure=True).status_code, 404)
-            self.assertEqual(self.request("get", download, email=self.other_tutor.email).status_code, 404)
-            response = self.request("get", download)
-            self.assertEqual(response.status_code, 200)
-            from django.core.signals import request_finished
-            from django.db import close_old_connections
-
-            request_finished.disconnect(close_old_connections)
-            try:
-                self.assertEqual(b"".join(response.streaming_content), b"Algebra solution")
-            finally:
-                request_finished.connect(close_old_connections)
-            # Streaming exhaustion closes the file and emits request_finished.
-            # In TestCase the outer transaction must remain open for the following webhook.
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as backup_dir:
+            primary = FileSystemStorage(location=directory)
+            secondary = FileSystemStorage(location=backup_dir)
+            self._check_homework_storage_roundtrip(
+                field, primary, secondary, booking, student, principal, route, download,
+            )
         event = {"event": "meeting.participant_joined", "payload": {"account_id": "academy", "object": {"id": 12345678901, "participant": {"email": student.email, "join_time": (start + timedelta(minutes=5)).isoformat()}}}}
         raw = json.dumps(event).encode()
         stamp = str(int(time.time()))
@@ -368,3 +349,73 @@ class TutorSelfServiceTests(TestCase):
         self.assertEqual(TutorAcademicRecord.objects.filter(booking=booking).count(), 1)
         booking.refresh_from_db()
         self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)
+
+
+    def _check_homework_storage_roundtrip(self, field, primary, secondary, booking, student, principal, route, download):
+        import hashlib
+        from django.core.files.base import ContentFile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.core.signals import request_finished
+        from django.db import close_old_connections
+        from content.tutor_academic_models import TutorAcademicRecord
+        from content.services.homework_storage import replicate_one, homework_download
+
+        with patch.object(field, "storage", primary), patch("content.services.homework_storage.storages", {"homework_secondary": secondary}):
+            with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=principal):
+                auth = {"HTTP_AUTHORIZATION": "Bearer unit-test", "secure": True}
+                self.assertEqual(self.client.get(route, **auth).status_code, 200)
+                with patch.object(primary, "_save", side_effect=OSError("S3 unavailable")):
+                    failed = self.client.post(route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth)
+                    self.assertEqual(failed.status_code, 503)
+                self.assertFalse(TutorAcademicRecord.objects.get(booking=booking).homework_file)
+                response = self.client.post(route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth)
+                self.assertEqual(response.status_code, 201, response.data)
+                self.assertTrue(response.data["submitted"])
+                self.assertEqual(self.client.post(route, {"file": SimpleUploadedFile("duplicate.txt", b"Duplicate")}, format="multipart", **auth).status_code, 409)
+            record = TutorAcademicRecord.objects.get(booking=booking)
+            key = record.homework_file.name
+            self.assertEqual(record.homework_sha256, hashlib.sha256(b"Algebra solution").hexdigest())
+            self.assertIsNotNone(record.homework_primary_at)
+            self.assertIsNone(record.homework_backup_at)
+            self.assertTrue(primary.exists(key))
+            self.assertFalse(secondary.exists(key))
+            with patch.object(secondary, "_save", side_effect=OSError("Secondary unavailable")):
+                self.assertFalse(replicate_one(record.pk))
+            record.refresh_from_db()
+            self.assertEqual(record.homework_backup_attempts, 1)
+            self.assertIsNone(record.homework_backup_at)
+            self.assertTrue(primary.exists(key))
+            TutorAcademicRecord.objects.filter(pk=record.pk).update(homework_backup_retry_at=None)
+            self.assertTrue(replicate_one(record.pk))
+            self.assertFalse(replicate_one(record.pk))
+            record.refresh_from_db()
+            self.assertIsNotNone(record.homework_backup_at)
+            with secondary.open(key, "rb") as copied:
+                self.assertEqual(copied.read(), b"Algebra solution")
+            with patch.object(primary, "_open", side_effect=OSError("Primary unavailable")):
+                self.assertEqual(homework_download(record).read(), b"Algebra solution")
+            unrelated = {**principal, "id": str(uuid.uuid4()), "email": "unrelated@example.test"}
+            with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=unrelated):
+                self.assertEqual(self.client.get(route, HTTP_AUTHORIZATION="Bearer unit-test", secure=True).status_code, 404)
+            self.assertEqual(self.request("get", download, email=self.other_tutor.email).status_code, 404)
+            response = self.request("get", download)
+            self.assertEqual(response.status_code, 200)
+            request_finished.disconnect(close_old_connections)
+            try:
+                self.assertEqual(b"".join(response.streaming_content), b"Algebra solution")
+            finally:
+                request_finished.connect(close_old_connections)
+            # Existing Supabase-primary objects must be promoted without loss.
+            primary.delete(key)
+            TutorAcademicRecord.objects.filter(pk=record.pk).update(homework_primary_at=None, homework_backup_at=None, homework_sha256="")
+            self.assertTrue(replicate_one(record.pk))
+            record.refresh_from_db()
+            self.assertIsNotNone(record.homework_primary_at)
+            self.assertIsNotNone(record.homework_backup_at)
+            self.assertTrue(primary.exists(key))
+            # Corrupt secondary content must never be returned as a fallback.
+            secondary.delete(key)
+            secondary.save(key, ContentFile(b"wrong contents"))
+            with patch.object(primary, "_open", side_effect=OSError("Primary unavailable")):
+                with self.assertRaises(OSError):
+                    homework_download(record)

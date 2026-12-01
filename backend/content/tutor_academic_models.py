@@ -12,7 +12,7 @@ from .models import LiveClassBooking
 
 
 def homework_storage():
-    return storages["student_private"]
+    return storages["homework_primary"]
 
 
 def homework_path(instance, filename):
@@ -37,6 +37,11 @@ class TutorAcademicRecord(models.Model):
     homework_file = models.FileField(upload_to=homework_path, storage=homework_storage, blank=True)
     homework_original_name = models.CharField(max_length=255, blank=True)
     homework_submitted_at = models.DateTimeField(null=True, blank=True)
+    homework_sha256 = models.CharField(max_length=64, blank=True)
+    homework_primary_at = models.DateTimeField(null=True, blank=True)
+    homework_backup_at = models.DateTimeField(null=True, blank=True)
+    homework_backup_attempts = models.PositiveIntegerField(default=0)
+    homework_backup_retry_at = models.DateTimeField(null=True, blank=True)
     zoom_joined_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
