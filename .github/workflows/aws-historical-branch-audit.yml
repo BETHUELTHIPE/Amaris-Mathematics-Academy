@@ -1,0 +1,83 @@
+name: Audit historical branches for obsolete hosting automation
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-historical-branch-audit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Inventory every branch and inspect workflow contents without changing branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -u - <<'PY'
+          import base64,concurrent.futures,json,os,urllib.request,urllib.error,re
+          base="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]
+          headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"}
+          def get(path):
+              with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers),timeout=30) as r:
+                  return json.load(r)
+          branches=[]
+          for page in range(1,101):
+              batch=get("/branches?per_page=100&page="+str(page))
+              branches.extend(batch)
+              if len(batch)<100:break
+          else:raise RuntimeError("Branch pagination limit reached")
+          print("Branches discovered:",len(branches))
+          unique={}; per_branch={}
+          def tree(row):
+              name=row["name"]
+              try:
+                  data=get("/git/trees/"+row["commit"]["sha"]+"?recursive=1")
+                  if data.get("truncated"):raise RuntimeError("truncated tree")
+                  return name,[(x["path"],x["sha"]) for x in data["tree"] if x["type"]=="blob" and x["path"].startswith(".github/workflows/") and x["path"].endswith((".yml",".yaml"))],None
+              except Exception as exc:return name,[],type(exc).__name__
+          errors=[]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+              for name,items,error in pool.map(tree,branches):
+                  per_branch[name]=items
+                  if error:errors.append((name,error))
+                  for path,sha in items:unique[sha]=path
+          print("Unique workflow blobs:",len(unique))
+          # Deduplicate identical workflow contents shared by historical branches.
+          pattern=re.compile(r"api\.render\.com|\.onrender\.com|RENDER_API_KEY|RENDER_TOKEN|PRODUCTION_DEPLOY_WEBHOOK_URL|render-live-current|deploy/celery/provision\.py|(?:monitoring|airflow)/render/|render\.yaml",re.I)
+          def scan(sha):
+              try:
+                  data=get("/git/blobs/"+sha)
+                  source=base64.b64decode(data["content"]).decode("utf-8")
+                  hits=[]
+                  for line in source.splitlines():
+                      # Negative checks and excluded legacy files are safeguards, not provider dependencies.
+                      if "grep" in line and ("! grep" in line or "grep -v" in line):continue
+                      if "--exclude=" in line:continue
+                      if pattern.search(line):hits.append(True)
+                  return sha,bool(hits),None
+              except Exception as exc:return sha,False,type(exc).__name__
+          flagged=set()
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+              for sha,hit,error in pool.map(scan,unique):
+                  if hit:flagged.add(sha)
+                  if error:errors.append((unique[sha],error))
+          report=[]
+          for name,items in per_branch.items():
+              paths=[path for path,sha in items if sha in flagged or re.search(r"(^|/)render[-_]",path,re.I)]
+              if paths:report.append({"branch":name,"workflow_paths":paths})
+          print("Branches with legacy references:",len(report))
+          for row in report:
+              if row["branch"] in ("main","staging","production-release-20260923","ops/aws-xray-ecs-deploy","feat/tutor-academic-records-20261201"):print("Active branch findings:",row)
+          print("Audit errors:",len(errors))
+          with open("branch-audit.json","w") as handle:json.dump({"branch_count":len(branches),"unique_workflows":len(unique),"legacy_findings":report,"errors":errors},handle,indent=2)
+          if errors:raise SystemExit("BLOCK: incomplete audit; inspect evidence")
+          print("PASS: historical branch inventory scanned; findings are candidates for review, not proof of active deployments.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: historical-workflow-audit
+          path: branch-audit.json
+          retention-days: 14
