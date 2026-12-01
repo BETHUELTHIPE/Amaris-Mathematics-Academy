@@ -28,8 +28,8 @@ deploy/aws/put-staging-source.sh SUPABASE_S3_SECRET_ACCESS_KEY < ./secret.txt   
 
 ## IAM
 
-The role assumed by `aws-staging-release.yml` (`AWS_ROLE_TO_ASSUME`) needs, in addition to what it already has on
-`/amaris/aws-staging/backend` and `/frontend`:
+The AWS identity used by `aws-staging-release.yml` needs, in addition to what it already has on
+`/amaris/aws-staging/backend` and `/frontend`. That identity is the role in `AMARIS_AWS_ROLE` when it is set, otherwise the IAM user behind the `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` secrets:
 
 ```json
 {
