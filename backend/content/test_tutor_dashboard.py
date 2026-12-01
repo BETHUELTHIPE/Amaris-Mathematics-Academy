@@ -342,8 +342,16 @@ class TutorSelfServiceTests(TestCase):
             self.assertEqual(self.request("get", download, email=self.other_tutor.email).status_code, 404)
             response = self.request("get", download)
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(b"".join(response.streaming_content), b"Algebra solution")
-            response.close()
+            from django.core.signals import request_finished
+            from django.db import close_old_connections
+
+            request_finished.disconnect(close_old_connections)
+            try:
+                self.assertEqual(b"".join(response.streaming_content), b"Algebra solution")
+            finally:
+                request_finished.connect(close_old_connections)
+            # Streaming exhaustion closes the file and emits request_finished.
+            # In TestCase the outer transaction must remain open for the following webhook.
         event = {"event": "meeting.participant_joined", "payload": {"account_id": "academy", "object": {"id": 12345678901, "participant": {"email": student.email, "join_time": (start + timedelta(minutes=5)).isoformat()}}}}
         raw = json.dumps(event).encode()
         stamp = str(int(time.time()))
