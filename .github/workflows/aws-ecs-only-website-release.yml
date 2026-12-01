@@ -1,4 +1,4 @@
-name: Deploy the ECS-only website to AWS staging
+name: Deploy approved tutor dashboard to AWS ECS staging
 
 on:
   push:
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Deploy the tested ECS-only website on the original staging hosts'
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Deploy approved tutor dashboard after verified ECS images'
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     environment: staging
@@ -24,10 +24,10 @@ jobs:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
-      BACKEND_SHA: 9dd736fbfdcac80db291de1f968c552a99c54cfc
-      BASE_SHA: ccbc64ee01b61a60ccacc7963fefdf36b0d1a5d5
-      IMAGE_RUN: '46466523114'
-      IMAGE_WORKFLOW_SHA: bbd3e3e8e5206bb86a9e0a539b09052d95d2c5dd
+      BACKEND_SHA: 4855985d038897b4f4934b56a04d1e603086fe25
+      BASE_SHA: 9dd736fbfdcac80db291de1f968c552a99c54cfc
+      IMAGE_RUN: '46598701466'
+      IMAGE_WORKFLOW_SHA: 4855985d038897b4f4934b56a04d1e603086fe25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
           for attempt in {1..150}; do
             row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$IMAGE_RUN")"
-            jq -e --arg sha "$IMAGE_WORKFLOW_SHA" '.head_sha==$sha and .name=="Rebuild and scan the tested ECS-only website images"' <<<"$row" >/dev/null
+            jq -e --arg sha "$IMAGE_WORKFLOW_SHA" '.head_sha==$sha and .name=="Verify and publish the ECS-only staging website"' <<<"$row" >/dev/null
             if [[ "$(jq -r .status <<<"$row")" == completed ]]; then
               jq -e '.conclusion=="success"' <<<"$row" >/dev/null
               break
@@ -85,7 +85,7 @@ jobs:
           printf 'XRAY_RELEASE_DIR=%s\n' "$XRAY_RELEASE_DIR" >>"$GITHUB_ENV"
           for component in backend frontend; do
             digest="$(aws ecr describe-images --repository-name amaris-staging-frontend \
-              --image-ids "imageTag=ecs-only-verified-$component-$BACKEND_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+              --image-ids "imageTag=ecs-only-$component-$BACKEND_SHA" --query 'imageDetails[0].imageDigest' --output text)"
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             name="${component^^}_RELEASE_DIGEST"
             printf -v "$name" '%s' "$digest"
@@ -107,11 +107,12 @@ jobs:
 
           baseline = os.environ["BASE_SHA"]
           for path, variable in (("ecs-release.py", "BASE_SHA"), ("ecs-configure.py", "BASE")):
-              replace(path, 'BASE_WEB = "amaris-ecs-staging-alb-web:24"', 'BASE_WEB = "amaris-ecs-staging-alb-web:27"')
+              replace(path, 'BASE_WEB = "amaris-ecs-staging-alb-web:24"', 'BASE_WEB = "amaris-ecs-staging-alb-web:28"')
               replace(path, f'{variable} = "e6b9d3858039aff9f5d1ec78241218421724d1a2"', f'{variable} = "{baseline}"')
+          replace("ecs-release.py", 'sha256:ad7ca1d547290b8d3c3096769a781bc711a057915020a11d1a0b86596ceec5f7', 'sha256:2c2c59875b4cf65d653fcc9725d356969f25be54bdb22038e91450aa6091db05')
           rollout = "ecs-existing-host-rollout.py"
-          replace(rollout, ' + ":25"', ' + ":27"')
-          replace(rollout, 'f"xray-backend-{sha}"', 'f"ecs-only-verified-backend-{sha}"')
+          replace(rollout, ' + ":25"', ' + ":28"')
+          replace(rollout, 'f"xray-backend-{sha}"', 'f"ecs-only-backend-{sha}"')
           replace(rollout, '"sha256:4e4d9c4b3e428669be36a6ccc6c853e8d551d3de139d7d1dd8f96b0a7ecd4309"', 'os.environ["BACKEND_RELEASE_DIGEST"]')
           replace(rollout, '    assert frontend["image"] == release["FRONTEND"]', '''
               assert frontend["image"] == release["FRONTEND"]
@@ -226,10 +227,12 @@ jobs:
             esac
             rm -f "$file"
           done
-          for route in student/library tutor/library; do
+          for route in student/library tutor/library tutor/dashboard tutor/earnings; do
             status="$(curl -sS --max-time 12 -o /dev/null -w '%{http_code}' "$site/api/v1/$route/")"
             [[ "$status" == 401 || "$status" == 403 ]]
           done
+          code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$site/tutor/dashboard")"
+          [[ "$code" == 307 || "$code" == 302 || "$code" == 303 || "$code" == 308 ]]
           echo 'PASS: AWS website pages, canonical URLs, and private-route denial.'
 
   restore:
