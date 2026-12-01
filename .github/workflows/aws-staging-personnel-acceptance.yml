@@ -131,8 +131,12 @@ jobs:
                   assert not c.fetchone()[0]
           print("PASS: additive personnel migration applied; RLS and client grants denied.",flush=True)
           User=get_user_model()
-          permanent=User.objects.filter(is_active=True,is_superuser=True,email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL).exists()
-          print("Designated permanent active superuser exists:",permanent,flush=True)
+          admins=User.objects.filter(is_active=True,is_staff=True,is_superuser=True,email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL)
+          if admins.count()!=1:
+              raise SystemExit("BLOCK: exactly one existing designated active staff superuser is required; no administrator will be created or elevated.")
+          admin=admins.get()
+          assert admin.has_usable_password(),"BLOCK: designated administrator has no usable password"
+          print("PASS: existing designated permanent administrator verified.",flush=True)
           factory=APIRequestFactory()
           tag=uuid.uuid4().hex
           keys=[]
@@ -143,11 +147,6 @@ jobs:
                   group,_=Group.objects.get_or_create(name="Tutors")
                   tutor.groups.add(group)
                   other.groups.add(group)
-                  admin=User.objects.filter(is_active=True,is_superuser=True,email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL).first()
-                  if not admin:
-                      # Only an uncommitted, unusable-password test record; invisible to other sessions.
-                      admin=User.objects.create_user(username="qa-hr-admin-"+tag,email=settings.TUTOR_PERSONNEL_ADMIN_EMAIL,is_staff=True,is_superuser=True)
-                      assert not admin.has_usable_password()
                   for kind in ("contract","leave","resignation"):
                       if kind=="contract":
                           record=Record.objects.create(tutor=tutor,kind=kind,body="Synthetic acceptance exercise only. Not a real agreement.",issued_by=admin)
@@ -201,14 +200,12 @@ jobs:
                               response.close()
                       print("PASS:",kind,"real AWS/Supabase checksum, unsigned denial and tutor ownership.",flush=True)
                   transaction.set_rollback(True)
-              assert not User.objects.filter(username__in=["qa-hr-"+tag,"qa-hr-other-"+tag,"qa-hr-admin-"+tag]).exists()
+              assert not User.objects.filter(username__in=["qa-hr-"+tag,"qa-hr-other-"+tag]).exists()
           finally:
               for key in keys:
                   for storage in (primary,secondary):
                       storage.delete(key)
           print("PASS: all synthetic database records rolled back and test objects deleted.",flush=True)
-          if not permanent:
-              print("BLOCK: production release requires a real active designated Django superuser; temporary QA user was rolled back.",flush=True)
           '''
           backend["command"]=["python","-c",program]
           backend["logConfiguration"]={"logDriver":"awslogs","options":{"awslogs-group":"/amaris/mathematics-academy/staging","awslogs-region":region,"awslogs-stream-prefix":"personnel-acceptance"}}
