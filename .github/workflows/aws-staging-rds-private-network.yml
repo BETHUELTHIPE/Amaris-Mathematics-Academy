@@ -1,0 +1,105 @@
+name: Prepare private RDS network in existing ECS VPC
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-rds-private-network.yml]
+  workflow_dispatch:
+
+permissions: {}
+jobs:
+  network:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Verify private subnets and prepare RDS security group and subnet group
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+
+          account, region = "110156539003", "eu-north-1"
+          vpc = "vpc-0252538d2febd4641"
+          web_group = "sg-030f8f05d8da5e044"
+          subnets = {"subnet-0f4422980fa309a1c", "subnet-041cecdd7bd182d11"}
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          ecs, ec2, rds = session.client("ecs"), session.client("ec2"), session.client("rds")
+          service, = ecs.describe_services(cluster="amaris-ecs-staging", services=["amaris-web-staging-stateless"])["services"]
+          config = service["networkConfiguration"]["awsvpcConfiguration"]
+          assert service["status"] == "ACTIVE" and config["assignPublicIp"] == "DISABLED"
+          assert set(config["subnets"]) == subnets and web_group in config["securityGroups"]
+          rows = ec2.describe_subnets(SubnetIds=sorted(subnets))["Subnets"]
+          assert len(rows) == 2 and len({s["AvailabilityZone"] for s in rows}) == 2
+          for row in rows:
+              assert row["VpcId"] == vpc and not row["MapPublicIpOnLaunch"]
+              tables = ec2.describe_route_tables(Filters=[{"Name":"association.subnet-id","Values":[row["SubnetId"]]}])["RouteTables"]
+              if not tables:
+                  tables = ec2.describe_route_tables(Filters=[{"Name":"vpc-id","Values":[vpc]},{"Name":"association.main","Values":["true"]}])["RouteTables"]
+              table, = tables
+              assert table["VpcId"] == vpc
+              assert not any(route.get("GatewayId","").startswith("igw-") for route in table["Routes"]), "Subnet has direct Internet Gateway route"
+          source, = ec2.describe_security_groups(GroupIds=[web_group])["SecurityGroups"]
+          assert source["VpcId"] == vpc
+          print("PASS: two private ECS subnets in the same VPC, distinct AZs, no direct internet gateway route.")
+          group_name = "amaris-staging-rds-secondary"
+          group_tags = [{"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"rds-secondary"}]
+          try:
+              current, = rds.describe_db_subnet_groups(DBSubnetGroupName=group_name)["DBSubnetGroups"]
+          except rds.exceptions.DBSubnetGroupNotFoundFault:
+              current = rds.create_db_subnet_group(DBSubnetGroupName=group_name, DBSubnetGroupDescription="Private ECS VPC subnets for staging PostgreSQL standby", SubnetIds=sorted(subnets), Tags=group_tags)["DBSubnetGroup"]
+          assert current["VpcId"] == vpc
+          assert {s["SubnetIdentifier"] for s in current["Subnets"]} == subnets
+          print("PASS: RDS subnet group belongs to the existing ECS VPC.")
+          groups = ec2.describe_security_groups(Filters=[{"Name":"vpc-id","Values":[vpc]},{"Name":"group-name","Values":[group_name]}])["SecurityGroups"]
+          if not groups:
+              response = ec2.create_security_group(GroupName=group_name, Description="Private PostgreSQL standby access from staging ECS only", VpcId=vpc, TagSpecifications=[{"ResourceType":"security-group","Tags":group_tags}])
+              group_id = response["GroupId"]
+          else:
+              group, = groups
+              assert {t["Key"]:t["Value"] for t in group.get("Tags",[])}.get("Purpose") == "rds-secondary"
+              group_id = group["GroupId"]
+          group, = ec2.describe_security_groups(GroupIds=[group_id])["SecurityGroups"]
+          desired = {"IpProtocol":"tcp","FromPort":5432,"ToPort":5432,"UserIdGroupPairs":[{"GroupId":web_group}]}
+          permissions = group["IpPermissions"]
+          if not permissions:
+              ec2.authorize_security_group_ingress(GroupId=group_id, IpPermissions=[desired])
+          group, = ec2.describe_security_groups(GroupIds=[group_id])["SecurityGroups"]
+          assert group["VpcId"] == vpc
+          rule, = group["IpPermissions"]
+          assert rule["IpProtocol"] == "tcp" and rule["FromPort"] == rule["ToPort"] == 5432
+          assert not rule["IpRanges"] and not rule["Ipv6Ranges"] and not rule["PrefixListIds"]
+          assert {r["GroupId"] for r in rule["UserIdGroupPairs"]} == {web_group}
+          print(f"PASS: PostgreSQL port 5432 permits only existing ECS web security group; RDS group {group_id}.")
+          print("No RDS instance created, ECS service changed, or database replication started.")
+          PY
