@@ -73,19 +73,28 @@ def main():
                 django_id=row[0]
                 group,=db.execute("SELECT id FROM auth_group WHERE name='Tutors'").fetchone()
                 db.execute("INSERT INTO auth_user_groups(user_id,group_id) VALUES (%s,%s)",(django_id,group))
-        stage="browser"
+        stage="browser-launch"
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True)
             ctx=browser.new_context(viewport={"width":390,"height":844},timezone_id="Africa/Johannesburg",locale="en-ZA",reduced_motion="reduce")
             page=ctx.new_page()
             page.set_default_timeout(30000)
+            stage="anonymous-dashboard-guard"
             page.goto(ORIGIN+"/tutor/dashboard",wait_until="domcontentloaded")
             assert "/tutor/login" in page.url,"Anonymous dashboard not protected"
+            stage="tutor-login-form"
             page.goto(ORIGIN+"/tutor/login",wait_until="domcontentloaded")
             page.locator('input[name="email"]').fill(email)
             page.locator('input[name="password"]').fill(password)
+            stage="tutor-login-submission"
             page.get_by_role("button",name="Sign in to tutor dashboard").click()
-            page.wait_for_url("**/tutor/dashboard",timeout=45000)
+            page.wait_for_function("() => location.pathname === '/tutor/dashboard' || location.pathname === '/tutor/verify-email' || (location.pathname === '/tutor/login' && location.search.includes('error='))",timeout=45000)
+            loc=urlsplit(page.url)
+            if loc.path!="/tutor/dashboard":
+                outcome="email-not-verified" if loc.path=="/tutor/verify-email" else "invalid-credentials" if "error=credentials" in loc.query else "auth-unavailable"
+                print("BLOCK: tutor login result:",outcome,flush=True)
+                raise RuntimeError("Tutor login rejected")
+            stage="tutor-approved-dashboard"
             page.get_by_role("heading",name="Your teaching slots").wait_for()
             page.get_by_role("heading",name="Offer a new live Zoom class").wait_for()
             print("PASS: genuine Supabase-verified approved tutor browser sign-in.",flush=True)
