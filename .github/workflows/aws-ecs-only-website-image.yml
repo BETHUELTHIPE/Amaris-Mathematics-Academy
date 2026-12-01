@@ -2,7 +2,7 @@ name: Verify and publish the ECS-only staging website
 
 on:
   push:
-    branches: [chore/ecs-only-staging, fix/tutor-uncapped-historical-analytics-20261201]
+    branches: [chore/ecs-only-staging, fix/tutor-uncapped-historical-analytics-20261201, feat/tutor-academic-records-20261201]
 
 permissions:
   contents: read

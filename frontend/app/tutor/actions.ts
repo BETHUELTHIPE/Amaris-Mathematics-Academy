@@ -2,7 +2,7 @@
 
 import { resolveCurriculumFields } from "@/lib/school-curriculum.mjs";
 import { redirect } from "next/navigation";
-import { createTutorSlot, TutorApiError, updateTutorSlot, type SlotInput } from "@/lib/tutor-api";
+import { createTutorSlot, TutorApiError, updateTutorSlot, saveTutorAcademicRecord, type TutorAcademicRecord, type SlotInput } from "@/lib/tutor-api";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { hasVerifiedAccountEmail } from "@/lib/verified-account-email";
 
@@ -107,4 +107,25 @@ export async function tutorLoginAction(form: FormData): Promise<void> {
   }
   if (credentialsInvalid) redirect("/tutor/login?error=credentials");
   redirect("/tutor/dashboard");
+}
+
+export async function saveTutorAcademicAction(form: FormData): Promise<void> {
+  const reference = String(form.get("reference") || "");
+  const attendance = String(form.get("attendance") || "");
+  const homework = String(form.get("homework") || "");
+  const raw = String(form.get("score") || "").trim();
+  const score = raw === "" ? null : Number(raw);
+  if (!reference || reference.length > 100 || !["", "attended", "missed", "excused"].includes(attendance) ||
+      !["", "assigned", "submitted"].includes(homework) ||
+      (score !== null && (!Number.isInteger(score) || score < 0 || score > 100))) {
+    go("Enter valid academic results.", "error");
+  }
+  let errorMessage = "";
+  try {
+    await saveTutorAcademicRecord(reference, { attendance, homework, score } as TutorAcademicRecord);
+  } catch (error) {
+    errorMessage = failureMessage(error);
+  }
+  if (errorMessage) go(errorMessage, "error");
+  go("Academic results saved.", "success");
 }
