@@ -180,3 +180,80 @@ class TutorSelfServiceTests(TestCase):
         ):
             response = self.client.get(reverse("tutor-dashboard"), secure=True)
         self.assertEqual(response.status_code, 401)
+
+    def test_analytics_counts_full_history_and_isolates_tutors(self):
+        from content.tutor_finance_models import TutorContract, TutorEarning
+
+        now = timezone.now()
+        student = StudentRecord.objects.create(
+            supabase_user_id=uuid.uuid4(), email="history@example.test",
+        )
+        contract = TutorContract.objects.create(
+            tutor=self.tutor, service=TutorContract.Service.LIVE_CLASS,
+            tutor_percent=Decimal("40"), contract_reference="history-test",
+        )
+        starts = now - timedelta(days=2)
+        for index in range(125):
+            start = starts - timedelta(hours=3 * index)
+            slot = TutorAvailabilitySlot.objects.create(
+                tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
+                starts_at=start, ends_at=start + timedelta(hours=2),
+                zoom_join_url="https://zoom.example.test/j/123456789",
+            )
+            booking = LiveClassBooking.objects.create(
+                reference=f"history-{index}", idempotency_key=f"history-{index}",
+                student=student, slot=slot, programme=slot.programme, subject=slot.subject,
+                level=slot.level, topic="Functions", amount=Decimal("500"),
+                status=LiveClassBooking.Status.COMPLETED, gateway_verified_at=start,
+            )
+            TutorEarning.objects.create(
+                tutor=self.tutor, contract=contract, service=contract.service,
+                source_reference=booking.reference, service_label="Class",
+                gross=Decimal("500"), tutor_percent=Decimal("40"),
+                tutor_amount=Decimal("200"), academy_amount=Decimal("300"),
+                payment_verified_at=start, state=TutorEarning.State.READY,
+            )
+        # Reversed ledger entries must not inflate earnings.
+        TutorEarning.objects.filter(source_reference="history-0").update(state=TutorEarning.State.REVERSED)
+        # Older than the graph window, but still part of all-time activity.
+        old = now - timedelta(days=400)
+        TutorAvailabilitySlot.objects.create(
+            tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
+            starts_at=old, ends_at=old + timedelta(hours=1), is_active=False,
+        )
+        TutorAvailabilitySlot.objects.create(
+            tutor=self.other_tutor, programme="caps", subject="mathematics", level="Grade 12",
+            starts_at=starts, ends_at=starts + timedelta(hours=1), is_active=False,
+        )
+        response = self.request("get", reverse("tutor-dashboard"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(len(response.data["slots"]), 120)
+        self.assertEqual(len(response.data["bookings"]), 120)
+        analytics = response.data["analytics"]
+        self.assertEqual(analytics["totals"], {
+            "slots": 126, "bookings": 125, "completed_bookings": 125, "students": 1,
+            "completed_sessions": 125, "scheduled_teaching_hours": 250.0, "earnings": "24800.00",
+        })
+        self.assertEqual(len(analytics["monthly"]), 12)
+        self.assertEqual(sum(row["slots"] for row in analytics["monthly"]), 125)
+        self.assertEqual(sum(row["bookings"] for row in analytics["monthly"]), 125)
+        self.assertEqual(sum(row["completed_sessions"] for row in analytics["monthly"]), 125)
+        self.assertEqual(sum(row["scheduled_teaching_hours"] for row in analytics["monthly"]), 250.0)
+        self.assertEqual(sum(Decimal(row["earnings"]) for row in analytics["monthly"]), Decimal("24800"))
+        activity = response.data["teaching_activity"]
+        self.assertEqual(activity["sessions"], 125)
+        self.assertEqual(activity["active_students"], 1)
+        self.assertEqual(activity["hours"], 250.0)
+        self.assertEqual(len(activity["weekly"]), 8)
+        self.assertEqual(sum(row["sessions"] for row in activity["weekly"]), 125)
+        self.assertEqual(activity["topics"], [{"topic": "Functions", "sessions": 125, "hours": 250.0}])
+        self.assertEqual(activity["student_rows"], 1)
+        self.assertEqual(activity["students"][0]["sessions"], 125)
+        other = self.request("get", reverse("tutor-dashboard"), email=self.other_tutor.email)
+        self.assertEqual(other.data["teaching_activity"]["sessions"], 0)
+        self.assertEqual(other.data["teaching_activity"]["students"], [])
+        self.assertEqual(other.data["analytics"]["totals"]["slots"], 1)
+        self.assertEqual(other.data["analytics"]["totals"]["bookings"], 0)
+        self.assertEqual(other.data["analytics"]["totals"]["earnings"], "0.00")
+        self.assertTrue(all(row["earnings"] == "0.00" for row in other.data["analytics"]["monthly"]))
