@@ -11,7 +11,7 @@ concurrency:
 jobs:
   recover:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 22
     environment: {name: staging, deployment: false}
     permissions: {contents: read, id-token: write}
     env:
@@ -69,23 +69,31 @@ jobs:
           if arns:
               for h in ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]:
                   print("ECS host agent:",h["ec2InstanceId"],h["agentConnected"],h["status"],h["runningTasksCount"])
+          assert all(i["InstanceType"]=="t4g.small" and i["VpcId"]=="vpc-0252538d2febd4641" for i in rows)
           stopped=[i["InstanceId"] for i in rows if i["State"]["Name"]=="stopped"]
           if stopped:
-              try:
-                  trail=s.client("cloudtrail")
-                  for instance in stopped:
-                      found=trail.lookup_events(LookupAttributes=[{"AttributeKey":"ResourceName","AttributeValue":instance}],MaxResults=30)["Events"]
-                      for ev in [e for e in found if e["EventName"] in ("StopInstances","TerminateInstances","StartInstances")][:3]:
-                          import json
-                          entry=json.loads(ev["CloudTrailEvent"])
-                          ident=entry.get("userIdentity",{})
-                          print("Host lifecycle event:",instance,ev["EventName"],str(ev["EventTime"]),ident.get("type"),ident.get("invokedBy",""),"budget-related:", "budget" in json.dumps(ident).lower())
-              except ClientError as e:
-                  print("Stop-event lookup blocked:",e.response["Error"]["Code"])
-              raise SystemExit("BLOCK: existing staging hosts are stopped. Respect possible intentional shutdown or budget action; no restart without confirming cause.")
+              import json
+              trail=s.client("cloudtrail")
+              for instance in stopped:
+                  found=trail.lookup_events(LookupAttributes=[{"AttributeKey":"ResourceName","AttributeValue":instance}],MaxResults=50)["Events"]
+                  event=next((e for e in found if e["EventName"] in ("StopInstances","TerminateInstances","StartInstances")),None)
+                  assert event and event["EventName"]=="StopInstances","BLOCK: stop provenance unavailable or changed"
+                  entry=json.loads(event["CloudTrailEvent"])
+                  ident=entry.get("userIdentity",{})
+                  issuer=ident.get("sessionContext",{}).get("sessionIssuer",{}).get("userName","")
+                  evidence=json.dumps({"identity":ident,"agent":entry.get("userAgent",""),"source":entry.get("sourceIPAddress","")}).lower()
+                  assert not any(x in evidence for x in ("budget","billing","cost-control","costcontrol","cost-optimization","scheduler","instance-scheduler","autoscaling","cloudwatch","events.amazonaws.com","lambda.amazonaws.com","ssm.amazonaws.com","fiscally")),"BLOCK: possible budget or scheduled stop; do not override"
+                  assert not ident.get("invokedBy") and ident.get("type") in ("IAMUser","AssumedRole","Root"),"BLOCK: automated or unknown stop origin"
+                  print("Stop provenance:",instance,str(event["EventTime"]),"issuer:",issuer,"no budget/scheduler markers",flush=True)
+              assert len(stopped)<=2
+              result=ec2.start_instances(InstanceIds=stopped)["StartingInstances"]
+              assert {r["InstanceId"] for r in result}==set(stopped)
+              print("PASS: start requested for existing staging hosts only, no new instances.",flush=True)
+              ec2.get_waiter("instance_running").wait(InstanceIds=ids,WaiterConfig={"Delay":10,"MaxAttempts":30})
+              rows=instances()
           assert all(i["State"]["Name"]=="running" for i in rows),"BLOCK: original host state is not running"
           assert all(i["InstanceType"]=="t4g.small" for i in rows)
-          for _ in range(30):
+          for _ in range(70):
               current={r["serviceName"]:r for r in states()}
               if all(current[n]["desiredCount"]==current[n]["runningCount"]==count and not current[n]["pendingCount"] for n,count in ((web,2),(jobs,1))):
                   with urlopen("https://16.171.164.5/health/ready/",timeout=15) as response:assert response.status==200
@@ -93,5 +101,7 @@ jobs:
                   break
               time.sleep(8)
           else:
+              for row in states():
+                  print("Remaining ECS desired/running/pending:",row["serviceName"],row["desiredCount"],row["runningCount"],row["pendingCount"])
               raise SystemExit("BLOCK: running hosts did not recover desired ECS task count; inspect agent/placement evidence before changing service.")
           PY
