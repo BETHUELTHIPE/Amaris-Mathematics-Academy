@@ -1,0 +1,126 @@
+"""Actual signed-in browser acceptance using an approved staging tutor or disposable staging-only account."""
+import io
+import json
+import os
+import secrets
+import urllib.request
+import uuid
+from urllib.parse import urlsplit
+import boto3
+import psycopg
+from dotenv import dotenv_values
+from playwright.sync_api import sync_playwright
+
+PROJECT="atyhhjwwxgzeurnwayay"
+ORIGIN="https://16.171.164.5"
+BASE=f"https://{PROJECT}.supabase.co/auth/v1/admin/users"
+SHA="269bd65b4c568ece8c6cb470296c79f17538a905"
+ACCOUNT="110156539003"
+
+def request(url, headers=None, method="GET", data=None):
+    req=urllib.request.Request(url,headers={"Accept":"application/json",**(headers or {}),**({"Content-Type":"application/json"} if data is not None else {})},method=method,data=json.dumps(data).encode() if data is not None else None)
+    with urllib.request.urlopen(req,timeout=20) as reply:
+        raw=reply.read()
+        return json.loads(raw) if raw else None
+
+def runtime():
+    s=boto3.Session(region_name="eu-north-1")
+    assert s.client("sts").get_caller_identity()["Account"]==ACCOUNT
+    ecs=s.client("ecs")
+    svc=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"][0]
+    assert svc["runningCount"]==2 and not svc["pendingCount"]
+    task=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+    backend,=[c for c in task["containerDefinitions"] if c["name"]=="backend"]
+    ref,=[x["valueFrom"] for x in backend["secrets"] if x["name"]=="AMARIS_RUNTIME_ENV"]
+    if ref.startswith(f"arn:aws:ssm:eu-north-1:{ACCOUNT}:parameter/") or ref.startswith("/amaris/aws-staging/"):
+        raw=s.client("ssm").get_parameter(Name=ref,WithDecryption=True)["Parameter"]["Value"]
+    elif ref.startswith(f"arn:aws:secretsmanager:eu-north-1:{ACCOUNT}:secret:"):
+        raw=s.client("secretsmanager").get_secret_value(SecretId=ref)["SecretString"]
+    else:
+        raise RuntimeError("Unsupported secret reference")
+    config=dotenv_values(stream=io.StringIO(raw),interpolate=False)
+    assert config.get("SUPABASE_PROJECT_REF")==PROJECT
+    url=urlsplit(config["DATABASE_URL"])
+    assert url.hostname==f"db.{PROJECT}.supabase.co" or (url.hostname.endswith(".pooler.supabase.com") and url.username.endswith("."+PROJECT))
+    return config
+
+def main():
+    assert request(ORIGIN+"/health/version/")["git_sha"]==SHA
+    email=os.getenv("STAGING_TEST_TUTOR_EMAIL","").strip()
+    password=os.getenv("STAGING_TEST_TUTOR_PASSWORD","")
+    auth_id=None
+    django_id=None
+    db=None
+    headers=None
+    stage="temporary-identity"
+    try:
+        if not email or not password:
+            config=runtime()
+            key=config.get("SUPABASE_SERVICE_ROLE_KEY") or config.get("SUPABASE_SECRET_KEY")
+            if not key and os.getenv("SUPABASE_AUTH_MANAGEMENT_TOKEN"):
+                keys=request(f"https://api.supabase.com/v1/projects/{PROJECT}/api-keys",{"Authorization":"Bearer "+os.environ["SUPABASE_AUTH_MANAGEMENT_TOKEN"]})
+                key=next((k.get("api_key") for k in keys if k.get("name")=="service_role"),None)
+            assert key,"Missing staging test credentials or staging admin API key"
+            headers={"apikey":key,"Authorization":"Bearer "+key}
+            tag=uuid.uuid4().hex
+            email="qa-tutor-"+tag+"@example.test"
+            password=secrets.token_urlsafe(36)
+            user=request(BASE,headers,"POST",{"email":email,"password":password,"email_confirm":True})
+            auth_id=user["id"]
+            db=psycopg.connect(config["DATABASE_URL"],sslmode="require",autocommit=True,connect_timeout=10)
+            with db.transaction():
+                row=db.execute("INSERT INTO auth_user (password, is_superuser, username, first_name, last_name, email, is_staff, is_active, date_joined) VALUES (%s,false,%s,'QA','Tutor',%s,false,true,now()) RETURNING id",("!", "qa-tutor-"+tag,email)).fetchone()
+                django_id=row[0]
+                group,=db.execute("SELECT id FROM auth_group WHERE name='Tutors'").fetchone()
+                db.execute("INSERT INTO auth_user_groups(user_id,group_id) VALUES (%s,%s)",(django_id,group))
+        stage="browser"
+        with sync_playwright() as p:
+            browser=p.chromium.launch(headless=True)
+            ctx=browser.new_context(viewport={"width":390,"height":844},timezone_id="Africa/Johannesburg",locale="en-ZA",reduced_motion="reduce")
+            page=ctx.new_page()
+            page.set_default_timeout(30000)
+            page.goto(ORIGIN+"/tutor/dashboard",wait_until="domcontentloaded")
+            assert "/tutor/login" in page.url,"Anonymous dashboard not protected"
+            page.goto(ORIGIN+"/tutor/login",wait_until="domcontentloaded")
+            page.locator('input[name="email"]').fill(email)
+            page.locator('input[name="password"]').fill(password)
+            page.get_by_role("button",name="Sign in to tutor dashboard").click()
+            page.wait_for_url("**/tutor/dashboard",timeout=45000)
+            page.get_by_role("heading",name="Your teaching slots").wait_for()
+            page.get_by_role("heading",name="Offer a new live Zoom class").wait_for()
+            print("PASS: genuine Supabase-verified approved tutor browser sign-in.",flush=True)
+            stage="responsive-tabs"
+            for width in (320,390,768,1024,1440,1920):
+                page.set_viewport_size({"width":width,"height":900})
+                for label,heading in (("Teaching","Teaching activity"),("Performance","Student performance"),("Earnings","Payments & service activity")):
+                    tab=page.get_by_role("button",name=label,exact=True)
+                    tab.focus()
+                    page.keyboard.press("Enter")
+                    page.get_by_role("heading",name=heading,exact=True).wait_for()
+                    assert tab.get_attribute("aria-pressed")=="true"
+                    page.wait_for_timeout(200)
+                    dims=page.evaluate("() => ({width:innerWidth,scroll:Math.max(document.documentElement.scrollWidth,document.body.scrollWidth)})")
+                    assert dims["scroll"]<=dims["width"]+2, f"Overflow at {width}px in {label}"
+                print(f"PASS: all three tutor dashboard sections at {width}px; keyboard navigation.",flush=True)
+            stage="session-persistence"
+            page.reload(wait_until="domcontentloaded")
+            page.get_by_role("heading",name="Your teaching slots").wait_for()
+            print("PASS: tutor session persists after reload.",flush=True)
+            ctx.close()
+            browser.close()
+    except Exception as exc:
+        print(f"BLOCK: {stage} failed ({type(exc).__name__}). No credentials or personal records logged.",flush=True)
+        raise SystemExit(1) from None
+    finally:
+        if db:
+            if django_id:
+                with db.transaction():
+                    db.execute("DELETE FROM auth_user_groups WHERE user_id=%s",(django_id,))
+                    db.execute("DELETE FROM auth_user WHERE id=%s AND email=%s",(django_id,email))
+            db.close()
+        if auth_id and headers:
+            request(BASE+"/"+auth_id,headers,"DELETE")
+            print("PASS: disposable staging Auth and Django identity removed.",flush=True)
+
+if __name__=="__main__":
+    main()

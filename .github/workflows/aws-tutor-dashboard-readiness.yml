@@ -1,0 +1,106 @@
+name: Verify tutor dashboard browser and production infrastructure
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-tutor-dashboard-readiness.yml, deploy/aws/tutor-dashboard-readiness.py]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Inspect AWS ECS services, release and Zoom secret readiness
+        run: |
+          python - <<'PY'
+          import boto3
+          s=boto3.Session(region_name="eu-north-1")
+          assert s.client("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs=s.client("ecs")
+          rows=[]
+          for page in ecs.get_paginator("list_clusters").paginate():
+              for arn in page["clusterArns"]:
+                  if "amaris" not in arn.lower():
+                      continue
+                  for p in ecs.get_paginator("list_services").paginate(cluster=arn):
+                      for name in p["serviceArns"]:
+                          row=ecs.describe_services(cluster=arn,services=[name])["services"][0]
+                          rows.append((arn.rsplit("/",1)[-1],row["serviceName"],row["desiredCount"],row["runningCount"],row["pendingCount"],row["taskDefinition"].rsplit("/",1)[-1]))
+          for row in rows:
+              print("ECS:",row)
+          assert any(r[1]=="amaris-web-staging-stateless" and r[2:5]==(2,2,0) for r in rows)
+          prod=[r for r in rows if "prod" in (r[0]+" "+r[1]).lower()]
+          print("Production ECS services in Stockholm:",len(prod))
+          if not prod:
+              print("BLOCK: no production ECS service discovered in Stockholm.")
+          state=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"][0]
+          task=ecs.describe_task_definition(taskDefinition=state["taskDefinition"])["taskDefinition"]
+          backend,=[c for c in task["containerDefinitions"] if c["name"]=="backend"]
+          names={"ZOOM_ATTENDANCE_WEBHOOK_SECRET":"/amaris/aws-staging/zoom/attendance-webhook-secret","ZOOM_ATTENDANCE_ACCOUNT_ID":"/amaris/aws-staging/zoom/attendance-account-id"}
+          ssm=s.client("ssm")
+          for name,path in names.items():
+              params=ssm.describe_parameters(ParameterFilters=[{"Key":"Name","Option":"Equals","Values":[path]}])["Parameters"]
+              assert len(params)==1 and params[0]["Type"]=="SecureString"
+              print(name,"encrypted parameter exists; runtime injection:",any(x["name"]==name for x in backend.get("secrets",[])))
+          PY
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      STAGING_TEST_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL || secrets.AMARIS_LIVE_TEST_TUTOR_EMAIL }}
+      STAGING_TEST_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD || secrets.AMARIS_LIVE_TEST_TUTOR_PASSWORD }}
+      SUPABASE_AUTH_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - run: |
+          python -m pip install 'playwright==1.57.0' 'psycopg[binary]>=3.2,<4' 'python-dotenv>=1,<2'
+          python -m playwright install --with-deps chromium
+      - run: python -u deploy/aws/tutor-dashboard-readiness.py
