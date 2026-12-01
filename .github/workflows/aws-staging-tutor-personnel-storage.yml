@@ -79,7 +79,7 @@ jobs:
               if exc.response["Error"]["Code"] != "NoSuchTagSet":
                   raise
               tags = {}
-          assert not tags or tags.get("Environment") == "staging" and tags.get("Purpose") == "tutor-personnel-primary"
+          assert not tags or tags.get("Environment") == "staging" and tags.get("Purpose") == "personnel-primary"
           s3.put_bucket_tagging(Bucket=bucket, **owner, Tagging={"TagSet": [
               {"Key": "Environment", "Value": "staging"}, {"Key": "Purpose", "Value": "personnel-primary"},
           ]})
