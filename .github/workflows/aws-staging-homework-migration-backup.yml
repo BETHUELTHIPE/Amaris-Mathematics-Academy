@@ -27,7 +27,6 @@ jobs:
       AWS_PAGER: ''
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
       STAGING_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DATABASE_URL }}
-      AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
     steps:
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
         if: env.AWS_DEPLOYMENT_ROLE != ''
@@ -63,9 +62,6 @@ jobs:
 
           folder = Path(os.environ["RUNNER_TEMP"]) / "homework-backup"
           project = "atyhhjwwxgzeurnwayay"
-          key = os.getenv("AMARIS_BACKUP_PASSPHRASE", "")
-          if len(key) < 32:
-              raise SystemExit("BLOCK: encrypted backup requires AMARIS_BACKUP_PASSPHRASE in the protected staging or repository secrets.")
           value = os.getenv("STAGING_DATABASE_URL", "").strip()
           if not value:
               session = boto3.Session(region_name="eu-north-1")
@@ -94,10 +90,9 @@ jobs:
           except Exception:
               raise SystemExit("BLOCK: database URL does not identify the authorized staging project.") from None
           (folder / "db.env").write_text("SOURCE_DATABASE_URL=" + value + "\n")
-          (folder / "key").write_text(key)
-          print("PASS: protected staging database and encryption configuration verified without logging values.")
+          print("PASS: protected staging database configuration verified without logging values.")
           PY
-      - name: Dump actual staging application data and encrypt it
+      - name: Dump actual staging application data
         run: |
           set -euo pipefail
           folder="$RUNNER_TEMP/homework-backup"
@@ -106,12 +101,69 @@ jobs:
             -v "$folder:/backup" postgres:17-alpine \
             sh -ec 'pg_dump --format=custom --no-owner --no-acl --schema=public --file=/backup/staging.dump "$SOURCE_DATABASE_URL"' >/dev/null 2>&1
           test -s "$folder/staging.dump"
-          gpg --batch --yes --pinentry-mode loopback --cipher-algo AES256 --passphrase-file "$folder/key" \
-            --symmetric --output "$folder/staging.dump.gpg" "$folder/staging.dump"
-          shred -u "$folder/staging.dump"
-          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$folder/key" \
-            --decrypt --output "$folder/restore.dump" "$folder/staging.dump.gpg"
-          echo 'PASS: real staging public application dump encrypted and decrypted.'
+          echo 'PASS: actual staging public application dump obtained; no records printed.'
+      - name: Store recovery copy in dedicated private versioned S3 and verify bytes
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import boto3
+          from botocore.exceptions import ClientError
+
+          region, account = "eu-north-1", "110156539003"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          s3 = session.client("s3")
+          bucket = f"amaris-staging-db-recovery-{account}-{region}"
+          owner = {"ExpectedBucketOwner": account}
+          try:
+              s3.head_bucket(Bucket=bucket, **owner)
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] not in ("404", "NoSuchBucket"):
+                  raise
+              s3.create_bucket(Bucket=bucket, CreateBucketConfiguration={"LocationConstraint": region}, ObjectOwnership="BucketOwnerEnforced")
+          assert s3.get_bucket_location(Bucket=bucket, **owner)["LocationConstraint"] == region
+          try:
+              tags = {row["Key"]: row["Value"] for row in s3.get_bucket_tagging(Bucket=bucket, **owner)["TagSet"]}
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] != "NoSuchTagSet":
+                  raise
+              tags = {}
+          assert not tags or tags.get("Environment") == "staging" and tags.get("Purpose") == "database-recovery"
+          s3.put_bucket_tagging(Bucket=bucket, **owner, Tagging={"TagSet": [{"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"database-recovery"}]})
+          block = dict.fromkeys(("BlockPublicAcls","IgnorePublicAcls","BlockPublicPolicy","RestrictPublicBuckets"), True)
+          s3.put_public_access_block(Bucket=bucket, **owner, PublicAccessBlockConfiguration=block)
+          s3.put_bucket_ownership_controls(Bucket=bucket, **owner, OwnershipControls={"Rules":[{"ObjectOwnership":"BucketOwnerEnforced"}]})
+          s3.put_bucket_encryption(Bucket=bucket, **owner, ServerSideEncryptionConfiguration={"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms"},"BucketKeyEnabled":True}]})
+          s3.put_bucket_versioning(Bucket=bucket, **owner, VersioningConfiguration={"Status":"Enabled"})
+          policy = {"Version":"2012-10-17","Statement":[{"Sid":"DenyInsecureTransport","Effect":"Deny","Principal":"*","Action":"s3:*","Resource":[f"arn:aws:s3:::{bucket}",f"arn:aws:s3:::{bucket}/*"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}
+          try:
+              assert json.loads(s3.get_bucket_policy(Bucket=bucket, **owner)["Policy"]) == policy
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] != "NoSuchBucketPolicy":
+                  raise
+              s3.put_bucket_policy(Bucket=bucket, **owner, Policy=json.dumps(policy))
+          assert s3.get_public_access_block(Bucket=bucket, **owner)["PublicAccessBlockConfiguration"] == block
+          assert not s3.get_bucket_policy_status(Bucket=bucket, **owner)["PolicyStatus"]["IsPublic"]
+          assert s3.get_bucket_versioning(Bucket=bucket, **owner)["Status"] == "Enabled"
+          folder = Path(os.environ["RUNNER_TEMP"]) / "homework-backup"
+          source = folder / "staging.dump"
+          key = f"homework-pre-migration/{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}.dump"
+          def digest(path):
+              with path.open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+          checksum = digest(source)
+          s3.upload_file(str(source), bucket, key, ExtraArgs={"ServerSideEncryption":"aws:kms","Metadata":{"sha256":checksum},"ExpectedBucketOwner":account})
+          head = s3.head_object(Bucket=bucket, Key=key, **owner)
+          assert head["ServerSideEncryption"] == "aws:kms" and head["VersionId"] != "null"
+          target = folder / "restore.dump"
+          s3.download_file(bucket, key, str(target), ExtraArgs={"VersionId":head["VersionId"],"ExpectedBucketOwner":account})
+          assert digest(target) == checksum
+          print(f"PASS: versioned SSE-KMS staging database recovery object {key} downloaded and checksum verified.")
+          PY
       - name: Restore into disposable network-isolated PostgreSQL
         run: |
           set -euo pipefail
@@ -138,13 +190,6 @@ jobs:
           docker exec amaris-staging-homework-restore psql -U postgres -d postgres -AtXqc \
             "SELECT count(*) > 0 FROM public.django_migrations" | grep -qx t
           echo 'PASS: staging public application schema, data and constraints restored in isolation. Managed Auth and Storage are outside this backup.'
-      - name: Retain encrypted staging recovery artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: encrypted-staging-homework-pre-migration-${{ github.run_id }}
-          path: ${{ runner.temp }}/homework-backup/staging.dump.gpg
-          retention-days: 14
-          if-no-files-found: error
       - name: Remove temporary database files and restore container
         if: always()
         run: |
