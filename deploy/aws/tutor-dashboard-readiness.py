@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import urllib.request
+import urllib.error
 import uuid
 from urllib.parse import urlsplit
 import boto3
@@ -73,11 +74,42 @@ def main():
                 django_id=row[0]
                 group,=db.execute("SELECT id FROM auth_group WHERE name='Tutors'").fetchone()
                 db.execute("INSERT INTO auth_user_groups(user_id,group_id) VALUES (%s,%s)",(django_id,group))
+        stage="direct-auth-and-tutor-api"
+        config=runtime()
+        pub=config.get("SUPABASE_PUBLISHABLE_KEY") or config.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") or config.get("SUPABASE_ANON_KEY")
+        if pub:
+            try:
+                auth=request(f"https://{PROJECT}.supabase.co/auth/v1/token?grant_type=password",{"apikey":pub},"POST",{"email":email,"password":password})
+                assert auth["user"].get("email_confirmed_at") and auth.get("access_token")
+                print("PASS: staging Supabase password authentication and verified email.",flush=True)
+                token=auth["access_token"]
+                dashboard=request(ORIGIN+"/api/v1/tutor/dashboard/",{"Authorization":"Bearer "+token})
+                assert "tutor" in dashboard
+                print("PASS: genuine approved tutor authenticated against deployed private Django API.",flush=True)
+            except urllib.error.HTTPError as exc:
+                print("BLOCK: direct authentication/API HTTP",exc.code,flush=True)
+                raise
+        else:
+            print("Protected staging publishable key unavailable for direct preflight; testing browser only.",flush=True)
         stage="browser-launch"
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True)
             ctx=browser.new_context(viewport={"width":390,"height":844},timezone_id="Africa/Johannesburg",locale="en-ZA",reduced_motion="reduce")
             page=ctx.new_page()
+            def observe_response(response):
+                url=urlsplit(response.url)
+                if url.hostname=="16.171.164.5" and response.request.method=="POST" and url.path.startswith("/tutor/"):
+                    print("Tutor browser POST response status:",response.status,flush=True)
+            def observe_console(message):
+                if message.type=="error":
+                    value=message.text.lower()
+                    markers=("server action","hydration","chunkloaderror","cors","failed to fetch","content security policy","invalid origin")
+                    for marker in markers:
+                        if marker in value:
+                            print("Browser diagnostic category:",marker,flush=True)
+            page.on("response",observe_response)
+            page.on("console",observe_console)
+            page.on("pageerror",lambda _: print("Browser JavaScript exception observed.",flush=True))
             page.set_default_timeout(30000)
             stage="anonymous-dashboard-guard"
             page.goto(ORIGIN+"/tutor/dashboard",wait_until="domcontentloaded")
@@ -88,6 +120,7 @@ def main():
             page.locator('input[name="password"]').fill(password)
             stage="tutor-login-submission"
             page.get_by_role("button",name="Sign in to tutor dashboard").click()
+            print("Tutor form submitted; waiting for authenticated redirect.",flush=True)
             page.wait_for_function("() => location.pathname === '/tutor/dashboard' || location.pathname === '/tutor/verify-email' || (location.pathname === '/tutor/login' && location.search.includes('error='))",timeout=45000)
             loc=urlsplit(page.url)
             if loc.path!="/tutor/dashboard":
