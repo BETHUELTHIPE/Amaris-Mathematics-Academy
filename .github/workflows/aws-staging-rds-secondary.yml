@@ -1,0 +1,122 @@
+name: Provision private staging PostgreSQL secondary in ECS VPC
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-rds-secondary.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-staging-rds-secondary
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Provision and verify exactly one private encrypted staging database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46607303287" | jq -e '.conclusion=="success"' >/dev/null
+          python - <<'PY'
+          import boto3
+          import socket
+
+          account, region = "110156539003", "eu-north-1"
+          vpc, group, subnet_group = "vpc-0252538d2febd4641", "sg-0be95f7d4404e41fd", "amaris-staging-rds-secondary"
+          source_group = "sg-030f8f05d8da5e044"
+          instance = "amaris-staging-postgres-secondary"
+          subnets = {"subnet-0f4422980fa309a1c", "subnet-041cecdd7bd182d11"}
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          ecs, ec2, rds = session.client("ecs"), session.client("ec2"), session.client("rds")
+          service, = ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"]
+          config = service["networkConfiguration"]["awsvpcConfiguration"]
+          assert service["status"] == "ACTIVE" and set(config["subnets"]) == subnets
+          assert config["assignPublicIp"] == "DISABLED" and source_group in config["securityGroups"]
+          network, = rds.describe_db_subnet_groups(DBSubnetGroupName=subnet_group)["DBSubnetGroups"]
+          assert network["VpcId"] == vpc and {s["SubnetIdentifier"] for s in network["Subnets"]} == subnets
+          security, = ec2.describe_security_groups(GroupIds=[group])["SecurityGroups"]
+          assert security["VpcId"] == vpc
+          rule, = security["IpPermissions"]
+          assert rule["IpProtocol"] == "tcp" and rule["FromPort"] == rule["ToPort"] == 5432
+          assert not rule["IpRanges"] and not rule["Ipv6Ranges"] and not rule["PrefixListIds"]
+          assert {r["GroupId"] for r in rule["UserIdGroupPairs"]} == {source_group}
+          for row in ec2.describe_subnets(SubnetIds=sorted(subnets))["Subnets"]:
+              assert row["VpcId"] == vpc and not row["MapPublicIpOnLaunch"]
+              tables = ec2.describe_route_tables(Filters=[{"Name":"association.subnet-id","Values":[row["SubnetId"]]}])["RouteTables"]
+              if not tables:
+                  tables = ec2.describe_route_tables(Filters=[{"Name":"vpc-id","Values":[vpc]},{"Name":"association.main","Values":["true"]}])["RouteTables"]
+              table, = tables
+              assert not any(route.get("GatewayId","").startswith("igw-") for route in table["Routes"])
+          # Fixed size and one named staging instance only; no production or HA resources.
+          try:
+              db, = rds.describe_db_instances(DBInstanceIdentifier=instance)["DBInstances"]
+          except rds.exceptions.DBInstanceNotFoundFault:
+              rds.create_db_instance(
+                  DBInstanceIdentifier=instance, DBName="amaris_secondary",
+                  Engine="postgres", EngineVersion="17.11", DBInstanceClass="db.t4g.micro",
+                  MasterUsername="amarisadmin", ManageMasterUserPassword=True,
+                  AllocatedStorage=20, StorageType="gp3", StorageEncrypted=True,
+                  DBSubnetGroupName=subnet_group, VpcSecurityGroupIds=[group],
+                  PubliclyAccessible=False, NetworkType="IPV4", MultiAZ=False,
+                  BackupRetentionPeriod=7, AutoMinorVersionUpgrade=True,
+                  CopyTagsToSnapshot=True, DeletionProtection=True, Port=5432,
+                  Tags=[{"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"postgres-secondary"}],
+              )
+              print("Accepted RDS create request for one private staging db.t4g.micro.",flush=True)
+          else:
+              tags = {t["Key"]:t["Value"] for t in rds.list_tags_for_resource(ResourceName=db["DBInstanceArn"])["TagList"]}
+              assert tags.get("Environment") == "staging" and tags.get("Purpose") == "postgres-secondary"
+          rds.get_waiter("db_instance_available").wait(DBInstanceIdentifier=instance,WaiterConfig={"Delay":30,"MaxAttempts":48})
+          db, = rds.describe_db_instances(DBInstanceIdentifier=instance)["DBInstances"]
+          assert db["DBInstanceStatus"] == "available" and db["Engine"] == "postgres" and db["EngineVersion"].startswith("17.")
+          assert db["DBInstanceClass"] == "db.t4g.micro" and db["AllocatedStorage"] == 20 and db["StorageType"] == "gp3"
+          assert db["DBSubnetGroup"]["VpcId"] == vpc and db["DBSubnetGroup"]["DBSubnetGroupName"] == subnet_group
+          assert {g["VpcSecurityGroupId"] for g in db["VpcSecurityGroups"]} == {group}
+          assert db["StorageEncrypted"] and not db["PubliclyAccessible"] and not db["MultiAZ"]
+          assert db["DeletionProtection"] and db["BackupRetentionPeriod"] == 7
+          assert db["MasterUserSecret"]["SecretStatus"] == "active"
+          print("PASS: RDS PostgreSQL staging secondary available, private ECS VPC, encrypted, 20 GiB gp3, automatic backup and managed password.")
+          # DNS check is informational, not a replication or connectivity claim.
+          try:
+              addresses = socket.getaddrinfo("db.atyhhjwwxgzeurnwayay.supabase.co",5432,socket.AF_INET,socket.SOCK_STREAM)
+              print("Supabase direct IPv4 DNS available:",bool(addresses))
+          except socket.gaierror:
+              print("BLOCK: Supabase direct IPv4 DNS unavailable; confirm direct connectivity or IPv4 add-on before logical replication.")
+          print("No application DB connection switched, no replication slot or subscription created, and no production settings changed.")
+          PY
