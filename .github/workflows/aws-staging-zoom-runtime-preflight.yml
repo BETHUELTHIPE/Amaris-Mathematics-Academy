@@ -1,0 +1,99 @@
+name: Verify ECS staging Zoom runtime secret access
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-zoom-runtime-preflight.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Check exact staging ECS role and encrypted parameter permissions
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+
+          region = "eu-north-1"
+          account = "110156539003"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          ecs = session.client("ecs")
+          service, = ecs.describe_services(cluster="amaris-ecs-staging", services=["amaris-web-staging-stateless"])["services"]
+          assert service["status"] == "ACTIVE"
+          assert service["runningCount"] == service["desiredCount"] == 2 and service["pendingCount"] == 0
+          assert len(service["deployments"]) == 1
+          assert service["deploymentConfiguration"]["strategy"] == "BLUE_GREEN"
+          assert service["deploymentConfiguration"]["alarms"]["rollback"]
+          task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          assert task["family"] == "amaris-ecs-staging-alb-web"
+          role = task["executionRoleArn"]
+          assert role.startswith(f"arn:aws:iam::{account}:role/")
+          backend, = [c for c in task["containerDefinitions"] if c["name"] == "backend"]
+          assert any(s["name"] == "AMARIS_RUNTIME_ENV" for s in backend["secrets"])
+          names = {
+              "ZOOM_ATTENDANCE_WEBHOOK_SECRET": "/amaris/aws-staging/zoom/attendance-webhook-secret",
+              "ZOOM_ATTENDANCE_ACCOUNT_ID": "/amaris/aws-staging/zoom/attendance-account-id",
+          }
+          ssm = session.client("ssm")
+          resources = []
+          for env, name in names.items():
+              result = ssm.describe_parameters(ParameterFilters=[{"Key": "Name", "Option": "Equals", "Values": [name]}])["Parameters"]
+              assert len(result) == 1 and result[0]["Type"] == "SecureString", "Expected encrypted staging parameter"
+              arn = f"arn:aws:ssm:{region}:{account}:parameter{name}"
+              resources.append(arn)
+              # A future candidate adds these references to containerDefinitions.backend.secrets.
+              # No secret values are read by this job.
+              print(f"PASS: {env} has an encrypted SSM source.")
+              assert not any(entry["name"] == env for entry in backend.get("environment", [])), "Refusing plaintext configuration"
+          try:
+              checks = session.client("iam").simulate_principal_policy(
+                  PolicySourceArn=role,
+                  ActionNames=["ssm:GetParameters"],
+                  ResourceArns=resources,
+              )["EvaluationResults"]
+          except ClientError as exc:
+              raise SystemExit("Cannot verify ECS execution-role permission: " + exc.response["Error"]["Code"]) from None
+          assert len(checks) == len(resources)
+          assert all(row["EvalDecision"] == "allowed" for row in checks), "ECS execution role lacks access to one or both Zoom parameters."
+          print("PASS: existing ECS execution role simulation permits both Zoom parameter references.")
+          print("No ECS task definition, IAM policy, or production configuration changed. Actual secret injection requires the tested candidate rollout.")
+          PY
