@@ -1,0 +1,126 @@
+name: Verify private ECS to RDS PostgreSQL connectivity and replication prerequisites
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-rds-connectivity.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Confirm exact private RDS instance is ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..100}; do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46608138444")"
+            jq -e '.head_sha=="eb58a72ff38bca24614693e241248b3067872f38"' <<<"$state" >/dev/null
+            if [[ "$(jq -r .status <<<"$state")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<<"$state" >/dev/null
+              break
+            fi
+            (( attempt < 100 ))
+            sleep 10
+          done
+          db="$(aws rds describe-db-instances --db-instance-identifier amaris-staging-postgres-secondary --query 'DBInstances[0]' --output json)"
+          jq -e '.DBInstanceStatus=="available" and .DBSubnetGroup.VpcId=="vpc-0252538d2febd4641" and .StorageEncrypted and (.PubliclyAccessible|not) and .Endpoint.Port==5432 and (.VpcSecurityGroups|map(.VpcSecurityGroupId))==["sg-0be95f7d4404e41fd"]' <<<"$db" >/dev/null
+          endpoint="$(jq -er '.Endpoint.Address' <<<"$db")"
+          [[ "$endpoint" =~ ^[a-z0-9.-]+\.rds\.amazonaws\.com$ ]]
+          echo "RDS_ENDPOINT=$endpoint" >>"$GITHUB_ENV"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5609eec7334dc2ab80ce1b549cdd31ef6f7034ae
+          persist-credentials: false
+      - name: Verify PostgreSQL protocol TLS from each healthy ECS backend
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/rds-network-probe.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-z0-9.-]+\.rds\.amazonaws\.com$ ]]
+          backend="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$backend" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$backend" python - "$2" <<'PY'
+          import ipaddress
+          import socket
+          import ssl
+          import struct
+          import sys
+          import urllib.request
+          target = sys.argv[1]
+          addresses = socket.getaddrinfo(target,5432,socket.AF_INET,socket.SOCK_STREAM)
+          assert addresses and all(ipaddress.ip_address(row[4][0]).is_private for row in addresses)
+          context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+          with urllib.request.urlopen("https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem",timeout=12) as response:
+              context.load_verify_locations(cadata=response.read().decode("ascii"))
+          with socket.create_connection((target,5432),timeout=10) as conn:
+              conn.sendall(struct.pack("!II",8,80877103))
+              assert conn.recv(1)==b"S","RDS did not accept PostgreSQL TLS negotiation"
+              with context.wrap_socket(conn,server_hostname=target) as secured:
+                  assert secured.version() in ("TLSv1.2","TLSv1.3")
+          print("PASS: private RDS PostgreSQL TCP connection and hostname-verified TLS from ECS.")
+          source="db.atyhhjwwxgzeurnwayay.supabase.co"
+          try:
+              socket.getaddrinfo(source,5432,socket.AF_INET,socket.SOCK_STREAM)
+          except socket.gaierror:
+              print("BLOCK: Supabase direct hostname has no IPv4 DNS record; logical replication from IPv4-only RDS cannot connect.")
+          else:
+              with socket.create_connection((source,5432),timeout=10) as conn:
+                  conn.sendall(struct.pack("!II",8,80877103))
+                  assert conn.recv(1)==b"S"
+              print("PASS: Supabase direct IPv4 PostgreSQL port reachable from ECS; RDS subscriber authentication remains to be verified.")
+          PY
+          SH
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.runningCount==2 and .pendingCount==0 and (.deployments|length)==1' <<<"$state" >/dev/null
+          read -ra tasks <<<"$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+          [[ "${#tasks[@]}" == 2 ]]
+          for task in "${tasks[@]}"; do
+            row="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)"
+            jq -e '.healthStatus=="HEALTHY"' <<<"$row" >/dev/null
+            host="$(jq -er .containerInstanceArn <<<"$row")"
+            instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+            bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/rds-network-probe.sh" "${task##*/}" "$RDS_ENDPOINT"
+          done
+          echo 'Network/TLS checks only: no database passwords, SQL mutations, replica slots, subscriptions or application connection changes.'
