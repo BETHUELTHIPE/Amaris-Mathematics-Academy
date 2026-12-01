@@ -139,6 +139,7 @@ export default async function TutorDashboardPage({
 
       <div className="mx-auto max-w-7xl space-y-8 px-5 py-10 lg:px-8 lg:py-14">
         <Link href="/tutor/dashboard/library" className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
+        <Link href="/tutor/dashboard/personnel" className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
         <TutorDashboardTabs
           teaching={<TutorTeachingDashboard activity={dashboard.teaching_activity} />}
           performance={<TutorTeachingDashboard activity={dashboard.teaching_activity} academic={dashboard.academic_activity} mode="performance" />}

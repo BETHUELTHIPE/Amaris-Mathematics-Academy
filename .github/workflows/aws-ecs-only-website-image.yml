@@ -52,7 +52,7 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
           python manage.py collectstatic --noinput --verbosity 0
-          python manage.py test content.test_tutor_dashboard --verbosity 2 --noinput
+          python manage.py test content.test_tutor_dashboard content.test_tutor_personnel --verbosity 2 --noinput
           python manage.py test --noinput
           python manage.py test tests --pattern test_monitoring_admin.py --verbosity 2 --noinput
 

@@ -1114,3 +1114,5 @@ class TutorAcademicRecordAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+from . import tutor_personnel_admin  # noqa: E402,F401

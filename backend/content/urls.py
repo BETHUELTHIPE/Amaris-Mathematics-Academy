@@ -38,6 +38,7 @@ from .tutor_application_views import (
 from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .zoom_attendance_views import ZoomAttendanceWebhook
+from .tutor_personnel_views import TutorPersonnelListView, TutorContractAcceptView, TutorPersonnelDownloadView
 from .tutor_views import TutorAcademicBookingView, TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
 from .video_request_views import (
     VideoRequestCheckoutView,
@@ -75,6 +76,9 @@ router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
 urlpatterns = [
+    path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
+    path("tutor/personnel/<uuid:record_id>/accept/", TutorContractAcceptView.as_view(), name="tutor-personnel-accept"),
+    path("tutor/personnel/<uuid:record_id>/download/", TutorPersonnelDownloadView.as_view(), name="tutor-personnel-download"),
     path("student/library/", LibraryListView.as_view(), name="student-library"),
     path(
         "student/library/<uuid:resource_id>/download/", LibraryDownloadView.as_view(), name="student-library-download"

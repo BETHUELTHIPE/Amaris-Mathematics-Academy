@@ -672,3 +672,11 @@ def replicate_private_homework() -> int:
 
     ids = list(pending_homework(timezone.now()).order_by("homework_backup_retry_at", "pk").values_list("pk", flat=True)[:5])
     return sum(replicate_one(pk) for pk in ids)
+
+
+@shared_task(ignore_result=True)
+def deliver_tutor_personnel_forms() -> int:
+    from content.tutor_personnel_models import TutorPersonnelRecord
+    from content.services.tutor_personnel import deliver_one
+    ids = list(TutorPersonnelRecord.objects.filter(submitted_at__isnull=False, emailed_at__isnull=True, retry_at__lte=timezone.now()).order_by("retry_at").values_list("pk", flat=True)[:5])
+    return sum(deliver_one(pk) for pk in ids)
