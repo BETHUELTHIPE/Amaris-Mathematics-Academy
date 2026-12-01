@@ -1,0 +1,264 @@
+name: Repair verified staging tutor proxy failures and retest browser
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-tutor-browser-repair.yml]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      STAGING_TEST_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+      STAGING_TEST_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+      SUPABASE_AUTH_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - run: |
+          python -m pip install 'playwright==1.57.0' 'psycopg[binary]>=3.2,<4' 'python-dotenv>=1,<2'
+          python -m playwright install --with-deps chromium
+      - name: Reproduce actual browser failure
+        id: initial
+        continue-on-error: true
+        run: python -u deploy/aws/tutor-dashboard-readiness.py
+      - name: Inspect current proxy error categories and correct confirmed gateway buffer failure
+        if: steps.initial.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/tutor-proxy-repair.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" == gateway || "$1" =~ ^[a-f0-9]{32}$ ]]
+          inspect() {
+            local c="$1"
+            docker logs --since 15m "$c" 2>&1 | python3 -c 'import sys; rows=sys.stdin.read().lower().splitlines(); terms=("upstream sent too big header","upstream prematurely closed connection","connect() failed","upstream timed out","invalid header","failed to find server action","invalid origin","fetch failed"); print({p:sum(p in r for r in rows) for p in terms}); print("Tutor login header failures:",sum("upstream sent too big header" in r and "/tutor/login" in r for r in rows))'
+          }
+          if [[ "$1" != gateway ]]; then
+            for name in cms frontend; do
+              cid="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter "label=com.amazonaws.ecs.container-name=$name")"
+              if [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]]; then
+                echo "Inspecting $name"
+                inspect "$cid"
+                if [[ "$name" == cms ]]; then
+                  docker exec "$cid" nginx -T 2>/dev/null | grep -E '^\s*(proxy_buffer_size|proxy_buffers|proxy_busy_buffers_size|large_client_header_buffers|listen )' || true
+                fi
+              fi
+            done
+            exit 0
+          fi
+          inspect amaris-gateway
+          failures="$(docker logs --since 15m amaris-gateway 2>&1 | python3 -c 'import sys; print(sum("upstream sent too big header" in line.lower() and "/tutor/login" in line.lower() for line in sys.stdin))')"
+          if [[ "$failures" == 0 ]]; then
+            echo "No matching gateway header error; leaving gateway unchanged."
+            exit 0
+          fi
+          conf=/opt/amaris-staging/nginx/default.conf
+          grep -Fq 'X-Amaris-Network public-alb' "$conf"
+          backup="$(mktemp)"
+          cp "$conf" "$backup"
+          trap 'rm -f "$backup"' EXIT
+          python3 - "$conf" <<'PY'
+          import pathlib,re,sys
+          path=pathlib.Path(sys.argv[1])
+          source=path.read_text()
+          needle="        proxy_pass http://amaris_public_alb;"
+          assert source.count(needle)==1
+          assert not re.search(r"(?m)^\s*proxy_buffer_size\s+",source),"Existing custom buffer configuration requires inspection"
+          path.write_text(source.replace(needle,needle+"\n        proxy_buffer_size 32k;\n        proxy_buffers 8 32k;\n        proxy_busy_buffers_size 64k;"))
+          PY
+          if ! docker exec amaris-gateway nginx -t >/dev/null || ! docker exec amaris-gateway nginx -s reload >/dev/null || ! curl -fsS --max-time 12 --resolve 16.171.164.5:443:127.0.0.1 https://16.171.164.5/health/ready/ >/dev/null; then
+            cp "$backup" "$conf"
+            docker exec amaris-gateway nginx -t && docker exec amaris-gateway nginx -s reload
+            exit 1
+          fi
+          echo "PASS: confirmed tutor login header overflow corrected in persistent gateway configuration; HTTPS readiness preserved."
+          SH
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.runningCount==2 and .pendingCount==0 and .deploymentConfiguration.strategy=="BLUE_GREEN" and .deploymentConfiguration.alarms.rollback' <<<"$state" >/dev/null
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$RUNNER_TEMP/tutor-proxy-repair.sh" gateway
+          read -ra tasks <<<"$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+          [[ "${#tasks[@]}" == 2 ]]
+          for task in "${tasks[@]}"; do
+            row="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)"
+            host="$(jq -er .containerInstanceArn <<<"$row")"
+            instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+            bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-proxy-repair.sh" "${task##*/}"
+          done
+      - name: Require a genuine signed-in tutor browser and six responsive viewport widths
+        if: steps.initial.outcome == 'failure'
+        run: python -u deploy/aws/tutor-dashboard-readiness.py
+
+  production-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Discover existing production ECS resources in every enabled region without provisioning
+        run: |
+          python - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          from concurrent.futures import ThreadPoolExecutor
+          s=boto3.Session(region_name="eu-north-1")
+          assert s.client("sts").get_caller_identity()["Account"]=="110156539003"
+          regions=[x["RegionName"] for x in s.client("ec2").describe_regions(AllRegions=False)["Regions"]]
+          def scan(region):
+              client=s.client("ecs",region_name=region)
+              rows=[]
+              try:
+                  for page in client.get_paginator("list_clusters").paginate():
+                      for cluster in page["clusterArns"]:
+                          for result in client.get_paginator("list_services").paginate(cluster=cluster):
+                              for arn in result["serviceArns"]:
+                                  svc=client.describe_services(cluster=cluster,services=[arn],include=["TAGS"])["services"][0]
+                                  tags={t["key"].lower():t["value"].lower() for t in svc.get("tags",[])}
+                                  name=cluster.rsplit("/",1)[-1]+"/"+svc["serviceName"]
+                                  if "amaris" in name.lower() or "amaris" in str(tags):
+                                      rows.append((region,name,svc["desiredCount"],svc["runningCount"],svc["pendingCount"],tags.get("environment",""),svc["deploymentConfiguration"].get("strategy"),svc["deploymentConfiguration"].get("alarms",{}).get("rollback",False)))
+                  return rows,None
+              except ClientError as e:
+                  return rows,(region,e.response["Error"]["Code"])
+          rows=[]; errors=[]
+          with ThreadPoolExecutor(max_workers=6) as pool:
+              for result,error in pool.map(scan,regions):
+                  rows.extend(result)
+                  if error:errors.append(error)
+          for row in rows:print("Amaris ECS:",row)
+          print("Unverified regions:",errors)
+          production=[x for x in rows if "prod" in x[1].lower() or x[5] in ("prod","production")]
+          assert production,"BLOCK: no identifiable production ECS service; no infrastructure created or promoted"
+          assert not errors,"BLOCK: inventory incomplete"
+          assert all(x[2]==x[3] and x[4]==0 for x in production),"BLOCK: production service counts not healthy"
+          print("PASS: identified existing production ECS candidates; complete release and data-plane acceptance still required.")
+          PY
+  zoom-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Verify live encrypted Zoom injection, exact IAM scope and public signed endpoint
+        run: |
+          python - <<'PY'
+          import boto3,hashlib,hmac,json,time,uuid,urllib.request,urllib.error
+          s=boto3.Session(region_name="eu-north-1")
+          account="110156539003"
+          assert s.client("sts").get_caller_identity()["Account"]==account
+          ecs=s.client("ecs")
+          svc,=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"]
+          assert svc["runningCount"]==svc["desiredCount"]==2 and not svc["pendingCount"]
+          task=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+          backend,=[x for x in task["containerDefinitions"] if x["name"]=="backend"]
+          names={"ZOOM_ATTENDANCE_WEBHOOK_SECRET":"/amaris/aws-staging/zoom/attendance-webhook-secret","ZOOM_ATTENDANCE_ACCOUNT_ID":"/amaris/aws-staging/zoom/attendance-account-id"}
+          expected={k:f"arn:aws:ssm:eu-north-1:{account}:parameter{v}" for k,v in names.items()}
+          actual={x["name"]:x["valueFrom"] for x in backend["secrets"]}
+          assert all(actual.get(k)==v for k,v in expected.items())
+          assert not any(x["name"] in names for x in backend.get("environment",[]))
+          iam=s.client("iam")
+          role=task["executionRoleArn"]
+          policy=iam.get_role_policy(RoleName=role.rsplit("/",1)[-1],PolicyName="AmarisStagingZoomAttendanceParameters")["PolicyDocument"]
+          assert policy=={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:GetParameters","Resource":list(expected.values())}]}
+          print("PASS: exact live encrypted secret references and narrowly scoped IAM policy.")
+          simulation_ok=True
+          for arn in expected.values():
+              rows=iam.simulate_principal_policy(PolicySourceArn=role,ActionNames=["ssm:GetParameters"],ResourceArns=[arn])["EvaluationResults"]
+              decisions=[x["EvalDecision"] for x in rows]
+              print("Simulator decisions:",decisions,"missing context:",[x.get("MissingContextValues",[]) for x in rows])
+              simulation_ok &= bool(rows) and all(x=="allowed" for x in decisions)
+          ssm=s.client("ssm")
+          for path in names.values():
+              info,=ssm.describe_parameters(ParameterFilters=[{"Key":"Name","Option":"Equals","Values":[path]}])["Parameters"]
+              assert info["Type"]=="SecureString"
+          secret=ssm.get_parameter(Name=names["ZOOM_ATTENDANCE_WEBHOOK_SECRET"],WithDecryption=True)["Parameter"]["Value"]
+          zoom_account=ssm.get_parameter(Name=names["ZOOM_ATTENDANCE_ACCOUNT_ID"],WithDecryption=True)["Parameter"]["Value"]
+          url="https://16.171.164.5/api/v1/webhooks/zoom/attendance/"
+          for _ in range(4):
+              challenge=uuid.uuid4().hex
+              req=urllib.request.Request(url,data=json.dumps({"event":"endpoint.url_validation","payload":{"plainToken":challenge}}).encode(),headers={"Content-Type":"application/json"},method="POST")
+              with urllib.request.urlopen(req,timeout=15) as resp:
+                  body=json.load(resp)
+                  assert hmac.compare_digest(body["encryptedToken"],hmac.new(secret.encode(),challenge.encode(),hashlib.sha256).hexdigest())
+          raw=json.dumps({"event":"meeting.participant_joined","payload":{"account_id":zoom_account,"object":{"id":"12345678901","participant":{"email":"qa-"+uuid.uuid4().hex+"@example.test","join_time":"2020-01-01T00:00:00Z"}}}}).encode()
+          stamp=str(int(time.time()))
+          signature="v0="+hmac.new(secret.encode(),b"v0:"+stamp.encode()+b":"+raw,hashlib.sha256).hexdigest()
+          req=urllib.request.Request(url,data=raw,headers={"Content-Type":"application/json","x-zm-request-timestamp":stamp,"x-zm-signature":signature},method="POST")
+          with urllib.request.urlopen(req,timeout=15) as reply:assert reply.status==204
+          try:
+              urllib.request.urlopen(urllib.request.Request(url,data=raw,headers={"Content-Type":"application/json"},method="POST"),timeout=15)
+              raise AssertionError("Unsigned accepted")
+          except urllib.error.HTTPError as e:assert e.code==403
+          print("PASS: live public challenge, signed synthetic event and unsigned rejection. No real meeting event claimed.")
+          assert simulation_ok,"BLOCK: IAM simulator still disagrees with actual runtime evidence; investigate missing context rather than widen permissions"
+          PY
