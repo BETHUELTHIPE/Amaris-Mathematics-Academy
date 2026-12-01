@@ -75,7 +75,7 @@ jobs:
 
   image:
     needs: [django, frontend]
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && (github.ref == 'refs/heads/chore/ecs-only-staging' || github.ref == 'refs/heads/fix/tutor-uncapped-historical-analytics-20261201')
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && (github.ref == 'refs/heads/chore/ecs-only-staging' || github.ref == 'refs/heads/fix/tutor-uncapped-historical-analytics-20261201' || github.ref == 'refs/heads/feat/tutor-academic-records-20261201')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     environment:
