@@ -14,6 +14,7 @@ import { TutorLessonVideos } from "@/components/tutor/lesson-videos";
 import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
 import { TutorHistoryPanel } from "@/components/tutor/history-panel";
 import { TutorTeachingDashboard } from "@/components/tutor/teaching-dashboard";
+import { TutorDashboardTabs } from "@/components/tutor/dashboard-tabs";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
 
 export const dynamic = "force-dynamic";
@@ -138,9 +139,11 @@ export default async function TutorDashboardPage({
 
       <div className="mx-auto max-w-7xl space-y-8 px-5 py-10 lg:px-8 lg:py-14">
         <Link href="/tutor/dashboard/library" className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
-        <Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense>
-        <TutorTeachingDashboard activity={dashboard.teaching_activity} />
-        <TutorHistoryPanel history={dashboard.analytics} />
+        <TutorDashboardTabs
+          teaching={<TutorTeachingDashboard activity={dashboard.teaching_activity} />}
+          performance={<TutorTeachingDashboard activity={dashboard.teaching_activity} mode="performance" />}
+          earnings={<div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense><TutorHistoryPanel history={dashboard.analytics} /></div>}
+        />
         <Suspense fallback={<p role="status">Loading lesson videos…</p>}><TutorVideoDetails /></Suspense>
         {notices.success && <div role="status" className="flex items-center gap-3 rounded-xl border border-[#a7ddcb] bg-[#ebfbf4] p-4 text-sm text-[#136950] [overflow-wrap:anywhere]"><CheckCircle2 className="size-5 shrink-0" />{notices.success.slice(0, 180)}</div>}
         {notices.error && <div role="alert" className="rounded-xl border border-[#f5c2bf] bg-[#fff3f3] p-4 text-sm text-[#9b2525] [overflow-wrap:anywhere]">{notices.error.slice(0, 180)}</div>}
