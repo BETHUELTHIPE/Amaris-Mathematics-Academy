@@ -1,0 +1,109 @@
+name: Diagnose private staging RDS subscriber connectivity
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-rds-replication-diagnostics.yml]
+  workflow_dispatch:
+
+permissions: {}
+jobs:
+  diagnose:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Inspect routing, ACL and sanitized RDS replication diagnostic classes
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import ipaddress
+          import socket
+          import boto3
+
+          region, account = "eu-north-1", "110156539003"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          ec2, rds, ecs = session.client("ec2"), session.client("rds"), session.client("ecs")
+          instance="amaris-staging-postgres-secondary"
+          db,=rds.describe_db_instances(DBInstanceIdentifier=instance)["DBInstances"]
+          assert db["DBSubnetGroup"]["VpcId"]=="vpc-0252538d2febd4641" and not db["PubliclyAccessible"]
+          print("RDS status:",db["DBInstanceStatus"],"network:",db["NetworkType"])
+          addresses={ipaddress.IPv6Address(a[4][0]) for a in socket.getaddrinfo("db.atyhhjwwxgzeurnwayay.supabase.co",5432,socket.AF_INET6,socket.SOCK_STREAM)}
+          assert addresses
+          for subnet in db["DBSubnetGroup"]["Subnets"]:
+              sid=subnet["SubnetIdentifier"]
+              tables=ec2.describe_route_tables(Filters=[{"Name":"association.subnet-id","Values":[sid]}])["RouteTables"]
+              if not tables:
+                  tables=ec2.describe_route_tables(Filters=[{"Name":"vpc-id","Values":[db["DBSubnetGroup"]["VpcId"]]},{"Name":"association.main","Values":["true"]}])["RouteTables"]
+              table,=tables
+              for addr in addresses:
+                  routes=[r for r in table["Routes"] if r.get("DestinationIpv6CidrBlock") and addr in ipaddress.ip_network(r["DestinationIpv6CidrBlock"])]
+                  route=max(routes,key=lambda x:ipaddress.ip_network(x["DestinationIpv6CidrBlock"]).prefixlen) if routes else {}
+                  print("Subnet",sid,"active source IPv6 egress route:",bool(route.get("EgressOnlyInternetGatewayId") and route.get("State")=="active"))
+              acl,=ec2.describe_network_acls(Filters=[{"Name":"association.subnet-id","Values":[sid]}])["NetworkAcls"]
+              for egress,port in ((True,5432),(False,32768),(False,49152),(False,65535)):
+                  for addr in addresses:
+                      matched=None
+                      for entry in sorted(acl["Entries"],key=lambda e:e["RuleNumber"]):
+                          if entry["Egress"]!=egress or not entry.get("Ipv6CidrBlock") or addr not in ipaddress.ip_network(entry["Ipv6CidrBlock"]):
+                              continue
+                          if entry["Protocol"] not in ("-1","6"):
+                              continue
+                          if entry["Protocol"]=="6" and entry.get("PortRange") and not entry["PortRange"]["From"]<=port<=entry["PortRange"]["To"]:
+                              continue
+                          matched=entry["RuleAction"]
+                          break
+                      print("IPv6 ACL",sid,"egress" if egress else "return",port,matched or "deny")
+          # Never print database logs verbatim: CREATE SUBSCRIPTION can contain credentials.
+          patterns={
+              "timeout":("connection timed out","timeout expired","connection timeout"),
+              "unreachable":("network is unreachable","no route to host"),
+              "refused":("connection refused",),
+              "authentication":("password authentication failed","no pg_hba.conf entry","authentication failed"),
+              "tls":("certificate verify failed","channel binding","ssl error","ssl connection"),
+              "privilege":("permission denied","must be superuser","must be a member"),
+              "replication":("could not create replication slot","could not connect to the publisher","could not start wal streaming","logical replication worker"),
+          }
+          rows=rds.describe_db_log_files(DBInstanceIdentifier=instance,FilenameContains="postgresql.log")["DescribeDBLogFiles"]
+          totals=dict.fromkeys(patterns,0)
+          for row in sorted(rows,key=lambda x:x["LastWritten"],reverse=True)[:2]:
+              page=rds.download_db_log_file_portion(DBInstanceIdentifier=instance,LogFileName=row["LogFileName"],NumberOfLines=200)
+              for line in page.get("LogFileData","").lower().splitlines():
+                  if "amaris_rds_qa_" in line or "replication" in line or "publisher" in line:
+                      for key,words in patterns.items():
+                          if any(w in line for w in words):
+                              totals[key]+=1
+          print("Recent sanitized replication diagnostic counts:",totals)
+          tasks=ecs.list_tasks(cluster="amaris-ecs-staging",family="amaris-ecs-staging-rds-canary",desiredStatus="RUNNING")["taskArns"]
+          print("Active isolated canary tasks:",len(tasks))
+          print("Read-only diagnostic complete. No infrastructure, credentials, subscription or production change.")
+          PY
