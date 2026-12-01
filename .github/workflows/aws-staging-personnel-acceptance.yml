@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for run in 46623528403 46625057068 46620082333 46621454000; do
+          for run in 46623528403 46625057068 46620082333 46621454000 46737017941; do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.status=="completed" and .conclusion=="success"' >/dev/null
           done
           for attempt in {1..60}; do
@@ -69,8 +69,10 @@ jobs:
           ecs=s.client("ecs")
           cluster="amaris-ecs-staging"
           svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
-          assert svc["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:31")
-          assert svc["desiredCount"]==svc["runningCount"]==2 and not svc["pendingCount"] and len(svc["deployments"])==1
+          assert svc["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:32"),"BLOCK: expected the verified corrected staging revision 32"
+          assert svc["desiredCount"]==svc["runningCount"]==2 and not svc["pendingCount"] and len(svc["deployments"])==1,"BLOCK: staging service not stable"
+          assert svc["deploymentConfiguration"]["strategy"]=="BLUE_GREEN" and svc["deploymentConfiguration"]["alarms"]["rollback"],"BLOCK: rollback not enabled"
+          print("PASS: verified staging revision 32 and two stable replicas.",flush=True)
           base=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
           backend,=[x for x in base["containerDefinitions"] if x["name"]=="backend"]
           assert base["taskRoleArn"]==f"arn:aws:iam::{account}:role/amaris-staging-course-media-MediaTaskRole-H5dYl9GFCupC"
