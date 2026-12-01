@@ -1,0 +1,116 @@
+name: Recover existing ECS web replicas without weakening rollback
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-web-recovery.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Inspect placement and recover the existing exact web revision if safe
+        run: |
+          python -u - <<'PY'
+          import boto3,time,re,json
+          from urllib.request import urlopen
+          account="110156539003"; region="eu-north-1"
+          cluster="amaris-ecs-staging"; web="amaris-web-staging-stateless"; jobs="amaris-staging-singleton-jobs"
+          host_ids={"i-02855f007d15af597","i-04918fba31c9802e5"}
+          s=boto3.Session(region_name=region)
+          assert s.client("sts").get_caller_identity()["Account"]==account
+          ecs=s.client("ecs"); ec2=s.client("ec2"); cw=s.client("cloudwatch")
+          def service(name):
+              row,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+              return row
+          def evidence(row):
+              print("Service",row["serviceName"],row["desiredCount"],row["runningCount"],row["pendingCount"],row["taskDefinition"].rsplit("/",1)[-1])
+              for d in row["deployments"]:
+                  print("Deployment",d["status"],d.get("rolloutState"),"counts",d["desiredCount"],d["runningCount"],d["pendingCount"])
+              for e in row.get("events",[])[:8]:
+                  msg=e["message"].lower()
+                  markers=("insufficient cpu","insufficient memory","network interface","eni","placement constraint","agent","no container instances","unable to place","unhealthy","failed","alarm","rollback","deployment","steady state")
+                  print("Event",str(e["createdAt"]),[x for x in markers if x in msg])
+              arns=ecs.list_tasks(cluster=cluster,serviceName=row["serviceName"],desiredStatus="STOPPED",maxResults=10)["taskArns"]
+              if arns:
+                  for t in ecs.describe_tasks(cluster=cluster,tasks=arns)["tasks"]:
+                      reason=(t.get("stoppedReason") or "").lower()
+                      terms=("resourceinitializationerror","cannotpullcontainererror","cannotstartcontainererror","secret","network","timeout","essential container","health","outofmemory","unhealthy","task failed","stopped")
+                      print("Stopped task",t.get("stopCode"),[x for x in terms if x in reason],[(c["name"],c.get("exitCode")) for c in t["containers"]])
+          state=service(web); job=service(jobs)
+          evidence(state); evidence(job)
+          assert state["desiredCount"]==2 and job["desiredCount"]==1
+          assert state["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:31"),"Current baseline changed; do not restart an unreviewed revision"
+          assert job["runningCount"]==1 and not job["pendingCount"]
+          assert state["deploymentConfiguration"]["strategy"]=="BLUE_GREEN"
+          assert state["deploymentConfiguration"]["alarms"]["enable"] and state["deploymentConfiguration"]["alarms"]["rollback"]
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          assert {h["ec2InstanceId"] for h in hosts}==host_ids and all(h["agentConnected"] for h in hosts)
+          rows=[i for r in ec2.describe_instances(InstanceIds=sorted(host_ids))["Reservations"] for i in r["Instances"]]
+          assert all(i["InstanceType"]=="t4g.small" and i["State"]["Name"]=="running" and i["VpcId"]=="vpc-0252538d2febd4641" for i in rows)
+          task=ecs.describe_task_definition(taskDefinition=state["taskDefinition"])["taskDefinition"]
+          required={"CPU":max(int(task.get("cpu") or 0),sum(c.get("cpu",0) for c in task["containerDefinitions"])),"MEMORY":max(int(task.get("memory") or 0),sum(c.get("memoryReservation") or c.get("memory",0) for c in task["containerDefinitions"]))}
+          for h in hosts:
+              available={r["name"]:r.get("integerValue",0) for r in h["remainingResources"]}
+              print("Placement",h["ec2InstanceId"],"remaining CPU",available.get("CPU"),"memory",available.get("MEMORY"),"needed",required)
+              instance=next(i for i in rows if i["InstanceId"]==h["ec2InstanceId"])
+              limit=ec2.describe_instance_types(InstanceTypes=[instance["InstanceType"]])["InstanceTypes"][0]["NetworkInfo"]["MaximumNetworkInterfaces"]
+              print("Network interfaces used/maximum",len(instance["NetworkInterfaces"]),limit)
+              if state["runningCount"]==0:
+                  assert all(available.get(k,0)>=v for k,v in required.items()) and len(instance["NetworkInterfaces"])<limit,"BLOCK: existing host capacity insufficient; no added host or job interruption"
+          alarms=cw.describe_alarms(AlarmNames=state["deploymentConfiguration"]["alarms"]["alarmNames"])["MetricAlarms"]
+          print("Rollback alarm states",[(a["AlarmName"],a["StateValue"]) for a in alarms])
+          if state["runningCount"]==0 and state["pendingCount"]==0:
+              assert len(state["deployments"])==1 and state["deployments"][0]["status"]=="PRIMARY" and state["deployments"][0].get("rolloutState") in (None,"COMPLETED"),"BLOCK: active or failed deployment needs explicit reconciliation"
+              assert len(alarms)==len(state["deploymentConfiguration"]["alarms"]["alarmNames"]) and all(a["StateValue"]!="ALARM" for a in alarms),"BLOCK: active rollback alarm; never bypass"
+              # Restart only the existing immutable task revision, preserving task counts and rollback alarms.
+              ecs.update_service(cluster=cluster,service=web,forceNewDeployment=True)
+              print("PASS: requested redeployment of unchanged existing staging web revision; no new servers or alarm changes.")
+          for _ in range(90):
+              state=service(web); job=service(jobs)
+              if state["runningCount"]==2 and not state["pendingCount"] and job["runningCount"]==1 and not job["pendingCount"]:
+                  arns=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
+                  active=ecs.describe_tasks(cluster=cluster,tasks=arns)["tasks"]
+                  if len(active)==2 and len({t["containerInstanceArn"] for t in active})==2 and all(t.get("healthStatus")=="HEALTHY" for t in active):
+                      try:
+                          with urlopen("https://16.171.164.5/health/ready/",timeout=10) as r: assert r.status==200
+                          with urlopen("https://16.171.164.5/health/dependencies/",timeout=10) as r:
+                              d=json.load(r)["dependencies"]; assert d["postgresql"] and d["redis"]
+                      except Exception:
+                          time.sleep(8); continue
+                      print("PASS: two healthy web replicas, healthy singleton, PostgreSQL/Valkey and HTTPS verified.")
+                      break
+              time.sleep(8)
+          else:
+              evidence(service(web))
+              raise SystemExit("BLOCK: existing service did not recover; no unsafe changes attempted.")
+          PY
