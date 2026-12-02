@@ -1,0 +1,115 @@
+name: Verify dedicated production Fargate compute and private networking
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-compute-check.yml, deploy/aws/production/compute-check.json]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-production-compute-check
+  cancel-in-progress: false
+jobs:
+  compute:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Verify production compute on the approved Stockholm capacity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify the scoped execution role, registry and two short-lived production compute tasks
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          aws cloudformation wait stack-create-complete --stack-name amaris-production-runtime
+          credential="$(aws cloudformation describe-stacks --stack-name amaris-production-runtime |
+            jq -er '.Stacks[0].Outputs[] | select(.OutputKey=="CacheCredentialsArn").OutputValue')"
+          [[ "$credential" == arn:aws:secretsmanager:eu-north-1:110156539003:secret:/amaris/production/valkey/auth-* ]]
+          aws cloudformation deploy --stack-name amaris-production-compute-check \
+            --template-file deploy/aws/production/compute-check.json --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
+            --parameter-overrides "CacheCredentialsArn=$credential" --tags Environment=production Project=Amaris
+          source=public.ecr.aws/docker/library/python:3.13-alpine
+          digest="$(docker buildx imagetools inspect "$source" | awk '/^Digest:/ {print $2; exit}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect --raw "$source@$digest" | jq -e 'any(.manifests[]; .platform.architecture=="arm64" and .platform.os=="linux")' >/dev/null
+          export PROBE_IMAGE="public.ecr.aws/docker/library/python@$digest"
+          python3 -m pip install --quiet boto3
+          python3 - <<'PY'
+          import os
+          import boto3
+          region = "eu-north-1"
+          session = boto3.Session(region_name=region)
+          cfn, ecs, ec2 = session.client("cloudformation"), session.client("ecs"), session.client("ec2")
+          cluster = "amaris-ecs-production"
+          def outputs(name):
+              stack, = cfn.describe_stacks(StackName="amaris-production-" + name)["Stacks"]
+              assert stack["StackStatus"] in ("CREATE_COMPLETE", "UPDATE_COMPLETE")
+              return {entry["OutputKey"]: entry["OutputValue"] for entry in stack["Outputs"]}
+          foundation, runtime, compute = map(outputs, ("foundation", "runtime", "compute-check"))
+          assert foundation["ClusterName"] == cluster
+          subnets = [foundation["PrivateSubnetA"], foundation["PrivateSubnetB"]]
+          network = ec2.describe_subnets(SubnetIds=subnets)["Subnets"]
+          assert len({row["AvailabilityZone"] for row in network}) == 2
+          security = runtime["ApplicationSecurityGroup"]
+          assert all(row["VpcId"] == foundation["VpcId"] and not row["MapPublicIpOnLaunch"] for row in network)
+          probe = "import os\nimport socket\nimport ssl\nimport urllib.error\nimport urllib.request\ntls = ssl.create_default_context()\nhost = os.environ[\"CACHE_HOST\"]\nassert host.endswith(\".cache.amazonaws.com\")\nwith socket.create_connection((host, 6379), timeout=12) as raw:\n    with tls.wrap_socket(raw, server_hostname=host) as secure:\n        with secure.makefile(\"rb\") as reply:\n            token = os.environ[\"CACHE_AUTH\"].encode()\n            secure.sendall(b\"*2\\r\\n$4\\r\\nAUTH\\r\\n$\" + str(len(token)).encode() + b\"\\r\\n\" + token + b\"\\r\\n\")\n            assert reply.readline() == b\"+OK\\r\\n\"\n            secure.sendall(b\"*1\\r\\n$4\\r\\nPING\\r\\n\")\n            assert reply.readline() == b\"+PONG\\r\\n\"\ntry:\n    with urllib.request.urlopen(\"https://epkcuseloinygkakxxdu.supabase.co/auth/v1/health\", timeout=12, context=tls) as result:\n        assert result.status == 200\nexcept urllib.error.HTTPError as exc:\n    assert exc.code in (401, 403, 404)\nprint(\"PASS: private Fargate task reached encrypted Valkey and the production Supabase HTTPS endpoint.\")"
+          task = ecs.register_task_definition(
+              family="amaris-production-network-probe", networkMode="awsvpc", requiresCompatibilities=["FARGATE"],
+              cpu="256", memory="512", runtimePlatform={"cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX"},
+              executionRoleArn=compute["ExecutionRoleArn"],
+              containerDefinitions=[{"name": "probe", "image": os.environ["PROBE_IMAGE"], "essential": True,
+                  "command": ["python", "-u", "-c", probe],
+                  "environment": [{"name": "CACHE_HOST", "value": runtime["CacheEndpoint"]}],
+                  "secrets": [{"name": "CACHE_AUTH", "valueFrom": runtime["CacheCredentialsArn"] + ":password::"}],
+                  "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": "/aws/ecs/amaris-production-probe",
+                      "awslogs-region": region, "awslogs-stream-prefix": "checked"}}}],
+              tags=[{"key":"Environment","value":"production"},{"key":"Project","value":"Amaris"}],
+          )["taskDefinition"]["taskDefinitionArn"]
+          runs = []
+          try:
+              for subnet in subnets:
+                  start = ecs.run_task(cluster=cluster, taskDefinition=task, launchType="FARGATE", platformVersion="1.4.0",
+                      count=1, networkConfiguration={"awsvpcConfiguration": {"subnets":[subnet],"securityGroups":[security],
+                      "assignPublicIp":"DISABLED"}}, tags=[{"key":"Environment","value":"production"},{"key":"Project","value":"Amaris"}])
+                  assert not start["failures"] and len(start["tasks"]) == 1
+                  runs.append(start["tasks"][0]["taskArn"])
+              ecs.get_waiter("tasks_stopped").wait(cluster=cluster, tasks=runs, WaiterConfig={"Delay":10,"MaxAttempts":30})
+              result = ecs.describe_tasks(cluster=cluster, tasks=runs)["tasks"]
+              assert len(result) == 2
+              for row in result:
+                  container, = row["containers"]
+                  if container.get("exitCode") != 0:
+                      raise SystemExit("BLOCK: isolated Fargate network probe failed: " + row.get("stopCode", "unknown"))
+              print("PASS: ARM64 Fargate placement, NAT egress and authenticated TLS Valkey verified in both production Availability Zones.")
+          finally:
+              if runs:
+                  for row in ecs.describe_tasks(cluster=cluster, tasks=runs)["tasks"]:
+                      if row["lastStatus"] != "STOPPED":
+                          ecs.stop_task(cluster=cluster, task=row["taskArn"], reason="Approved isolated production probe cleanup")
+              ecs.deregister_task_definition(taskDefinition=task)
+          PY
