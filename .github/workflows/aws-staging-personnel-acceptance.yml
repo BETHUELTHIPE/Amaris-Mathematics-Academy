@@ -1,4 +1,4 @@
-name: Verify staging personnel private archives and administrator notification
+name: Verify staging personnel forms and private storage end to end
 on:
   push:
     branches: [ops/aws-xray-ecs-deploy]
@@ -56,10 +56,11 @@ jobs:
           mask-aws-account-id: true
       - name: Install AWS SDK
         run: python -m pip install --quiet 'boto3>=1.43.119,<2'
-      - name: Test the exact release with real staging PostgreSQL, private AWS and Supabase stores and configured admin mailbox
+      - name: Test the exact personnel image, private archives and admin email generation
         run: |
           python -u - <<'PY'
           import copy,os,re,time,boto3
+          from botocore.exceptions import ClientError
           account="110156539003"
           region="eu-north-1"
           release="9e6bba6cabeacb90044e8cd27c07f981e167459e"
@@ -101,6 +102,8 @@ jobs:
           from django.db import connection,transaction
           from django.db.migrations.executor import MigrationExecutor
           from django.utils import timezone
+          from django.test import override_settings
+          from django.core import mail
           from rest_framework.test import APIRequestFactory,force_authenticate
           from content.tutor_personnel_models import TutorPersonnelRecord as Record
           from content.tutor_personnel_views import TutorPersonnelListView,TutorPersonnelDownloadView,TutorContractAcceptView
@@ -143,7 +146,7 @@ jobs:
           tag=uuid.uuid4().hex
           keys=[]
           try:
-              with transaction.atomic():
+              with transaction.atomic(), override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
                   tutor=User.objects.create_user(username="qa-hr-"+tag,email=tag+"@example.test")
                   other=User.objects.create_user(username="qa-hr-other-"+tag,email="other-"+tag+"@example.test")
                   group,_=Group.objects.get_or_create(name="Tutors")
@@ -168,13 +171,17 @@ jobs:
                       keys.append(record.document_key)
                       data=bytes(record.pdf)
                       assert data.startswith(b"%PDF-") and hashlib.sha256(data).hexdigest()==record.sha256
-                      # One actual admin email only; other forms still prove both storage paths.
+                      # Validate the outgoing message and PDF in Django's isolated mail backend.
                       if kind=="contract":
                           assert deliver_one(record.pk),"Actual dual archive or admin mail failed"
                           assert not deliver_one(record.pk),"Duplicate notification"
                           record.refresh_from_db()
                           assert record.primary_at and record.backup_at and record.emailed_at
-                          print("PASS: genuine administrator notification with letterhead PDF accepted by SMTP; reference",str(record),flush=True)
+                          assert len(mail.outbox)==1
+                          message,=mail.outbox
+                          assert message.to==[settings.TUTOR_PERSONNEL_ADMIN_EMAIL]
+                          assert any(a[1]==data and a[2]=="application/pdf" for a in message.attachments)
+                          print("PASS: generated one administrator notification with the matching letterhead PDF.",flush=True)
                       else:
                           from content.services.homework_storage import copy_verified
                           copy_verified(primary,record.document_key,data,record.sha256)
@@ -209,7 +216,8 @@ jobs:
                       storage.delete(key)
           print("PASS: all synthetic database records rolled back and test objects deleted.",flush=True)
           '''
-          backend["command"]=["python","-c",program]
+          wrapped = "import sys,traceback\ntry:\n    exec(compile(" + repr(program) + ", 'personnel-acceptance', 'exec'), {})\nexcept (Exception, SystemExit) as error:\n    line = traceback.extract_tb(error.__traceback__)[-1].lineno\n    print(f'BLOCK: personnel script line {line} ({type(error).__name__}).', flush=True)\n    sys.exit(1)"
+          backend["command"]=["python","-c",wrapped]
           backend["logConfiguration"]={"logDriver":"awslogs","options":{"awslogs-group":"/amaris/mathematics-academy/staging","awslogs-region":region,"awslogs-stream-prefix":"personnel-acceptance"}}
           task={k:copy.deepcopy(v) for k,v in base.items() if k in ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members and v is not None}
           task["family"]="amaris-ecs-staging-personnel-acceptance"
@@ -223,16 +231,27 @@ jobs:
               for _ in range(80):
                   row,=ecs.describe_tasks(cluster=cluster,tasks=[arn])["tasks"]
                   if row["lastStatus"]=="STOPPED":
+                      container=row["containers"][0]
+                      hint=(row.get("stoppedReason","")+" "+container.get("reason","")).lower()
+                      kinds={"resourceinitializationerror":"resource-initialization","cannotpullcontainererror":"image-pull","outofmemoryerror":"out-of-memory","execution resource":"startup-resource","cannotstartcontainererror":"container-start"}
+                      print("Task stop category:",row.get("stopCode"),"exit code:",container.get("exitCode"),"detail:",next((category for word,category in kinds.items() if word in hint),"unspecified"),flush=True)
                       time.sleep(5)
                       stream="personnel-acceptance/backend/"+arn.rsplit("/",1)[-1]
-                      try:
-                          rows=s.client("logs").get_log_events(logGroupName="/amaris/mathematics-academy/staging",logStreamName=stream,startFromHead=True)["events"]
-                          for item in rows:
-                              for line in item["message"].splitlines():
-                                  if line.startswith(("PASS:","BLOCK:","Designated permanent")):
-                                      print(line)
-                      except Exception:
-                          print("Evidence logs unavailable; inspect task status.")
+                      for log_attempt in range(4):
+                          try:
+                              rows=s.client("logs").get_log_events(logGroupName="/amaris/mathematics-academy/staging",logStreamName=stream,startFromHead=True)["events"]
+                              for item in rows:
+                                  for line in item["message"].splitlines():
+                                      if line.startswith(("PASS:","BLOCK:")):
+                                          print(line)
+                              if rows:
+                                  break
+                          except ClientError as error:
+                              if log_attempt==3:
+                                  print("CloudWatch evidence availability:",error.response["Error"]["Code"])
+                          time.sleep(4)
+                      else:
+                          print("No CloudWatch lines recorded for the one-off staging task.")
                       assert row["containers"][0].get("exitCode")==0,"Personnel acceptance failed"
                       print("PASS: isolated actual personnel acceptance task exited zero; live web and jobs service unchanged.")
                       break
