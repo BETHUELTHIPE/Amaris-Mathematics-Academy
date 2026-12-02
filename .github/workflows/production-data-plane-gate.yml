@@ -56,60 +56,45 @@ jobs:
       - name: Live class booking regression
         run: python manage.py test content.test_live_classes content.test_booking_migration
 
-  blueprint-release:
-    name: Render production Blueprint checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  aws-production-infrastructure:
+    name: Require existing AWS production services and readiness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_PRODUCTION_REGION }}
+      AWS_CLUSTER: ${{ vars.AWS_PRODUCTION_CLUSTER }}
+      AWS_WEB_SERVICE: ${{ vars.AWS_PRODUCTION_WEB_SERVICE }}
+      AWS_JOBS_SERVICE: ${{ vars.AWS_PRODUCTION_JOBS_SERVICE }}
+      AWS_SITE: ${{ vars.AWS_PRODUCTION_SITE_URL }}
+      AWS_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Validate production resource wiring
+      - name: Require dedicated production configuration
         run: |
-          python - <<'PY'
-          import pathlib
-          import yaml
-
-          data = yaml.safe_load(pathlib.Path("render.yaml").read_text())
-          services = {item["name"]: item for item in data["services"]}
-
-          required_services = {
-              "amaris-production-web",
-              "amaris-production-critical-worker",
-              "amaris-production-notification-worker",
-              "amaris-production-beat",
-              "amaris-production-broker",
-              "amaris-production-cache",
-          }
-          missing = required_services - services.keys()
-          assert not missing, f"Missing services: {sorted(missing)}"
-          assert not data.get("databases"), "Render Postgres must not be declared; protected environments use Supabase only"
-
-          web = services["amaris-production-web"]
-          assert web["runtime"] == "python"
-          assert web["branch"] == "production-release-20260923"
-          assert web["rootDir"] == "backend"
-          assert web["autoDeployTrigger"] in (False, "off"), "Production autodeploy must remain disabled"
-          assert web["healthCheckPath"] == "/health/ready/"
-          assert "migrate --noinput" in web["preDeployCommand"]
-
-          env = {item["key"]: item for item in web["envVars"]}
-          assert env["DATABASE_URL"].get("sync") is False, "DATABASE_URL must be a Render secret"
-          assert env["SUPABASE_DATABASE_REQUIRED"]["value"] == "true"
-          assert env["SUPABASE_PROJECT_REF"]["value"] == "epkcuseloinygkakxxdu"
-          assert env["DATABASE_SSL_REQUIRED"]["value"] == "true"
-          assert env["CELERY_BROKER_URL"]["fromService"]["name"] == "amaris-production-broker"
-          assert env["DJANGO_CACHE_URL"]["fromService"]["name"] == "amaris-production-cache"
-          assert env["SUPABASE_S3_REQUIRED"]["value"] == "true"
-          assert env["PAYFAST_MODE"]["value"] == "live"
-
-          for name in (
-              "DATABASE_URL",
-              "SUPABASE_S3_ACCESS_KEY_ID",
-              "SUPABASE_S3_SECRET_ACCESS_KEY",
-              "PAYFAST_MERCHANT_ID",
-              "PAYFAST_MERCHANT_KEY",
-              "PAYFAST_PASSPHRASE",
-          ):
-              assert env[name].get("sync") is False, f"{name} must remain a Render secret"
-
-          print("Production Blueprint wiring validated for Supabase-only PostgreSQL.")
-          PY
+          set -euo pipefail
+          for key in AWS_REGION AWS_CLUSTER AWS_WEB_SERVICE AWS_JOBS_SERVICE AWS_SITE AWS_ROLE; do
+            test -n "${!key:-}" || { echo "::error::Missing $key"; exit 1; }
+          done
+          [[ "$AWS_SITE" == https://* && "$AWS_CLUSTER" != *staging* && "$AWS_WEB_SERVICE" != *staging* && "$AWS_JOBS_SERVICE" != *staging* && "$AWS_SITE" != *16.171.164.5* ]]
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify existing ECS replicas and automatic rollback without deploying
+        run: |
+          set -euo pipefail
+          aws ecs describe-services --cluster "$AWS_CLUSTER" --services "$AWS_WEB_SERVICE" "$AWS_JOBS_SERVICE" > "$RUNNER_TEMP/services.json"
+          jq -e --arg web "$AWS_WEB_SERVICE" --arg jobs "$AWS_JOBS_SERVICE" '
+            (.failures|length)==0 and (.services|length)==2 and
+            all(.services[]; .status=="ACTIVE" and .desiredCount==.runningCount and .pendingCount==0 and (.deployments|length)==1) and
+            any(.services[]; .serviceName==$web and .desiredCount>=2 and .deploymentConfiguration.strategy=="BLUE_GREEN" and .deploymentConfiguration.alarms.enable and .deploymentConfiguration.alarms.rollback) and
+            any(.services[]; .serviceName==$jobs and .desiredCount==1)
+          ' "$RUNNER_TEMP/services.json" >/dev/null
+          curl -fsS --max-time 15 "$AWS_SITE/health/ready/" >/dev/null
+          curl -fsS --max-time 15 "$AWS_SITE/health/dependencies/" | jq -e '.dependencies.postgresql and .dependencies.redis' >/dev/null
+          echo 'PASS: existing production ECS readiness and rollback configuration; full release acceptance is still required.'
