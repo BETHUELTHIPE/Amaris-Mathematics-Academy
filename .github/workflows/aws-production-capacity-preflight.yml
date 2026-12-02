@@ -126,3 +126,27 @@ jobs:
           except ClientError as exc:
               print("Production SSM metadata check:", exc.response["Error"]["Code"])
           PY
+      - name: Track production stack states without changing resources
+        run: |
+          python3 - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          cfn = boto3.client("cloudformation", region_name="eu-north-1")
+          for tag in ("foundation", "runtime", "edge", "compute-check"):
+              name = "amaris-production-" + tag
+              try:
+                  stack, = cfn.describe_stacks(StackName=name)["Stacks"]
+                  print(f"{name}: {stack['StackStatus']}")
+                  rows = cfn.describe_stack_events(StackName=name)["StackEvents"]
+                  seen = set()
+                  for event in rows:
+                      key = event["LogicalResourceId"]
+                      if key in seen:
+                          continue
+                      seen.add(key)
+                      status = event["ResourceStatus"]
+                      suffix = (" — " + event.get("ResourceStatusReason", "")) if status.endswith("_FAILED") else ""
+                      print(f"  {key}: {status}{suffix}")
+              except ClientError as exc:
+                  print(f"{name}: {exc.response['Error']['Code']}")
+          PY
