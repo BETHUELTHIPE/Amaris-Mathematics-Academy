@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c84a794aa6ebfb7b39d0b57097bd0ed4a7544518
+          ref: a4147eb999a3e1c034fbaa5f4437d48416a14c26
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -46,7 +46,7 @@ jobs:
           cache-dependency-path: backend/requirements*.txt
       - name: Install locked test dependencies and check migrations
         run: |
-          test "$(git rev-parse HEAD)" = c84a794aa6ebfb7b39d0b57097bd0ed4a7544518
+          test "$(git rev-parse HEAD)" = a4147eb999a3e1c034fbaa5f4437d48416a14c26
           python -m pip install --quiet -r requirements-dev.txt
           python manage.py check
           python manage.py makemigrations --check --dry-run
