@@ -1,0 +1,94 @@
+name: Provision the dedicated AWS production foundation
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-foundation.yml, deploy/aws/production/foundation.json]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-production-foundation
+  cancel-in-progress: false
+jobs:
+  foundation:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Create the dedicated Stockholm production ECS foundation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Create and verify only the isolated network and empty cluster
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          stack=amaris-production-foundation
+          cluster=amaris-ecs-production
+          body=file://deploy/aws/production/foundation.json
+          aws cloudformation validate-template --template-body "$body" >/dev/null
+          if aws cloudformation describe-stacks --stack-name "$stack" > "$RUNNER_TEMP/foundation.json" 2> "$RUNNER_TEMP/foundation.err"; then
+            jq -e '.Stacks[0] | (.StackStatus=="CREATE_COMPLETE" or .StackStatus=="UPDATE_COMPLETE") and
+              any(.Tags[]; .Key=="Environment" and .Value=="production")' "$RUNNER_TEMP/foundation.json" >/dev/null
+          else
+            if ! grep -Fq "Stack with id $stack does not exist" "$RUNNER_TEMP/foundation.err"; then
+              cat "$RUNNER_TEMP/foundation.err" >&2
+              exit 1
+            fi
+            aws ec2 describe-vpcs --query "Vpcs[].CidrBlockAssociationSet[].CidrBlock" --output json > "$RUNNER_TEMP/vpc-ranges.json"
+            python3 - "$RUNNER_TEMP/vpc-ranges.json" <<'PY'
+          import ipaddress
+          import json
+          import sys
+          from pathlib import Path
+          ranges = json.loads(Path(sys.argv[1]).read_text())
+          requested = ipaddress.ip_network("10.87.0.0/16")
+          assert all(not requested.overlaps(ipaddress.ip_network(cidr)) for cidr in ranges), "Production VPC CIDR overlaps an existing VPC"
+          PY
+            jq -e --arg cluster "$cluster" '.Resources.Cluster.Properties.ClusterName==$cluster' deploy/aws/production/foundation.json >/dev/null
+            change="foundation-$GITHUB_RUN_ID"
+            aws cloudformation create-change-set --stack-name "$stack" --change-set-name "$change" \
+              --change-set-type CREATE --template-body "$body" --tags Key=Environment,Value=production Key=Project,Value=Amaris >/dev/null
+            aws cloudformation wait change-set-create-complete --stack-name "$stack" --change-set-name "$change"
+            aws cloudformation describe-change-set --stack-name "$stack" --change-set-name "$change" > "$RUNNER_TEMP/foundation-changes.json"
+            jq -e '(.Changes | length) == 17 and all(.Changes[].ResourceChange; .Action=="Add" and
+              (.ResourceType as $type | ["AWS::EC2::VPC","AWS::EC2::InternetGateway","AWS::EC2::VPCGatewayAttachment",
+               "AWS::EC2::RouteTable","AWS::EC2::Route","AWS::EC2::Subnet","AWS::EC2::SubnetRouteTableAssociation",
+               "AWS::EC2::VPCEndpoint","AWS::ECS::Cluster"] | index($type)!=null))' "$RUNNER_TEMP/foundation-changes.json" >/dev/null
+            aws cloudformation execute-change-set --stack-name "$stack" --change-set-name "$change"
+            aws cloudformation wait stack-create-complete --stack-name "$stack"
+          fi
+          vpc="$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs[?OutputKey==`VpcId`].OutputValue | [0]' --output text)"
+          [[ "$vpc" =~ ^vpc-[a-f0-9]+$ ]]
+          aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" |
+            jq -e '(.Subnets|length)==4 and ([.Subnets[].AvailabilityZone]|unique|length)==2 and
+              all(.Subnets[]; .State=="available" and (.MapPublicIpOnLaunch|not))' >/dev/null
+          aws ec2 describe-vpc-endpoints --filters "Name=vpc-id,Values=$vpc" |
+            jq -e 'any(.VpcEndpoints[]; .VpcEndpointType=="Gateway" and .State=="available" and .ServiceName=="com.amazonaws.eu-north-1.s3" and (.RouteTableIds|length)==2)' >/dev/null
+          aws ecs describe-clusters --clusters "$cluster" |
+            jq -e '(.failures|length)==0 and (.clusters|length)==1 and .clusters[0].status=="ACTIVE" and
+              .clusters[0].registeredContainerInstancesCount==0 and .clusters[0].runningTasksCount==0 and .clusters[0].activeServicesCount==0' >/dev/null
+          printf 'Verified dedicated production ECS cluster %s and VPC %s with four subnets and a private S3 gateway endpoint.\n' "$cluster" "$vpc" | tee -a "$GITHUB_STEP_SUMMARY"
