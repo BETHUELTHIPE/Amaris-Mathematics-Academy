@@ -34,7 +34,7 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
       valkey:
-        image: valkey:8-alpine
+        image: valkey/valkey:8-alpine
         ports: ['6379:6379']
         options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
     steps:
