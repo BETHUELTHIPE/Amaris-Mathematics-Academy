@@ -5,6 +5,8 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -30,6 +32,21 @@ class RecruitmentAdministratorNoticeTests(TestCase):
             subjects="Mathematics", programmes=["caps"], levels="Grade 12", teaching_experience="Test",
             availability="Evenings", motivation="Synthetic",
         )
+
+    def test_previous_release_can_submit_during_blue_green_overlap(self):
+        state = MigrationExecutor(connection).loader.project_state([("content", "0030_tutor_personnel_forms")])
+        previous_application = state.apps.get_model("content", "TutorApplication")
+        # The previous code omits the recruitment outbox columns from its INSERT.
+        application = previous_application.objects.create(
+            supabase_user_id=uuid4(), email="previous-applicant@example.test", full_name="Previous Version",
+            phone="0123456789", location="Pretoria", qualification="BSc", institution="Example University",
+            subjects="Mathematics", programmes=["caps"], levels="Grade 12", teaching_experience="Test",
+            availability="Evenings", motivation="Synthetic",
+        )
+        current = TutorApplication.objects.get(pk=application.pk)
+        self.assertEqual(current.admin_notice_attempts, 0)
+        self.assertEqual(current.admin_notice_error, "")
+        self.assertIsNotNone(current.admin_notice_next_attempt_at)
 
     def test_separate_applicant_and_admin_mail_and_no_duplicate(self):
         self.assertEqual(deliver_application_acknowledgement(self.application.pk), 1)

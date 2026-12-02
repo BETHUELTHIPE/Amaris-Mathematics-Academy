@@ -1,4 +1,5 @@
 from django.db import migrations, models
+from django.db.models.functions import Now
 from django.utils import timezone
 
 
@@ -11,19 +12,21 @@ class Migration(migrations.Migration):
         ),
         migrations.AddField(
             model_name="tutorapplication", name="admin_notice_attempts",
-            field=models.PositiveIntegerField(default=0, editable=False),
+            field=models.PositiveIntegerField(default=0, db_default=0, editable=False),
         ),
-        # NULL for existing records prevents sending historical applications on deployment.
+        # Add the nullable column before setting its default to leave historical rows unscheduled.
         migrations.AddField(
             model_name="tutorapplication", name="admin_notice_next_attempt_at",
             field=models.DateTimeField(null=True, blank=True, editable=False, db_index=True),
         ),
         migrations.AlterField(
             model_name="tutorapplication", name="admin_notice_next_attempt_at",
-            field=models.DateTimeField(default=timezone.now, null=True, blank=True, editable=False, db_index=True),
+            field=models.DateTimeField(
+                default=timezone.now, db_default=Now(), null=True, blank=True, editable=False, db_index=True,
+            ),
         ),
         migrations.AddField(
             model_name="tutorapplication", name="admin_notice_error",
-            field=models.CharField(max_length=120, blank=True, editable=False),
+            field=models.CharField(max_length=120, db_default="", blank=True, editable=False),
         ),
     ]
