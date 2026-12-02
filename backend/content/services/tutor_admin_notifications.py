@@ -58,15 +58,26 @@ def deliver_admin_notice(application_id=None):
         try:
             recipients = _authorized_recipients(application)
             review = _review_url(application)
-            # Personal application details remain in the authenticated review page.
-            # Email includes the reference and a document count, not identifiers or file contents.
+            # Recipients were verified against Django recruitment permissions.
+            # Never include storage paths, raw qualification contents or signed storage URLs.
+            documents = "\n".join(
+                f"- {doc.get_category_display()}: {doc.original_name} ({doc.size_bytes} bytes)"
+                for doc in application.documents.order_by("category", "pk")
+            ) or "No documents recorded."
             body = (
                 f"A new Amaris tutor application requires recruitment review.\n\n"
                 f"Application reference: {application.reference}\n"
-                f"Private documents: {application.documents.count()}\n"
+                f"Applicant: {application.full_name}\nVerified email: {application.email}\n"
+                f"Phone: {application.phone}\nLocation: {application.location}\n"
+                f"Qualification: {application.qualification}\nInstitution: {application.institution}\n"
+                f"Subjects: {application.subjects}\nProgrammes: {', '.join(application.programmes)}\n"
+                f"Levels: {application.levels}\nExperience: {application.experience_years} years\n"
+                f"Teaching experience: {application.teaching_experience}\n"
+                f"Availability: {application.availability}\nMotivation: {application.motivation}\n\n"
+                f"Private document metadata:\n{documents}\n\n"
                 f"Review in Django Admin (authorized staff sign-in required): {review}\n\n"
-                "The application, qualifications, contact details and document metadata are available "
-                "only through the permission-protected review page."
+                "Confidential recruitment information. Do not forward. Qualification files remain private "
+                "and are available only through the permission-protected review page."
             )
             message = EmailMultiAlternatives(
                 subject=f"New Amaris tutor application — {application.reference}",
