@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: production-real-restore-proof
@@ -17,36 +18,35 @@ jobs:
     environment: production
     timeout-minutes: 45
     env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      PRODUCTION_AWS_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
       SUPABASE_PRODUCTION_DATABASE_URL: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL }}
+      AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
     steps:
-      - name: Verify the protected production Supabase connection
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir -p "$RUNNER_TEMP/amaris-real-restore"
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          from urllib.parse import urlsplit
-
-          value = os.getenv("SUPABASE_PRODUCTION_DATABASE_URL", "").strip()
-          project = "epkcuseloinygkakxxdu"
-          try:
-              url = urlsplit(value)
-              host = url.hostname or ""
-              pooled = host.endswith(".pooler.supabase.com") and (url.username or "").endswith("." + project)
-              direct = host == f"db.{project}.supabase.co"
-          except ValueError:
-              raise SystemExit("Production Supabase connection settings are invalid.") from None
-          if url.scheme not in {"postgres", "postgresql"} or url.path != "/postgres" or not (direct or pooled):
-              raise SystemExit("Set SUPABASE_PRODUCTION_DATABASE_URL for the approved production Supabase project.")
-          if not url.username or not url.password or "\n" in value or "\r" in value:
-              raise SystemExit("Production Supabase credentials are missing or invalid.")
-          target = Path(os.environ["RUNNER_TEMP"]) / "amaris-real-restore" / "db.env"
-          target.write_text("SOURCE_DATABASE_URL=" + value + "\n", encoding="utf-8")
-          print("PASS: protected connection identifies the approved production Supabase project.")
-          PY
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Authenticate with the production deployment role
+        if: env.SUPABASE_PRODUCTION_DATABASE_URL == '' && env.PRODUCTION_AWS_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.PRODUCTION_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Authenticate with AWS credentials from the protected production environment
+        if: env.SUPABASE_PRODUCTION_DATABASE_URL == '' && env.PRODUCTION_AWS_ROLE == ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Prepare the protected production Supabase connection
+        run: python3 scripts/release/production_backup_connection.py "$RUNNER_TEMP/amaris-real-restore"
 
       - name: Dump the genuine public application schema from production without writes
         shell: bash
