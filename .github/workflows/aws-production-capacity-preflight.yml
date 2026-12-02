@@ -52,7 +52,8 @@ jobs:
               td = ecs.describe_task_definition(taskDefinition=family)["taskDefinition"]
               units = int(td.get("cpu") or 0) or sum(c.get("cpu") or 0 for c in td["containerDefinitions"])
               mib = int(td.get("memory") or 0) or sum(c.get("memoryReservation") or c.get("memory") or 0 for c in td["containerDefinitions"])
-              print(f"Staging reference size {family.split(\":\")[0]}: {units} CPU units, {mib} MiB")
+              family_name = family.partition(":")[0]
+              print(f"Staging reference size {family_name}: {units} CPU units, {mib} MiB")
           host = urlsplit(os.getenv("PRODUCTION_SITE_URL", "")).hostname
           certs = [c for page in session.client("acm").get_paginator("list_certificates").paginate(CertificateStatuses=["ISSUED"])
                    for c in page["CertificateSummaryList"]]
