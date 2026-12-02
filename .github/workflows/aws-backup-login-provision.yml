@@ -1,0 +1,102 @@
+name: Prepare encrypted transfer for the production backup login
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-backup-login-provision.yml]
+
+permissions: {}
+
+concurrency:
+  group: amaris-production-backup-credential
+  cancel-in-progress: false
+
+jobs:
+  isolation:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Confirm that staging cannot read the production backup key
+        env:
+          PRODUCTION_BACKUP_KEY: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
+        run: |
+          if [[ -n "$PRODUCTION_BACKUP_KEY" ]]; then
+            echo "The backup encryption key is visible outside the production environment." >&2
+            exit 1
+          fi
+
+  transfer:
+    needs: isolation
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      PRODUCTION_AWS_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - name: Authenticate with the production deployment role
+        if: env.PRODUCTION_AWS_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.PRODUCTION_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Authenticate with AWS credentials from the protected production environment
+        if: env.PRODUCTION_AWS_ROLE == ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Store the private transfer key sealed and publish its public key
+        env:
+          AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -m 700 "$work/keyring"
+          python3 - "$work/key" <<'PY'
+          import hashlib, hmac, os, sys
+          from pathlib import Path
+
+          key = os.environ["AMARIS_BACKUP_PASSPHRASE"]
+          if len(key) < 32:
+              raise SystemExit("The protected production backup key is unavailable.")
+          Path(sys.argv[1]).write_text(hmac.new(
+              key.encode(), b"amaris-production-backup-transfer-v1", hashlib.sha256
+          ).hexdigest(), encoding="ascii")
+          PY
+          label='Amaris temporary backup transfer <backup-transfer@example.invalid>'
+          gpg --homedir "$work/keyring" --batch --pinentry-mode loopback --passphrase '' \
+            --quick-generate-key "$label" rsa2048 cert,sign 1d
+          fingerprint="$(gpg --homedir "$work/keyring" --batch --with-colons --list-keys "$label" | awk -F: '$1=="fpr" {print $10; exit}')"
+          [[ "$fingerprint" =~ ^[A-F0-9]{40}$ ]]
+          gpg --homedir "$work/keyring" --batch --pinentry-mode loopback --passphrase '' \
+            --quick-add-key "$fingerprint" rsa2048 encr 1d
+          gpg --homedir "$work/keyring" --batch --export-secret-keys "$fingerprint" |
+            gpg --homedir "$work/keyring" --batch --pinentry-mode loopback --passphrase-file "$work/key" \
+              --symmetric --cipher-algo AES256 --armor --output "$work/sealed-key"
+          test "$(wc -c < "$work/sealed-key")" -le 4096
+          aws ssm put-parameter --name /amaris/aws-production/backups/temporary-transfer-key --type SecureString --tier Standard \
+            --description 'Temporary sealed production backup transfer key' --no-overwrite --value "file://$work/sealed-key" \
+            --query Version --output text >/dev/null
+          printf 'TRANSFER_PUBLIC_KEY='
+          gpg --homedir "$work/keyring" --batch --export "$fingerprint" | base64 -w0
+          printf '\n'
