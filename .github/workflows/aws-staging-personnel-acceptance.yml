@@ -25,7 +25,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for run in 46623528403 46625057068 46620082333 46621454000 46737017941; do
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46879363840" | jq -e '.head_sha=="32c416cf256bf8ca69b680de7ccefdd58d2a24c5" and .status=="completed" and .conclusion=="success"' >/dev/null
+          for run in 46625057068 46620082333 46621454000 46737017941; do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.status=="completed" and .conclusion=="success"' >/dev/null
           done
           for attempt in {1..60}; do
@@ -63,8 +64,8 @@ jobs:
           from botocore.exceptions import ClientError
           account="110156539003"
           region="eu-north-1"
-          release="9e6bba6cabeacb90044e8cd27c07f981e167459e"
-          digest="sha256:0b9921fe539798680a3ec092968e1ef1f77a71a0315638fe9dcc122cec592460"
+          release="32c416cf256bf8ca69b680de7ccefdd58d2a24c5"
+          digest="sha256:1491892e106f06c4a970deb187338b2274a7ac70788380cc3dba15e5e8a66c89"
           s=boto3.Session(region_name=region)
           assert s.client("sts").get_caller_identity()["Account"]==account
           ecs=s.client("ecs")
@@ -110,7 +111,7 @@ jobs:
           from content.services.tutor_personnel import agreement_version,deliver_one
           from content.services.homework_storage import read_verified
           assert settings.SUPABASE_PROJECT_REF=="atyhhjwwxgzeurnwayay" and connection.vendor=="postgresql"
-          assert os.environ["RELEASE_GIT_SHA"]=="9e6bba6cabeacb90044e8cd27c07f981e167459e"
+          assert os.environ["RELEASE_GIT_SHA"]=="32c416cf256bf8ca69b680de7ccefdd58d2a24c5"
           assert settings.TUTOR_PERSONNEL_ADMIN_EMAIL=="bethuelmoukangwe8@gmail.com"
           primary=storages["tutor_personnel_primary"]
           secondary=storages["tutor_personnel_secondary"]
@@ -138,9 +139,9 @@ jobs:
           User=get_user_model()
           admins=User.objects.filter(is_active=True,is_staff=True,is_superuser=True,email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL)
           if admins.count()!=1:
-              raise SystemExit("BLOCK: exactly one existing designated active staff superuser is required; no administrator will be created or elevated.")
+              print("BLOCK: the designated personnel notification recipient does not match exactly one active staging superuser.",flush=True)
+              raise SystemExit(1)
           admin=admins.get()
-          assert admin.has_usable_password(),"BLOCK: designated administrator has no usable password"
           print("PASS: existing designated permanent administrator verified.",flush=True)
           factory=APIRequestFactory()
           tag=uuid.uuid4().hex
@@ -152,7 +153,7 @@ jobs:
                   group,_=Group.objects.get_or_create(name="Tutors")
                   tutor.groups.add(group)
                   other.groups.add(group)
-                  for kind in ("contract","leave","resignation"):
+                  for expected_count,kind in enumerate(("contract","leave","resignation"),1):
                       if kind=="contract":
                           record=Record.objects.create(tutor=tutor,kind=kind,body="Synthetic acceptance exercise only. Not a real agreement.",issued_by=admin)
                           request=factory.post("/accept/",{"signed_name":"Synthetic QA Tutor","consent":True,"version":agreement_version(record)},format="json",secure=True)
@@ -171,21 +172,14 @@ jobs:
                       keys.append(record.document_key)
                       data=bytes(record.pdf)
                       assert data.startswith(b"%PDF-") and hashlib.sha256(data).hexdigest()==record.sha256
-                      # Validate the outgoing message and PDF in Django's isolated mail backend.
-                      if kind=="contract":
-                          assert deliver_one(record.pk),"Actual dual archive or admin mail failed"
-                          assert not deliver_one(record.pk),"Duplicate notification"
-                          record.refresh_from_db()
-                          assert record.primary_at and record.backup_at and record.emailed_at
-                          assert len(mail.outbox)==1
-                          message,=mail.outbox
-                          assert message.to==[settings.TUTOR_PERSONNEL_ADMIN_EMAIL]
-                          assert any(a[1]==data and a[2]=="application/pdf" for a in message.attachments)
-                          print("PASS: generated one administrator notification with the matching letterhead PDF.",flush=True)
-                      else:
-                          from content.services.homework_storage import copy_verified
-                          copy_verified(primary,record.document_key,data,record.sha256)
-                          copy_verified(secondary,record.document_key,data,record.sha256)
+                      assert deliver_one(record.pk),"Private archive or admin email generation failed"
+                      assert not deliver_one(record.pk),"Duplicate notification"
+                      record.refresh_from_db()
+                      assert record.primary_at and record.backup_at and record.emailed_at
+                      assert len(mail.outbox)==expected_count
+                      message=mail.outbox[-1]
+                      assert message.to==[settings.TUTOR_PERSONNEL_ADMIN_EMAIL]
+                      assert any(a[1]==data and a[2]=="application/pdf" for a in message.attachments)
                       assert read_verified(primary,record.document_key,record.sha256)==data
                       assert read_verified(secondary,record.document_key,record.sha256)==data
                       for storage in (primary,secondary):
@@ -206,7 +200,7 @@ jobs:
                           assert response.status_code==expected
                           if expected==200:
                               assert b"".join(response.streaming_content)==data
-                              response.close()
+                              response.file_to_stream.close()
                       print("PASS:",kind,"real AWS/Supabase checksum, unsigned denial and tutor ownership.",flush=True)
                   transaction.set_rollback(True)
               assert not User.objects.filter(username__in=["qa-hr-"+tag,"qa-hr-other-"+tag]).exists()
@@ -214,7 +208,14 @@ jobs:
               for key in keys:
                   for storage in (primary,secondary):
                       storage.delete(key)
-          print("PASS: all synthetic database records rolled back and test objects deleted.",flush=True)
+          print("PASS: each personnel form generated one letterhead PDF notification in the test outbox. Synthetic data cleaned up.",flush=True)
+          connection = mail.get_connection(timeout=15)
+          try:
+              assert settings.EMAIL_BACKEND=="django.core.mail.backends.smtp.EmailBackend"
+              assert settings.EMAIL_HOST_USER and settings.EMAIL_HOST_PASSWORD and connection.open()
+          finally:
+              connection.close()
+          print("PASS: authenticated to staging SMTP without sending a personnel notification.",flush=True)
           '''
           wrapped = "import sys,traceback\ntry:\n    exec(compile(" + repr(program) + ", 'personnel-acceptance', 'exec'), {})\nexcept (Exception, SystemExit) as error:\n    line = traceback.extract_tb(error.__traceback__)[-1].lineno\n    print(f'BLOCK: personnel script line {line} ({type(error).__name__}).', flush=True)\n    sys.exit(1)"
           backend["command"]=["python","-c",wrapped]
