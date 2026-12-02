@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/46879363840" | jq -e '.head_sha=="32c416cf256bf8ca69b680de7ccefdd58d2a24c5" and .status=="completed" and .conclusion=="success"' >/dev/null
-          for run in 46625057068 46620082333 46621454000 46737017941; do
+          for run in 46882247067 46625057068 46620082333 46621454000 46737017941; do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.status=="completed" and .conclusion=="success"' >/dev/null
           done
           for attempt in {1..60}; do
@@ -147,6 +147,7 @@ jobs:
           active_matches = active_superusers.filter(email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL).count()
           print(f"PASS: staging recipient inventory: active superusers={active_superusers.count()}, active superusers matching the configured mailbox={active_matches}, matching staff superusers={admin_count}.",flush=True)
           admin = admins.get() if admin_count == 1 else None
+          sample_message = None
           factory=APIRequestFactory()
           tag=uuid.uuid4().hex
           keys=[]
@@ -195,6 +196,15 @@ jobs:
                           message=mail.outbox[-1]
                           assert message.to==[settings.TUTOR_PERSONNEL_ADMIN_EMAIL]
                           assert any(a[1]==data and a[2]=="application/pdf" for a in message.attachments)
+                          if kind == "contract":
+                              sample_message = mail.EmailMessage(
+                                  subject="[STAGING TEST] Amaris personnel notification",
+                                  body="This is the approved staging email delivery test. The attached agreement contains synthetic sample data and requires no action.",
+                                  to=[settings.TUTOR_PERSONNEL_ADMIN_EMAIL],
+                                  headers={"Message-ID":"<amaris-personnel-staging-20261202-test-4169@amaris.invalid>"},
+                                  connection=None,
+                              )
+                              sample_message.attach("sample-personnel-agreement.pdf",data,"application/pdf")
                       assert read_verified(primary,record.document_key,record.sha256)==data
                       assert read_verified(secondary,record.document_key,record.sha256)==data
                       for storage in (primary,secondary):
@@ -238,9 +248,28 @@ jobs:
           if admin is None:
               print("BLOCK: the configured personnel mailbox requires one active staging Django staff superuser.",flush=True)
               raise SystemExit(1)
+          if os.getenv("AMARIS_PERSONNEL_SEND_APPROVED_SAMPLE") == "true":
+              assert sample_message is not None
+              print("PASS: entering the approved single SMTP test attempt.",flush=True)
+              sample_message.connection = mail.get_connection(timeout=15)
+              assert sample_message.send(fail_silently=False) == 1
+              print("PASS: the configured SMTP provider accepted one approved synthetic personnel email.",flush=True)
           '''
           wrapped = "import sys,traceback\ntry:\n    exec(compile(" + repr(program) + ", 'personnel-acceptance', 'exec'), {})\nexcept (Exception, SystemExit) as error:\n    line = traceback.extract_tb(error.__traceback__)[-1].lineno\n    print(f'BLOCK: personnel script line {line} ({type(error).__name__}).', flush=True)\n    sys.exit(1)"
           wrapped = "import sys\n" + "sys.stdout = open('/tmp/amaris-personnel-canary.log', 'w', buffering=1)\n" + wrapped
+          # First-time authorization is durable across GitHub retries and task replacement.
+          parameter=s.client("ssm")
+          marker="/amaris/aws-staging/admin/personnel-email-acceptance-20261202"
+          try:
+              parameter.put_parameter(Name=marker,Type="String",Tier="Standard",Overwrite=False,
+                  Value=os.environ["GITHUB_RUN_ID"],Description="Single approved synthetic staging personnel email attempt")
+              send_sample=True
+          except parameter.exceptions.ParameterAlreadyExists:
+              send_sample=False
+              print("The approved email attempt is already reserved; this run will verify without sending.",flush=True)
+          assert all(row["name"]!="AMARIS_PERSONNEL_SEND_APPROVED_SAMPLE" for row in backend["environment"])
+          if send_sample:
+              backend["environment"].append({"name":"AMARIS_PERSONNEL_SEND_APPROVED_SAMPLE","value":"true"})
           backend["command"]=["python","-c",wrapped]
 
           def host_evidence(row):
