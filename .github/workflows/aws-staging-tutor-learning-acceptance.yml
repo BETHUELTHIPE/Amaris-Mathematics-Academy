@@ -1,0 +1,196 @@
+name: Verify signed tutor attendance and private homework on AWS staging
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-tutor-learning-acceptance.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Exercise signed Zoom event matching and real storage round-trip with synthetic data
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          expected='269bd65b4c568ece8c6cb470296c79f17538a905'
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.runningCount==2 and .pendingCount==0 and (.deployments|length)==1' <<<"$state" >/dev/null
+          curl -fsS --max-time 12 https://16.171.164.5/health/version/ | jq -e --arg sha "$expected" '.git_sha==$sha' >/dev/null
+          task="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
+          row="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)"
+          jq -e '.lastStatus=="RUNNING" and .healthStatus=="HEALTHY"' <<<"$row" >/dev/null
+          host="$(jq -er .containerInstanceArn <<<"$row")"
+          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          [[ "$instance" == i-02855f007d15af597 || "$instance" == i-04918fba31c9802e5 ]]
+          cat > "$RUNNER_TEMP/tutor-learning.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{40}$ ]]
+          container="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$container" python - "$2" <<'PY'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import sys
+          import time
+          from datetime import timedelta
+          from decimal import Decimal
+          from pathlib import Path
+          from types import SimpleNamespace
+          from uuid import uuid4
+          from urllib.parse import urlsplit
+
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if entry:
+                  name, _, value = os.fsdecode(entry).partition("=")
+                  os.environ[name] = value
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.contrib.auth import get_user_model
+          from django.core.files.storage import storages
+          from django.core.files.uploadedfile import SimpleUploadedFile
+          from django.db import connection, transaction
+          from django.utils import timezone
+          from rest_framework.test import APIRequestFactory, force_authenticate
+          from content.homework_views import StudentHomeworkView, TutorHomeworkDownloadView
+          from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+          from content.services.homework_storage import read_verified, replicate_one
+          from content.tutor_academic_models import TutorAcademicRecord
+          from content.zoom_attendance_views import ZoomAttendanceWebhook
+
+          project = "atyhhjwwxgzeurnwayay"
+          db = urlsplit(settings.DATABASES["default"]["HOST"] if "://" in settings.DATABASES["default"]["HOST"] else "//" + settings.DATABASES["default"]["HOST"])
+          user = settings.DATABASES["default"]["USER"]
+          assert getattr(settings, "SUPABASE_PROJECT_REF", None) == project and connection.vendor == "postgresql"
+          assert db.hostname == f"db.{project}.supabase.co" or (db.hostname.endswith(".pooler.supabase.com") and user.endswith("." + project))
+          assert os.environ["RELEASE_GIT_SHA"] == sys.argv[1]
+          secret = os.environ["ZOOM_ATTENDANCE_WEBHOOK_SECRET"]
+          account = os.environ["ZOOM_ATTENDANCE_ACCOUNT_ID"]
+          assert secret and account
+          primary = TutorAcademicRecord._meta.get_field("homework_file").storage
+          secondary = storages["homework_secondary"]
+          assert primary.bucket_name.startswith("amaris-staging-homework-")
+          assert project in secondary.endpoint_url
+          name = f"qa-tutor-learning-{uuid4().hex}"
+          factory = APIRequestFactory()
+          key = None
+          stage = "synthetic booking"
+          try:
+              with transaction.atomic():
+                  tutor = get_user_model().objects.create_user(username=name, email=f"{name}@example.test")
+                  other = get_user_model().objects.create_user(username=name + "-other", email=f"{name}-other@example.test")
+                  student = StudentRecord.objects.create(
+                      supabase_user_id=uuid4(), email=f"{name}-student@example.test", first_name="Synthetic", last_name="Student"
+                  )
+                  start = timezone.now() - timedelta(hours=2)
+                  meeting = "12345678901"
+                  slot = TutorAvailabilitySlot.objects.create(
+                      tutor=tutor, programme="caps", subject="mathematics", level="Grade 12", starts_at=start,
+                      ends_at=start + timedelta(hours=1), zoom_join_url=f"https://zoom.us/j/{meeting}"
+                  )
+                  booking = LiveClassBooking.objects.create(
+                      reference=name, idempotency_key=name, student=student, slot=slot, programme=slot.programme,
+                      subject=slot.subject, level=slot.level, topic="Synthetic algebra", amount=Decimal("250"),
+                      status=LiveClassBooking.Status.CONFIRMED, gateway_verified_at=start
+                  )
+                  record = TutorAcademicRecord.objects.create(booking=booking, recorded_by=tutor, homework="assigned")
+                  stage = "signed attendance event"
+                  joined = start + timedelta(minutes=5)
+                  body = json.dumps({"event": "meeting.participant_joined", "payload": {"account_id": account, "object": {
+                      "id": meeting, "participant": {"email": student.email, "join_time": joined.isoformat()}
+                  }}}).encode()
+                  timestamp = str(int(time.time()))
+                  signature = "v0=" + hmac.new(secret.encode(), b"v0:" + timestamp.encode() + b":" + body, hashlib.sha256).hexdigest()
+
+                  def zoom(digest):
+                      return ZoomAttendanceWebhook.as_view()(factory.post(
+                          "/webhooks/zoom/attendance/", body, content_type="application/json",
+                          HTTP_X_ZM_REQUEST_TIMESTAMP=timestamp, HTTP_X_ZM_SIGNATURE=digest, secure=True
+                      ))
+
+                  assert zoom("invalid").status_code == 403
+                  for _ in range(2):
+                      assert zoom(signature).status_code == 204
+                  record.refresh_from_db()
+                  assert record.attendance == "attended" and record.zoom_joined_at == joined
+                  assert TutorAcademicRecord.objects.filter(booking=booking).count() == 1
+                  print("PASS: the live staging signing configuration matched the synthetic booked student's join and deduplicated replay.", flush=True)
+
+                  stage = "real homework upload and replica copy"
+                  sample = b"Synthetic algebra homework for storage acceptance."
+                  def upload():
+                      request = factory.post("/homework/", {"file": SimpleUploadedFile("synthetic.txt", sample)}, format="multipart", secure=True)
+                      force_authenticate(request, user=SimpleNamespace(is_authenticated=True, student=student))
+                      return StudentHomeworkView.as_view()(request,reference=name)
+                  assert upload().status_code == 201
+                  record.refresh_from_db()
+                  key = record.homework_file.name
+                  assert key and record.homework_sha256 and record.homework_primary_at and not record.homework_backup_at
+                  assert upload().status_code == 409 and replicate_one(record.pk) and not replicate_one(record.pk)
+                  record.refresh_from_db()
+                  assert record.homework_backup_at and read_verified(primary,key,record.homework_sha256) == sample
+                  assert read_verified(secondary,key,record.homework_sha256) == sample
+                  for actor, status in ((tutor, 200), (other, 404)):
+                      request = factory.get("/homework/", secure=True)
+                      force_authenticate(request,user=actor)
+                      response = TutorHomeworkDownloadView.as_view()(request,reference=name)
+                      assert response.status_code == status and "no-store" in response["Cache-Control"]
+                      if status == 200:
+                          assert b"".join(response.streaming_content) == sample
+                          response.file_to_stream.close()
+                  print("PASS: student upload reached private AWS and Supabase storage with matching bytes; the other tutor was denied.", flush=True)
+                  transaction.set_rollback(True)
+              assert not LiveClassBooking.objects.filter(reference=name).exists()
+          except Exception as error:
+              print(f"BLOCK: {stage} ({type(error).__name__}).", file=sys.stderr, flush=True)
+              raise SystemExit(1) from None
+          finally:
+              if key:
+                  for storage in (secondary, primary):
+                      storage.delete(key)
+                      assert not storage.exists(key)
+          print("PASS: synthetic database rows and storage objects cleaned up.", flush=True)
+          PY
+          SH
+          bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-learning.sh" "${task##*/}" "$expected"
