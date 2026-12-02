@@ -1,0 +1,79 @@
+name: Publish the verified AWS staging recruitment image
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-recruitment-image.yml]
+permissions: {}
+jobs:
+  image:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      RECRUITMENT_SHA: 4a7168832ec390a2191a468fcf2d4ebea8088bd5
+    steps:
+      - name: Verify the candidate passed PostgreSQL and backend CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46929693383" |
+            jq -e --arg sha "$RECRUITMENT_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/aws-tutor-route-contract.yml"' >/dev/null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.RECRUITMENT_SHA }}
+          persist-credentials: false
+      - name: Build the pinned ARM64 backend
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RECRUITMENT_SHA"
+          docker build -f backend/Dockerfile -t amaris-ecs-backend:verified --label "org.opencontainers.image.revision=$RECRUITMENT_SHA" backend
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-ecs-backend:verified)" = arm64
+      - name: Scan the backend for fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-ecs-backend:verified
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Publish the verified image to staging ECR
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          repository=amaris-staging-frontend
+          tag="ecs-only-backend-$RECRUITMENT_SHA"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker tag amaris-ecs-backend:verified "$registry/$repository:$tag"
+          docker push "$registry/$repository:$tag"
+          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'Staging recruitment image for %s: %s\n' "$RECRUITMENT_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
