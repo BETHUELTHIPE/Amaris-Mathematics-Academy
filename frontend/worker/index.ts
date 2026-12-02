@@ -1,6 +1,6 @@
 /** Cloudflare Worker entry point for the vinext-starter template. */
-import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
-import handler from "vinext/server/app-router-entry";
+// Load the runtime-specific application and image handlers only after the request guard.
+// This keeps rejected requests independent of runtime initialization.
 
 interface Env {
   ASSETS: Fetcher;
@@ -118,6 +118,7 @@ const worker = {
     if (limited) return limited;
 
     if (url.pathname === "/_vinext/image") {
+      const { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } = await import("vinext/server/image-optimization");
       const allowedWidths = [...DEFAULT_DEVICE_SIZES, ...DEFAULT_IMAGE_SIZES];
       const imageResponse = await handleImageOptimization(
         request,
@@ -133,6 +134,7 @@ const worker = {
       return secureResponse(imageResponse, url.pathname, env);
     }
 
+    const { default: handler } = await import("vinext/server/app-router-entry");
     const response = await handler.fetch(request, env, ctx);
     return secureResponse(response, url.pathname, env);
   },
