@@ -125,6 +125,10 @@ start = content.index('    location ~ ^/(api/')
 end = content.rindex('\n}')
 content = content[:start] + '''    location / {
         proxy_pass http://amaris_public_alb;
+        # Supabase session cookies need bounded upstream response-header space (same as blue-green/proxy/cms.conf).
+        proxy_buffer_size 32k;
+        proxy_buffers 8 32k;
+        proxy_busy_buffers_size 64k;
         proxy_http_version 1.1;
         proxy_set_header Host 16.171.164.5;
         proxy_set_header X-Amaris-Client-IP $remote_addr;
