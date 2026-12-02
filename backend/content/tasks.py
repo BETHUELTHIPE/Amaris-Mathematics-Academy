@@ -653,6 +653,19 @@ def archive_missing_invoice_pdfs(_self) -> int:
 
 
 @shared_task(ignore_result=True)
+def deliver_tutor_application_admin_notices() -> int:
+    from content.services.tutor_admin_notifications import deliver_admin_notice
+
+    delivered = 0
+    for _ in range(50):
+        result = deliver_admin_notice()
+        if result is None:
+            break
+        delivered += int(result)
+    return delivered
+
+
+@shared_task(ignore_result=True)
 def deliver_tutor_application_acknowledgements() -> int:
     from content.services.tutor_applications import deliver_application_acknowledgement
 

@@ -4,6 +4,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Now
 from django.utils import timezone
 
 
@@ -42,6 +43,12 @@ class TutorApplication(models.Model):
     acknowledgement_attempts = models.PositiveIntegerField(default=0, editable=False)
     acknowledgement_next_attempt_at = models.DateTimeField(default=timezone.now, editable=False, db_index=True)
     acknowledgement_error = models.CharField(max_length=120, blank=True, editable=False)
+    admin_notice_sent_at = models.DateTimeField(null=True, blank=True, editable=False)
+    admin_notice_attempts = models.PositiveIntegerField(default=0, db_default=0, editable=False)
+    admin_notice_next_attempt_at = models.DateTimeField(
+        default=timezone.now, db_default=Now(), null=True, blank=True, editable=False, db_index=True,
+    )
+    admin_notice_error = models.CharField(max_length=120, db_default="", blank=True, editable=False)
 
     class Meta:
         ordering = ["-submitted_at"]

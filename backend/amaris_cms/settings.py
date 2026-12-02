@@ -27,6 +27,9 @@ def env_list(name: str, default: str = "") -> list[str]:
 
 # Enable after the six-file frontend is live and backend/staging acceptance passes.
 TUTOR_REQUIRE_SIX_DOCUMENTS = env_bool("TUTOR_REQUIRE_SIX_DOCUMENTS", False)
+# Explicit, environment-specific recruitment mailbox and protected Django Admin origin.
+TUTOR_APPLICATION_ADMIN_EMAILS = env_list("TUTOR_APPLICATION_ADMIN_EMAILS")
+TUTOR_APPLICATION_ADMIN_BASE_URL = os.getenv("TUTOR_APPLICATION_ADMIN_BASE_URL", "").rstrip("/")
 
 DEBUG = env_bool("DJANGO_DEBUG", True)
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
@@ -482,6 +485,11 @@ CELERY_BEAT_SCHEDULE = {
     "email-tutor-payout-receipts": {
         "task": "content.tutor_finance_tasks.email_tutor_payout_receipt",
         "schedule": 60.0,
+        "options": {"queue": "notifications"},
+    },
+    "deliver-tutor-application-admin-notices": {
+        "task": "content.tasks.deliver_tutor_application_admin_notices",
+        "schedule": 30.0,
         "options": {"queue": "notifications"},
     },
     "deliver-tutor-application-acknowledgements": {

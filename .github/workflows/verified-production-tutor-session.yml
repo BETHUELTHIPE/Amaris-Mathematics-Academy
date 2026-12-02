@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 18
     environment: tutor-production-verification
     env:
+      AMARIS_BASE_URL: ${{ vars.AWS_PRODUCTION_SITE_URL }}
       AMARIS_LIVE_TEST_TUTOR_EMAIL: ${{ secrets.AMARIS_LIVE_TEST_TUTOR_EMAIL }}
       AMARIS_LIVE_TEST_TUTOR_PASSWORD: ${{ secrets.AMARIS_LIVE_TEST_TUTOR_PASSWORD }}
     steps:
@@ -27,6 +28,7 @@ jobs:
       - name: Require credentials for a dedicated approved test tutor
         shell: bash
         run: |
+          [[ "$AMARIS_BASE_URL" == https://* && "$AMARIS_BASE_URL" != *16.171.164.5* ]] || { echo "::error::Missing dedicated AWS production site URL"; exit 1; }
           test -n "$AMARIS_LIVE_TEST_TUTOR_EMAIL" || { echo "::error::Missing test-only tutor email in protected tutor-production-verification environment"; exit 1; }
           test -n "$AMARIS_LIVE_TEST_TUTOR_PASSWORD" || { echo "::error::Missing test-only tutor password in protected tutor-production-verification environment"; exit 1; }
       - name: Install isolated Playwright Chromium
