@@ -1,0 +1,165 @@
+name: Recover the unused CloudFront production edge
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-cloudfront-recovery.yml]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-production-edge
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Recover the failed production edge and request CloudFront account verification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Remove only the inactive edge's billable load balancer
+        run: |
+          python3 -m pip install --quiet boto3
+          python3 - <<'PY'
+          import time
+          import boto3
+          from botocore.exceptions import ClientError
+          session = boto3.Session(region_name="eu-north-1")
+          assert session.client("sts").get_caller_identity()["Account"]=="110156539003"
+          cfn, elb, cdn = [session.client(key) for key in ("cloudformation", "elbv2", "cloudfront")]
+          name = "amaris-production-edge"
+          stack, = cfn.describe_stacks(StackName=name)["Stacks"]
+          assert stack["StackStatus"] in {"ROLLBACK_FAILED", "ROLLBACK_COMPLETE", "DELETE_FAILED"}
+          assert {tuple((entry["Key"], entry["Value"])) for entry in stack["Tags"]} >= {("Environment","production"),("Project","Amaris")}
+          resources = cfn.list_stack_resources(StackName=stack["StackId"])["StackResourceSummaries"]
+          arn, = [row["PhysicalResourceId"] for row in resources if row["LogicalResourceId"]=="LoadBalancer"]
+          assert ":loadbalancer/app/amaris-production-alb/" in arn
+          origin_id = next((row.get("PhysicalResourceId") for row in resources if row["LogicalResourceId"]=="VpcOrigin"), None)
+          try:
+              alb, = elb.describe_load_balancers(LoadBalancerArns=[arn])["LoadBalancers"]
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] != "LoadBalancerNotFound":
+                  raise
+              alb = None
+          for page in cdn.get_paginator("list_distributions").paginate():
+              for distribution in page.get("DistributionList", {}).get("Items", []):
+                  for attached in distribution.get("Origins", {}).get("Items", []):
+                      assert not alb or attached["DomainName"]!=alb["DNSName"]
+                      assert not origin_id or attached.get("VpcOriginConfig", {}).get("VpcOriginId")!=origin_id
+          origin_absent = not origin_id
+          if origin_id:
+              try:
+                  origin = cdn.get_vpc_origin(Id=origin_id)
+                  assert origin["VpcOrigin"]["VpcOriginEndpointConfig"]["Arn"]==arn
+                  cdn.delete_vpc_origin(Id=origin_id, IfMatch=origin["ETag"])
+                  for _ in range(10):
+                      try:
+                          cdn.get_vpc_origin(Id=origin_id)
+                      except ClientError as exc:
+                          if exc.response["Error"]["Code"] != "NoSuchVpcOrigin":
+                              raise
+                          origin_absent = True
+                          break
+                      time.sleep(6)
+              except ClientError as exc:
+                  reason = exc.response["Error"]["Code"]
+                  if reason=="NoSuchVpcOrigin":
+                      origin_absent = True
+                  else:
+                      print("CloudFront retained its unused VPC origin:", reason)
+          if alb:
+              assert alb["Scheme"]=="internal" and alb["LoadBalancerName"]=="amaris-production-alb"
+              tags = elb.describe_tags(ResourceArns=[arn])["TagDescriptions"][0]["Tags"]
+              assert any(row["Key"]=="aws:cloudformation:stack-id" and row["Value"]==stack["StackId"] for row in tags)
+              targets = elb.describe_target_groups(LoadBalancerArn=arn)["TargetGroups"]
+              assert not targets, "Load balancer has application targets"
+              elb.delete_load_balancer(LoadBalancerArn=arn)
+              elb.get_waiter("load_balancers_deleted").wait(LoadBalancerArns=[arn])
+          print("PASS: the failed edge has no remaining billable load balancer.")
+          if origin_absent:
+              cfn.delete_stack(StackName=stack["StackId"])
+              cfn.get_waiter("stack_delete_complete").wait(StackName=stack["StackId"])
+              print("PASS: the failed edge stack was removed.")
+          PY
+  support:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Recover the failed production edge and request CloudFront account verification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: production, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Submit the previously authorised account verification request
+        run: |
+          python3 -m pip install --quiet boto3
+          python3 - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          assert boto3.client("sts", region_name="eu-north-1").get_caller_identity()["Account"]=="110156539003"
+          api = boto3.client("support", region_name="us-east-1")
+          subject = "CloudFront account verification for Amaris Mathematics Academy"
+          try:
+              existing = api.describe_cases(includeResolvedCases=False, includeCommunications=False)["cases"]
+              if any("cloudfront" in case["subject"].lower() and "verif" in case["subject"].lower() for case in existing):
+                  print("An open CloudFront verification case already exists.")
+                  raise SystemExit(0)
+              services = api.describe_services(language="en")["services"]
+              options = [(s["code"], c["code"]) for s in services for c in s["categories"]
+                         if "account" in s["name"].lower() and "verif" in c["name"].lower()]
+              if not options:
+                  options = [(s["code"], c["code"]) for s in services for c in s["categories"]
+                             if "account" in s["name"].lower() and c["code"] in {"other", "general-question"}]
+              if not options:
+                  raise SystemExit("BLOCK: AWS Support did not expose a suitable Account and Billing category.")
+              service, category = options[0]
+              case = api.create_case(subject=subject, serviceCode=service, categoryCode=category,
+                  issueType="customer-service", severityCode="low", language="en",
+                  communicationBody="Please verify this AWS account for CloudFront distribution creation. CloudFront returned HTTP 403 requesting account verification on 2 December 2026. Request ID 55952046-0a86-472f-8ccc-79798b92439e. We are using CloudFront for a Stockholm ECS application with a private VPC origin.")["caseId"]
+              print("CloudFront verification case submitted:", case)
+          except ClientError as exc:
+              raise SystemExit("BLOCK: AWS Support API returned "+exc.response["Error"]["Code"]+".") from None
+          PY
