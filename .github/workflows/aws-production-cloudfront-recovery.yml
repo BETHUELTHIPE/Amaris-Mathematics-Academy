@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   cleanup:
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Recover the failed production edge and request CloudFront account verification'
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Remove the unused production load balancer after CloudFront failed'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     environment:
@@ -71,27 +71,31 @@ jobs:
                   for attached in distribution.get("Origins", {}).get("Items", []):
                       assert not alb or attached["DomainName"]!=alb["DNSName"]
                       assert not origin_id or attached.get("VpcOriginConfig", {}).get("VpcOriginId")!=origin_id
+          import json
+          import subprocess
           origin_absent = not origin_id
           if origin_id:
-              try:
-                  origin = cdn.get_vpc_origin(Id=origin_id)
-                  assert origin["VpcOrigin"]["VpcOriginEndpointConfig"]["Arn"]==arn
-                  cdn.delete_vpc_origin(Id=origin_id, IfMatch=origin["ETag"])
-                  for _ in range(10):
-                      try:
-                          cdn.get_vpc_origin(Id=origin_id)
-                      except ClientError as exc:
-                          if exc.response["Error"]["Code"] != "NoSuchVpcOrigin":
-                              raise
-                          origin_absent = True
-                          break
-                      time.sleep(6)
-              except ClientError as exc:
-                  reason = exc.response["Error"]["Code"]
-                  if reason=="NoSuchVpcOrigin":
-                      origin_absent = True
+              def cloudfront_call(*args):
+                  return subprocess.run(["aws", "cloudfront", *args, "--output", "json"],
+                                        check=False, capture_output=True, text=True)
+              current = cloudfront_call("get-vpc-origin", "--id", origin_id)
+              if current.returncode == 0:
+                  origin = json.loads(current.stdout)
+                  assert origin["VpcOrigin"]["VpcOriginEndpointConfig"]["Arn"] == arn
+                  removed = cloudfront_call("delete-vpc-origin", "--id", origin_id, "--if-match", origin["ETag"])
+                  if removed.returncode == 0:
+                      for _ in range(10):
+                          found = cloudfront_call("get-vpc-origin", "--id", origin_id)
+                          if found.returncode and "NoSuchVpcOrigin" in found.stderr:
+                              origin_absent = True
+                              break
+                          time.sleep(6)
                   else:
-                      print("CloudFront retained its unused VPC origin:", reason)
+                      print("AWS still retains the unused VPC origin.")
+              elif "NoSuchVpcOrigin" in current.stderr:
+                  origin_absent = True
+              else:
+                  print("CloudFront origin lookup was unavailable; continuing with the verified unused load balancer.")
           if alb:
               assert alb["Scheme"]=="internal" and alb["LoadBalancerName"]=="amaris-production-alb"
               tags = elb.describe_tags(ResourceArns=[arn])["TagDescriptions"][0]["Tags"]
