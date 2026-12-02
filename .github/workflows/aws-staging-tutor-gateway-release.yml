@@ -1,0 +1,131 @@
+name: Apply the tutor sign-in header buffer fix to the AWS staging gateway
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-tutor-gateway-release.yml]
+
+permissions: {}
+
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  gateway:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Apply the verified tutor sign-in buffer fix to the AWS staging gateway'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Reload the verified staging gateway configuration with automatic rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          site=https://16.171.164.5
+          sha='269bd65b4c568ece8c6cb470296c79f17538a905'
+          state="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0]' --output json)"
+          jq -e '.status=="ACTIVE" and .desiredCount==2 and .runningCount==2 and .pendingCount==0 and
+                 (.deployments|length)==1 and .deploymentConfiguration.strategy=="BLUE_GREEN" and
+                 .deploymentConfiguration.alarms.rollback' <<<"$state" >/dev/null
+          curl -fsS --max-time 12 "$site/health/version/" | jq -e --arg sha "$sha" '.git_sha==$sha' >/dev/null
+          script="$RUNNER_TEMP/tutor-gateway-buffer.sh"
+          cat >"$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          exec 9>/run/amaris-alb-gateway.lock
+          flock -w 20 9
+          config=/opt/amaris-staging/nginx/default.conf
+          in_container=/etc/nginx/conf.d/default.conf
+          test -f "$config"
+          host_hash="$(sha256sum "$config" | cut -d' ' -f1)"
+          live_hash="$(docker exec amaris-gateway sha256sum "$in_container" | cut -d' ' -f1)"
+          [[ "$host_hash" == "$live_hash" ]]
+          docker exec amaris-gateway nginx -t
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp "$config" "$work/original"
+          python3 - "$work/original" "$work/candidate" <<'PY'
+          import sys
+          from pathlib import Path
+
+          original, candidate = map(Path, sys.argv[1:])
+          text = original.read_text()
+          position = "        proxy_pass http://amaris_public_alb;\n"
+          buffers = (
+              "        proxy_buffer_size 32k;\n"
+              "        proxy_buffers 8 32k;\n"
+              "        proxy_busy_buffers_size 64k;\n"
+          )
+          if text.count(position) != 1 or "listen 443 ssl" not in text or "X-Amaris-Network public-alb" not in text:
+              raise SystemExit("Unexpected staging gateway routing. Configuration was not modified.")
+          if position + buffers in text:
+              candidate.write_text(text)
+          elif "proxy_buffer_size" in text or "proxy_busy_buffers_size" in text:
+              raise SystemExit("Unexpected existing buffer settings. Configuration was not modified.")
+          else:
+              candidate.write_text(text.replace(position, position + buffers))
+          PY
+          if cmp -s "$work/original" "$work/candidate"; then
+            echo 'PASS: the staging gateway already has the expected session response buffers.'
+            exit 0
+          fi
+          restore() {
+            cat "$work/original" >"$config"
+            docker exec amaris-gateway nginx -t && docker exec amaris-gateway nginx -s reload
+            echo 'Restored the previous staging gateway configuration.'
+          }
+          trap 'restore; exit 1' ERR
+          cat "$work/candidate" >"$config"
+          docker exec amaris-gateway nginx -t
+          docker exec amaris-gateway nginx -s reload
+          sleep 2
+          headers="$(curl -fsS --max-time 12 --resolve 16.171.164.5:443:127.0.0.1 \
+            -D - -o /dev/null https://16.171.164.5/health/ready/) "
+          grep -Eiq '^X-Amaris-Network: public-alb' <<<"$headers"
+          docker exec amaris-gateway nginx -T 2>/dev/null | awk '/proxy_buffer_size 32k/ {found=1} END {exit !found}'
+          trap - ERR
+          echo 'PASS: the public staging gateway reloaded and is routing healthy ECS targets.'
+          HOST
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$script"
+          curl -fsS --max-time 15 "$site/health/version/" | jq -e --arg sha "$sha" '.git_sha==$sha' >/dev/null
+          curl -fsS --max-time 12 "$site/health/dependencies/" | jq -e '.dependencies.postgresql and .dependencies.redis' >/dev/null
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare Chromium and the staging diagnostic dependencies
+        run: |
+          python -m pip install --quiet 'playwright==1.57.0' 'boto3>=1.43.119,<2' 'psycopg[binary]==3.2.10' python-dotenv
+          python -m playwright install --with-deps chromium
+      - name: Verify tutor browser sign-in and six widths through the public gateway
+        env:
+          STAGING_TEST_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+          STAGING_TEST_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+          SUPABASE_AUTH_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: python -u deploy/aws/tutor-dashboard-readiness.py
