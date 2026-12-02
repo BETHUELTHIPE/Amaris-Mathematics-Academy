@@ -1,0 +1,100 @@
+name: Provision Amaris production HTTPS through CloudFront
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-edge.yml, deploy/aws/production/edge.json]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-production-edge
+  cancel-in-progress: false
+jobs:
+  edge:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Set up the approved AWS CloudFront production hostname'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Set up the CloudFront hostname and private ALB
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          aws cloudformation validate-template --template-body file://deploy/aws/production/edge.json >/dev/null
+          aws cloudformation wait stack-create-complete --stack-name amaris-production-runtime
+          foundation="$(aws cloudformation describe-stacks --stack-name amaris-production-foundation)"
+          runtime="$(aws cloudformation describe-stacks --stack-name amaris-production-runtime)"
+          output() {
+            jq -er --arg key "$1" '.Stacks[0].Outputs[] | select(.OutputKey==$key).OutputValue' <<< "$2"
+          }
+          [[ "$(output ClusterName "$foundation")" == amaris-ecs-production ]]
+          subnet_a="$(output PrivateSubnetA "$foundation")"
+          subnet_b="$(output PrivateSubnetB "$foundation")"
+          app_group="$(output ApplicationSecurityGroup "$runtime")"
+          alb_group="$(output LoadBalancerSecurityGroup "$runtime")"
+          prefix="$(aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing |
+            jq -er '.PrefixLists | select(length==1) | .[0].PrefixListId')"
+          disabled="$(aws cloudfront list-cache-policies --type managed |
+            jq -er '.CachePolicyList.Items[].CachePolicy | select(.CachePolicyConfig.Name=="Managed-CachingDisabled") | .Id')"
+          viewer="$(aws cloudfront list-origin-request-policies --type managed |
+            jq -er '.OriginRequestPolicyList.Items[].OriginRequestPolicy | select(.OriginRequestPolicyConfig.Name=="Managed-AllViewer") | .Id')"
+          stack=amaris-production-edge
+          if ! aws cloudformation describe-stacks --stack-name "$stack" > "$RUNNER_TEMP/edge.json" 2> "$RUNNER_TEMP/edge.err"; then
+            grep -Fq "Stack with id $stack does not exist" "$RUNNER_TEMP/edge.err" || { cat "$RUNNER_TEMP/edge.err" >&2; exit 1; }
+            change="edge-$GITHUB_RUN_ID"
+            aws cloudformation create-change-set --stack-name "$stack" --change-set-name "$change" --change-set-type CREATE \
+              --template-body file://deploy/aws/production/edge.json --tags Key=Environment,Value=production Key=Project,Value=Amaris \
+              --parameters ParameterKey=PrivateSubnetA,ParameterValue="$subnet_a" ParameterKey=PrivateSubnetB,ParameterValue="$subnet_b" \
+              ParameterKey=ApplicationSecurityGroup,ParameterValue="$app_group" ParameterKey=LoadBalancerSecurityGroup,ParameterValue="$alb_group" \
+              ParameterKey=OriginPrefixList,ParameterValue="$prefix" ParameterKey=CachingDisabledPolicy,ParameterValue="$disabled" \
+              ParameterKey=AllViewerPolicy,ParameterValue="$viewer" >/dev/null
+            aws cloudformation wait change-set-create-complete --stack-name "$stack" --change-set-name "$change"
+            aws cloudformation describe-change-set --stack-name "$stack" --change-set-name "$change" > "$RUNNER_TEMP/edge-changes.json"
+            jq -e '(.Changes|length)==6 and all(.Changes[].ResourceChange; .Action=="Add" and
+              (.ResourceType as $type | ["AWS::EC2::SecurityGroupIngress","AWS::ElasticLoadBalancingV2::LoadBalancer",
+               "AWS::ElasticLoadBalancingV2::Listener","AWS::CloudFront::VpcOrigin","AWS::CloudFront::Distribution"] | index($type)!=null))' "$RUNNER_TEMP/edge-changes.json" >/dev/null
+            aws cloudformation execute-change-set --stack-name "$stack" --change-set-name "$change"
+            aws cloudformation wait stack-create-complete --stack-name "$stack"
+          fi
+          state="$(aws cloudformation describe-stacks --stack-name "$stack")"
+          jq -e '.Stacks[0].StackStatus=="CREATE_COMPLETE"' <<< "$state" >/dev/null
+          domain="$(output CloudFrontDomain "$state")"
+          dist="$(output CloudFrontDistribution "$state")"
+          alb="$(output PrivateLoadBalancer "$state")"
+          [[ "$domain" =~ ^[a-z0-9]+\.cloudfront\.net$ ]]
+          aws elbv2 describe-load-balancers --load-balancer-arns "$alb" |
+            jq -e '.LoadBalancers[0] | .Scheme=="internal" and .State.Code=="active"' >/dev/null
+          aws cloudfront get-distribution --id "$dist" |
+            jq -e '.Distribution | .Status=="Deployed" and .DistributionConfig.Enabled and
+              .DistributionConfig.ViewerCertificate.CloudFrontDefaultCertificate and
+              .DistributionConfig.DefaultCacheBehavior.ViewerProtocolPolicy=="redirect-to-https"' >/dev/null
+          code="$(curl --silent --show-error --max-time 25 -o "$RUNNER_TEMP/edge-response" -w '%{http_code}' "https://$domain/")"
+          [[ "$code" == 503 ]]
+          grep -Fxq 'Amaris production is being prepared.' "$RUNNER_TEMP/edge-response"
+          printf 'PASS: https://%s reaches the private Stockholm origin over CloudFront.\n' "$domain" | tee -a "$GITHUB_STEP_SUMMARY"
