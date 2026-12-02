@@ -1,0 +1,97 @@
+name: Check production capacity prices and HTTPS configuration
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-capacity-preflight.yml]
+permissions: {}
+jobs:
+  estimate:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: production, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      PRODUCTION_SITE_URL: ${{ vars.AWS_PRODUCTION_SITE_URL }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read Stockholm task sizes, certificate readiness and on-demand rates
+        run: |
+          python3 -m pip install --quiet boto3
+          python3 - <<'PY'
+          import concurrent.futures
+          import json
+          import os
+          from urllib.parse import urlsplit
+          import boto3
+          from botocore.exceptions import ClientError
+
+          region = "eu-north-1"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == "110156539003"
+          ecs = session.client("ecs")
+          for family in ("amaris-ecs-staging-alb-web:33", "amaris-ecs-staging-singleton-jobs:13"):
+              td = ecs.describe_task_definition(taskDefinition=family)["taskDefinition"]
+              units = int(td.get("cpu") or 0) or sum(c.get("cpu") or 0 for c in td["containerDefinitions"])
+              mib = int(td.get("memory") or 0) or sum(c.get("memoryReservation") or c.get("memory") or 0 for c in td["containerDefinitions"])
+              print(f"Staging reference size {family.split(\":\")[0]}: {units} CPU units, {mib} MiB")
+          host = urlsplit(os.getenv("PRODUCTION_SITE_URL", "")).hostname
+          certs = [c for page in session.client("acm").get_paginator("list_certificates").paginate(CertificateStatuses=["ISSUED"])
+                   for c in page["CertificateSummaryList"]]
+          def matches(name):
+              return bool(host and (name == host or (name.startswith("*.") and host.split(".", 1)[-1] == name[2:])))
+          matching = [cert for cert in certs if any(matches(name) for name in
+                      (cert["DomainName"], *cert.get("SubjectAlternativeNameSummaries", [])))]
+          print(f"Protected production HTTPS hostname configured: {bool(host)}; matching issued certificate: {bool(matching)}.")
+
+          pricing = session.client("pricing", region_name="us-east-1")
+          products = [
+              ("Fargate ARM", "AmazonECS", "usagetype", "Fargate-ARM"),
+              ("Application Load Balancer", "AWSELB", "usagetype", "LoadBalancerUsage"),
+              ("NAT gateway", "AmazonEC2", "usagetype", "NatGateway"),
+              ("Public IPv4", "AmazonVPC", "usagetype", "PublicIPv4"),
+              ("Valkey", "AmazonElastiCache", "instanceType", "cache.t4g.micro"),
+          ]
+          def get_rates(row):
+              label, service, key, value = row
+              filters = [{"Type": "TERM_MATCH", "Field": "regionCode", "Value": region},
+                         {"Type": "CONTAINS", "Field": key, "Value": value}]
+              try:
+                  listing = pricing.get_paginator("get_products").paginate(ServiceCode=service, Filters=filters,
+                                                                             PaginationConfig={"MaxItems": 100})
+                  rates = set()
+                  for page in listing:
+                      for raw in page["PriceList"]:
+                          data = json.loads(raw)
+                          attrs = data["product"]["attributes"]
+                          for term in data["terms"].get("OnDemand", {}).values():
+                              for item in term["priceDimensions"].values():
+                                  usd = item["pricePerUnit"].get("USD")
+                                  if usd and float(usd) > 0:
+                                      rates.add((attrs.get("usagetype", ""), attrs.get("cacheEngine", ""),
+                                                 item["unit"], usd))
+                  return label, sorted(rates)
+              except ClientError as exc:
+                  return label, exc.response["Error"]["Code"]
+          with concurrent.futures.ThreadPoolExecutor() as pool:
+              for name, result in pool.map(get_rates, products):
+                  print(f"{name}: {result}")
+          PY
