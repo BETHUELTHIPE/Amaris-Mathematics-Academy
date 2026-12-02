@@ -1,0 +1,122 @@
+name: Migrate the verified production backup connection to AWS
+
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-backup-source-migration.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-production-backup-source-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Move the existing production backup connection to AWS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      PRODUCTION_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - name: Authenticate with the production deployment role
+        if: env.PRODUCTION_AWS_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.PRODUCTION_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Authenticate with AWS credentials from the protected production environment
+        if: env.PRODUCTION_AWS_ROLE == ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Authenticate the source and write the encrypted connection to Parameter Store
+        env:
+          PRIOR_SOURCE_AUTH: ${{ secrets.RENDER_API_KEY }}
+          AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'find "$work" -type f -exec shred -u {} +; rm -rf "$work"' EXIT
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          python3 - "$work" <<'PY'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import sys
+          import urllib.request
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          class RejectRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          work = Path(sys.argv[1])
+          key = os.getenv("AMARIS_BACKUP_PASSPHRASE", "")
+          token = os.getenv("PRIOR_SOURCE_AUTH", "")
+          if len(key) < 32 or not token:
+              raise SystemExit("The protected migration or encryption settings are unavailable.")
+          try:
+              request = urllib.request.Request(
+                  "https://api.render.com/v1/services/srv-dapn6b3tqb8s73d3r7n0/env-vars/DATABASE_URL",
+                  headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+              )
+              with urllib.request.build_opener(RejectRedirect()).open(request, timeout=15) as response:
+                  value = json.loads(response.read(65536))["value"]
+              url = urlsplit(value)
+              project = "epkcuseloinygkakxxdu"
+              host = url.hostname or ""
+              identity = host == f"db.{project}.supabase.co" or (
+                  host.endswith(".pooler.supabase.com") and (url.username or "").endswith("." + project)
+              )
+              if (url.scheme not in {"postgres", "postgresql"} or url.path != "/postgres" or
+                      not identity or not url.username or not url.password or
+                      any(ord(character) < 32 for character in value)):
+                  raise ValueError("Invalid production connection")
+          except Exception:
+              raise SystemExit("The prior backup source did not provide a valid production Supabase connection.") from None
+
+          (work / "connection").write_text(value, encoding="utf-8")
+          (work / "docker.env").write_text("SOURCE_DATABASE_URL=" + value + "\n", encoding="utf-8")
+          (work / "key").write_text(hmac.new(
+              key.encode(), b"amaris-production-backup-connection-v1", hashlib.sha256
+          ).hexdigest(), encoding="ascii")
+          PY
+
+          if ! result="$(docker run --rm --env-file "$work/docker.env" \
+              -e PGSSLMODE=require -e PGCONNECT_TIMEOUT=10 -e PGOPTIONS='-c default_transaction_read_only=on' \
+              postgres:17-alpine sh -ec 'psql "$SOURCE_DATABASE_URL" -AtX -v ON_ERROR_STOP=1 -c "SHOW transaction_read_only"' \
+              2>"$work/database-error.log")"; then
+            echo 'The prior backup credential failed production database authentication.' >&2
+            exit 1
+          fi
+          [[ "$result" == on ]]
+          echo 'Verified production database authentication with a read-only session.'
+          gpg --batch --quiet --pinentry-mode loopback --passphrase-file "$work/key" \
+              --symmetric --cipher-algo AES256 --armor --output "$work/sealed" "$work/connection"
+          aws ssm put-parameter --name '/amaris/aws-production/backups/supabase-connection' --type SecureString --tier Standard \
+              --description 'Production Supabase backup connection, sealed with the protected backup key' \
+              --value "file://$work/sealed" --no-overwrite --query Version --output text >/dev/null
+          aws ssm get-parameter --name '/amaris/aws-production/backups/supabase-connection' --with-decryption \
+              --query Parameter.Value --output text > "$work/received"
+          gpg --batch --quiet --pinentry-mode loopback --passphrase-file "$work/key" \
+              --decrypt --output "$work/recovered" "$work/received"
+          cmp --silent "$work/connection" "$work/recovered"
+          echo 'Verified that Parameter Store returned the same sealed backup connection.'
