@@ -1,0 +1,107 @@
+name: Set the approved Amaris production budget
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-budget.yml]
+permissions: {}
+concurrency:
+  group: amaris-production-budget
+  cancel-in-progress: false
+jobs:
+  budget:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Activate the approved production budget alerts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Enable production cost allocation and the 70 percent budget alert
+        env:
+          APPROVED_BUDGET_EMAIL: ${{ secrets.AWS_BUDGET_NOTIFICATION_EMAIL }}
+        run: |
+          python3 -m pip install --quiet boto3
+          python3 - <<'PY'
+          import os
+          import boto3
+          from botocore.exceptions import ClientError
+
+          account = boto3.client("sts", region_name="eu-north-1").get_caller_identity()["Account"]
+          assert account == "110156539003"
+          budgets = boto3.client("budgets", region_name="us-east-1")
+          costs = boto3.client("ce", region_name="us-east-1")
+          tags = ("Environment", "Project")
+          rows = costs.list_cost_allocation_tags(TagKeys=list(tags))["CostAllocationTags"]
+          inactive = [{"TagKey": row["TagKey"], "Status": "Active"} for row in rows if row["Status"] != "Active"]
+          if inactive:
+              result = costs.update_cost_allocation_tags_status(CostAllocationTagsStatus=inactive)
+              assert not result.get("Errors")
+          missing = set(tags) - {row["TagKey"] for row in rows}
+          assert not missing, "AWS billing has not published both production allocation tags yet"
+          address = os.getenv("APPROVED_BUDGET_EMAIL", "").strip().lower()
+          if not address:
+              addresses = set()
+              for page in budgets.get_paginator("describe_budgets").paginate(AccountId=account):
+                  for row in page["Budgets"]:
+                      name = row["BudgetName"]
+                      if "amaris" not in name.lower():
+                          continue
+                      for group in budgets.get_paginator("describe_notifications_for_budget").paginate(AccountId=account, BudgetName=name):
+                          for notice in group["Notifications"]:
+                              subs = budgets.describe_subscribers_for_notification(AccountId=account, BudgetName=name, Notification={
+                                  k: notice[k] for k in ("NotificationType", "ComparisonOperator", "Threshold", "ThresholdType")
+                              })["Subscribers"]
+                              addresses.update(sub["Address"].lower() for sub in subs if sub["SubscriptionType"] == "EMAIL")
+              if len(addresses) != 1:
+                  raise SystemExit("BLOCK: protected AWS Budget email is missing and existing Amaris alerts do not identify one recipient.")
+              address = addresses.pop()
+          assert "@" in address and "\\n" not in address
+          name = "Amaris-production-monthly"
+          limit = {"Amount": "169.08", "Unit": "USD"}
+          scope = {"And": [{"Tags": {"Key": "Environment", "Values": ["production"]}},
+                           {"Tags": {"Key": "Project", "Values": ["Amaris"]}}]}
+          notifications = [{"Notification": {"NotificationType": kind, "ComparisonOperator": "GREATER_THAN",
+                                              "Threshold": value, "ThresholdType": "PERCENTAGE"},
+                            "Subscribers": [{"SubscriptionType": "EMAIL", "Address": address}]}
+                           for kind, value in (("ACTUAL", 70), ("FORECASTED", 100))]
+          try:
+              actual = budgets.describe_budget(AccountId=account, BudgetName=name)['Budget']
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] != "NotFoundException":
+                  raise
+              budgets.create_budget(AccountId=account, Budget={
+                  "BudgetName": name, "BudgetType": "COST", "BudgetLimit": limit, "TimeUnit": "MONTHLY",
+                  "FilterExpression": scope, "Metrics": ["UnblendedCost"],
+              }, NotificationsWithSubscribers=notifications)
+              actual = budgets.describe_budget(AccountId=account, BudgetName=name)['Budget']
+          assert actual["BudgetLimit"] == limit and actual["FilterExpression"] == scope
+          notices = budgets.describe_notifications_for_budget(AccountId=account, BudgetName=name)["Notifications"]
+          assert {(row["NotificationType"], row["Threshold"]) for row in notices} >= {("ACTUAL", 70), ("FORECASTED", 100)}
+          print("PASS: production-only monthly AWS budget and actual 70% / forecast 100% alerts are configured.")
+          PY
