@@ -20,6 +20,9 @@ jobs:
       AWS_PAGER: ''
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - name: Require successful tested image and fresh recovery backup
         env:
           GH_TOKEN: ${{ github.token }}
@@ -60,8 +63,8 @@ jobs:
       - name: Test the exact personnel image, private archives and admin email generation
         run: |
           python -u - <<'PY'
-          import copy,os,re,time,boto3
-          from botocore.exceptions import ClientError
+          import copy,os,re,subprocess,tempfile,time,boto3
+          from pathlib import Path
           account="110156539003"
           region="eu-north-1"
           release="32c416cf256bf8ca69b680de7ccefdd58d2a24c5"
@@ -127,6 +130,7 @@ jobs:
           executor=MigrationExecutor(connection)
           plan=executor.migration_plan(executor.loader.graph.leaf_nodes())
           assert [(m.app_label,m.name,back) for m,back in plan] in ([],[("content","0030_tutor_personnel_forms",False)])
+          print("PASS: candidate is connected to the expected AWS and Supabase staging runtime.",flush=True)
           call_command("migrate",interactive=False,verbosity=0)
           call_command("migrate",check_unapplied=True,interactive=False,verbosity=0)
           with connection.cursor() as c:
@@ -218,7 +222,36 @@ jobs:
           print("PASS: authenticated to staging SMTP without sending a personnel notification.",flush=True)
           '''
           wrapped = "import sys,traceback\ntry:\n    exec(compile(" + repr(program) + ", 'personnel-acceptance', 'exec'), {})\nexcept (Exception, SystemExit) as error:\n    line = traceback.extract_tb(error.__traceback__)[-1].lineno\n    print(f'BLOCK: personnel script line {line} ({type(error).__name__}).', flush=True)\n    sys.exit(1)"
+          wrapped = "import sys\n" + "sys.stdout = open('/tmp/amaris-personnel-canary.log', 'w', buffering=1)\n" + wrapped
           backend["command"]=["python","-c",wrapped]
+
+          def host_evidence(row):
+              host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+              instance=host["ec2InstanceId"]
+              assert instance in {"i-02855f007d15af597","i-04918fba31c9802e5"}
+              script=r'''
+          set -euo pipefail
+          [[ "$1" =~ ^[a-f0-9]{32}$ ]]
+          mapfile -t ids < <(docker ps -aq --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)
+          if (( ${#ids[@]} != 1 )); then
+            echo 'BLOCK: the isolated ECS container is unavailable for evidence.'
+            exit 0
+          fi
+          cid="${ids[0]}"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          if docker cp "$cid:/tmp/amaris-personnel-canary.log" "$scratch/out" >/dev/null 2>&1; then
+            awk '/^(PASS:|BLOCK:)/ {print}' "$scratch/out"
+          else
+            echo 'BLOCK: the isolated container did not start its personnel check.'
+            docker inspect --format 'Exit code {{.State.ExitCode}} OOM {{.State.OOMKilled}}' "$cid"
+          fi
+          '''
+              with tempfile.TemporaryDirectory() as directory:
+                  path=Path(directory)/"evidence.sh"
+                  path.write_text(script)
+                  subprocess.run(["bash","deploy/aws/ecs/run-on-host.sh",instance,str(path),row["taskArn"].rsplit("/",1)[-1]],check=True,timeout=180)
+
           backend["logConfiguration"]={"logDriver":"awslogs","options":{"awslogs-group":"/amaris/mathematics-academy/staging","awslogs-region":region,"awslogs-stream-prefix":"personnel-acceptance"}}
           task={k:copy.deepcopy(v) for k,v in base.items() if k in ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members and v is not None}
           task["family"]="amaris-ecs-staging-personnel-acceptance"
@@ -236,23 +269,7 @@ jobs:
                       hint=(row.get("stoppedReason","")+" "+container.get("reason","")).lower()
                       kinds={"resourceinitializationerror":"resource-initialization","cannotpullcontainererror":"image-pull","outofmemoryerror":"out-of-memory","execution resource":"startup-resource","cannotstartcontainererror":"container-start"}
                       print("Task stop category:",row.get("stopCode"),"exit code:",container.get("exitCode"),"detail:",next((category for word,category in kinds.items() if word in hint),"unspecified"),flush=True)
-                      time.sleep(5)
-                      stream="personnel-acceptance/backend/"+arn.rsplit("/",1)[-1]
-                      for log_attempt in range(4):
-                          try:
-                              rows=s.client("logs").get_log_events(logGroupName="/amaris/mathematics-academy/staging",logStreamName=stream,startFromHead=True)["events"]
-                              for item in rows:
-                                  for line in item["message"].splitlines():
-                                      if line.startswith(("PASS:","BLOCK:")):
-                                          print(line)
-                              if rows:
-                                  break
-                          except ClientError as error:
-                              if log_attempt==3:
-                                  print("CloudWatch evidence availability:",error.response["Error"]["Code"])
-                          time.sleep(4)
-                      else:
-                          print("No CloudWatch lines recorded for the one-off staging task.")
+                      host_evidence(row)
                       assert row["containers"][0].get("exitCode")==0,"Personnel acceptance failed"
                       print("PASS: isolated actual personnel acceptance task exited zero; live web and jobs service unchanged.")
                       break
