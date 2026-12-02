@@ -71,10 +71,10 @@ jobs:
           import os
           import sys
           import time
+          import traceback
           from datetime import timedelta
           from decimal import Decimal
           from pathlib import Path
-          from types import SimpleNamespace
           from uuid import uuid4
           from urllib.parse import urlsplit
 
@@ -93,6 +93,7 @@ jobs:
           from django.db import connection, transaction
           from django.utils import timezone
           from rest_framework.test import APIRequestFactory, force_authenticate
+          from content.authentication import SupabaseStudentPrincipal
           from content.homework_views import StudentHomeworkView, TutorHomeworkDownloadView
           from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
           from content.services.homework_storage import read_verified, replicate_one
@@ -161,7 +162,7 @@ jobs:
                   sample = b"Synthetic algebra homework for storage acceptance."
                   def upload():
                       request = factory.post("/homework/", {"file": SimpleUploadedFile("synthetic.txt", sample)}, format="multipart", secure=True)
-                      force_authenticate(request, user=SimpleNamespace(is_authenticated=True, student=student))
+                      force_authenticate(request, user=SupabaseStudentPrincipal(student=student, supabase_user_id=str(student.supabase_user_id), email=student.email))
                       return StudentHomeworkView.as_view()(request,reference=name)
                   assert upload().status_code == 201
                   record.refresh_from_db()
@@ -183,7 +184,8 @@ jobs:
                   transaction.set_rollback(True)
               assert not LiveClassBooking.objects.filter(reference=name).exists()
           except Exception as error:
-              print(f"BLOCK: {stage} ({type(error).__name__}).", file=sys.stderr, flush=True)
+              point = traceback.extract_tb(error.__traceback__)[-1]
+              print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}).", file=sys.stderr, flush=True)
               raise SystemExit(1) from None
           finally:
               if key:
