@@ -18,6 +18,13 @@ BASE=f"https://{PROJECT}.supabase.co/auth/v1/admin/users"
 SHA="269bd65b4c568ece8c6cb470296c79f17538a905"
 ACCOUNT="110156539003"
 
+def annotate(level, message):
+    """Print a plain line and a GitHub annotation. Annotations survive when job logs are unreadable.
+    Only stage names, HTTP status codes and our own assertion text are ever passed in: never credentials."""
+    print(message, flush=True)
+    print(f"::{level} title=Tutor dashboard gate::{message}", flush=True)
+
+
 def request(url, headers=None, method="GET", data=None):
     req=urllib.request.Request(url,headers={"Accept":"application/json",**(headers or {}),**({"Content-Type":"application/json"} if data is not None else {})},method=method,data=json.dumps(data).encode() if data is not None else None)
     with urllib.request.urlopen(req,timeout=20) as reply:
@@ -46,7 +53,14 @@ def runtime():
     return config
 
 def main():
-    assert request(ORIGIN+"/health/version/")["git_sha"]==SHA
+    try:
+        deployed=str(request(ORIGIN+"/health/version/").get("git_sha"))
+    except Exception as exc:
+        annotate("error",f"BLOCK: staging origin /health/version/ unreachable ({type(exc).__name__}).")
+        raise SystemExit(1) from None
+    if deployed!=SHA:
+        annotate("error",f"BLOCK: deployed git_sha {deployed[:12]} differs from the pinned {SHA[:12]}; deploy the pinned release or update SHA.")
+        raise SystemExit(1)
     email=os.getenv("STAGING_TEST_TUTOR_EMAIL","").strip()
     password=os.getenv("STAGING_TEST_TUTOR_PASSWORD","")
     auth_id=None
@@ -87,7 +101,7 @@ def main():
                 assert "tutor" in dashboard
                 print("PASS: genuine approved tutor authenticated against deployed private Django API.",flush=True)
             except urllib.error.HTTPError as exc:
-                print("BLOCK: direct authentication/API HTTP",exc.code,flush=True)
+                annotate("error",f"BLOCK: direct authentication/API HTTP {exc.code}")
                 raise
         else:
             print("Protected staging publishable key unavailable for direct preflight; testing browser only.",flush=True)
@@ -125,7 +139,7 @@ def main():
             loc=urlsplit(page.url)
             if loc.path!="/tutor/dashboard":
                 outcome="email-not-verified" if loc.path=="/tutor/verify-email" else "invalid-credentials" if "error=credentials" in loc.query else "auth-unavailable"
-                print("BLOCK: tutor login result:",outcome,flush=True)
+                annotate("error",f"BLOCK: tutor login result: {outcome}")
                 raise RuntimeError("Tutor login rejected")
             stage="tutor-approved-dashboard"
             page.get_by_role("heading",name="Your teaching slots").wait_for()
@@ -148,10 +162,14 @@ def main():
             page.reload(wait_until="domcontentloaded")
             page.get_by_role("heading",name="Your teaching slots").wait_for()
             print("PASS: tutor session persists after reload.",flush=True)
+            annotate("notice","PASS: every tutor dashboard gate stage completed (login, responsive sections 320-1920px, session persistence).")
             ctx.close()
             browser.close()
     except Exception as exc:
-        print(f"BLOCK: {stage} failed ({type(exc).__name__}). No credentials or personal records logged.",flush=True)
+        # Our own assertions/errors carry safe, developer-written text (for example "Overflow at 320px in Earnings").
+        # Playwright and database errors are never echoed: their call logs can contain typed credentials.
+        detail=f": {str(exc)[:160]}" if type(exc) in (AssertionError,RuntimeError) and str(exc) else ""
+        annotate("error",f"BLOCK: {stage} failed ({type(exc).__name__}){detail}. No credentials or personal records logged.")
         raise SystemExit(1) from None
     finally:
         if db:
