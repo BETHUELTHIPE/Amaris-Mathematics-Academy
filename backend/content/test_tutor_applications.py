@@ -70,6 +70,7 @@ class TutorApplicationJourneyTests(TestCase):
         return self.api.post(self.endpoint, self.form(**changes), format="multipart", secure=True)
 
     def test_complete_authenticated_application_owner_download_and_email(self):
+        existing_groups = set(Group.objects.values_list("name", flat=True))
         self.assertIsNone(self.api.get(self.endpoint, secure=True).data["application"])
         result = self.submit(email="attacker@example.test", status="shortlisted", acknowledgement_sent_at="2026-01-01")
         self.assertEqual(result.status_code, 201, result.data)
@@ -80,7 +81,7 @@ class TutorApplicationJourneyTests(TestCase):
         self.assertIsNotNone(application.acknowledgement_sent_at)
         self.assertEqual(StudentRecord.objects.count(), 0)
         self.assertEqual(get_user_model().objects.count(), 0)
-        self.assertEqual(Group.objects.count(), 0)
+        self.assertEqual(set(Group.objects.values_list("name", flat=True)), existing_groups)
         self.enqueue.assert_called_once()
         self.assertNotIn("storage_path", str(result.data))
         self.assertNotIn("review_notes", str(result.data))
