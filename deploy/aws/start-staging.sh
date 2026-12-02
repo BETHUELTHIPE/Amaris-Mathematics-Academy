@@ -159,6 +159,10 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For \$remote_addr;
         proxy_pass http://amaris-frontend:3000;
+        # Supabase session cookies need bounded upstream response-header space (same as blue-green/proxy/cms.conf).
+        proxy_buffer_size 32k;
+        proxy_buffers 8 32k;
+        proxy_busy_buffers_size 64k;
     }
 }
 NGINX
