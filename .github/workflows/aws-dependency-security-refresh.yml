@@ -1,0 +1,49 @@
+name: Resolve and verify AWS frontend dependency remediation
+on:
+  push:
+    branches: [fix/aws-dependency-security-20261201]
+    paths: [frontend/package.json, frontend/worker/index.ts, .github/workflows/aws-dependency-security-refresh.yml]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: aws-dependency-security-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/fix/aws-dependency-security-20261201'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions: {contents: write}
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Resolve patched versions with scripts disabled
+        run: npm install --package-lock-only --ignore-scripts
+      - name: Apply non-breaking dependency fixes
+        run: |
+          set +e
+          npm audit fix --package-lock-only --ignore-scripts
+          code=$?
+          set -e
+          test "$code" -le 1
+      - name: Require security audit before executing dependency code
+        run: npm audit --audit-level=high
+      - name: Preserve verified lockfile on security branch only
+        run: |
+          if ! git diff --quiet -- package.json package-lock.json; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add package.json package-lock.json
+            git commit -m 'security: resolve verified patched dependencies for AWS frontend'
+            git push origin HEAD:fix/aws-dependency-security-20261201
+          fi
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm audit --audit-level=high
