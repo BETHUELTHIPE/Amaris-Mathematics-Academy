@@ -1,0 +1,119 @@
+name: Verify the remaining production release prerequisites
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-release-prerequisites.yml]
+permissions: {}
+jobs:
+  aws:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: production, deployment: false}
+    permissions: {id-token: write, deployments: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Check AWS Support, production configuration, and GitHub access boundaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROD_RUNTIME: ${{ secrets.AMARIS_PRODUCTION_RUNTIME_ENV }}
+          PROD_DATABASE: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL }}
+          PROD_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME }}
+          PROD_DB_ALTERNATE: ${{ secrets.DATABASE_URL }}
+          PROD_ZOOM: ${{ secrets.ZOOM_PRODUCTION_ATTENDANCE_WEBHOOK_SECRET }}
+        run: |
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2'
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from urllib.parse import urlsplit
+          import boto3
+          from botocore.exceptions import ClientError
+          s=boto3.Session(region_name="eu-north-1")
+          assert s.client("sts").get_caller_identity()["Account"]=="110156539003"
+          support=s.client("support", region_name="us-east-1")
+          rows=support.describe_cases(includeResolvedCases=True, includeCommunications=False)["cases"]
+          case=next((c for c in rows if "cloudfront" in c["subject"].lower() and "verif" in c["subject"].lower()),None)
+          if case:
+              print("CloudFront case:",case.get("displayId","available"),"status:",case["status"])
+              notes=support.describe_communications(caseId=case["caseId"],maxResults=10)["communications"]
+              print("CloudFront AWS reply recorded:",any("amazon" in n.get("submittedBy","").lower() or "aws support" in n.get("submittedBy","").lower() for n in notes))
+          else:
+              print("CloudFront verification case was not returned by AWS Support.")
+          iam=s.client("iam")
+          providers=iam.list_open_id_connect_providers()["OpenIDConnectProviderList"]
+          github=next((v["Arn"] for v in providers if v["Arn"].endswith("oidc-provider/token.actions.githubusercontent.com")),None)
+          print("GitHub AWS OIDC provider with STS audience:",bool(github and "sts.amazonaws.com" in iam.get_open_id_connect_provider(OpenIDConnectProviderArn=github)["ClientIDList"]))
+          print("Dedicated production configuration available:",{k:bool(os.getenv(k)) for k in ("PROD_RUNTIME","PROD_DATABASE","PROD_ROLE","PROD_ZOOM")})
+          alternate=urlsplit(os.getenv("PROD_DB_ALTERNATE",""))
+          project="epkcuseloinygkakxxdu"
+          print("Alternate protected database matches production project:",bool(alternate.hostname and (alternate.hostname==f"db.{project}.supabase.co" or (alternate.hostname.endswith(".pooler.supabase.com") and (alternate.username or "").endswith("."+project)))))
+          ssm=s.client("ssm")
+          params=[v for p in ssm.get_paginator("describe_parameters").paginate(ParameterFilters=[{"Key":"Path","Option":"Recursive","Values":["/amaris/production"]}]) for v in p["Parameters"]]
+          print("Protected production SSM parameter count:",len(params))
+          print("Protected production SSM has application runtime:",any(p["Type"]=="SecureString" and p["Name"].endswith(("/runtime-env","/application/env")) for p in params))
+          e=subprocess.run(["gh","api","repos/"+os.environ["GITHUB_REPOSITORY"]+"/environments/production"],capture_output=True,text=True)
+          if e.returncode:
+              print("GitHub production reviewer policy unavailable to the workflow token.")
+          else:
+              result=json.loads(e.stdout)
+              rules=result.get("protection_rules",[])
+              print("GitHub production required reviewers:",sum(len(r.get("reviewers",[])) for r in rules if r.get("type")=="required_reviewers"))
+              print("GitHub production branch restriction:",result.get("deployment_branch_policy"))
+          PY
+  zoom:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: {name: staging, deployment: false}
+    env:
+      ZOOM_STAGING_ACCOUNT: ${{ secrets.ZOOM_ATTENDANCE_ACCOUNT_ID || secrets.ZOOM_ACCOUNT_ID }}
+      ZOOM_STAGING_CLIENT: ${{ secrets.ZOOM_STAGING_CLIENT_ID || secrets.ZOOM_CLIENT_ID }}
+      ZOOM_STAGING_SECRET: ${{ secrets.ZOOM_STAGING_CLIENT_SECRET || secrets.ZOOM_CLIENT_SECRET }}
+    steps:
+      - name: Check staging Zoom authentication without printing tokens
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          values=[os.getenv(k,"") for k in ("ZOOM_STAGING_ACCOUNT","ZOOM_STAGING_CLIENT","ZOOM_STAGING_SECRET")]
+          if not all(values):
+              print("Zoom staging OAuth credential presence:",[bool(v) for v in values])
+              raise SystemExit(0)
+          account,client,secret=values
+          data=urllib.parse.urlencode({"grant_type":"account_credentials","account_id":account}).encode()
+          headers={"Authorization":"Basic "+base64.b64encode(f"{client}:{secret}".encode()).decode(),"Content-Type":"application/x-www-form-urlencoded"}
+          try:
+              with urllib.request.urlopen(urllib.request.Request("https://zoom.us/oauth/token",data=data,headers=headers),timeout=20) as reply:
+                  token=json.load(reply)
+              print("Staging Zoom OAuth token accepted:",bool(token.get("access_token")))
+              scopes=token.get("scope","").split()
+              print("Zoom meeting creation scope present:",any(v.startswith(("meeting:write","meeting:write:meeting")) for v in scopes))
+          except urllib.error.HTTPError as exc:
+              print("Staging Zoom OAuth rejected the protected credentials with HTTP",exc.code)
+          PY
