@@ -1,0 +1,84 @@
+name: Establish short-lived production preflight identity
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-github-identity.yml, deploy/aws/production/github-identity.json]
+permissions: {}
+concurrency:
+  group: amaris-production-oidc-bootstrap
+  cancel-in-progress: false
+jobs:
+  bootstrap:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Establish dedicated short-lived production GitHub preflight access'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: {name: production, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Configure only the branch-scoped read-only production role
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          name=amaris-production-github-identity
+          provider=arn:aws:iam::110156539003:oidc-provider/token.actions.githubusercontent.com
+          if aws cloudformation describe-stacks --stack-name "$name" > "$RUNNER_TEMP/stack" 2> "$RUNNER_TEMP/err"; then
+            jq -e '.Stacks[0].StackStatus=="CREATE_COMPLETE" or .Stacks[0].StackStatus=="UPDATE_COMPLETE"' "$RUNNER_TEMP/stack" >/dev/null
+          else
+            grep -Fq "Stack with id $name does not exist" "$RUNNER_TEMP/err" || { cat "$RUNNER_TEMP/err" >&2; exit 1; }
+            register=true
+            if aws iam list-open-id-connect-providers | jq -e --arg p "$provider" 'any(.OpenIDConnectProviderList[]; .Arn==$p)' >/dev/null; then
+              aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$provider" |
+                jq -e '.Url=="token.actions.githubusercontent.com" and (.ClientIDList|index("sts.amazonaws.com")!=null)' >/dev/null
+              register=false
+            fi
+            aws cloudformation deploy --stack-name "$name" --template-file deploy/aws/production/github-identity.json \
+              --capabilities CAPABILITY_NAMED_IAM --parameter-overrides "CreateGitHubProvider=$register" \
+              --no-fail-on-empty-changeset --tags Environment=production Project=Amaris
+          fi
+  verify:
+    needs: bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {id-token: write}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: arn:aws:iam::110156539003:role/amaris-production-github-preflight
+          role-duration-seconds: 900
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Confirm short-lived access to only the intended production infrastructure
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity | jq -e '.Arn|contains(":assumed-role/amaris-production-github-preflight/")' >/dev/null
+          aws ecs describe-clusters --clusters amaris-ecs-production | jq -e '.clusters[0].status=="ACTIVE"' >/dev/null
+          aws ecr describe-repositories --repository-names amaris-production-website | jq -e '.repositories[0].imageTagMutability=="IMMUTABLE"' >/dev/null
+          if aws ssm get-parameter --name /amaris/production/database-url --with-decryption >/dev/null 2>"$RUNNER_TEMP/deny"; then
+            echo 'ERROR: preflight role unexpectedly accessed an application credential.'
+            exit 1
+          fi
+          grep -Fq AccessDenied "$RUNNER_TEMP/deny"
+          echo 'PASS: short-lived GitHub OIDC can inspect the production cluster and registry and is denied application credentials.'
