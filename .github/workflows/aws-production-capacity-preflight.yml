@@ -96,3 +96,33 @@ jobs:
               for name, result in pool.map(get_rates, products):
                   print(f"{name}: {result}")
           PY
+      - name: Check protected production release settings by presence only
+        env:
+          RELEASE_DATABASE: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL }}
+          RELEASE_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME }}
+          RELEASE_RUNTIME: ${{ secrets.AMARIS_PRODUCTION_RUNTIME_ENV }}
+          RELEASE_ZOOM: ${{ secrets.ZOOM_PRODUCTION_ATTENDANCE_WEBHOOK_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import boto3
+          from botocore.exceptions import ClientError
+          for key in ("RELEASE_DATABASE", "RELEASE_ROLE", "RELEASE_RUNTIME", "RELEASE_ZOOM"):
+              print(f"Protected {key} present: {bool(os.getenv(key))}.")
+          session = boto3.Session(region_name="eu-north-1")
+          try:
+              ssm = session.client("ssm")
+              rows = [p for page in ssm.get_paginator("describe_parameters").paginate(
+                  ParameterFilters=[{"Key": "Path", "Option": "Recursive", "Values": ["/amaris/production"]}]
+              ) for p in page["Parameters"]]
+              print("Production encrypted application runtime in SSM:", any(
+                  p["Type"] == "SecureString" and p["Name"].endswith(("/runtime-env", "/application/env"))
+                  for p in rows
+              ))
+              print("Production encrypted database setting in SSM:", any(
+                  p["Type"] == "SecureString" and p["Name"].endswith(("/database-url", "/database/url"))
+                  for p in rows
+              ))
+          except ClientError as exc:
+              print("Production SSM metadata check:", exc.response["Error"]["Code"])
+          PY
