@@ -17,7 +17,7 @@ jobs:
     environment: production
     timeout-minutes: 45
     env:
-      SUPABASE_PRODUCTION_DATABASE_URL: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL }}
+      SUPABASE_PRODUCTION_DATABASE_URL: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL || secrets.DATABASE_URL }}
     steps:
       - name: Verify the protected production Supabase connection
         shell: bash
@@ -40,7 +40,7 @@ jobs:
           except ValueError:
               raise SystemExit("Production Supabase connection settings are invalid.") from None
           if url.scheme not in {"postgres", "postgresql"} or url.path != "/postgres" or not (direct or pooled):
-              raise SystemExit("Set SUPABASE_PRODUCTION_DATABASE_URL for the approved production Supabase project.")
+              raise SystemExit("Configure a protected production Supabase connection in GitHub.")
           if not url.username or not url.password or "\n" in value or "\r" in value:
               raise SystemExit("Production Supabase credentials are missing or invalid.")
           target = Path(os.environ["RUNNER_TEMP"]) / "amaris-real-restore" / "db.env"
