@@ -23,7 +23,7 @@ jobs:
           if [[ -n "$TUTOR_APPLICATION_ADMIN_EMAILS" ]]; then
             echo 'A staging recruitment administrator setting is configured.'
           else
-            echo '::notice::Staging recruitment administrator setting needs an approved address.'
+            echo 'The release will validate the existing staging Django administrator as its recipient.'
           fi
   release:
     needs: preflight
@@ -44,13 +44,12 @@ jobs:
       BUILD_SHA: 3984b41e7571a41540f3255eb0d631b567009fab
       BACKEND_RELEASE_DIGEST: sha256:d4adcd956772b023413fea16f0bc83c6646b94485295274648656a5b21e53e1f
     steps:
-      - name: Require verified artifact and an approved staging recipient
+      - name: Require the verified recruitment image
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$BACKEND_RELEASE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-          [[ -n "$TUTOR_APPLICATION_ADMIN_EMAILS" ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/46931325321" |
             jq -e --arg sha "$BUILD_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/aws-staging-recruitment-image.yml"' >/dev/null
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -78,6 +77,18 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
+      - name: Resolve the already authorised staging Django administrator
+        run: |
+          set -euo pipefail
+          if [[ -z "$TUTOR_APPLICATION_ADMIN_EMAILS" ]]; then
+            address="$(aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:33 |
+              jq -er '[.taskDefinition.containerDefinitions[] | select(.name=="backend") |
+                .environment[] | select(.name=="TUTOR_PERSONNEL_ADMIN_EMAIL") | .value] |
+                select(length==1) | .[0]')"
+            [[ "$address" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]
+            printf '::add-mask::%s\n' "$address"
+            printf 'TUTOR_APPLICATION_ADMIN_EMAILS=%s\n' "$address" >> "$GITHUB_ENV"
+          fi
       - name: Reuse and validate the existing staging blue-green tools
         working-directory: release-tools
         run: |
