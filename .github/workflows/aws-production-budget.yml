@@ -57,13 +57,28 @@ jobs:
           budgets = boto3.client("budgets", region_name="us-east-1")
           costs = boto3.client("ce", region_name="us-east-1")
           tags = ("Environment", "Project")
-          rows = costs.list_cost_allocation_tags(TagKeys=list(tags))["CostAllocationTags"]
-          inactive = [{"TagKey": row["TagKey"], "Status": "Active"} for row in rows if row["Status"] != "Active"]
-          if inactive:
-              result = costs.update_cost_allocation_tags_status(CostAllocationTagsStatus=inactive)
-              assert not result.get("Errors")
-          missing = set(tags) - {row["TagKey"] for row in rows}
-          assert not missing, "AWS billing has not published both production allocation tags yet"
+          try:
+              rows = costs.list_cost_allocation_tags(TagKeys=list(tags))["CostAllocationTags"]
+              inactive = [{"TagKey": row["TagKey"], "Status": "Active"} for row in rows if row["Status"] != "Active"]
+              if inactive:
+                  result = costs.update_cost_allocation_tags_status(CostAllocationTagsStatus=inactive)
+                  assert not result.get("Errors")
+              missing = set(tags) - {row["TagKey"] for row in rows}
+              assert not missing, "AWS billing has not published both production allocation tags yet"
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] != "AccessDeniedException":
+                  raise
+              from datetime import date, timedelta
+              end = date.today()
+              start = end - timedelta(days=30)
+              try:
+                  values = [costs.get_tags(TagKey=tag, TimePeriod={
+                      "Start": start.isoformat(), "End": end.isoformat(),
+                  })["Tags"] for tag in tags]
+              except ClientError:
+                  raise SystemExit("BLOCK: the payer account must enable or verify production cost allocation tags.") from None
+              if any(not any(value for value in group) for group in values):
+                  raise SystemExit("BLOCK: the payer account must activate production cost allocation tags.")
           address = os.getenv("APPROVED_BUDGET_EMAIL", "").strip().lower()
           if not address:
               addresses = set()
