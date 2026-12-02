@@ -20,15 +20,23 @@ jobs:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
-      RECRUITMENT_SHA: 4a7168832ec390a2191a468fcf2d4ebea8088bd5
+      RECRUITMENT_SHA: d1bbd2663780791be45c654eb0ec359ddd753a95
     steps:
       - name: Verify the candidate passed PostgreSQL and backend CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46929693383" |
-            jq -e --arg sha "$RECRUITMENT_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/aws-tutor-route-contract.yml"' >/dev/null
+          for attempt in {1..45}; do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46931271768")"
+            jq -e --arg sha "$RECRUITMENT_SHA" '.head_sha==$sha and .path==".github/workflows/aws-tutor-route-contract.yml"' <<< "$run" >/dev/null
+            if [[ "$(jq -r '.status' <<< "$run")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<< "$run" >/dev/null
+              break
+            fi
+            (( attempt < 45 ))
+            sleep 8
+          done
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ env.RECRUITMENT_SHA }}
