@@ -142,11 +142,11 @@ jobs:
           print("PASS: additive personnel migration applied; RLS and client grants denied.",flush=True)
           User=get_user_model()
           admins=User.objects.filter(is_active=True,is_staff=True,is_superuser=True,email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL)
-          if admins.count()!=1:
-              print("BLOCK: the designated personnel notification recipient does not match exactly one active staging superuser.",flush=True)
-              raise SystemExit(1)
-          admin=admins.get()
-          print("PASS: existing designated permanent administrator verified.",flush=True)
+          admin_count = admins.count()
+          active_superusers = User.objects.filter(is_active=True,is_superuser=True)
+          active_matches = active_superusers.filter(email__iexact=settings.TUTOR_PERSONNEL_ADMIN_EMAIL).count()
+          print(f"PASS: staging recipient inventory: active superusers={active_superusers.count()}, active superusers matching the configured mailbox={active_matches}, matching staff superusers={admin_count}.",flush=True)
+          admin = admins.get() if admin_count == 1 else None
           factory=APIRequestFactory()
           tag=uuid.uuid4().hex
           keys=[]
@@ -154,12 +154,13 @@ jobs:
               with transaction.atomic(), override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
                   tutor=User.objects.create_user(username="qa-hr-"+tag,email=tag+"@example.test")
                   other=User.objects.create_user(username="qa-hr-other-"+tag,email="other-"+tag+"@example.test")
+                  issuer=admin or User.objects.create_user(username="qa-hr-issuer-"+tag,email="issuer-"+tag+"@example.test")
                   group,_=Group.objects.get_or_create(name="Tutors")
                   tutor.groups.add(group)
                   other.groups.add(group)
                   for expected_count,kind in enumerate(("contract","leave","resignation"),1):
                       if kind=="contract":
-                          record=Record.objects.create(tutor=tutor,kind=kind,body="Synthetic acceptance exercise only. Not a real agreement.",issued_by=admin)
+                          record=Record.objects.create(tutor=tutor,kind=kind,body="Synthetic acceptance exercise only. Not a real agreement.",issued_by=issuer)
                           request=factory.post("/accept/",{"signed_name":"Synthetic QA Tutor","consent":True,"version":agreement_version(record)},format="json",secure=True)
                           force_authenticate(request,user=tutor)
                           result=TutorContractAcceptView.as_view()(request,record_id=record.pk)
@@ -176,14 +177,24 @@ jobs:
                       keys.append(record.document_key)
                       data=bytes(record.pdf)
                       assert data.startswith(b"%PDF-") and hashlib.sha256(data).hexdigest()==record.sha256
-                      assert deliver_one(record.pk),"Private archive or admin email generation failed"
-                      assert not deliver_one(record.pk),"Duplicate notification"
-                      record.refresh_from_db()
-                      assert record.primary_at and record.backup_at and record.emailed_at
-                      assert len(mail.outbox)==expected_count
-                      message=mail.outbox[-1]
-                      assert message.to==[settings.TUTOR_PERSONNEL_ADMIN_EMAIL]
-                      assert any(a[1]==data and a[2]=="application/pdf" for a in message.attachments)
+                      if admin is None:
+                          # Check archive and retry behavior with a guaranteed disallowed synthetic mailbox.
+                          # Do not elevate an account or send mail to the configured mailbox.
+                          with override_settings(TUTOR_PERSONNEL_ADMIN_EMAIL=other.email):
+                              assert not deliver_one(record.pk)
+                          record.refresh_from_db()
+                          assert record.primary_at and record.backup_at
+                          assert not record.emailed_at and record.attempts == 1 and record.retry_at > timezone.now()
+                          assert not getattr(mail,"outbox",[])
+                      else:
+                          assert deliver_one(record.pk),"Private archive or admin email generation failed"
+                          assert not deliver_one(record.pk),"Duplicate notification"
+                          record.refresh_from_db()
+                          assert record.primary_at and record.backup_at and record.emailed_at
+                          assert len(mail.outbox)==expected_count
+                          message=mail.outbox[-1]
+                          assert message.to==[settings.TUTOR_PERSONNEL_ADMIN_EMAIL]
+                          assert any(a[1]==data and a[2]=="application/pdf" for a in message.attachments)
                       assert read_verified(primary,record.document_key,record.sha256)==data
                       assert read_verified(secondary,record.document_key,record.sha256)==data
                       for storage in (primary,secondary):
@@ -207,12 +218,16 @@ jobs:
                               response.file_to_stream.close()
                       print("PASS:",kind,"real AWS/Supabase checksum, unsigned denial and tutor ownership.",flush=True)
                   transaction.set_rollback(True)
-              assert not User.objects.filter(username__in=["qa-hr-"+tag,"qa-hr-other-"+tag]).exists()
+              assert not User.objects.filter(username__endswith=tag).exists()
           finally:
               for key in keys:
                   for storage in (primary,secondary):
                       storage.delete(key)
-          print("PASS: each personnel form generated one letterhead PDF notification in the test outbox. Synthetic data cleaned up.",flush=True)
+          print("PASS: synthetic personnel data cleaned up.",flush=True)
+          if admin:
+              print("PASS: each personnel form generated one letterhead PDF notification in the test outbox.",flush=True)
+          else:
+              print("PASS: each form was archived in both stores and an unauthorized recipient produced a retry without sending.",flush=True)
           connection = mail.get_connection(timeout=15)
           try:
               assert settings.EMAIL_BACKEND=="django.core.mail.backends.smtp.EmailBackend"
@@ -220,6 +235,9 @@ jobs:
           finally:
               connection.close()
           print("PASS: authenticated to staging SMTP without sending a personnel notification.",flush=True)
+          if admin is None:
+              print("BLOCK: the configured personnel mailbox requires one active staging Django staff superuser.",flush=True)
+              raise SystemExit(1)
           '''
           wrapped = "import sys,traceback\ntry:\n    exec(compile(" + repr(program) + ", 'personnel-acceptance', 'exec'), {})\nexcept (Exception, SystemExit) as error:\n    line = traceback.extract_tb(error.__traceback__)[-1].lineno\n    print(f'BLOCK: personnel script line {line} ({type(error).__name__}).', flush=True)\n    sys.exit(1)"
           wrapped = "import sys\n" + "sys.stdout = open('/tmp/amaris-personnel-canary.log', 'w', buffering=1)\n" + wrapped
