@@ -1,4 +1,4 @@
-name: Inspect the active AWS staging tutor rollout
+name: Inspect active AWS staging deployment and application health
 
 on:
   push:
@@ -56,6 +56,6 @@ jobs:
           dep="$(aws ecs list-service-deployments --cluster "$cluster" --service "$service" \
             --max-results 3 --output json | jq -er '.serviceDeployments[0].serviceDeploymentArn')"
           aws ecs describe-service-deployments --service-deployment-arns "$dep" --output json |
-            jq -e '.serviceDeployments[]|{status,lifecycleStage,lifecycleHooks:[.lifecycleHookDetails[]?|{status,targetType}]}'
+            jq -e ' .serviceDeployments[]|{status,lifecycleStage,createdAt,statusReason,lifecycleHooks:[.lifecycleHookDetails[]?|{status,targetType}]}'
           curl -fsS --max-time 15 https://16.171.164.5/health/version/ | jq -e '{git_sha}'
           curl -fsS --max-time 15 https://16.171.164.5/health/dependencies/ | jq -e '.dependencies | {postgresql,redis}'
