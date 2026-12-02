@@ -138,6 +138,9 @@ jobs:
                   stack, = cfn.describe_stacks(StackName=name)["Stacks"]
                   print(f"{name}: {stack['StackStatus']}")
                   rows = cfn.describe_stack_events(StackName=name)["StackEvents"]
+                  failures = [event for event in rows if event["ResourceStatus"].endswith("_FAILED")]
+                  for event in failures[:15]:
+                      print(f"  failure {event['LogicalResourceId']}: {event.get('ResourceStatusReason', '')}")
                   seen = set()
                   for event in rows:
                       key = event["LogicalResourceId"]
