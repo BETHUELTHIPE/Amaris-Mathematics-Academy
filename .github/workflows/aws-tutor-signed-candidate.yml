@@ -1,0 +1,73 @@
+name: Prepare a verified signed recruitment candidate for review
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-tutor-signed-candidate.yml]
+permissions: {}
+concurrency:
+  group: amaris-signed-recruitment-review
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: write}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE: 32c416cf256bf8ca69b680de7ccefdd58d2a24c5
+      SOURCE: d1bbd2663780791be45c654eb0ec359ddd753a95
+      SOURCE_TREE: ca9769afd48d9c214eb7551e9184c8f5f1b6ffae
+      REVIEW_BRANCH: review/aws-tutor-recruitment-signed-20261202
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Commit the exact accepted tree to a separate review branch and verify its signature
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE" "$SOURCE"
+          branch_ref="refs/heads/$REVIEW_BRANCH"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$REVIEW_BRANCH" > "$RUNNER_TEMP/review-ref" 2> "$RUNNER_TEMP/review-error"; then
+            tip="$(jq -er '.object.sha' "$RUNNER_TEMP/review-ref")"
+          else
+            grep -Fq '404' "$RUNNER_TEMP/review-error"
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="$branch_ref" -f sha="$BASE" >/dev/null
+            tip="$BASE"
+          fi
+          if [[ "$tip" == "$BASE" ]]; then
+            python3 - "$RUNNER_TEMP/signed-commit.json" <<'PY'
+          import base64
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          base=os.environ["BASE"]
+          head=os.environ["SOURCE"]
+          output=subprocess.check_output(["git","diff","--name-status","--no-renames","-z",base,head])
+          parts=output.decode().rstrip("\x00").split("\x00")
+          changes={"additions":[],"deletions":[]}
+          for status, path in zip(parts[::2],parts[1::2],strict=True):
+              if status == "D":
+                  changes["deletions"].append({"path":path})
+              else:
+                  assert status in ("A","M")
+                  assert subprocess.check_output(["git","ls-tree",head,"--",path]).split()[0] == b"100644"
+                  payload=subprocess.check_output(["git","show",f"{head}:{path}"])
+                  changes["additions"].append({"path":path,"contents":base64.b64encode(payload).decode()})
+          assert 0 < len(changes["additions"])+len(changes["deletions"]) < 40
+          query="mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid tree{oid} signature{isValid}}}}"
+          data={"query":query,"variables":{"input":{"branch":{"repositoryNameWithOwner":os.environ["GITHUB_REPOSITORY"],"branchName":os.environ["REVIEW_BRANCH"]},"expectedHeadOid":base,"message":{"headline":"Prepare the signed AWS staging recruitment release","body":"Exact source tree of PR #505 as verified on AWS staging."},"fileChanges":changes}}}
+          Path(sys.argv[1]).write_text(json.dumps(data))
+          PY
+            gh api graphql --input "$RUNNER_TEMP/signed-commit.json" > "$RUNNER_TEMP/commit-result"
+            tip="$(jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/commit-result")"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/commits/$tip" |
+            jq -e --arg tree "$SOURCE_TREE" --arg base "$BASE" '.commit.verification.verified and .commit.tree.sha==$tree and [.parents[].sha]==[$base]' >/dev/null
+          printf 'GitHub verified the signature of %s on %s. Its tree matches the build deployed to staging.\n' "$tip" "$REVIEW_BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"
