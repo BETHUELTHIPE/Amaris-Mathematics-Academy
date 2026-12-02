@@ -52,6 +52,7 @@ jobs:
           QA_PASSWORD: ${{ secrets.STAGING_RECRUITMENT_TEST_APPLICANT_PASSWORD }}
           QA_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
           QA_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+          SUPABASE_AUTH_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
         run: |
           set -euo pipefail
           if [[ -z "$QA_EMAIL" && -z "$QA_PASSWORD" ]]; then

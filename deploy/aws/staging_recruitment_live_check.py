@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import secrets
 import sys
 import time
 
@@ -37,7 +38,20 @@ def get_session():
     task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
     backend, = (row for row in task["containerDefinitions"] if row["name"] == "backend")
     recipients, = (row["value"] for row in backend["environment"] if row["name"] == "TUTOR_APPLICATION_ADMIN_EMAILS")
-    assert recipients and email not in {address.strip().lower() for address in recipients.split(",")}
+    assert recipients and inbox(email) not in {inbox(address) for address in recipients.split(",")}
+    session, applicant = authenticate(email, password, key)
+    return session, applicant, email, key, config
+
+
+def inbox(address):
+    address = address.strip().lower()
+    local, _, domain = address.partition("@")
+    if domain in {"gmail.com", "googlemail.com"}:
+        return local.partition("+")[0].replace(".", "") + "@gmail.com"
+    return address
+
+
+def authenticate(email, password, key):
     auth = requests.post(
         f"https://{PROJECT}.supabase.co/auth/v1/token?grant_type=password",
         headers={"apikey": key}, json={"email": email, "password": password}, timeout=25,
@@ -48,8 +62,34 @@ def get_session():
     assert user["email"].lower() == email and user["email_confirmed_at"]
     session = requests.Session()
     session.headers.update({"Authorization": "Bearer " + payload["access_token"]})
-    return session, user["id"], config["DATABASE_URL"]
+    return session, user["id"]
 
+
+def create_test_alias(email, key, config):
+    local, _, domain = email.partition("@")
+    if domain not in {"gmail.com", "googlemail.com"}:
+        raise SystemExit("BLOCK: a separate staging applicant account is required for this mailbox provider.")
+    alias = f"{local.partition('+')[0]}+amaris-qa-{os.environ['GITHUB_RUN_ID']}@{domain}"
+    password = secrets.token_urlsafe(36)
+    admin_key = config.get("SUPABASE_SERVICE_ROLE_KEY") or config.get("SUPABASE_SECRET_KEY")
+    management = os.getenv("SUPABASE_AUTH_MANAGEMENT_TOKEN")
+    if not admin_key and management:
+        response = requests.get(
+            f"https://api.supabase.com/v1/projects/{PROJECT}/api-keys",
+            headers={"Authorization": "Bearer " + management}, timeout=25,
+        )
+        response.raise_for_status()
+        admin_key = next((item["api_key"] for item in response.json() if item["name"] == "service_role"), None)
+    if not admin_key:
+        raise SystemExit("BLOCK: staging authorisation to create a disposable applicant identity is unavailable.")
+    created = requests.post(
+        f"https://{PROJECT}.supabase.co/auth/v1/admin/users",
+        headers={"apikey": admin_key, "Authorization": "Bearer " + admin_key},
+        json={"email": alias, "password": password, "email_confirm": True}, timeout=25,
+    )
+    if created.status_code not in {200, 201}:
+        raise SystemExit(f"BLOCK: creating a distinct staging QA identity returned HTTP {created.status_code}.")
+    return authenticate(alias, password, key)
 
 def get_application(session):
     response = session.get(APPLICATION, timeout=25)
@@ -70,13 +110,16 @@ def read_application(connection, applicant):
 def run():
     version = requests.get(ORIGIN + "/health/version/", timeout=15)
     assert version.status_code == 200 and version.json()["git_sha"] == RELEASE
-    session, applicant, database = get_session()
-    with psycopg.connect(database, sslmode="require", connect_timeout=12, autocommit=True) as connection:
+    session, applicant, email, key, config = get_session()
+    with psycopg.connect(config["DATABASE_URL"], sslmode="require", connect_timeout=12, autocommit=True) as connection:
         existing = get_application(session)
         if existing:
             row = read_application(connection, applicant)
             if not row or row[0] != MARKER:
-                raise SystemExit("BLOCK: the configured staging test identity already has an unrelated application.")
+                session, applicant = create_test_alias(email, key, config)
+                existing = get_application(session)
+                assert existing is None
+        if existing:
             application = existing
         else:
             form = {
