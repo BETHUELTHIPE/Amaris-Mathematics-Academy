@@ -29,14 +29,21 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
-          PRIOR_SOURCE_AUTH: ${{ secrets.RENDER_API_KEY }}
+          SUPABASE_PRODUCTION_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          PRODUCTION_DATABASE_PASSWORD: ${{ secrets.PRODUCTION_DATABASE_PASSWORD }}
+          DATABASE_PASSWORD: ${{ secrets.DATABASE_PASSWORD }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
+          SUPABASE_DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
+          SUPABASE_DB_CONNECTION_STRING: ${{ secrets.SUPABASE_DB_CONNECTION_STRING }}
         run: |
           python3 - <<'PY'
           import os
           from urllib.parse import urlsplit
 
           project = "epkcuseloinygkakxxdu"
-          for name in ("SUPABASE_PRODUCTION_DATABASE_URL", "PRODUCTION_DATABASE_URL", "DATABASE_URL", "SUPABASE_DB_URL"):
+          for name in ("SUPABASE_PRODUCTION_DATABASE_URL", "PRODUCTION_DATABASE_URL", "DATABASE_URL", "SUPABASE_DB_URL", "POSTGRES_URL", "SUPABASE_DATABASE_URL", "SUPABASE_DB_CONNECTION_STRING"):
               value = os.getenv(name, "").strip()
               try:
                   url = urlsplit(value)
@@ -49,7 +56,8 @@ jobs:
                   usable = False
               print(f"{name}: {'matches production project' if usable else 'missing or inapplicable'}")
           print("Backup encryption is configured:", len(os.getenv("AMARIS_BACKUP_PASSPHRASE", "")) >= 32)
-          print("Previously verified private source access is available:", bool(os.getenv("PRIOR_SOURCE_AUTH")))
+          for name in ("SUPABASE_PRODUCTION_DB_PASSWORD", "SUPABASE_DB_PASSWORD", "PRODUCTION_DATABASE_PASSWORD", "DATABASE_PASSWORD", "POSTGRES_PASSWORD"):
+              print(f"{name}: {'configured' if os.getenv(name) else 'missing'}")
           PY
       - name: Authenticate with the production deployment role
         if: env.PRODUCTION_AWS_ROLE != ''
