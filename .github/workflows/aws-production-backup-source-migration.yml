@@ -60,6 +60,7 @@ jobs:
           import json
           import os
           import sys
+          import urllib.error
           import urllib.request
           from pathlib import Path
           from urllib.parse import urlsplit
@@ -79,17 +80,22 @@ jobs:
                   headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
               )
               with urllib.request.build_opener(RejectRedirect()).open(request, timeout=15) as response:
-                  value = json.loads(response.read(65536))["value"]
+                  value = json.loads(response.read(65536))["value"].strip()
               url = urlsplit(value)
               project = "epkcuseloinygkakxxdu"
               host = url.hostname or ""
               identity = host == f"db.{project}.supabase.co" or (
                   host.endswith(".pooler.supabase.com") and (url.username or "").endswith("." + project)
               )
+              print("Retrieved the prior source. Production host and role match:", identity)
+              print("PostgreSQL scheme and database name match:", url.scheme in {"postgres", "postgresql"} and url.path == "/postgres")
+              print("Database username and password are present:", bool(url.username and url.password))
               if (url.scheme not in {"postgres", "postgresql"} or url.path != "/postgres" or
                       not identity or not url.username or not url.password or
                       any(ord(character) < 32 for character in value)):
                   raise ValueError("Invalid production connection")
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f"The prior source API returned HTTP {error.code}.") from None
           except Exception:
               raise SystemExit("The prior backup source did not provide a valid production Supabase connection.") from None
 
@@ -102,7 +108,7 @@ jobs:
 
           if ! result="$(docker run --rm --env-file "$work/docker.env" \
               -e PGSSLMODE=require -e PGCONNECT_TIMEOUT=10 -e PGOPTIONS='-c default_transaction_read_only=on' \
-              postgres:17-alpine sh -ec 'psql "$SOURCE_DATABASE_URL" -AtX -v ON_ERROR_STOP=1 -c "SHOW transaction_read_only"' \
+              postgres:17-alpine sh -ec 'psql "$SOURCE_DATABASE_URL" -AtXq -v ON_ERROR_STOP=1 -c "BEGIN READ ONLY; SHOW transaction_read_only; ROLLBACK;"' \
               2>"$work/database-error.log")"; then
             echo 'The prior backup credential failed production database authentication.' >&2
             exit 1
