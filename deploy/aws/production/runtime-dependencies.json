@@ -1,0 +1,236 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Amaris production private egress, encrypted shared Valkey and blue-green target groups.",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "PublicSubnet": {
+      "Type": "AWS::EC2::Subnet::Id"
+    },
+    "PrivateSubnetA": {
+      "Type": "AWS::EC2::Subnet::Id"
+    },
+    "PrivateSubnetB": {
+      "Type": "AWS::EC2::Subnet::Id"
+    },
+    "PrivateRoutesA": {
+      "Type": "String",
+      "AllowedPattern": "rtb-[a-f0-9]+"
+    },
+    "PrivateRoutesB": {
+      "Type": "String",
+      "AllowedPattern": "rtb-[a-f0-9]+"
+    }
+  },
+  "Resources": {
+    "EgressAddress": {
+      "Type": "AWS::EC2::EIP",
+      "Properties": {
+        "Domain": "vpc"
+      }
+    },
+    "NatGateway": {
+      "Type": "AWS::EC2::NatGateway",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "PublicSubnet"
+        },
+        "AllocationId": {
+          "Fn::GetAtt": [
+            "EgressAddress",
+            "AllocationId"
+          ]
+        }
+      }
+    },
+    "PrivateEgressA": {
+      "Type": "AWS::EC2::Route",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "PrivateRoutesA"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "NatGatewayId": {
+          "Ref": "NatGateway"
+        }
+      }
+    },
+    "PrivateEgressB": {
+      "Type": "AWS::EC2::Route",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "PrivateRoutesB"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "NatGatewayId": {
+          "Ref": "NatGateway"
+        }
+      }
+    },
+    "ApplicationAccess": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Amaris production ECS tasks",
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      }
+    },
+    "LoadBalancerAccess": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "HTTPS listener security group for Amaris production",
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      }
+    },
+    "CacheAccess": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Private Valkey from production ECS tasks only",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 6379,
+            "ToPort": 6379,
+            "SourceSecurityGroupId": {
+              "Ref": "ApplicationAccess"
+            }
+          }
+        ]
+      }
+    },
+    "CacheSubnets": {
+      "Type": "AWS::ElastiCache::SubnetGroup",
+      "Properties": {
+        "Description": "Amaris production private subnets",
+        "SubnetIds": [
+          {
+            "Ref": "PrivateSubnetA"
+          },
+          {
+            "Ref": "PrivateSubnetB"
+          }
+        ]
+      }
+    },
+    "CacheCredentials": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "Name": "/amaris/production/valkey/auth",
+        "Description": "Amaris production Valkey authentication",
+        "GenerateSecretString": {
+          "SecretStringTemplate": "{}",
+          "GenerateStringKey": "password",
+          "PasswordLength": 48,
+          "ExcludePunctuation": true
+        }
+      }
+    },
+    "Cache": {
+      "Type": "AWS::ElastiCache::ReplicationGroup",
+      "Properties": {
+        "ReplicationGroupId": "amaris-production-valkey",
+        "ReplicationGroupDescription": "Amaris production Celery and Django shared Valkey",
+        "Engine": "valkey",
+        "CacheNodeType": "cache.t4g.micro",
+        "NumCacheClusters": 2,
+        "AutomaticFailoverEnabled": true,
+        "MultiAZEnabled": true,
+        "AtRestEncryptionEnabled": true,
+        "TransitEncryptionEnabled": true,
+        "AuthToken": {
+          "Fn::Sub": "{{resolve:secretsmanager:${CacheCredentials}:SecretString:password}}"
+        },
+        "CacheSubnetGroupName": {
+          "Ref": "CacheSubnets"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "CacheAccess"
+          }
+        ],
+        "Port": 6379
+      }
+    },
+    "BlueTargets": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "Name": "amaris-prod-web-blue",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Port": 8080,
+        "Protocol": "HTTP",
+        "TargetType": "ip",
+        "HealthCheckPath": "/health/ready/",
+        "ProtocolVersion": "HTTP1",
+        "Matcher": {
+          "HttpCode": "200"
+        }
+      }
+    },
+    "GreenTargets": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "Name": "amaris-prod-web-green",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Port": 8080,
+        "Protocol": "HTTP",
+        "TargetType": "ip",
+        "HealthCheckPath": "/health/ready/",
+        "ProtocolVersion": "HTTP1",
+        "Matcher": {
+          "HttpCode": "200"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "NatGatewayId": {
+      "Value": {
+        "Ref": "NatGateway"
+      }
+    },
+    "ApplicationSecurityGroup": {
+      "Value": {
+        "Ref": "ApplicationAccess"
+      }
+    },
+    "LoadBalancerSecurityGroup": {
+      "Value": {
+        "Ref": "LoadBalancerAccess"
+      }
+    },
+    "CacheEndpoint": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Cache",
+          "PrimaryEndPoint.Address"
+        ]
+      }
+    },
+    "CacheCredentialsArn": {
+      "Value": {
+        "Ref": "CacheCredentials"
+      }
+    },
+    "BlueTargetsArn": {
+      "Value": {
+        "Ref": "BlueTargets"
+      }
+    },
+    "GreenTargetsArn": {
+      "Value": {
+        "Ref": "GreenTargets"
+      }
+    }
+  }
+}

@@ -1,0 +1,99 @@
+name: Provision Amaris production runtime dependencies
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-runtime-dependencies.yml, deploy/aws/production/runtime-dependencies.json]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-production-runtime
+  cancel-in-progress: false
+jobs:
+  runtime:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Provision the approved production private runtime dependencies'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Create the approved private dependencies in the dedicated production VPC
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          aws cloudformation validate-template --template-body file://deploy/aws/production/runtime-dependencies.json >/dev/null
+          foundation="$(aws cloudformation describe-stacks --stack-name amaris-production-foundation)"
+          jq -e '.Stacks[0] | (.StackStatus=="CREATE_COMPLETE" or .StackStatus=="UPDATE_COMPLETE") and
+            any(.Tags[]; .Key=="Environment" and .Value=="production")' <<< "$foundation" >/dev/null
+          field() {
+            jq -er --arg k "$1" '.Stacks[0].Outputs[] | select(.OutputKey==$k).OutputValue' <<< "$foundation"
+          }
+          vpc="$(field VpcId)"
+          [[ "$(field ClusterName)" == amaris-ecs-production ]]
+          public="$(field PublicSubnetA)"
+          private_a="$(field PrivateSubnetA)"
+          private_b="$(field PrivateSubnetB)"
+          routes() {
+            aws ec2 describe-route-tables --filters "Name=vpc-id,Values=$vpc" "Name=association.subnet-id,Values=$1" |
+              jq -er '.RouteTables | select(length==1) | .[0].RouteTableId'
+          }
+          routes_a="$(routes "$private_a")"
+          routes_b="$(routes "$private_b")"
+          [[ "$routes_a" != "$routes_b" ]]
+          stack=amaris-production-runtime
+          if aws cloudformation describe-stacks --stack-name "$stack" > "$RUNNER_TEMP/runtime.json" 2> "$RUNNER_TEMP/runtime.err"; then
+            jq -e '.Stacks[0] | (.StackStatus=="CREATE_COMPLETE" or .StackStatus=="UPDATE_COMPLETE") and
+              any(.Tags[]; .Key=="Environment" and .Value=="production")' "$RUNNER_TEMP/runtime.json" >/dev/null
+          else
+            grep -Fq "Stack with id $stack does not exist" "$RUNNER_TEMP/runtime.err" || { cat "$RUNNER_TEMP/runtime.err" >&2; exit 1; }
+            change="runtime-$GITHUB_RUN_ID"
+            aws cloudformation create-change-set --stack-name "$stack" --change-set-name "$change" --change-set-type CREATE \
+              --template-body file://deploy/aws/production/runtime-dependencies.json --tags Key=Environment,Value=production Key=Project,Value=Amaris \
+              --parameters ParameterKey=VpcId,ParameterValue="$vpc" ParameterKey=PublicSubnet,ParameterValue="$public" \
+              ParameterKey=PrivateSubnetA,ParameterValue="$private_a" ParameterKey=PrivateSubnetB,ParameterValue="$private_b" \
+              ParameterKey=PrivateRoutesA,ParameterValue="$routes_a" ParameterKey=PrivateRoutesB,ParameterValue="$routes_b" >/dev/null
+            aws cloudformation wait change-set-create-complete --stack-name "$stack" --change-set-name "$change"
+            aws cloudformation describe-change-set --stack-name "$stack" --change-set-name "$change" > "$RUNNER_TEMP/runtime-changes.json"
+            jq -e '(.Changes|length)==12 and all(.Changes[].ResourceChange; .Action=="Add" and
+              (.ResourceType as $type | ["AWS::EC2::EIP","AWS::EC2::NatGateway","AWS::EC2::Route","AWS::EC2::SecurityGroup",
+              "AWS::ElastiCache::SubnetGroup","AWS::ElastiCache::ReplicationGroup","AWS::SecretsManager::Secret",
+              "AWS::ElasticLoadBalancingV2::TargetGroup"] | index($type)!=null))' "$RUNNER_TEMP/runtime-changes.json" >/dev/null
+            aws cloudformation execute-change-set --stack-name "$stack" --change-set-name "$change"
+            aws cloudformation wait stack-create-complete --stack-name "$stack"
+          fi
+          nat="$(aws cloudformation describe-stack-resource --stack-name "$stack" --logical-resource-id NatGateway --query StackResourceDetail.PhysicalResourceId --output text)"
+          aws ec2 describe-nat-gateways --nat-gateway-ids "$nat" |
+            jq -e --arg vpc "$vpc" '(.NatGateways|length)==1 and all(.NatGateways[]; .VpcId==$vpc and .State=="available")' >/dev/null
+          aws ec2 describe-route-tables --route-table-ids "$routes_a" "$routes_b" |
+            jq -e --arg nat "$nat" '(.RouteTables|length)==2 and all(.RouteTables[];
+              any(.Routes[]; .DestinationCidrBlock=="0.0.0.0/0" and .NatGatewayId==$nat and .State=="active"))' >/dev/null
+          aws elasticache describe-replication-groups --replication-group-id amaris-production-valkey |
+            jq -e '.ReplicationGroups[0] | .Status=="available" and .Engine=="valkey" and .CacheNodeType=="cache.t4g.micro" and
+              .AtRestEncryptionEnabled and .TransitEncryptionEnabled and .AuthTokenEnabled and .AutomaticFailover=="enabled"
+              and .MultiAZ=="enabled" and (.MemberClusters|length)==2' >/dev/null
+          echo "PASS: private IPv4 egress and two encrypted production Valkey nodes are available." | tee -a "$GITHUB_STEP_SUMMARY"
