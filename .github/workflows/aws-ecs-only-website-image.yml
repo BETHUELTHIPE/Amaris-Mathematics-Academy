@@ -2,7 +2,7 @@ name: Verify and publish the ECS-only staging website
 
 on:
   push:
-    branches: [chore/ecs-only-staging, fix/tutor-uncapped-historical-analytics-20261201, feat/tutor-academic-records-20261201]
+    branches: [chore/ecs-only-staging, fix/tutor-uncapped-historical-analytics-20261201, feat/tutor-academic-records-20261201, fix/aws-tutor-production-readiness]
 
 permissions:
   contents: read
@@ -70,12 +70,13 @@ jobs:
         with:
           node-version: 24
       - run: npm run install:ci
+      - run: npm audit --audit-level=high
       - run: npm run typecheck
       - run: npm test
 
   image:
     needs: [django, frontend]
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && (github.ref == 'refs/heads/chore/ecs-only-staging' || github.ref == 'refs/heads/fix/tutor-uncapped-historical-analytics-20261201' || github.ref == 'refs/heads/feat/tutor-academic-records-20261201')
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && (github.ref == 'refs/heads/chore/ecs-only-staging' || github.ref == 'refs/heads/fix/tutor-uncapped-historical-analytics-20261201' || github.ref == 'refs/heads/feat/tutor-academic-records-20261201' || github.ref == 'refs/heads/fix/aws-tutor-production-readiness')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     environment:
