@@ -1,4 +1,4 @@
-name: Inspect available production backup connection sources
+name: Check the protected production backup connection configuration
 
 on:
   push:
@@ -11,76 +11,32 @@ jobs:
   check:
     if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 5
     environment:
       name: production
       deployment: false
-    permissions:
-      id-token: write
-    env:
-      AWS_REGION: eu-north-1
-      AWS_PAGER: ''
-      PRODUCTION_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
     steps:
-      - name: Identify available protected production sources without disclosing values
+      - name: Check availability and project identity without opening a database connection
         env:
           SUPABASE_PRODUCTION_DATABASE_URL: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL }}
-          PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-          AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
-          SUPABASE_PRODUCTION_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-          PRODUCTION_DATABASE_PASSWORD: ${{ secrets.PRODUCTION_DATABASE_PASSWORD }}
-          DATABASE_PASSWORD: ${{ secrets.DATABASE_PASSWORD }}
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
-          POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
-          SUPABASE_DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
-          SUPABASE_DB_CONNECTION_STRING: ${{ secrets.SUPABASE_DB_CONNECTION_STRING }}
         run: |
           python3 - <<'PY'
           import os
           from urllib.parse import urlsplit
 
+          value = os.getenv("SUPABASE_PRODUCTION_DATABASE_URL", "").strip()
+          if not value:
+              raise SystemExit("The production backup connection secret is unavailable to this workflow.")
           project = "epkcuseloinygkakxxdu"
-          for name in ("SUPABASE_PRODUCTION_DATABASE_URL", "PRODUCTION_DATABASE_URL", "DATABASE_URL", "SUPABASE_DB_URL", "POSTGRES_URL", "SUPABASE_DATABASE_URL", "SUPABASE_DB_CONNECTION_STRING"):
-              value = os.getenv(name, "").strip()
-              try:
-                  url = urlsplit(value)
-                  host = url.hostname or ""
-                  identity = host == f"db.{project}.supabase.co" or (
-                      host.endswith(".pooler.supabase.com") and (url.username or "").endswith("." + project)
-                  )
-                  usable = bool(url.scheme in {"postgres", "postgresql"} and url.path == "/postgres" and identity and url.username and url.password)
-              except ValueError:
-                  usable = False
-              print(f"{name}: {'matches production project' if usable else 'missing or inapplicable'}")
-          print("Backup encryption is configured:", len(os.getenv("AMARIS_BACKUP_PASSPHRASE", "")) >= 32)
-          for name in ("SUPABASE_PRODUCTION_DB_PASSWORD", "SUPABASE_DB_PASSWORD", "PRODUCTION_DATABASE_PASSWORD", "DATABASE_PASSWORD", "POSTGRES_PASSWORD"):
-              print(f"{name}: {'configured' if os.getenv(name) else 'missing'}")
+          try:
+              url = urlsplit(value)
+              host = url.hostname or ""
+              is_pooler = host.endswith(".pooler.supabase.com") and (url.username or "").endswith("." + project)
+              is_direct = host == f"db.{project}.supabase.co"
+          except ValueError:
+              raise SystemExit("The protected production connection settings are invalid.") from None
+          if not (url.scheme in {"postgres", "postgresql"} and url.path == "/postgres" and
+                  (is_pooler or is_direct) and url.username and url.password):
+              raise SystemExit("The protected production connection does not identify the expected Supabase project.")
+          print("The protected backup connection targets the intended production project. No network request was made.")
           PY
-      - name: Authenticate with the production deployment role
-        if: env.PRODUCTION_AWS_ROLE != ''
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
-        with:
-          role-to-assume: ${{ env.PRODUCTION_AWS_ROLE }}
-          aws-region: eu-north-1
-          allowed-account-ids: '110156539003'
-          mask-aws-account-id: true
-      - name: Authenticate with AWS credentials from the protected production environment
-        if: env.PRODUCTION_AWS_ROLE == ''
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          aws-region: eu-north-1
-          allowed-account-ids: '110156539003'
-          mask-aws-account-id: true
-      - name: Check AWS production credential metadata
-        run: |
-          set -euo pipefail
-          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
-          aws ssm describe-parameters --parameter-filters Key=Path,Option=Recursive,Values=/amaris/aws-production \
-            --query 'Parameters[].{Name:Name,Type:Type}' --output json
-          aws secretsmanager list-secrets --query "SecretList[?contains(Name,'amaris') && contains(Name,'production')].Name" --output json
