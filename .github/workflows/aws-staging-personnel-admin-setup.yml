@@ -1,0 +1,190 @@
+name: Set up the approved staging Django personnel administrator
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-personnel-admin-setup.yml]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  setup:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install AWS SDK
+        run: python -m pip install --quiet 'boto3>=1.43.119,<2'
+      - name: Provision the approved private staging account and verify Django Admin sign-in
+        run: |
+          python -u - <<'PY'
+          import base64
+          import hashlib
+          import http.cookiejar
+          import json
+          import os
+          import re
+          import secrets
+          import subprocess
+          import tempfile
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from html.parser import HTMLParser
+          from pathlib import Path
+
+          import boto3
+
+          account = "110156539003"
+          region = "eu-north-1"
+          cluster = "amaris-ecs-staging"
+          service = "amaris-web-staging-stateless"
+          origin = "https://16.171.164.5"
+          parameter = "/amaris/aws-staging/admin/personnel-django-login"
+          username = "amaris-staging-personnel-admin"
+          session = boto3.Session(region_name=region)
+          assert session.client("sts").get_caller_identity()["Account"] == account
+          ecs = session.client("ecs")
+          svc, = ecs.describe_services(cluster=cluster, services=[service])["services"]
+          assert svc["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:32")
+          assert svc["runningCount"] == svc["desiredCount"] == 2 and not svc["pendingCount"] and len(svc["deployments"]) == 1
+          tasks = ecs.list_tasks(cluster=cluster, serviceName=service, desiredStatus="RUNNING")["taskArns"]
+          assert len(tasks) == 2
+          row = ecs.describe_tasks(cluster=cluster,tasks=tasks)["tasks"][0]
+          assert row["healthStatus"] == "HEALTHY" and row["taskDefinitionArn"] == svc["taskDefinition"]
+          host, = ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+          instance = host["ec2InstanceId"]
+          assert instance in {"i-02855f007d15af597", "i-04918fba31c9802e5"}
+
+          ssm = session.client("ssm")
+          try:
+              result = ssm.get_parameter(Name=parameter,WithDecryption=True)["Parameter"]
+          except ssm.exceptions.ParameterNotFound:
+              data = {"username": username, "password": secrets.token_urlsafe(48), "salt": secrets.token_hex(16)}
+              try:
+                  ssm.put_parameter(Name=parameter,Description="Private sign-in for the approved staging Django personnel administrator",
+                      Type="SecureString",Tier="Standard",Value=json.dumps(data),Overwrite=False,Tags=[
+                          {"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"approved-django-personnel-admin"}
+                      ])
+              except ssm.exceptions.ParameterAlreadyExists:
+                  pass
+              result = ssm.get_parameter(Name=parameter,WithDecryption=True)["Parameter"]
+          assert result["Type"] == "SecureString"
+          credential = json.loads(result["Value"])
+          assert credential["username"] == username and re.fullmatch(r"[A-Za-z0-9_-]{64}",credential["password"])
+          assert re.fullmatch(r"[a-f0-9]{32}",credential["salt"])
+          tags = {r["Key"]:r["Value"] for r in ssm.list_tags_for_resource(ResourceType="Parameter",ResourceId=parameter)["TagList"]}
+          assert tags.get("Environment") == "staging" and tags.get("Purpose") == "approved-django-personnel-admin"
+          iterations = 1000000
+          derived = hashlib.pbkdf2_hmac("sha256",credential["password"].encode(),credential["salt"].encode(),iterations)
+          hash_value = "pbkdf2_sha256$%d$%s$%s" % (iterations,credential["salt"],base64.b64encode(derived).decode())
+          encoded = base64.urlsafe_b64encode(hash_value.encode()).decode().rstrip("=")
+
+          script = r'''
+          set -euo pipefail
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-zA-Z0-9_-]+$ ]]
+          container="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$container" python - "$2" <<'SERVER'
+          import base64
+          import os
+          import sys
+          from pathlib import Path
+
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if entry:
+                  name, _, value = os.fsdecode(entry).partition("=")
+                  os.environ[name] = value
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.contrib.auth import get_user_model
+          from django.db import connection, transaction
+
+          project = "atyhhjwwxgzeurnwayay"
+          assert connection.vendor == "postgresql" and settings.SUPABASE_PROJECT_REF == project
+          db = settings.DATABASES["default"]
+          host = db["HOST"]
+          assert host == f"db.{project}.supabase.co" or (host.endswith(".pooler.supabase.com") and db["USER"].endswith("." + project))
+          assert os.environ["RELEASE_GIT_SHA"] == "269bd65b4c568ece8c6cb470296c79f17538a905"
+          username = "amaris-staging-personnel-admin"
+          mailbox = "bethuelmoukangwe8@gmail.com"
+          value = sys.argv[1]
+          encoded = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode()
+          User = get_user_model()
+          with transaction.atomic(), connection.cursor() as cur:
+              cur.execute("SELECT pg_advisory_xact_lock(hashtext('amaris-staging-personnel-admin'))")
+              account = User.objects.filter(username=username).first()
+              supervisors = User.objects.filter(is_active=True, is_superuser=True)
+              if account:
+                  assert account.has_usable_password() and account.email.casefold() == mailbox and account.is_staff and account.is_superuser and account.is_active
+                  assert supervisors.filter(email__iexact=mailbox).count() == 1
+              else:
+                  assert not supervisors.exists(), "Staging access changed after approval; no user was elevated."
+                  User.objects.create(username=username,email=mailbox,password=encoded,is_staff=True,is_superuser=True,is_active=True)
+          print("PASS: dedicated staging-only Django staff superuser provisioned.")
+          SERVER
+          '''
+          with tempfile.TemporaryDirectory() as directory:
+              path = Path(directory) / "create.sh"
+              path.write_text(script)
+              try:
+                  subprocess.run(["bash","deploy/aws/ecs/run-on-host.sh",instance,str(path),row["taskArn"].rsplit("/",1)[-1],encoded],check=True,timeout=300)
+              except subprocess.CalledProcessError:
+                  raise SystemExit("BLOCK: staging superuser setup failed on the authorized host.") from None
+
+          class Form(HTMLParser):
+              csrf = ""
+              def handle_starttag(self, tag, attrs):
+                  fields = dict(attrs)
+                  if tag == "input" and fields.get("name") == "csrfmiddlewaretoken":
+                      self.csrf = fields.get("value","")
+
+          class WithinOrigin(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  parsed = urllib.parse.urlsplit(newurl)
+                  if parsed.scheme != "https" or parsed.netloc != "16.171.164.5" or not parsed.path.startswith("/admin/"):
+                      raise ValueError("Unexpected Django Admin redirect.")
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+          browser = urllib.request.build_opener(WithinOrigin(),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          login = origin + "/admin/login/?next=/admin/"
+          with browser.open(login,timeout=15) as response:
+              form = Form()
+              form.feed(response.read(400000).decode())
+              assert form.csrf
+          fields = {"username":username,"password":credential["password"],"csrfmiddlewaretoken":form.csrf,"next":"/admin/"}
+          request = urllib.request.Request(login,data=urllib.parse.urlencode(fields).encode(),headers={"Referer":login,"Origin":origin},method="POST")
+          with browser.open(request,timeout=15) as response:
+              assert response.status == 200 and urllib.parse.urlsplit(response.geturl()).path == "/admin/"
+              body = response.read(400000)
+              assert b"/admin/logout/" in body
+          print("PASS: encrypted credential verified with an actual HTTPS Django Admin sign-in.")
+          PY
