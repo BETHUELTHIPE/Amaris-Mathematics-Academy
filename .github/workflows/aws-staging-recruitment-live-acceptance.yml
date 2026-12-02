@@ -1,0 +1,127 @@
+name: Verify actual staging recruitment delivery and stored Zoom evidence
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-staging-recruitment-live-acceptance.yml, deploy/aws/staging_recruitment_live_check.py]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-acceptance
+  cancel-in-progress: false
+jobs:
+  recruitment:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install staging acceptance dependencies
+        run: python -m pip install --quiet boto3 'psycopg[binary]==3.2.10' python-dotenv playwright requests
+      - name: Submit one marked application only after the exact staging release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_EMAIL: ${{ secrets.STAGING_RECRUITMENT_TEST_APPLICANT_EMAIL }}
+          QA_PASSWORD: ${{ secrets.STAGING_RECRUITMENT_TEST_APPLICANT_PASSWORD }}
+          QA_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+          QA_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$QA_EMAIL" && -z "$QA_PASSWORD" ]]; then
+            export QA_EMAIL="$QA_TUTOR_EMAIL" QA_PASSWORD="$QA_TUTOR_PASSWORD"
+          fi
+          [[ -n "$QA_EMAIL" && -n "$QA_PASSWORD" ]] || { echo '::error::A protected staging applicant test login for a routable inbox is missing.'; exit 1; }
+          for attempt in {1..60}; do
+            finished="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46933157843")"
+            jq -e '.head_sha=="47d9d931c2d236ad287a90bc68a0652c189c4686"' <<< "$finished" >/dev/null
+            if [[ "$(jq -r '.status' <<< "$finished")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<< "$finished" >/dev/null || { echo '::error::The staging deployment is blocked.'; exit 1; }
+              break
+            fi
+            (( attempt < 60 ))
+            sleep 10
+          done
+          python -u deploy/aws/staging_recruitment_live_check.py
+  zoom:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install staging acceptance dependencies
+        run: python -m pip install --quiet boto3 'psycopg[binary]==3.2.10' python-dotenv playwright requests
+      - name: Read persisted Zoom join evidence from staging PostgreSQL
+        run: |
+          python - <<'PY'
+          import runpy
+          import psycopg
+          try:
+              runtime = runpy.run_path("deploy/aws/tutor-dashboard-readiness.py")["runtime"]()
+              with psycopg.connect(runtime["DATABASE_URL"], sslmode="require", connect_timeout=12) as conn:
+                  conn.execute("SET TRANSACTION READ ONLY")
+                  count, recent = conn.execute(
+                      "SELECT count(zoom_joined_at), count(*) FILTER (WHERE zoom_joined_at >= now() - interval '7 days') "
+                      "FROM content_tutoracademicrecord"
+                  ).fetchone()
+              print(f"Staging attendance rows with a persisted Zoom join timestamp: {count}; last seven days: {recent}.")
+              if not recent:
+                  print("::notice::A genuine booked Zoom join with a matching staging student remains necessary.")
+          except Exception as exc:
+              raise SystemExit(f"BLOCK: staging Zoom evidence read failed ({type(exc).__name__}).") from None
+          PY
