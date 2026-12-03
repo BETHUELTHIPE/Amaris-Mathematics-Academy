@@ -43,6 +43,8 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(result, {"batchItemFailures": []})
         publish.assert_called_once()
         summary = publish.call_args.kwargs["Message"]
+        self.assertIn("MATHEMATICS · LEARNING · PROGRESS", summary)
+        self.assertIn("27 Tshivhase Street", summary)
         self.assertIn("Staging | Students | File uploaded or replaced", summary)
         self.assertNotIn("student-name", summary + output.getvalue())
         self.assertNotIn("private-file.pdf", summary + output.getvalue())

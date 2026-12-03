@@ -108,7 +108,20 @@ def process(event, publish, buckets, region):
         f"{row['time']} | {row['environment']} | {row['folder']} | {row['operation']} | Ref {row['file'][:12]}"
         for row in rows.values()
     ]
-    text = "Amaris Mathematics Academy AWS S3 file activity\n\n" + "\n".join(lines)
+    text = "\n".join([
+        "Amaris Mathematics Academy",
+        "MATHEMATICS · LEARNING · PROGRESS",
+        "Managing Director: Bethuel Moukangwe",
+        "Cell: 071 415 6665 | Email: bethuelmoukangwe8@gmail.com",
+        "Address: 27 Tshivhase Street, Atteridgeville, Pretoria, Gauteng, 0008",
+        "Web: https://amaris-mathematics-academy.bethuelthipe.chatgpt.site",
+        "",
+        "AWS S3 file activity",
+        "",
+        *lines,
+        "",
+        "Amaris Mathematics Academy | Professional mathematics education and learner support",
+    ])
     try:
         result = publish(
             Subject=f"Amaris S3 files - {len(rows)} event(s)", Message=text
