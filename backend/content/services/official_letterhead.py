@@ -16,6 +16,12 @@ from django.core.mail import EmailMultiAlternatives
 from content.models import SiteSettings
 
 
+ACADEMY_LOGO_URL = (
+    "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/"
+    "e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png"
+)
+
+
 def _branding(site: SiteSettings | None) -> SiteSettings:
     return site if site is not None else SiteSettings.objects.first() or SiteSettings()
 
@@ -61,10 +67,8 @@ def official_letterhead_html(
         for line in body_lines
     )
     logo_html = (
-        f'<img src="{e(url)}/brand/amaris-academy-icon-192.png" alt="{e(name)} logo" '
+        f'<img src="{ACADEMY_LOGO_URL}" alt="{e(name)} logo" '
         'width="64" height="64" style="vertical-align:middle;display:inline-block;margin-right:16px">'
-        if url
-        else ""
     )
     web_html = f"<br><strong>Web:</strong> {e(url)}" if url else ""
     reference_html = (
