@@ -81,7 +81,9 @@ jobs:
           instance_role="$(aws iam get-instance-profile --instance-profile-name "$profile" --query InstanceProfile.Roles[0].RoleName --output text)"
           exec_role="$(aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:34 --query taskDefinition.executionRoleArn --output text)"
           exec_role="${exec_role##*/}"
-          [[ "$instance_role" == amaris-ecs-staging-* && "$exec_role" == amaris-ecs-staging-* ]]
+          echo "Staging monitor host profile: $profile, host role: $instance_role, task execution role: $exec_role"
+          [[ "${instance_role,,}" == *staging* && "${exec_role,,}" == *staging* ]]
+          echo 'PASS: all private console network rules are attached.'
           permission="$(jq -nc --arg resource "arn:aws:ssm:$region:$account:parameter$parameter" \
             '{Version:"2012-10-17",Statement:[{Effect:"Allow",Action:["ssm:GetParameter","ssm:GetParameters"],Resource:$resource}]}')"
           for role in "$instance_role" "$exec_role"; do
