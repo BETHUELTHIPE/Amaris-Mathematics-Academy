@@ -83,7 +83,11 @@
     "braces": "$braces",
     "cross-spawn": "^7.0.7",
     "ws": "^8.22.3",
-    "satori": "^0.33.5"
+    "satori": "^0.33.5",
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    },
+    "fflate@>=0.7.0 <0.7.5": "0.7.5"
   },
   "type": "module"
 }
