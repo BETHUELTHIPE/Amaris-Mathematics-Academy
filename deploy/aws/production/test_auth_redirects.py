@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from auth_redirects import allowlist, redirect_changes, update_redirects, verify_aws_routes
 
@@ -34,6 +34,13 @@ class AuthRedirectTests(unittest.TestCase):
         api = Mock(side_effect=[BASELINE, {}, BASELINE | {"uri_allow_list": None}])
         update_redirects(api, "test", None)
         self.assertEqual(api.call_args_list[1].args[3], {"uri_allow_list": None})
+
+    def test_cleanup_waits_for_an_accepted_update_to_propagate(self):
+        final = BASELINE | {"uri_allow_list": None}
+        api = Mock(side_effect=[BASELINE, {}, BASELINE, BASELINE, final])
+        with patch("auth_redirects.sleep"):
+            update_redirects(api, "test", None)
+        self.assertEqual([call.args[0] for call in api.call_args_list], ["GET", "PATCH", "GET", "GET", "GET"])
 
     def test_failed_aws_verification_never_opens_production_auth_settings(self):
         api = Mock()
