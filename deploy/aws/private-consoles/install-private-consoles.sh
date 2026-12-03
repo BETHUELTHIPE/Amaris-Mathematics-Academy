@@ -168,8 +168,14 @@ start_container amaris-private-prometheus --memory 170m --cpus 0.25 \
   --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus \
   --storage.tsdb.retention.time=7d --storage.tsdb.retention.size=384MB \
   --web.listen-address="$monitor:9090" --web.external-url=https://16.171.164.5/admin/monitoring/prometheus/
-start_container amaris-private-grafana --memory 220m --cpus 0.30 \
-  -e GOMEMLIMIT=155MiB -e "GF_SERVER_HTTP_ADDR=$monitor" \
+if docker inspect amaris-private-grafana >/dev/null 2>&1 &&
+  [[ "$(docker inspect --format '{{index .Config.Labels "org.amaris.monitoring.revision"}}' amaris-private-grafana)" != grafana-2 ]]; then
+  docker rm -f amaris-private-grafana >/dev/null
+fi
+start_container amaris-private-grafana --memory 280m --cpus 0.60 --label org.amaris.monitoring.revision=grafana-2 \
+  -e GF_PLUGINS_PREINSTALL_DISABLED=true -e GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false \
+  -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
+  -e GOMEMLIMIT=220MiB -e "GF_SERVER_HTTP_ADDR=$monitor" \
   -e GF_SERVER_ROOT_URL=https://16.171.164.5/admin/monitoring/grafana/ \
   -e GF_SERVER_SERVE_FROM_SUB_PATH=true -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
   -e GF_AUTH_DISABLE_LOGIN_FORM=true -e GF_USERS_ALLOW_SIGN_UP=false -e GF_ANALYTICS_REPORTING_ENABLED=false \
@@ -180,8 +186,12 @@ start_container amaris-private-grafana --memory 220m --cpus 0.30 \
   --mount "type=bind,src=$root/grafana-provisioning,dst=/etc/grafana/provisioning,readonly" \
   --mount "type=bind,src=$root/dashboards,dst=/var/lib/grafana/dashboards,readonly" "$GRAFANA_IMAGE"
 
-curl --silent --show-error --fail --retry 12 --retry-connrefused --retry-delay 2 --max-time 6 \
-  "http://$monitor:3000/admin/monitoring/grafana/api/health" | jq -e '.database=="ok"' >/dev/null
+if ! curl --silent --show-error --fail --retry 24 --retry-connrefused --retry-delay 2 --max-time 6 \
+  "http://$monitor:3000/admin/monitoring/grafana/api/health" | jq -e '.database=="ok"' >/dev/null; then
+  docker logs --tail 45 amaris-private-grafana 2>&1 |
+    grep -Eiv 'password|token|secret|cookie|credential|api.key' >&2 || true
+  exit 1
+fi
 curl --silent --show-error --fail --retry 12 --retry-connrefused --retry-delay 2 --max-time 6 \
   "http://$monitor:9090/admin/monitoring/prometheus/-/ready" >/dev/null
 echo 'PASS: Grafana and Prometheus are listening privately on the existing monitoring host.'
