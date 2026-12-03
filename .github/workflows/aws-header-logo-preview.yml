@@ -1,0 +1,63 @@
+name: Verify the shared Amaris header logo in the AWS frontend build
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-header-logo-preview.yml]
+permissions: { contents: read }
+jobs:
+  logo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f37f7379e70cf7fece158206a7d4cce467f8889c
+          persist-credentials: false
+      - name: Check navigation and build the production-mode frontend
+        run: |
+          set -euo pipefail
+          node --test frontend/tests/navigation-contract.test.mjs frontend/tests/share-website.test.mjs frontend/tests/about-founder-profile.test.mjs
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-header-logo-check \
+            --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 frontend
+      - name: Verify the official PNG is visible beside Amaris on both pages
+        run: |
+          set -euo pipefail
+          docker run --rm --detach --name amaris-header-logo-check -p 127.0.0.1:3000:3000 amaris-header-logo-check
+          trap 'docker stop amaris-header-logo-check >/dev/null 2>&1 || true' EXIT
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 2 --max-time 10 http://127.0.0.1:3000/about -o /dev/null
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node <<'JS'
+          const { chromium } = require("playwright");
+          const assert = require("node:assert/strict");
+          (async () => {
+            const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ["--no-sandbox"] });
+            try {
+              for (const width of [320, 390, 768, 1440]) {
+                const page = await browser.newPage({ viewport: {width,height:900} });
+                for (const path of ["/", "/about"]) {
+                  await page.goto("http://127.0.0.1:3000" + path, { waitUntil: "domcontentloaded", timeout: 20000 });
+                  const link = page.locator("header").getByRole("link", { name:"Amaris Mathematics Academy home", exact:true });
+                  const logo = link.locator("img");
+                  await logo.waitFor({state:"visible"});
+                  const display = await logo.evaluate(async image => {
+                    await image.decode();
+                    const picture = image.getBoundingClientRect();
+                    const wordmark = image.nextElementSibling?.getBoundingClientRect();
+                    return {src:new URL(image.currentSrc).pathname, dimensions:[image.naturalWidth,image.naturalHeight],
+                            width:picture.width,height:picture.height,
+                            beside: Boolean(wordmark && wordmark.width > 0 && picture.right < wordmark.left)};
+                  });
+                  assert.equal(display.src,"/brand/amaris-academy-icon-192.png");
+                  assert.deepEqual(display.dimensions,[192,192]);
+                  assert.equal(display.width,width < 640 ? 48 : 56);
+                  assert.equal(display.height,display.width);
+                  assert(display.beside);
+                  console.log("PASS:", width, "px", path, "shows the official company logo beside Amaris.");
+                }
+                await page.close();
+              }
+            } finally { await browser.close(); }
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          JS
