@@ -1,0 +1,128 @@
+name: Audit live AWS staging student workflows
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-student-live-baseline.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify AWS staging release and integrations
+        env:
+          TEST_STUDENT_EMAIL: ${{ secrets.STAGING_TEST_STUDENT_EMAIL }}
+          TEST_STUDENT_PASSWORD: ${{ secrets.STAGING_TEST_STUDENT_PASSWORD }}
+          STAGING_AUTH_ADMIN: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY || secrets.STAGING_SUPABASE_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-staging-singleton-jobs \
+            --query 'services[].{service:serviceName,desired:desiredCount,running:runningCount,revision:taskDefinition}'
+          aws ecs list-services --cluster amaris-ecs-production --query 'length(serviceArns)' --output text
+          for name in TEST_STUDENT_EMAIL TEST_STUDENT_PASSWORD STAGING_AUTH_ADMIN; do
+            if [[ -n "${!name:-}" ]]; then echo "$name configured"; else echo "$name absent"; fi
+          done
+          script="$RUNNER_TEMP/student-runtime-audit.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          backend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
+          frontend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=frontend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
+          [[ "$backend" =~ ^[a-f0-9]{12,64}$ && "$frontend" =~ ^[a-f0-9]{12,64}$ ]]
+          for app in "$frontend" "$backend"; do
+            docker inspect --format 'Deployed OCI revision {{index .Config.Labels "org.opencontainers.image.revision"}}' "$app"
+          done
+          docker exec -i "$backend" python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if b"=" in entry:
+                  key, value = entry.split(b"=", 1)
+                  os.environ[os.fsdecode(key)] = os.fsdecode(value)
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.db import connection
+          from django.db.migrations.executor import MigrationExecutor
+          from content.models import LiveClassBooking, TutorAvailabilitySlot
+          from django.utils import timezone
+          assert settings.SUPABASE_PROJECT_REF == "atyhhjwwxgzeurnwayay"
+          assert connection.vendor == "postgresql"
+          migrate = MigrationExecutor(connection)
+          assert not migrate.migration_plan(migrate.loader.graph.leaf_nodes())
+          print("PASS: staging uses the expected Supabase Postgres project and applied migrations.")
+          for key in sorted(name for name in os.environ if name.startswith(("PAYFAST_", "PAYSTACK_", "ZOOM_", "AMARIS_HOMEWORK_", "SUPABASE_SERVICE", "SUPABASE_SECRET"))):
+              value = os.environ[key]
+              if key.endswith(("_MODE", "_ENABLED")) and value in {"sandbox","live","test","true","false","1","0","production"}:
+                  print(f"{key}={value}")
+              else:
+                  print(f"{key} configured={bool(value)}")
+          print("Future open slots:", TutorAvailabilitySlot.objects.filter(starts_at__gte=timezone.now(), is_active=True).count())
+          print("Future confirmed Zoom bookings:", LiveClassBooking.objects.filter(
+              status="confirmed", slot__starts_at__gte=timezone.now()
+          ).exclude(slot__zoom_join_url="").count())
+          print("GitHub synthetic acceptance auth enabled:", settings.ACCEPTANCE_GITHUB_OIDC_ENABLED)
+          PYTHON
+          HOST
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$script"
+      - name: Check public browsing and anonymous protection
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from urllib.error import HTTPError
+          from urllib.request import build_opener, HTTPRedirectHandler
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          site = "https://16.171.164.5"
+          opener = build_opener(NoRedirect())
+          cases = {
+              "/": {200}, "/register": {200}, "/login": {200}, "/forgot-password": {200},
+              "/courses": {200}, "/book-online-live-class": {200}, "/request-a-video": {200},
+              "/dashboard": {302,303,307,308}, "/dashboard/orders": {302,303,307,308},
+              "/dashboard/notifications": {302,303,307,308}, "/dashboard/library": {302,303,307,308},
+              "/api/v1/courses/": {200}, "/api/v1/live-classes/slots/": {200},
+              "/api/v1/video-requests/packages/": {200},
+              "/api/v1/student/courses/": {401,403}, "/api/v1/student/orders/": {401,403},
+              "/api/v1/student/notifications/": {401,403}, "/api/v1/student/library/": {401,403},
+              "/api/v1/student/video-requests/": {401,403},
+              "/api/v1/student/orders/qa-nonexistent/invoice/": {401,403,404},
+          }
+          failures = []
+          for route, codes in cases.items():
+              try:
+                  with opener.open(site + route, timeout=10) as reply:
+                      status = reply.status
+              except HTTPError as error:
+                  status = error.code
+              print(("PASS " if status in codes else "FAIL ") + f"{route} {status}", flush=True)
+              if status not in codes:
+                  failures.append(route)
+          assert not failures, failures
+          PY
