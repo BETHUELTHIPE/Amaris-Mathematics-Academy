@@ -18,7 +18,7 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with: {ref: 'fcb691549a78aac6e9337f189bd6508482fbb14a', persist-credentials: false}
+        with: {ref: '412a7134cc56dbb520bcf8535c53ac92c2837793', persist-credentials: false}
       - name: Verify and apply only the branded staging mail templates
         run: |
           set -euo pipefail
@@ -27,7 +27,7 @@ jobs:
           import os
           import runpy
           from urllib.error import URLError
-          from urllib.parse import urlsplit
+          from pathlib import Path
           from urllib.request import urlopen
 
           adapter = runpy.run_path("scripts/configure_supabase_auth_otp.py")
@@ -41,29 +41,18 @@ jobs:
           if not (before.get("external_email_enabled") and before.get("smtp_host") and before.get("smtp_admin_email")):
               raise SystemExit("BLOCK: staging Auth email and custom SMTP must be configured.")
 
-          asset = "/brand/amaris-academy-icon-192.png"
-          canonical = "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site"
-          available = None
-          for origin in (canonical, str(before.get("site_url", "")).rstrip("/")):
-              parsed = urlsplit(origin)
-              if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-                      or parsed.hostname.endswith(".onrender.com") or parsed.query or parsed.fragment):
-                  continue
-              try:
-                  with urlopen(origin + asset, timeout=12) as response:
-                      if response.read(8) == b"\x89PNG\r\n\x1a\n" and urlsplit(response.url).hostname == parsed.hostname:
-                          available = origin
-                          break
-              except (OSError, URLError, TimeoutError):
-                  continue
-          if not available:
-              raise SystemExit("BLOCK: the letterhead logo was not available at the company or staging HTTPS URL.")
+          logo = "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png"
+          expected = Path("frontend/public/brand/amaris-academy-icon-192.png").read_bytes()
+          try:
+              with urlopen(logo, timeout=15) as response:
+                  matches = response.url == logo and response.read(len(expected) + 1) == expected
+          except (OSError, URLError, TimeoutError):
+              matches = False
+          if not matches:
+              raise SystemExit("BLOCK: the verified company logo could not be retrieved.")
 
           keys = ("mailer_templates_", "mailer_subjects_")
-          target = {
-              key: value.replace(canonical + asset, available + asset)
-              for key, value in desired.items() if key.startswith(keys)
-          }
+          target = {key: value for key, value in desired.items() if key.startswith(keys)}
           assert len([key for key in target if key.startswith("mailer_templates_")]) == 13
           preserve = {
               key: value for key, value in before.items()
@@ -76,4 +65,32 @@ jobs:
           if not all(after.get(key) == value for key, value in (target | preserve).items()):
               raise SystemExit("BLOCK: staging Auth templates or the preserved configuration did not verify.")
           print("PASS: all 13 staging Auth and security templates use the company letterhead and a verified logo.")
+          PY
+  production-audit:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-staging-auth-letterhead-20261203' && github.event.head_commit.message == 'Synchronize the tested letterhead in staging Supabase Auth'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: production, deployment: false}
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_PRODUCTION_AUTH_MANAGEMENT_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {ref: '412a7134cc56dbb520bcf8535c53ac92c2837793', persist-credentials: false}
+      - name: Read the production Auth letterhead status without changing settings
+        run: |
+          python - <<'PY'
+          import os
+          import runpy
+
+          token = os.environ.get("SUPABASE_ACCESS_TOKEN")
+          if not token:
+              raise SystemExit("BLOCK: protected production Auth Management API credential is missing.")
+          adapter = runpy.run_path("scripts/configure_supabase_auth_otp.py")
+          current = adapter["request_config"]("GET", "epkcuseloinygkakxxdu", token)
+          desired = adapter["desired_config"]()
+          keys = [key for key in desired if key.startswith("mailer_templates_")]
+          modern = sum(current.get(key) == desired[key] for key in keys)
+          legacy = sum(".onrender.com" in (current.get(key) or "") for key in keys)
+          print(f"Production Auth templates matching the updated letterhead: {modern}/{len(keys)}.")
+          print(f"Production Auth templates with legacy Render links: {legacy}/{len(keys)}.")
           PY
