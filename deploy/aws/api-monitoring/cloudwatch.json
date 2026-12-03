@@ -1,0 +1,176 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "CloudWatch request telemetry and separate SNS 5xx alarms for Amaris frontend and backend APIs.",
+  "Parameters": {
+    "Environment": {
+      "Type": "String",
+      "AllowedValues": [
+        "staging",
+        "production"
+      ]
+    },
+    "ApiLogGroup": {
+      "Type": "String"
+    },
+    "AlarmTopicArn": {
+      "Type": "String"
+    }
+  },
+  "Resources": {
+    "RequestsFilter": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogGroup"
+        },
+        "FilterName": {
+          "Fn::Sub": "amaris-${Environment}-api-requests"
+        },
+        "FilterPattern": "{ ($.event = \"amaris_api_request\") && (($.component = \"frontend\") || ($.component = \"backend\")) }",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Amaris/API/${Environment}"
+            },
+            "MetricName": "Requests",
+            "MetricValue": "1",
+            "Unit": "Count",
+            "Dimensions": [
+              {
+                "Key": "Component",
+                "Value": "$.component"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "ServerErrorsFilter": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogGroup"
+        },
+        "FilterName": {
+          "Fn::Sub": "amaris-${Environment}-api-servererrors"
+        },
+        "FilterPattern": "{ ($.event = \"amaris_api_request\") && (($.component = \"frontend\") || ($.component = \"backend\")) && ($.statusClass = \"5xx\") }",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Amaris/API/${Environment}"
+            },
+            "MetricName": "ServerErrors",
+            "MetricValue": "1",
+            "Unit": "Count",
+            "Dimensions": [
+              {
+                "Key": "Component",
+                "Value": "$.component"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "LatencyFilter": {
+      "Type": "AWS::Logs::MetricFilter",
+      "Properties": {
+        "LogGroupName": {
+          "Ref": "ApiLogGroup"
+        },
+        "FilterName": {
+          "Fn::Sub": "amaris-${Environment}-api-latency"
+        },
+        "FilterPattern": "{ ($.event = \"amaris_api_request\") && (($.component = \"frontend\") || ($.component = \"backend\")) }",
+        "MetricTransformations": [
+          {
+            "MetricNamespace": {
+              "Fn::Sub": "Amaris/API/${Environment}"
+            },
+            "MetricName": "Latency",
+            "MetricValue": "$.durationSeconds",
+            "Unit": "Seconds",
+            "Dimensions": [
+              {
+                "Key": "Component",
+                "Value": "$.component"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "FrontendErrors": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": {
+          "Fn::Sub": "amaris-${Environment}-api-frontend-5xx"
+        },
+        "AlarmDescription": "Frontend Amaris API gateway returned at least five server errors in five minutes.",
+        "Namespace": {
+          "Fn::Sub": "Amaris/API/${Environment}"
+        },
+        "MetricName": "ServerErrors",
+        "Dimensions": [
+          {
+            "Name": "Component",
+            "Value": "frontend"
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 5,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlarmTopicArn"
+          }
+        ]
+      }
+    },
+    "BackendErrors": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": {
+          "Fn::Sub": "amaris-${Environment}-api-backend-5xx"
+        },
+        "AlarmDescription": "Backend Amaris API gateway returned at least five server errors in five minutes.",
+        "Namespace": {
+          "Fn::Sub": "Amaris/API/${Environment}"
+        },
+        "MetricName": "ServerErrors",
+        "Dimensions": [
+          {
+            "Name": "Component",
+            "Value": "backend"
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 5,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "AlarmTopicArn"
+          }
+        ]
+      }
+    },
+    "ApiDashboard": {
+      "Type": "AWS::CloudWatch::Dashboard",
+      "Properties": {
+        "DashboardName": {
+          "Fn::Sub": "Amaris-${Environment}-API"
+        },
+        "DashboardBody": {
+          "Fn::Sub": "{\"start\":\"-PT3H\",\"widgets\":[{\"type\":\"metric\",\"x\":0,\"y\":0,\"width\":8,\"height\":6,\"properties\":{\"title\":\"API requests\",\"region\":\"${AWS::Region}\",\"view\":\"timeSeries\",\"period\":300,\"stat\":\"Sum\",\"metrics\":[[\"Amaris/API/${Environment}\",\"Requests\",\"Component\",\"frontend\",{\"label\":\"Frontend\"}],[\"Amaris/API/${Environment}\",\"Requests\",\"Component\",\"backend\",{\"label\":\"Backend\"}]]}},{\"type\":\"metric\",\"x\":8,\"y\":0,\"width\":8,\"height\":6,\"properties\":{\"title\":\"API server errors (5xx)\",\"region\":\"${AWS::Region}\",\"view\":\"timeSeries\",\"period\":300,\"stat\":\"Sum\",\"metrics\":[[\"Amaris/API/${Environment}\",\"ServerErrors\",\"Component\",\"frontend\",{\"label\":\"Frontend\"}],[\"Amaris/API/${Environment}\",\"ServerErrors\",\"Component\",\"backend\",{\"label\":\"Backend\"}]]}},{\"type\":\"metric\",\"x\":16,\"y\":0,\"width\":8,\"height\":6,\"properties\":{\"title\":\"API p95 latency (seconds)\",\"region\":\"${AWS::Region}\",\"view\":\"timeSeries\",\"period\":300,\"stat\":\"p95\",\"metrics\":[[\"Amaris/API/${Environment}\",\"Latency\",\"Component\",\"frontend\",{\"label\":\"Frontend\"}],[\"Amaris/API/${Environment}\",\"Latency\",\"Component\",\"backend\",{\"label\":\"Backend\"}]]}},{\"type\":\"log\",\"x\":0,\"y\":6,\"width\":24,\"height\":7,\"properties\":{\"region\":\"${AWS::Region}\",\"title\":\"Request rate, response classes and latency by API group\",\"view\":\"table\",\"query\":\"SOURCE '${ApiLogGroup}'\\n| filter event = 'amaris_api_request'\\n| stats count(*) as requests, pct(durationSeconds, 95) as p95Seconds by component, routeGroup, statusClass\\n| sort requests desc\\n| limit 75\"}}]}"
+        }
+      }
+    }
+  }
+}
