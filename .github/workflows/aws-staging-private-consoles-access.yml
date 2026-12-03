@@ -72,7 +72,10 @@ jobs:
             private_rule "$group" "$port" "$task_group"
           done
           private_rule sg-037ced8e9b8da3084 9818 "$group"
-          private_rule sg-037ced8e9b8da3084 6379 "$group"
+          err="$RUNNER_TEMP/amaris-unused-valkey-rule"
+          if ! aws ec2 revoke-security-group-ingress --group-id sg-037ced8e9b8da3084 --protocol tcp               --port 6379 --source-group "$group" >/dev/null 2>"$err"; then
+            grep -qF InvalidPermission.NotFound "$err" || { cat "$err" >&2; exit 1; }
+          fi
           mapfile -t groups < <(jq -r '.Reservations[0].Instances[0].NetworkInterfaces[]|select(.Attachment.DeviceIndex==0)|.Groups[].GroupId' <<< "$ids")
           if ! printf '%s\n' "${groups[@]}" | grep -Fxq "$group"; then
             aws ec2 modify-network-interface-attribute --network-interface-id "$eni" --groups "${groups[@]}" "$group"
