@@ -36,11 +36,11 @@ ACADEMY = SimpleNamespace(
 
 
 styles = {
-    "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=23, leading=30, spaceAfter=10, textColor=colors.HexColor("#07152d")),
-    "meta": ParagraphStyle("meta", fontName="Helvetica", fontSize=9, leading=14, spaceAfter=17, textColor=colors.HexColor("#60708a")),
-    "intro": ParagraphStyle("intro", fontName="Helvetica", fontSize=11, leading=17, spaceAfter=13, textColor=colors.HexColor("#263a55")),
-    "heading": ParagraphStyle("heading", fontName="Helvetica-Bold", fontSize=12, leading=17, spaceBefore=12, spaceAfter=5, keepWithNext=True, textColor=colors.HexColor("#07152d")),
-    "body": ParagraphStyle("body", fontName="Helvetica", fontSize=10, leading=15, spaceAfter=4, textColor=colors.HexColor("#34445c")),
+    "title": ParagraphStyle("title", fontName="AmarisSans-Bold", fontSize=21, leading=27, spaceAfter=8, textColor=colors.HexColor("#07152d")),
+    "meta": ParagraphStyle("meta", fontName="AmarisSans", fontSize=9, leading=14, spaceAfter=12, textColor=colors.HexColor("#60708a")),
+    "intro": ParagraphStyle("intro", fontName="AmarisSans", fontSize=11, leading=17, spaceAfter=10, textColor=colors.HexColor("#263a55")),
+    "heading": ParagraphStyle("heading", fontName="AmarisSans-Bold", fontSize=12, leading=16, spaceBefore=8, spaceAfter=4, keepWithNext=True, textColor=colors.HexColor("#07152d")),
+    "body": ParagraphStyle("body", fontName="AmarisSans", fontSize=10, leading=14, spaceAfter=4, textColor=colors.HexColor("#34445c")),
 }
 
 for kind, policy in POLICIES.items():
