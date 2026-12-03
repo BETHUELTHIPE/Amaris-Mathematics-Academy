@@ -1,13 +1,13 @@
-name: Live Student Assistant Validation
+name: Student assistant contract checks
 
 on:
-  push:
-    branches:
-      - fix-amaris-assistant-frontend-20261013
-      - render-live-current-20260918
+  workflow_dispatch:
   pull_request:
-    branches:
-      - render-live-current-20260918
+    paths:
+      - 'frontend/**/assistant*'
+      - 'frontend/**/amaris-assistant*'
+      - 'backend/content/assistant*'
+      - '.github/workflows/live-student-assistant-validation.yml'
 
 permissions:
   contents: read

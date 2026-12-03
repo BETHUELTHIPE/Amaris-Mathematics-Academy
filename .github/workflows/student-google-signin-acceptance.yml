@@ -1,12 +1,16 @@
 name: Student Google Sign-In Acceptance
 
 on:
-  push:
-    branches:
-      - fix/student-google-signin-only-20261019
+  workflow_dispatch:
   pull_request:
-    branches:
-      - render-live-current-20260918
+    paths:
+      - 'frontend/app/login/**'
+      - 'frontend/app/register/**'
+      - 'frontend/app/auth/**'
+      - 'frontend/lib/supabase/**'
+      - 'frontend/tests/google-registration.test.mjs'
+      - 'frontend/tests/registration-actions.test.mjs'
+      - '.github/workflows/student-google-signin-acceptance.yml'
 
 permissions:
   contents: read

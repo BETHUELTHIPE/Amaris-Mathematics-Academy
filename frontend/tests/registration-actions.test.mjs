@@ -10,6 +10,7 @@ process.env.PASSWORD_RECOVERY_SIGNING_SECRET = "test-only-recovery-signing-secre
 const mockModule = `
 export const state = {};
 export function getSiteUrl() { return "https://academy.example.test"; }
+export async function isGoogleSignInAvailable() { return state.googleEnabled ?? false; }
 export function safeRelativePath(path) { if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) return "/dashboard"; return path; }
 export async function getPasswordRecoveryCookieStore() {
   return {
@@ -53,7 +54,7 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, ws: false },
 });
 const { state } = await vite.ssrLoadModule("test:auth-state");
-const { registerAction, resendVerificationAction, verifyEmailAction, loginAction, sendLoginCodeAction, verifyLoginCodeAction, forgotPasswordAction, verifyRecoveryCodeAction, resetPasswordAction } = await vite.ssrLoadModule("/app/auth/actions.ts");
+const { registerAction, resendVerificationAction, verifyEmailAction, loginAction, googleAuthAction, sendLoginCodeAction, verifyLoginCodeAction, forgotPasswordAction, verifyRecoveryCodeAction, resetPasswordAction } = await vite.ssrLoadModule("/app/auth/actions.ts");
 after(() => vite.close());
 beforeEach(() => {
   for (const key of Object.keys(state)) delete state[key];
@@ -412,4 +413,12 @@ test("both branded Supabase email templates show the generated six-digit OTP", (
   assert.ok(confirmation.includes("{{ .ConfirmationURL }}"));
   assert.ok(loginEmail.includes("{{ .ConfirmationURL }}"));
   assert.doesNotMatch(loginEmail, /localhost:3000/);
+});
+
+test("a stale Google sign-in form returns to email login when its provider is disabled", async () => {
+  const form = registration({ next: "/dashboard/orders" });
+  const url = await redirectUrl(googleAuthAction, form);
+  assert.equal(url.pathname, "/login");
+  assert.equal(url.searchParams.get("next"), "/dashboard/orders");
+  assert.match(url.searchParams.get("error"), /Sign in with your email/);
 });
