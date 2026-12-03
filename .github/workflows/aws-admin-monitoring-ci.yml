@@ -52,6 +52,7 @@ jobs:
           python -m ruff check amaris_cms/monitoring_admin.py amaris_cms/monitoring_status.py tests/test_monitoring_admin.py
           python manage.py check
           python manage.py makemigrations --check --dry-run
+          python manage.py collectstatic --noinput --verbosity 0
           python manage.py test --noinput
       - name: Verify real Prometheus queries, Grafana panels and Flower heartbeats through Django
         run: |
