@@ -1,5 +1,6 @@
 name: Provision the dedicated production ECS execution identity
 on:
+  workflow_dispatch:
   push:
     branches: [ops/aws-xray-ecs-deploy]
     paths: [.github/workflows/aws-production-application-identity.yml, deploy/aws/production/application-identity.json]
@@ -63,3 +64,75 @@ jobs:
               any(.Action=="secretsmanager:GetSecretValue" and .Resource==$valkey) and
               any(.Action=="ssm:GetParameters" and (.Resource|length)==2 and all(.Resource[]; test("parameter/amaris/production/(application/django-secret-key|database-url)$")))' >/dev/null
           echo 'PASS: production ECS execution role and two exact SecureString permissions verified.'
+  deploy-role:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: production
+    permissions: {contents: read, deployments: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - name: Require an independently reviewed production environment restricted to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repository="repos/$GITHUB_REPOSITORY"
+          gh api "$repository/environments/production" |
+            jq -e '.deployment_branch_policy.custom_branch_policies and
+              any(.protection_rules[]; .type=="required_reviewers" and .prevent_self_review and (.reviewers|length)>0)' >/dev/null
+          gh api --paginate --slurp "$repository/environments/production/deployment-branch-policies" |
+            jq -e '[.[].branch_policies[] | {type,name}]==[{"type":"branch","name":"main"}]' >/dev/null
+          gh api "$repository/branches/main" | jq -e '.protected' >/dev/null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Enable the production deployment identity
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          name=amaris-production-application-identity
+          auth="$(aws cloudformation describe-stacks --stack-name "$name" |
+            jq -er '.Stacks[0].Parameters[] | select(.ParameterKey=="ValkeyCredentialArn") | .ParameterValue')"
+          [[ "$auth" == arn:aws:secretsmanager:eu-north-1:110156539003:secret:/amaris/production/valkey/auth-* ]]
+          aws cloudformation deploy --stack-name "$name" --template-file deploy/aws/production/application-identity.json \
+            --capabilities CAPABILITY_NAMED_IAM --parameter-overrides "ValkeyCredentialArn=$auth" EnableGitHubDeployment=true \
+            --no-fail-on-empty-changeset --tags Project=Amaris Environment=production
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: arn:aws:iam::110156539003:role/amaris-production-github-deployment
+          role-duration-seconds: 900
+          unset-current-credentials: true
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify deployment role assumption and application secret isolation
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity |
+            jq -e '.Arn|contains(":assumed-role/amaris-production-github-deployment/")' >/dev/null
+          aws ecs describe-clusters --clusters amaris-ecs-production | jq -e '.clusters[0].status=="ACTIVE"' >/dev/null
+          if aws ssm get-parameter --name /amaris/production/database-url --with-decryption >/dev/null 2>"$RUNNER_TEMP/deny"; then
+            echo 'ERROR: the deployment identity accessed a runtime credential.'
+            exit 1
+          fi
+          grep -Fq AccessDenied "$RUNNER_TEMP/deny"
+          echo 'PASS: protected GitHub production deployment role assumed and denied runtime secrets.'
