@@ -29,7 +29,7 @@ def render_url(value: str) -> bool:
     return any(domain == suffix or domain.endswith("." + suffix) for suffix in ("render.com", "onrender.com"))
 
 
-def redirect_changes(config: dict, origin: str | None) -> dict[str, str]:
+def redirect_changes(config: dict, origin: str | None) -> dict[str, str | None]:
     current = allowlist(config.get("uri_allow_list"))
     if origin is None:
         # Supabase accepts redirects on the Site URL host independently of the allowlist.
@@ -47,7 +47,8 @@ def redirect_changes(config: dict, origin: str | None) -> dict[str, str]:
             )
             if not redundant:
                 remaining.append(entry)
-        return {"uri_allow_list": ",".join(remaining)} if remaining != current else {}
+        # The Management API supports null for an empty allowlist and may ignore an empty string.
+        return {"uri_allow_list": ",".join(remaining) or None} if remaining != current else {}
 
     if not CLOUDFRONT.fullmatch(origin):
         raise ValueError("The production origin must be the verified HTTPS CloudFront hostname.")
@@ -117,6 +118,7 @@ def update_redirects(request, token: str, origin: str | None, verify=verify_aws_
         return
 
     expected = {"site_url": before.get("site_url"), "uri_allow_list": before.get("uri_allow_list")} | patch
+    print(f"Explicit redirect entries before update: {len(allowlist(before.get('uri_allow_list')))}.")
     request("PATCH", PROJECT, token, patch)
     for delay in (0, 1, 2):
         if delay:
