@@ -1,0 +1,100 @@
+name: Check AWS staging for private admin consoles
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-staging-private-consoles-preflight.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check existing stage capacity, private network and live monitoring data sources
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          aws ecs describe-services --cluster "$cluster" \
+            --services amaris-web-staging-stateless amaris-staging-singleton-jobs |
+            jq '[.services[]|{service:.serviceName,revision:.taskDefinition,desired:.desiredCount,running:.runningCount,pending:.pendingCount,
+              subnets:.networkConfiguration.awsvpcConfiguration.subnets,groups:.networkConfiguration.awsvpcConfiguration.securityGroups,
+              strategy:.deploymentConfiguration.strategy,
+              hooks:[.deploymentConfiguration.lifecycleHooks[]?|.lifecycleStages],
+              alarms:.deploymentConfiguration.alarms}]'
+          aws ec2 describe-instances --instance-ids i-02855f007d15af597 i-04918fba31c9802e5 |
+            jq '[.Reservations[].Instances[]|{id:.InstanceId,private:.PrivateIpAddress,subnet:.SubnetId,vpc:.VpcId,groups:[.SecurityGroups[].GroupId],
+              interfaces:(.NetworkInterfaces|length),eni:[.NetworkInterfaces[]|select(.Attachment.DeviceIndex==0)|.NetworkInterfaceId],type:.InstanceType}]'
+          instances="$(aws ecs list-container-instances --cluster "$cluster" --query 'containerInstanceArns' --output text)"
+          aws ecs describe-container-instances --cluster "$cluster" --container-instances $instances |
+            jq '[.containerInstances[] | {id:.ec2InstanceId,running:.runningTasksCount,
+              resources:[.remainingResources[]|select(.name=="CPU" or .name=="MEMORY")|{name,value:.integerValue}]}]'
+          script="$RUNNER_TEMP/amaris-console-capacity.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          free -m
+          df --output=avail -m /var/lib/docker | tail -1
+          docker ps --format '{{.Names}} {{.Ports}}' | sed -E 's/ecs-[^ ]+-([a-f0-9]+)$/ecs-task-\1/' 
+          if aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless --region eu-north-1 --query 'length(taskArns)' --output text >/tmp/amaris-console-task-test 2>/dev/null; then
+            printf 'Host role can list the staging web tasks.\n'
+          else
+            printf 'Host role cannot list staging web tasks.\n'
+          fi
+          rm -f /tmp/amaris-console-task-test
+          backend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
+          worker="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=worker)"
+          docker exec -i "$backend" python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+          from urllib.parse import urlsplit
+          for value in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if b"=" in value:
+                  name, setting = value.split(b"=", 1)
+                  os.environ[os.fsdecode(name)] = os.fsdecode(setting)
+          broker = urlsplit(os.environ.get("CELERY_BROKER_URL", ""))
+          print("Celery broker scheme:", broker.scheme or "supplied by settings")
+          print("Backend runtime release:", os.environ.get("RELEASE_GIT_SHA", "unknown"))
+          request = Request("http://127.0.0.1:8000/metrics", headers={"Host": "16.171.164.5", "X-Forwarded-Proto": "https"})
+          try:
+              with urlopen(request, timeout=8) as response:
+                  payload = response.read(1024 * 1024)
+                  print("Local Django /metrics:", response.status, b"django_http" in payload)
+          except HTTPError as error:
+              print("Local Django /metrics:", error.status)
+          PYTHON
+          if [[ -n "$worker" ]]; then
+            echo "A live Celery worker is on this host."
+          fi
+          HOST
+          for host in i-02855f007d15af597 i-04918fba31c9802e5; do
+            echo "Host $host console preflight"
+            bash deploy/aws/ecs/run-on-host.sh "$host" "$script"
+          done
+          aws application-autoscaling describe-scalable-targets --service-namespace ecs \
+            --resource-ids service/amaris-ecs-staging/amaris-web-staging-stateless \
+            --query 'ScalableTargets[].{min:MinCapacity,max:MaxCapacity,suspended:SuspendedState}'
