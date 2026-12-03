@@ -54,3 +54,7 @@ jobs:
             --query 'serviceDeployments[].{status:status,stage:lifecycleStage,created:createdAt,reason:statusReason}'
           aws ec2 describe-instances --instance-ids i-02855f007d15af597 i-04918fba31c9802e5 |
             jq '[.Reservations[].Instances[]|{interfaces:(.NetworkInterfaces|length)}]'
+          ARNS="$(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless \
+            --query taskArns --output text)"
+          aws ecs describe-tasks --cluster amaris-ecs-staging --tasks $ARNS |
+            jq '[.tasks[]|{revision:(.taskDefinitionArn|split("/")[-1]),state:.lastStatus,health:.healthStatus}]'
