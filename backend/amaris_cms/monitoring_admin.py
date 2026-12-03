@@ -2,6 +2,7 @@
 
 import json
 import re
+from http.client import HTTPException
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
@@ -45,8 +46,23 @@ def _aws_monitoring_links():
     region = settings.AMARIS_ADMIN_AWS_REGION
     if not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+", region):
         return []
+    dashboard = settings.AMARIS_ADMIN_API_DASHBOARD_NAME
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,255}", dashboard):
+        dashboard_link = (
+            "CloudWatch API dashboard",
+            "cloudwatch",
+            f"/home#dashboards:name={dashboard}",
+            "Frontend and backend request counts, errors and latency.",
+        )
+    else:
+        dashboard_link = (
+            "CloudWatch dashboards",
+            "cloudwatch",
+            "/home#dashboards:",
+            "Application and infrastructure dashboards in your AWS account.",
+        )
     links = []
-    for title, service, route, description in AWS_MONITORING_LINKS:
+    for title, service, route, description in (dashboard_link, *AWS_MONITORING_LINKS):
         path, _, fragment = route.partition("#")
         url = urllib_parse.urlunsplit(
             ("https", f"{region}.console.aws.amazon.com", f"/{service}{path}", f"region={region}", fragment)
@@ -114,6 +130,8 @@ class AmarisAdminSite(AdminSite):
 
     def monitoring_home(self, request):
         self._require_superuser(request)
+        if request.method not in ("GET", "HEAD"):
+            return HttpResponseNotAllowed(["GET", "HEAD"])
         return TemplateResponse(
             request,
             "admin/amaris_monitoring.html",
@@ -211,7 +229,7 @@ class AmarisAdminSite(AdminSite):
             response = opener.open(upstream_request, timeout=10)
         except urllib_error.HTTPError as exc:
             response = exc
-        except (urllib_error.URLError, TimeoutError, OSError):
+        except (OSError, HTTPException):
             return HttpResponse("Monitoring service unavailable.", status=502)
 
         with response:
@@ -228,7 +246,10 @@ class AmarisAdminSite(AdminSite):
             if status >= 500:
                 return HttpResponse("Monitoring service unavailable.", status=502)
 
-            body = response.read(MAX_RESPONSE_BYTES + 1)
+            try:
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+            except (OSError, HTTPException):
+                return HttpResponse("Monitoring response interrupted.", status=502)
             if len(body) > MAX_RESPONSE_BYTES:
                 return HttpResponse("Monitoring response too large.", status=502)
             content_type = response.headers.get("Content-Type", "application/octet-stream")

@@ -669,8 +669,10 @@ JAZZMIN_UI_TWEAKS = {
 
 # Native AWS consoles use the ECS region. Private proxy URLs are server-side only.
 AMARIS_ADMIN_AWS_REGION = os.getenv(
-    "AMARIS_ADMIN_AWS_REGION", os.getenv("AWS_REGION", "") if os.getenv("ECS_CONTAINER_METADATA_URI_V4") else ""
+    "AMARIS_ADMIN_AWS_REGION",
+    (os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION", "")) if os.getenv("ECS_CONTAINER_METADATA_URI_V4") else "",
 ).strip()
+AMARIS_ADMIN_API_DASHBOARD_NAME = os.getenv("AMARIS_ADMIN_API_DASHBOARD_NAME", "").strip()
 MONITORING_CONSOLE_ENABLED = env_bool("MONITORING_CONSOLE_ENABLED", False)
 MONITORING_GRAFANA_URL = os.getenv("MONITORING_GRAFANA_URL", "").rstrip("/")
 MONITORING_PROMETHEUS_URL = os.getenv("MONITORING_PROMETHEUS_URL", "").rstrip("/")

@@ -1,0 +1,155 @@
+name: Verify Django admin monitoring
+on:
+  push:
+    branches: [fix/aws-django-admin-monitoring-20261203]
+    paths: [backend/**, .github/workflows/aws-admin-monitoring-ci.yml]
+  pull_request:
+    paths: [backend/amaris_cms/monitoring_*.py, backend/tests/test_monitoring_admin.py, .github/workflows/aws-admin-monitoring-ci.yml]
+permissions:
+  contents: read
+jobs:
+  monitoring:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_ci
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Validate Django and the monitoring regression tests
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet -r requirements-dev.txt
+          python -m black --check amaris_cms/monitoring_admin.py amaris_cms/monitoring_status.py tests/test_monitoring_admin.py
+          python -m ruff check amaris_cms/monitoring_admin.py amaris_cms/monitoring_status.py tests/test_monitoring_admin.py
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py collectstatic --noinput --verbosity 0
+          python manage.py test --noinput
+      - name: Verify real Prometheus queries, Grafana panels and Flower heartbeats through Django
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          docker network create amaris-monitoring-ci >/dev/null
+          cleanup() {
+            local result=$?
+            if (( result != 0 )); then
+              docker logs --tail 15 amaris-monitoring-prometheus 2>&1 || true
+              docker logs --tail 15 amaris-monitoring-grafana 2>&1 || true
+              tail -n 15 "$tmp/flower.log" "$tmp/worker.log" 2>/dev/null || true
+            fi
+            docker rm -f amaris-monitoring-prometheus amaris-monitoring-grafana >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          cat > "$tmp/prometheus.yml" <<'YAML'
+          global:
+            scrape_interval: 2s
+          scrape_configs:
+            - job_name: prometheus
+              metrics_path: /admin/monitoring/prometheus/metrics
+              static_configs:
+                - targets: ['127.0.0.1:9090']
+          YAML
+          cat > "$tmp/datasources.yml" <<'YAML'
+          apiVersion: 1
+          datasources:
+            - name: Amaris Prometheus
+              uid: amaris-prometheus
+              type: prometheus
+              access: proxy
+              url: http://amaris-monitoring-prometheus:9090/admin/monitoring/prometheus/
+              isDefault: true
+          YAML
+          docker run --detach --name amaris-monitoring-prometheus --network amaris-monitoring-ci \
+            -p 127.0.0.1:9090:9090 -v "$tmp/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            prom/prometheus:v3.5.0 --config.file=/etc/prometheus/prometheus.yml \
+            --web.external-url=http://localhost/admin/monitoring/prometheus/ >/dev/null
+          docker run --detach --name amaris-monitoring-grafana --network amaris-monitoring-ci \
+            -p 127.0.0.1:3000:3000 -v "$tmp/datasources.yml:/etc/grafana/provisioning/datasources/amaris.yml:ro" \
+            -e GF_SERVER_ROOT_URL=http://localhost/admin/monitoring/grafana/ \
+            -e GF_SERVER_SERVE_FROM_SUB_PATH=true -e GF_AUTH_ANONYMOUS_ENABLED=true \
+            -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer grafana/grafana:12.2.0 >/dev/null
+          celery -A amaris_cms flower --address=127.0.0.1 --port=5555 --url_prefix=admin/monitoring/flower \
+            --basic_auth=observability:ci-only > "$tmp/flower.log" 2>&1 &
+          celery -A amaris_cms worker --pool=solo --concurrency=1 --events --heartbeat-interval=2 \
+            > "$tmp/worker.log" 2>&1 &
+          export AMARIS_ADMIN_AWS_REGION=eu-north-1
+          export AMARIS_ADMIN_API_DASHBOARD_NAME=Amaris-staging-API
+          export MONITORING_CONSOLE_ENABLED=true
+          export MONITORING_PROMETHEUS_URL=http://127.0.0.1:9090
+          export MONITORING_GRAFANA_URL=http://127.0.0.1:3000
+          export MONITORING_FLOWER_URL=http://127.0.0.1:5555
+          export MONITORING_FLOWER_BASIC_AUTH=observability:ci-only
+          export DJANGO_SETTINGS_MODULE=amaris_cms.settings
+          python - <<'PYTHON'
+          import json
+          import time
+          from unittest.mock import patch
+
+          import django
+          django.setup()
+          from django.contrib.auth import get_user_model
+          from django.test import Client
+          from amaris_cms.monitoring_status import _probe
+
+          user = get_user_model()(is_active=True, is_staff=True, is_superuser=True)
+          client = Client(enforce_csrf_checks=True)
+          base = "/admin/monitoring/"
+          host = {"HTTP_HOST": "localhost"}
+          expected = {"grafana": "reachable", "prometheus": "reachable", "flower": "reachable"}
+          assert client.get(base, **host).status_code == 302
+          with patch("django.contrib.auth.middleware.get_user", return_value=user):
+              for _ in range(45):
+                  _probe.cache_clear()
+                  home = client.get(base, **host)
+                  assert home.status_code == 200
+                  actual = {row["name"]: row["status"] for row in home.context_data["monitoring_services"]}
+                  if actual == expected:
+                      break
+                  time.sleep(2)
+              assert actual == expected, actual
+              assert b"dashboards:name=Amaris-staging-API" in home.content
+              prometheus = client.get(base + "prometheus/api/v1/query", {"query": "up"}, **host)
+              assert prometheus.status_code == 200 and prometheus.json()["data"]["result"]
+              query = {"queries": [{"refId": "A", "datasource": {"uid": "amaris-prometheus"},
+                                   "expr": "up", "instant": True}], "from": "now-5m", "to": "now"}
+              route = base + "grafana/api/ds/query"
+              grafana = client.post(route, data=json.dumps(query), content_type="application/json",
+                                    HTTP_ORIGIN="http://localhost", **host)
+              assert grafana.status_code == 200 and grafana.json()["results"]["A"]["frames"]
+              assert client.post(route, data=json.dumps(query), content_type="application/json",
+                                 HTTP_ORIGIN="https://outside.invalid", **host).status_code == 403
+              workers = client.get(base + "flower/api/workers?status=true", **host)
+              assert workers.status_code == 200 and any(value is True for value in workers.json().values())
+          print("PASS: secure Django admin returned live Prometheus data, a Grafana query and an active Flower worker.")
+          PYTHON
+
