@@ -51,9 +51,11 @@ jobs:
               const page = await browser.newPage(settings);
               const login = await check("real verified staging student signs in and opens the dashboard",async () => {
                 await page.goto(site+"/login?next=%2Fdashboard",{waitUntil:"domcontentloaded"});
-                await page.locator('[name="email"]').fill(process.env.TEST_STUDENT_EMAIL);
-                await page.locator('[name="password"]').fill(process.env.TEST_STUDENT_PASSWORD);
-                await page.getByRole("button",{name:"Log in securely"}).click();
+                const form=page.locator("form").filter({has:page.locator('input[name="password"]')});
+                await form.locator('input[name="email"]').fill(process.env.TEST_STUDENT_EMAIL);
+                await form.locator('input[name="password"]').fill(process.env.TEST_STUDENT_PASSWORD);
+                await form.getByRole("button",{name:"Log in securely"}).click();
+                console.log("Password sign-in form submitted in the staging browser.");
                 await page.waitForURL(url=>url.origin===site&&url.pathname==="/dashboard",{timeout:28000});
                 await page.getByRole("heading",{name:"My learning workflows"}).waitFor({timeout:15000});
               });
