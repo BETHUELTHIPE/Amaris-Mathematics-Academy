@@ -1,0 +1,59 @@
+name: Audit AWS HTTPS and the managed staging student-auth settings
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-student-provider-audit.yml]
+permissions: {}
+jobs:
+  providers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: staging
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+      QA_EMAIL: ${{ secrets.STAGING_TEST_STUDENT_EMAIL }}
+      QA_PASSWORD: ${{ secrets.STAGING_TEST_STUDENT_PASSWORD }}
+      QA_PUBLIC_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Verify the AWS certificate and isolate provider configuration failures
+        run: |
+          python - <<'PY'
+          import json, os, re, socket, ssl
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+          ip="16.171.164.5"
+          with socket.create_connection((ip,443),timeout=12) as socket_conn:
+              with ssl.create_default_context().wrap_socket(socket_conn,server_hostname=ip) as tls:
+                  certificate=tls.getpeercert()
+                  assert ("IP Address",ip) in certificate.get("subjectAltName",())
+                  print("PASS: a standard verified HTTPS client validates the staging IP and certificate chain.")
+                  print("Staging TLS certificate expires:",certificate["notAfter"])
+          account="atyhhjwwxgzeurnwayay"
+          access=os.environ["SUPABASE_ACCESS_TOKEN"]
+          if access:
+              url=f"https://api.supabase.com/v1/projects/{account}/config/auth"
+              try:
+                  with urlopen(Request(url,headers={"Authorization":"Bearer "+access}),timeout=15) as reply:
+                      cfg=json.load(reply)
+              except HTTPError as error:
+                  print("Staging auth management configuration HTTP",error.code)
+              else:
+                  for name in ("external_email_enabled","mailer_autoconfirm","mailer_otp_length","external_google_enabled"):
+                      print(name,cfg.get(name))
+                  print("Staging SMTP configured:",bool(cfg.get("smtp_host") and cfg.get("smtp_user")))
+          else:
+              print("No protected staging Auth Management credential.")
+          if all(os.environ.get(name) for name in ("QA_EMAIL","QA_PASSWORD","QA_PUBLIC_KEY")):
+              url=f"https://{account}.supabase.co/auth/v1/token?grant_type=password"
+              obj={"email":os.environ["QA_EMAIL"],"password":os.environ["QA_PASSWORD"]}
+              request=Request(url,data=json.dumps(obj).encode(),headers={"apikey":os.environ["QA_PUBLIC_KEY"],"Content-Type":"application/json"})
+              try:
+                  with urlopen(request,timeout=15) as response:
+                      print("Protected staging QA password grant HTTP",response.status)
+              except HTTPError as error:
+                  details=json.load(error)
+                  reason=str(details.get("error_code") or details.get("code") or "")
+                  if not re.fullmatch(r"[a-z0-9_]{2,50}",reason):
+                      reason="unspecified"
+                  print("Protected staging QA password grant rejected:",error.code,reason)
+          PY
