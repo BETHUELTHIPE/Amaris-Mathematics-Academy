@@ -52,6 +52,7 @@ jobs:
           python -m ruff check amaris_cms/monitoring_admin.py amaris_cms/monitoring_status.py tests/test_monitoring_admin.py
           python manage.py check
           python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
           python manage.py collectstatic --noinput --verbosity 0
           python manage.py test --noinput
       - name: Verify real Prometheus queries, Grafana panels and Flower heartbeats through Django
@@ -59,7 +60,16 @@ jobs:
           set -euo pipefail
           tmp="$(mktemp -d)"
           docker network create amaris-monitoring-ci >/dev/null
-          trap 'docker rm -f amaris-monitoring-prometheus amaris-monitoring-grafana >/dev/null 2>&1 || true' EXIT
+          cleanup() {
+            local result=$?
+            if (( result != 0 )); then
+              docker logs --tail 15 amaris-monitoring-prometheus 2>&1 || true
+              docker logs --tail 15 amaris-monitoring-grafana 2>&1 || true
+              tail -n 15 "$tmp/flower.log" "$tmp/worker.log" 2>/dev/null || true
+            fi
+            docker rm -f amaris-monitoring-prometheus amaris-monitoring-grafana >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
           cat > "$tmp/prometheus.yml" <<'YAML'
           global:
             scrape_interval: 2s
