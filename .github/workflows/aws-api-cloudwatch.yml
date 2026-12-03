@@ -1,21 +1,69 @@
-name: Verify Amaris API telemetry on AWS
+name: Configure and verify Amaris API monitoring in CloudWatch
 on:
   push:
     branches: [ops/aws-api-cloudwatch-20261203]
     paths: [.github/workflows/aws-api-cloudwatch.yml, deploy/aws/api-monitoring/**]
 permissions: {}
+concurrency:
+  group: amaris-staging-api-cloudwatch
+  cancel-in-progress: false
 jobs:
-  observe:
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-api-cloudwatch-20261203'
+  contract:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.head_commit.message == 'Enable CloudWatch API monitoring and verify both staging API layers'
     runs-on: ubuntu-24.04
     timeout-minutes: 7
-    environment: {name: production, deployment: false}
-    permissions: {id-token: write}
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Verify Nginx routes, private request fields and task configuration
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/amaris-api-test"
+          mkdir "$work"
+          cp deploy/aws/api-monitoring/nginx-api-logs.conf "$work/00-api.conf"
+          cat > "$work/default.conf" <<'NGINX'
+          server {
+            listen 8080;
+            access_log /dev/stdout amaris_api if=$amaris_api_component;
+            location /api/v1/ { return 503; }
+            location /api/ { return 200; }
+            location / { return 200; }
+          }
+          NGINX
+          docker run -d --name amaris-api-test --rm -p 127.0.0.1:8080:8080 -v "$work:/etc/nginx/conf.d:ro" nginx:alpine >/dev/null
+          trap 'docker rm -f amaris-api-test >/dev/null 2>&1 || true' EXIT
+          curl -fsS --retry 8 --retry-connrefused -o /dev/null 'http://127.0.0.1:8080/api/auth-state?token=private-probe'
+          code="$(curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/api/v1/student/lessons/private-slug/?token=private-probe')"
+          [[ "$code" == 503 ]]
+          curl -fsS -o /dev/null 'http://127.0.0.1:8080/normal-page?token=private-probe'
+          docker logs amaris-api-test 2>/dev/null | awk '/^\{"event":"amaris_api_request"/' > "$work/logs.jsonl"
+          python - "$work/logs.jsonl" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          rows = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
+          assert sorted((r["component"], r["routeGroup"], r["statusClass"]) for r in rows) == [
+              ("backend", "student/lessons", "5xx"), ("frontend", "auth-state", "2xx")
+          ]
+          assert not any("private-" in str(row) for row in rows)
+          assert all(isinstance(row["durationSeconds"], (int, float)) for row in rows)
+          print("PASS: real Nginx logged both layers, excluded a normal page and redacted the slug and query.")
+          PY
+          python -m py_compile deploy/aws/api-monitoring/monitor.py deploy/aws/api-monitoring/canary.py
+  staging:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    environment: staging
+    permissions: {contents: read, id-token: write}
     env:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
         if: env.AWS_DEPLOYMENT_ROLE != ''
         with:
@@ -32,22 +80,22 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Inspect the running staging request path and CloudWatch destinations
+      - name: Create the staging API dashboard and the frontend and backend SNS alarms
         run: |
           set -euo pipefail
-          service="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless)"
-          jq '{status:.services[0].status,running:.services[0].runningCount,task:.services[0].taskDefinition}' <<< "$service"
-          definition="$(jq -er '.services[0].taskDefinition' <<< "$service")"
-          aws ecs describe-task-definition --task-definition "$definition" |
-            jq -c '.taskDefinition.containerDefinitions[] | {name,logDriver:.logConfiguration.logDriver,logGroup:.logConfiguration.options["awslogs-group"],logPrefix:.logConfiguration.options["awslogs-stream-prefix"]}'
-          workers="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-staging-singleton-jobs)"
-          jq '{runningJobs:.services[0].runningCount}' <<< "$workers"
-          aws ecs list-services --cluster amaris-ecs-production --query 'length(serviceArns)'
-          aws logs describe-log-groups --log-group-name-prefix /amaris/mathematics-academy/staging --query 'logGroups[].{name:logGroupName,retention:retentionInDays}'
-          jq '.services[0] | {strategy:.deploymentConfiguration.strategy,deploymentAlarms:.deploymentConfiguration.alarms,deployments:(.deployments|length),desiredCount,pendingCount}' <<< "$service"
-          aws ecs describe-task-definition --task-definition "$definition" |
-            jq '.taskDefinition | {networkMode,executionRoleArn,taskRoleArn,cpu,memory,containers:[.containerDefinitions[]|{name,cpu,memory,memoryReservation,commandOwnsNginx:(.command//[]|join(" ")|contains("nginx")),log:.logConfiguration.logDriver}]}'
-          hosts="$(aws ecs list-container-instances --cluster amaris-ecs-staging --query 'containerInstanceArns[]' --output text)"
-          read -r -a host_array <<< "$hosts"
-          aws ecs describe-container-instances --cluster amaris-ecs-staging --container-instances "${host_array[@]}" |
-            jq '[.containerInstances[]|{id:.ec2InstanceId,agentConnected,free:[.remainingResources[]|select(.name=="CPU" or .name=="MEMORY")|{name,amount:.integerValue}]}]'
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          group=/amaris/mathematics-academy/staging
+          topic=arn:aws:sns:eu-north-1:110156539003:amaris-staging-cloudwatch-alarms
+          aws sns list-subscriptions-by-topic --topic-arn "$topic" |
+            jq -e 'any(.Subscriptions[]; (.Protocol=="email" or .Protocol=="email-json") and .SubscriptionArn!="PendingConfirmation")' >/dev/null
+          stack=amaris-staging-api-monitoring
+          aws cloudformation deploy --stack-name "$stack" --template-file deploy/aws/api-monitoring/cloudwatch.json \
+            --parameter-overrides "ApiLogGroup=$group" "AlarmTopicArn=$topic" Environment=staging \
+            --no-fail-on-empty-changeset --tags Environment=staging Project=Amaris
+          aws cloudwatch get-dashboard --dashboard-name Amaris-staging-API --query DashboardName --output text
+          aws cloudwatch describe-alarms --alarm-names amaris-staging-api-frontend-5xx amaris-staging-api-backend-5xx |
+            jq -e --arg topic "$topic" '(.MetricAlarms|length)==2 and all(.MetricAlarms[]; .ActionsEnabled and .AlarmActions==[$topic])' >/dev/null
+      - name: Prove real frontend and Django requests reached CloudWatch from isolated ECS
+        run: |
+          python -m pip install --quiet 'boto3>=1.43.119,<2'
+          python deploy/aws/api-monitoring/canary.py
