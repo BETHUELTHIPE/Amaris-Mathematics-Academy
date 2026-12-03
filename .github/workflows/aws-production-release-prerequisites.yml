@@ -41,13 +41,16 @@ jobs:
           PROD_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME }}
           PROD_DB_ALTERNATE: ${{ secrets.DATABASE_URL }}
           PROD_ZOOM: ${{ secrets.ZOOM_PRODUCTION_ATTENDANCE_WEBHOOK_SECRET }}
+          PROD_DB_MANAGEMENT: ${{ secrets.SUPABASE_PRODUCTION_DB_MANAGEMENT_TOKEN || secrets.SUPABASE_PRODUCTION_AUTH_MANAGEMENT_TOKEN }}
         run: |
           python3 -m pip install --quiet 'boto3>=1.43.119,<2'
           python3 - <<'PY'
           import json
           import os
           import subprocess
+          from urllib.error import HTTPError, URLError
           from urllib.parse import urlsplit
+          from urllib.request import Request, urlopen
           import boto3
           from botocore.exceptions import ClientError
           s=boto3.Session(region_name="eu-north-1")
@@ -68,6 +71,29 @@ jobs:
           print("Dedicated production configuration available:",{k:bool(os.getenv(k)) for k in ("PROD_RUNTIME","PROD_DATABASE","PROD_ROLE","PROD_ZOOM")})
           alternate=urlsplit(os.getenv("PROD_DB_ALTERNATE",""))
           project="epkcuseloinygkakxxdu"
+          management_token = os.getenv("PROD_DB_MANAGEMENT")
+          if management_token:
+              request = Request(
+                  f"https://api.supabase.com/v1/projects/{project}/database/query",
+                  data=b'{"query":"select 1","read_only":true}',
+                  headers={"Authorization": f"Bearer {management_token}", "Content-Type": "application/json"},
+              )
+              try:
+                  with urlopen(request, timeout=15) as reply:
+                      print("Production Supabase Management API read-only SQL HTTP:", reply.status)
+              except HTTPError as exc:
+                  print("Production Supabase Management API read-only SQL HTTP:", exc.code)
+              except (TimeoutError, URLError):
+                  print("Production Supabase Management API connection did not complete.")
+          else:
+              print("Production Supabase Management API credential: missing.")
+          try:
+              tag_rows = s.client("ce", region_name="us-east-1").list_cost_allocation_tags(
+                  TagKeys=["Environment", "Project"],
+              ).get("CostAllocationTags", [])
+              print("Production billing cost allocation statuses:", {row["TagKey"]: row["Status"] for row in tag_rows})
+          except ClientError as exc:
+              print("Production billing cost allocation inventory:", exc.response["Error"]["Code"])
           print("Alternate protected database matches production project:",bool(alternate.hostname and (alternate.hostname==f"db.{project}.supabase.co" or (alternate.hostname.endswith(".pooler.supabase.com") and (alternate.username or "").endswith("."+project)))))
           ssm=s.client("ssm")
           params=[v for p in ssm.get_paginator("describe_parameters").paginate(ParameterFilters=[{"Key":"Path","Option":"Recursive","Values":["/amaris/production"]}]) for v in p["Parameters"]]
