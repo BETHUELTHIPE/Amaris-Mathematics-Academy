@@ -49,3 +49,7 @@ jobs:
             aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${pending[@]}" \
               --query 'tasks[].{last:lastStatus,health:healthStatus,containers:containers[].{name:name,last:lastStatus,health:healthStatus,exit:exitCode}}'
           fi
+          latest="$(aws ecs list-service-deployments --cluster amaris-ecs-staging --service amaris-web-staging-stateless \
+            --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
+          aws ecs describe-service-deployments --service-deployment-arns "$latest" \
+            --query 'serviceDeployments[].{status:status,stage:lifecycleStage,reason:statusReason}'
