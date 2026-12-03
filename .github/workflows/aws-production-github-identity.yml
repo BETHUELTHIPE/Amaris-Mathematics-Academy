@@ -59,10 +59,47 @@ jobs:
           fi
   verify:
     needs: bootstrap
+    if: >-
+      ${{ always() && !cancelled() &&
+          github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' &&
+          github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' &&
+          (needs.bootstrap.result == 'success' ||
+           (needs.bootstrap.result == 'skipped' &&
+            (github.event.head_commit.message == 'Verify existing read-only production GitHub identity' ||
+             (github.run_attempt != '1' &&
+              github.event.head_commit.message == 'Establish dedicated short-lived production GitHub preflight access')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {id-token: write}
     steps:
+      - name: Identify the GitHub OIDC subject format without logging the token
+        run: |
+          python - <<'PY'
+          import base64
+          import json
+          import os
+          import urllib.request
+
+          audience = "sts.amazonaws.com"
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=" + audience
+          request = urllib.request.Request(
+              url, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
+          )
+          with urllib.request.urlopen(request, timeout=10) as response:
+              segment = json.load(response)["value"].split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+          subjects = {
+              "repository name": "repo:BETHUELTHIPE/Amaris-Mathematics-Academy",
+              "immutable repository identity": "repo:BETHUELTHIPE@93348615/Amaris-Mathematics-Academy@1361449505",
+          }
+          suffix = ":ref:refs/heads/ops/aws-xray-ecs-deploy"
+          for label, prefix in subjects.items():
+              if claims["sub"] == prefix + suffix:
+                  print("GitHub OIDC subject uses", label)
+                  break
+          else:
+              print("GitHub OIDC subject matches neither expected branch-bound format")
+          PY
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
         with:
           role-to-assume: arn:aws:iam::110156539003:role/amaris-production-github-preflight
