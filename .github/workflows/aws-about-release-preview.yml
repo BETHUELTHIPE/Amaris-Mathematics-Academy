@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           docker run --rm --detach --name amaris-about-preview -p 127.0.0.1:3000:3000 amaris-about-preview
           trap 'docker stop amaris-about-preview >/dev/null 2>&1 || true' EXIT
-          curl -fsS --retry 10 --retry-connrefused --max-time 10 http://127.0.0.1:3000/about -o "$RUNNER_TEMP/about.html"
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 2 --max-time 10 http://127.0.0.1:3000/about -o "$RUNNER_TEMP/about.html"
           grep -qF 'Bachelor of Science (BSc) in Physics' "$RUNNER_TEMP/about.html"
           grep -qF '2007 · Partially completed' "$RUNNER_TEMP/about.html"
           curl -fsS --max-time 12 http://127.0.0.1:3000/founder-bethuel-moukangwe.jpg -o "$RUNNER_TEMP/photo.jpg"
