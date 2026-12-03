@@ -1,0 +1,100 @@
+name: Audit Django admin monitoring on live AWS staging
+on:
+  push:
+    branches: [ops/aws-api-cloudwatch-20261203]
+    paths: [.github/workflows/aws-admin-monitoring-live-audit.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify the live monitoring menu, role boundaries and AWS telemetry
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/amaris-admin-live-readiness.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          container="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend \
+            --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
+          [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
+          docker inspect --format 'Backend image {{.Config.Image}}' "$container"
+          docker exec -i "$container" python manage.py shell --interface python <<'PYTHON'
+          from unittest.mock import patch
+          from django.conf import settings
+          from django.contrib.auth import get_user_model
+          from django.test import Client
+          from django.urls import NoReverseMatch, reverse
+
+          admin = get_user_model()(is_active=True, is_staff=True, is_superuser=True)
+          staff = get_user_model()(is_active=True, is_staff=True, is_superuser=False)
+          paths = ["/admin/", "/admin/monitoring/"]
+          for name in ("amaris_monitoring_query", "amaris_airflow_home", "amaris_redis_monitor"):
+              try:
+                  paths.append(reverse("admin:" + name))
+              except NoReverseMatch:
+                  print(f"Route {name} is absent.")
+          probe = Client(raise_request_exception=False)
+          for url in paths[1:]:
+              assert probe.get(url, secure=True, HTTP_HOST="16.171.164.5").status_code == 302
+          with patch("django.contrib.auth.middleware.get_user", return_value=staff):
+              for url in paths[1:]:
+                  response = probe.get(url, secure=True, HTTP_HOST="16.171.164.5")
+                  assert response.status_code == 403, response.status_code
+          with patch("django.contrib.auth.middleware.get_user", return_value=admin):
+              for url in paths[:2]:
+                  response = probe.get(url, secure=True, HTTP_HOST="16.171.164.5")
+                  assert response.status_code == 200, response.status_code
+              links = response.context_data.get("aws_monitoring_links", [])
+              for link in links:
+                  print(f"Admin tool {link['title']}: {link['url']}")
+              for row in response.context_data.get("monitoring_services", []):
+                  print(f"Optional tool {row.get('name', row.get('slug', 'console'))}: {row.get('state', row.get('status', 'configured'))}")
+              assert all("onrender.com" not in link["url"] for link in links)
+              print("Optional private console feature:", settings.MONITORING_CONSOLE_ENABLED)
+              print("PASS: the running Django image rendered the admin monitoring page and enforced access boundaries.")
+          PYTHON
+          HOST
+          for host in i-02855f007d15af597 i-04918fba31c9802e5; do
+            bash deploy/aws/ecs/run-on-host.sh "$host" "$script"
+          done
+          [[ "$(curl -sS -o /dev/null -w '%{http_code}' https://16.171.164.5/admin/monitoring/)" == 302 ]]
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-staging-singleton-jobs \
+            --query 'services[].{service:serviceName,task:taskDefinition,running:runningCount,desired:desiredCount}'
+          aws cloudwatch get-dashboard --dashboard-name Amaris-staging-API --query DashboardName --output text
+          aws cloudwatch describe-alarms --alarm-names amaris-staging-api-frontend-5xx amaris-staging-api-backend-5xx \
+            --query 'MetricAlarms[].{name:AlarmName,state:StateValue,actionsEnabled:ActionsEnabled}'
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          since="$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+          aws xray get-trace-summaries --start-time "$since" --end-time "$now" \
+            --query '{received:length(TraceSummaries),sampling:ApproximateTime}' --output json
+          while IFS= read -r cluster; do
+            [[ -n "$cluster" ]] || continue
+            aws ecs list-services --cluster "$cluster" --query 'length(serviceArns)' --output text |
+              awk -v cluster="$cluster" '{print "Production cluster " cluster " service count: " $0}'
+          done < <(aws ecs list-clusters --output json | jq -r '.clusterArns[] | split("/")[-1] | select(test("amaris.*prod"))')
