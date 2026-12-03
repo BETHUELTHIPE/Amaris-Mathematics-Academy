@@ -4,7 +4,6 @@ from io import BytesIO
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.storage import storages
-from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.utils import timezone
 from reportlab.lib.pagesizes import A4
@@ -12,8 +11,8 @@ from reportlab.platypus import SimpleDocTemplate, Spacer
 from content.models import SiteSettings
 from content.tutor_personnel_models import TutorPersonnelRecord
 from .homework_storage import copy_verified, digest, read_verified
-from .invoice_document import _logo, _paragraph, _register_fonts, NAVY, GOLD
-from .official_letterhead import official_letterhead_html
+from .pdf_letterhead import HEIGHT, MARGIN, NAVY, _paragraph, pdf_letterhead
+from .official_letterhead import official_letterhead_email
 
 
 def agreement_version(record):
@@ -24,29 +23,15 @@ def complete_record(record, signed_name):
     record.signed_name = signed_name
     record.tutor_email = record.tutor.email
     record.submitted_at = timezone.now()
-    _register_fonts()
     site = SiteSettings.objects.first() or SiteSettings()
-    logo = _logo(site)
+    letterhead, body_top = pdf_letterhead(
+        site, label="Personnel", title=str(record), reference=str(record),
+    )
     buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=42, rightMargin=42, topMargin=105, bottomMargin=48, title=str(record))
-
-    def letterhead(canvas, _doc):
-        canvas.saveState()
-        canvas.setFillColor(NAVY)
-        canvas.rect(0, A4[1]-5, A4[0], 5, fill=1, stroke=0)
-        canvas.drawImage(logo, 42, A4[1]-78, width=48, height=48, preserveAspectRatio=True, mask="auto")
-        heading = _paragraph(site.site_name or "Amaris Mathematics Academy", size=15, color=NAVY, bold=True)
-        heading.wrap(A4[0]-150, 48)
-        heading.drawOn(canvas, 104, A4[1]-50)
-        contact = _paragraph(f"{site.email} | {site.phone} | {site.website_url}", size=7)
-        _, height = contact.wrap(A4[0]-150, 42)
-        contact.drawOn(canvas, 104, A4[1]-57-height)
-        canvas.setStrokeColor(GOLD)
-        canvas.line(42, 39, A4[0]-42, 39)
-        canvas.setFont("AmarisSans", 8)
-        canvas.drawString(42, 25, f"Private personnel document | {record}")
-        canvas.drawRightString(A4[0]-42, 25, str(canvas.getPageNumber()))
-        canvas.restoreState()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN,
+        topMargin=HEIGHT - body_top, bottomMargin=76, title=str(record),
+    )
 
     lines = [_paragraph(record.get_kind_display(), size=16, color=NAVY, bold=True), Spacer(1, 12),
              _paragraph(f"Reference: {record}"), _paragraph(f"Tutor: {record.signed_name} | {record.tutor_email}"),
@@ -89,8 +74,13 @@ def deliver_one(pk):
                 raise ValueError("Designated active superuser mailbox required.")
             title = record.get_kind_display()
             body = [f"An approved tutor submitted a private {title.lower()}.", f"Reference: {record}", "Review the immutable PDF submission in Django Admin."]
-            message = EmailMultiAlternatives(subject=f"Amaris personnel form — {record}", body="\n".join(body), to=[address])
-            message.attach_alternative(official_letterhead_html(heading=title, body_lines=body, reference=str(record)), "text/html")
+            message = official_letterhead_email(
+                subject=f"Amaris personnel form — {record}",
+                heading=title,
+                body_lines=body,
+                reference=str(record),
+                to=[address],
+            )
             message.attach(f"{record}.pdf", read_verified(storages["tutor_personnel_primary"], record.document_key, record.sha256), "application/pdf")
             if message.send(fail_silently=False) != 1:
                 raise OSError("Email not accepted")

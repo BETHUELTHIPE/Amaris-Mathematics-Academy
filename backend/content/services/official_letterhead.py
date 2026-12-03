@@ -11,17 +11,27 @@ from html import escape
 from urllib.parse import urlsplit
 
 from django.conf import settings
+from django.core.mail import EmailMultiAlternatives
 
 from content.models import SiteSettings
 
-DEFAULT_ADDRESS = "27 Tshivhase Street, Atteridgeville, Pretoria, Gauteng, 0008"
+
+def _branding(site: SiteSettings | None) -> SiteSettings:
+    return site if site is not None else SiteSettings.objects.first() or SiteSettings()
 
 
 def _safe_site_url() -> str:
     """Return the configured public https origin, or an empty string when none is valid."""
     site_url = str(getattr(settings, "PUBLIC_SITE_URL", "") or "").rstrip("/")
-    parts = urlsplit(site_url)
-    return site_url if parts.scheme == "https" and parts.netloc else ""
+    try:
+        parts = urlsplit(site_url)
+    except ValueError:
+        return ""
+    return (
+        site_url
+        if parts.scheme == "https" and parts.hostname and not (parts.username or parts.password or parts.query or parts.fragment)
+        else ""
+    )
 
 
 def official_letterhead_html(
@@ -33,12 +43,8 @@ def official_letterhead_html(
 ) -> str:
     """Render a legible, escaped formal email inside the existing letterhead."""
 
-    if site is None:
-        site = SiteSettings.objects.first()
-    name = str(site.site_name if site and site.site_name else "Amaris Mathematics Academy")
-    email = str(site.email if site and site.email else "bethuelmoukangwe8@gmail.com")
-    phone = str(site.phone if site and site.phone else "071 415 6665")
-    address = str(site.address if site and site.address else DEFAULT_ADDRESS)
+    site = _branding(site)
+    name, email, phone, address = site.site_name, site.email, site.phone, site.address
     url = _safe_site_url()
 
     def e(value: object) -> str:
@@ -72,7 +78,9 @@ def official_letterhead_html(
         f"{logo_html}"
         f'<span style="color:#07152d;font-size:22px;font-weight:bold;vertical-align:middle">{e(name)}</span>'
         '<div style="font-size:11px;letter-spacing:1px;color:#1f5bbd;margin-top:12px">'
-        "MATHEMATICS · LEARNING · PROGRESS</div></td></tr>"
+        "MATHEMATICS · LEARNING · PROGRESS</div>"
+        f'<div style="font-size:12px;color:#60708a;margin-top:8px">Managing Director: {e(site.managing_director)}</div>'
+        "</td></tr>"
         '<tr><td style="padding:12px 28px;background:#f6f8fc;border-top:1px solid #dce4ef;'
         'border-bottom:1px solid #dce4ef;color:#43526a;font-size:12px;line-height:1.7">'
         f"<strong>Cell:</strong> {e(phone)} &nbsp; <strong>Email:</strong> {e(email)}<br>"
@@ -86,3 +94,42 @@ def official_letterhead_html(
         "Professional mathematics education and learner support</td></tr>"
         "</table></body></html>"
     )
+
+
+def official_letterhead_email(
+    *,
+    subject: str,
+    heading: str,
+    body_lines: list[str],
+    to: list[str],
+    reference: str = "",
+    site: SiteSettings | None = None,
+    bcc: list[str] | None = None,
+    reply_to: list[str] | None = None,
+) -> EmailMultiAlternatives:
+    """Prepare both email formats with identical company identity and content."""
+    site = _branding(site)
+    header = [
+        site.site_name,
+        "MATHEMATICS · LEARNING · PROGRESS",
+        f"Managing Director: {site.managing_director}",
+        f"Cell: {site.phone} | Email: {site.email}",
+        f"Address: {site.address}",
+    ]
+    if url := _safe_site_url():
+        header.append(f"Web: {url}")
+    footer = ["", site.site_name, "Professional mathematics education and learner support"]
+    if reference:
+        footer.append(f"Reference: {reference}")
+    message = EmailMultiAlternatives(
+        subject=subject,
+        body="\n".join([*header, "", heading, "", *body_lines, *footer]),
+        to=to,
+        bcc=bcc,
+        reply_to=reply_to,
+    )
+    message.attach_alternative(
+        official_letterhead_html(heading=heading, body_lines=body_lines, reference=reference, site=site),
+        "text/html",
+    )
+    return message
