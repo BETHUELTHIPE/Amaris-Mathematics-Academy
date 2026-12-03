@@ -4,7 +4,7 @@ on:
     branches: [test/aws-tutor-route-acceptance-20261202]
     paths: [backend/**, .github/workflows/aws-tutor-route-contract.yml]
   pull_request:
-    branches: [fix/aws-tutor-production-readiness]
+    branches: [fix/aws-tutor-production-readiness, review/aws-tutor-recruitment-signed-20261202]
     paths: [backend/**, .github/workflows/aws-tutor-route-contract.yml]
   workflow_dispatch:
 permissions:
