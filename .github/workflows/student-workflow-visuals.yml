@@ -2,8 +2,6 @@ name: Student workflow visuals verification
 
 on:
   pull_request:
-    branches:
-      - render-live-current-20260918
     paths:
       - "frontend/app/dashboard/page.tsx"
       - "frontend/components/site/student-workflow-visuals.tsx"
