@@ -10,6 +10,8 @@ on:
       - 'backend/content/services/live_classes.py'
       - 'backend/content/services/video_requests.py'
       - 'deploy/aws/frontend.Dockerfile'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
       - 'frontend/app/auth/**'
       - 'frontend/app/login/**'
       - 'frontend/app/register/**'
