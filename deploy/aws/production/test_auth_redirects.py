@@ -31,9 +31,9 @@ class AuthRedirectTests(unittest.TestCase):
         self.assertEqual(redirect_changes(patch, ORIGIN), patch)
 
     def test_cleanup_does_not_write_site_url(self):
-        api = Mock(side_effect=[BASELINE, {}, BASELINE | {"uri_allow_list": ""}])
+        api = Mock(side_effect=[BASELINE, {}, BASELINE | {"uri_allow_list": None}])
         update_redirects(api, "test", None)
-        self.assertEqual(api.call_args_list[1].args[3], {"uri_allow_list": ""})
+        self.assertEqual(api.call_args_list[1].args[3], {"uri_allow_list": None})
 
     def test_failed_aws_verification_never_opens_production_auth_settings(self):
         api = Mock()
