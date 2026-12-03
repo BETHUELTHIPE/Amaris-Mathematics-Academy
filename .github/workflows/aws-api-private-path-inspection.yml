@@ -44,8 +44,8 @@ jobs:
           task="$(aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
           aws ecs describe-task-definition --task-definition "$task" |
             jq '.taskDefinition | [.containerDefinitions[] | select(.name=="frontend") | {
-              usesCmsProxy: any(.command[]?; contains("CMS_API_URL=http://127.0.0.1:8080/")) or any(.environment[]?; .name=="CMS_API_URL" and (.value|startswith("http://127.0.0.1:8080/"))),
-              directDjango: any(.command[]?; contains("CMS_API_URL=http://127.0.0.1:8000/")) or any(.environment[]?; .name=="CMS_API_URL" and (.value|startswith("http://127.0.0.1:8000/")))
+              usesCmsProxy: (any(.command[]?; contains("CMS_API_URL=http://127.0.0.1:8080/")) or any(.environment[]?; .name=="CMS_API_URL" and (.value|startswith("http://127.0.0.1:8080/")))),
+              directDjango: (any(.command[]?; contains("CMS_API_URL=http://127.0.0.1:8000/")) or any(.environment[]?; .name=="CMS_API_URL" and (.value|startswith("http://127.0.0.1:8000/"))))
             }]'
           group=/amaris/mathematics-academy/staging
           prefix=api/cms/
