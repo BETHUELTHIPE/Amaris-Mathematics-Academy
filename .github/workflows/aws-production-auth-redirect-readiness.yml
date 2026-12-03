@@ -1,0 +1,48 @@
+name: Check the AWS production destination for Auth redirects
+on:
+  push:
+    branches: [ops/remove-render-from-production-auth-mail-20261203]
+    paths: [.github/workflows/aws-production-auth-redirect-readiness.yml]
+permissions: {}
+jobs:
+  readiness:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/remove-render-from-production-auth-mail-20261203' && github.event.head_commit.message == 'Check the AWS destination for production Auth redirects'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: production, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check the application service inventory and the dedicated production edge
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-production
+          aws ecs list-services --cluster "$cluster" > "$RUNNER_TEMP/services.json"
+          jq -e '.serviceArns | "Production ECS application services: \(length)."' -r "$RUNNER_TEMP/services.json"
+          if aws cloudformation describe-stack-resources --stack-name amaris-production-edge > "$RUNNER_TEMP/edge.json" 2> "$RUNNER_TEMP/edge-error"; then
+            jq -e '[.StackResources[] | select(.ResourceType=="AWS::CloudFront::Distribution" and (.PhysicalResourceId//"")!="")] | "Dedicated production CloudFront distributions: \(length)."' -r "$RUNNER_TEMP/edge.json"
+          elif grep -Fq 'Stack with id amaris-production-edge does not exist' "$RUNNER_TEMP/edge-error"; then
+            echo 'Dedicated production CloudFront distributions: 0.'
+          else
+            echo 'Production edge inventory could not be read.'
+            exit 1
+          fi
