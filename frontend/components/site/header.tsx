@@ -31,6 +31,7 @@ export async function Header() {
             alt=""
             width={56}
             height={56}
+            loading="eager"
             unoptimized
             className="size-12 shrink-0 rounded-xl bg-white object-contain p-1 shadow-[0_8px_22px_rgba(0,0,0,.22)] ring-1 ring-[#ffcc66]/70 sm:size-14"
           />
