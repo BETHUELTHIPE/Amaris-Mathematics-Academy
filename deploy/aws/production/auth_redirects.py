@@ -115,12 +115,14 @@ def update_redirects(request, token: str, origin: str | None, verify=verify_aws_
     patch = {key: value for key, value in values.items() if not field_matches(key, before.get(key), value)}
     if not patch:
         print("PASS: no Auth redirect settings require this update.")
+        print(f"Remaining Render allowlist entries: {sum(map(render_url, allowlist(before.get('uri_allow_list'))))}.")
         return
 
     expected = {"site_url": before.get("site_url"), "uri_allow_list": before.get("uri_allow_list")} | patch
     print(f"Explicit redirect entries before update: {len(allowlist(before.get('uri_allow_list')))}.")
     request("PATCH", PROJECT, token, patch)
-    for delay in (0, 1, 2):
+    # A successful PATCH can take time to appear in later configuration reads.
+    for delay in (0, 2, 4, 8, 15, 25, 30, 30):
         if delay:
             sleep(delay)
         after = request("GET", PROJECT, token)
