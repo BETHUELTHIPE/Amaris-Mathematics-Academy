@@ -1,0 +1,44 @@
+name: Check the actual Amaris logo in the live website header
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-header-logo-check.yml]
+permissions: {}
+jobs:
+  header:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Inspect the header and decode the company PNG on desktop and mobile
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node <<'JS'
+          const { chromium } = require("playwright");
+          (async () => {
+            const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ["--no-sandbox"] });
+            try {
+              for (const width of [390, 1440]) {
+                const page = await browser.newPage({viewport:{width,height:900}});
+                await page.goto("https://16.171.164.5/about", {waitUntil:"domcontentloaded",timeout:22000});
+                const anchor = page.locator("header").getByRole("link", { name: "Amaris Mathematics Academy home", exact: true });
+                const result = await anchor.evaluate(async (link) => {
+                  const children = [...link.children].map(el => {
+                    const style = getComputedStyle(el);
+                    const box = el.getBoundingClientRect();
+                    return {tag:el.tagName, image:style.backgroundImage, text:el.textContent.trim(),
+                            display:style.display, width:box.width, height:box.height};
+                  });
+                  const photo = new Image();
+                  photo.src = "/brand/amaris-academy-icon-192.png";
+                  await photo.decode();
+                  return {children, bundledLogo:[photo.naturalWidth,photo.naturalHeight]};
+                });
+                console.log(width, JSON.stringify(result));
+                await page.close();
+              }
+            } finally { await browser.close(); }
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          JS
