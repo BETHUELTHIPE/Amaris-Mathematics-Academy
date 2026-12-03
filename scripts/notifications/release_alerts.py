@@ -61,6 +61,10 @@ def letterhead_parts(subject: str, body: str) -> tuple[str, str]:
     contacts = "071 415 6665 · bethuelmoukangwe8@gmail.com"
     address = "27 Tshivhase Street, Atteridgeville, Pretoria, Gauteng, 0008"
     website = "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site"
+    logo = (
+        "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/"
+        "e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png"
+    )
     text = "\n".join([name, tagline, director, contacts, address, website, "", body, "", name, contacts])
     html = (
         '<!doctype html><html lang="en"><meta charset="utf-8"><body style="font-family:Arial,sans-serif;color:#263852">'
