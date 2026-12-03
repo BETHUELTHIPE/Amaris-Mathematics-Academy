@@ -1,0 +1,51 @@
+name: Check the live About page and AWS release capacity
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-about-publish-readiness.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check the current About copy and spare staging slots
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 12 https://16.171.164.5/about -o "$RUNNER_TEMP/live-about.html"
+          python - "$RUNNER_TEMP/live-about.html" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path(sys.argv[1]).read_text()
+          for value in ("founder-qualifications", "BSc Physics", "Bachelor of Science (BSc) in Physics", "2007 · Partially completed"):
+              print(f"{value}: {value in source}")
+          PY
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-staging-singleton-jobs |
+            jq '[.services[]|{service:.serviceName,running:.runningCount,desired:.desiredCount,revision:.taskDefinition,strategy:.deploymentConfiguration.strategy}]'
+          aws ec2 describe-instances --instance-ids i-02855f007d15af597 i-04918fba31c9802e5 |
+            jq '[.Reservations[].Instances[]|{type:.InstanceType,interfaces:(.NetworkInterfaces|length)}]'
+          aws ecs list-services --cluster amaris-ecs-production --query 'length(serviceArns)' --output text
