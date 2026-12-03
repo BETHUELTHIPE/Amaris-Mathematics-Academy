@@ -33,7 +33,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Check the About page and current ECS stage
+      - name: Check live qualification, ECS cleanup and incoming worker status
         run: |
           set -euo pipefail
           curl -fsS --max-time 10 https://16.171.164.5/about -o "$RUNNER_TEMP/about.html"
