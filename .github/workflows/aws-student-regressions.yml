@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: fix/aws-student-e2e-20261203
+          ref: efa23cbef556d018001f1d778a4f08f0f4914382
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: fix/aws-student-e2e-20261203
+          ref: efa23cbef556d018001f1d778a4f08f0f4914382
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
