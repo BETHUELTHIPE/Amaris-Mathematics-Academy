@@ -8,7 +8,6 @@ from django.apps import apps
 from django.conf import settings
 from django.core.cache import caches
 from django.core.files.storage import storages
-from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.db.utils import InterfaceError, OperationalError
@@ -17,7 +16,7 @@ from django.utils import timezone
 from content.models import LiveClassBooking, SiteSettings, VideoRequest
 from content.payment_models import Invoice, NotificationOutbox
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
-from content.services.official_letterhead import official_letterhead_html
+from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
 from content.services.video_requests import video_request_eta, video_request_queue_position
 
@@ -126,20 +125,13 @@ def deliver_transactional_email(_self) -> int:
             f"Ticket: {ticket_number}\n\n"
             "Log in to your Amaris student dashboard to continue learning."
         )
-        email = EmailMultiAlternatives(
-            subject=subject,
-            body=message,
-            from_email=None,
-            to=[outbox.destination],
-        )
         invoice = outbox.payment.invoice
-        email.attach_alternative(
-            official_letterhead_html(
-                heading="Payment confirmed",
-                body_lines=message.splitlines(),
-                reference=invoice.invoice_number,
-            ),
-            "text/html",
+        email = official_letterhead_email(
+            subject=subject,
+            heading="Payment confirmed",
+            body_lines=message.splitlines(),
+            reference=invoice.invoice_number,
+            to=[outbox.destination],
         )
         email.attach(f"{invoice.invoice_number}.pdf", archive_invoice_pdf(invoice), "application/pdf")
         sent = email.send(fail_silently=False)
@@ -149,14 +141,6 @@ def deliver_transactional_email(_self) -> int:
         outbox.status = NotificationOutbox.Status.SENT
         outbox.save(update_fields=["status", "updated_at"])
         return 1
-
-
-def _live_class_brand() -> tuple[str, str, str]:
-    site = SiteSettings.objects.first()
-    name = site.site_name if site else "Amaris Mathematics Academy"
-    email = site.email if site else "bethuelmoukangwe8@gmail.com"
-    phone = site.phone if site else "071 415 6665"
-    return name, email, phone
 
 
 def _booking_when(booking: LiveClassBooking) -> str:
@@ -173,29 +157,13 @@ def _send_live_class_message(
     attach_invoice: bool = False,
     to_email: str | None = None,
 ) -> None:
-    name, email, phone = _live_class_brand()
-    text = "\n".join(
-        [
-            name,
-            f"{email} | {phone}",
-            "",
-            heading,
-            "",
-            *body_lines,
-        ]
-    )
-    html = official_letterhead_html(
+    message = official_letterhead_email(
+        subject=subject,
         heading=heading,
         body_lines=body_lines,
         reference=booking.reference,
-    )
-    message = EmailMultiAlternatives(
-        subject=subject,
-        body=text,
-        from_email=None,
         to=[to_email or booking.student.email],
     )
-    message.attach_alternative(html, "text/html")
     if attach_invoice and booking.invoice_number:
         message.attach(
             f"{booking.invoice_number}.pdf",
@@ -256,7 +224,8 @@ def _booking_admin_email() -> str:
     configured = (getattr(settings, "BOOKING_ADMIN_EMAIL", "") or os.getenv("BOOKING_ADMIN_EMAIL", "")).strip()
     if configured:
         return configured
-    return _live_class_brand()[1]
+    site = SiteSettings.objects.first() or SiteSettings()
+    return site.email
 
 
 def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool:
@@ -440,15 +409,13 @@ def _send_video_request_message(
     body_lines: list[str],
     attach_invoice: bool = False,
 ) -> None:
-    name, email, phone = _live_class_brand()
-    text = "\n".join([name, f"{email} | {phone}", "", heading, "", *body_lines])
-    html = official_letterhead_html(
+    message = official_letterhead_email(
+        subject=subject,
         heading=heading,
         body_lines=body_lines,
         reference=request.ticket_number or request.reference,
+        to=[request.student.email],
     )
-    message = EmailMultiAlternatives(subject=subject, body=text, from_email=None, to=[request.student.email])
-    message.attach_alternative(html, "text/html")
     if attach_invoice and request.invoice_number:
         message.attach(
             f"{request.invoice_number}.pdf",

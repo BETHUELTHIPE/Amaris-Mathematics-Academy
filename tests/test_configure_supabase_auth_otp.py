@@ -34,6 +34,19 @@ class SupabaseAuthOtpTests(unittest.TestCase):
         self.assertNotIn("{{ .ConfirmationURL }}", desired["mailer_templates_recovery_content"])
         self.assertEqual(desired["mailer_subjects_recovery"], "Amaris | Reset your password")
 
+    def test_all_auth_and_security_templates_use_the_letterhead(self):
+        desired = module.desired_config()
+        templates = {key: value for key, value in desired.items() if key.startswith("mailer_templates_")}
+        self.assertEqual(len(templates), 13)
+        for field, template in templates.items():
+            with self.subTest(template=field):
+                self.assertIn('data-amaris-letterhead="official"', template)
+                self.assertIn("27 Tshivhase Street", template)
+                self.assertNotIn("%%CONTENT%%", template)
+        self.assertIn("{{ .ConfirmationURL }}", templates["mailer_templates_email_change_content"])
+        self.assertIn("{{ .Token }}", templates["mailer_templates_reauthentication_content"])
+        self.assertFalse(any(key.startswith("mailer_notifications_") for key in desired))
+
     def test_check_requires_templates_confirmation_and_smtp(self):
         configured = module.desired_config() | {
             "smtp_host": "smtp.example.test",
@@ -60,7 +73,7 @@ class SupabaseAuthOtpTests(unittest.TestCase):
         self.assertIn("SMTP", output.getvalue())
         self.assertNotIn("synthetic-only", output.getvalue())
 
-    def test_apply_patches_only_otp_related_settings_and_verifies(self):
+    def test_apply_patches_only_auth_templates_and_otp_settings(self):
         configured = module.desired_config() | {
             "smtp_host": "smtp.example.test",
             "smtp_admin_email": "verified@example.test",

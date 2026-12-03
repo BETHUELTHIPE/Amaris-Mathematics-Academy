@@ -5,13 +5,13 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.mail import EmailMultiAlternatives
 from django.core.validators import validate_email
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 
 from content.models import TutorApplication
+from content.services.official_letterhead import official_letterhead_email
 
 
 def _authorized_recipients(application):
@@ -79,9 +79,11 @@ def deliver_admin_notice(application_id=None):
                 "Confidential recruitment information. Do not forward. Qualification files remain private "
                 "and are available only through the permission-protected review page."
             )
-            message = EmailMultiAlternatives(
+            message = official_letterhead_email(
                 subject=f"New Amaris tutor application — {application.reference}",
-                body=body,
+                heading="New tutor application",
+                body_lines=body.splitlines(),
+                reference=application.reference,
                 to=[],
                 bcc=recipients,
             )

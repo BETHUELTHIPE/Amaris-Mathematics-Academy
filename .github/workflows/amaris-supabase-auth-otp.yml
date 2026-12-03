@@ -44,7 +44,8 @@ jobs:
           python - <<'PY'
           from pathlib import Path
 
-          for p in Path("frontend/email-templates").glob("*.html"):
+          for name in ("confirm-signup.html", "magic-link-login.html", "recovery.html"):
+              p = Path("frontend/email-templates") / name
               html = p.read_text(encoding="utf-8")
               assert "{{ .Token }}" in html, f"{p.name} is missing its OTP variable"
           print("Templates contain Supabase-issued token placeholders.")
