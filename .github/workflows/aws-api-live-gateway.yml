@@ -1,0 +1,118 @@
+name: Activate and verify live AWS staging API monitoring
+on:
+  push:
+    branches: [ops/aws-api-cloudwatch-20261203]
+    paths: [.github/workflows/aws-api-live-gateway.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install API logging on the existing staging HTTPS gateway
+        run: |
+          set -euo pipefail
+          repository=public.ecr.aws/aws-observability/aws-for-fluent-bit
+          manifest="$(docker buildx imagetools inspect "$repository:stable")"
+          digest="$(awk '$1=="Digest:" && !seen {print $2; seen=1}' <<< "$manifest")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker buildx imagetools inspect --raw "$repository@$digest" |
+            jq -e 'any(.manifests[]; .platform.architecture == "arm64" and .platform.os == "linux")' >/dev/null
+          script="$RUNNER_TEMP/amaris-install-api-monitoring.sh"
+          {
+            printf 'FLUENT_BIT_IMAGE=%q\n' "$repository@$digest"
+            printf 'API_NGINX_BASE64=%q\n' "$(base64 -w0 deploy/aws/api-monitoring/nginx-api-logs.conf)"
+            cat deploy/aws/api-monitoring/install-staging-gateway.sh
+          } > "$script"
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$script" install
+      - name: Verify both public APIs are visible in CloudWatch Logs and Metrics
+        run: |
+          set -euo pipefail
+          python -m pip install 'boto3>=1.40,<2'
+          python - <<'PYTHON'
+          from datetime import datetime, timedelta, timezone
+          import json
+          import time
+          from urllib.request import Request, urlopen
+          from uuid import uuid4
+
+          import boto3
+
+          session = boto3.Session(region_name="eu-north-1")
+          logs, metrics = session.client("logs"), session.client("cloudwatch")
+          start = datetime.now(timezone.utc)
+          marker = uuid4().hex
+          expected = {("frontend", "auth-state"), ("backend", "courses")}
+          fields = {"event", "component", "routeGroup", "method", "status", "statusClass", "durationSeconds"}
+          for path in ("/api/auth-state", "/api/v1/courses/"):
+              request = Request("https://16.171.164.5" + path + "?cloudwatch_probe=" + marker)
+              with urlopen(request, timeout=20) as response:
+                  assert response.status == 200 and response.headers.get_content_type() == "application/json"
+          print("PASS: the public frontend and Django APIs both returned HTTPS 200.", flush=True)
+
+          for _ in range(36):
+              result = logs.filter_log_events(
+                  logGroupName="/amaris/mathematics-academy/staging",
+                  logStreamNames=["api/staging-gateway"],
+                  startTime=int(start.timestamp() * 1000),
+                  filterPattern='{ $.event = "amaris_api_request" }',
+              )
+              observed = set()
+              for item in result["events"]:
+                  assert marker not in item["message"], "A private query value appeared in an API log."
+                  event = json.loads(item["message"])
+                  assert event.keys() == fields
+                  assert isinstance(event["durationSeconds"], (float, int))
+                  if event["method"] == "GET" and event["status"] == "200":
+                      observed.add((event["component"], event["routeGroup"]))
+              if expected <= observed:
+                  print("PASS: sanitized public frontend and Django requests reached CloudWatch Logs.", flush=True)
+                  break
+              time.sleep(5)
+          else:
+              raise RuntimeError("Both public API layers did not appear in CloudWatch Logs.")
+
+          for _ in range(42):
+              if all(metrics.get_metric_statistics(
+                  Namespace="Amaris/API/staging", MetricName="Requests",
+                  Dimensions=[{"Name": "Component", "Value": component}],
+                  StartTime=start.replace(second=0, microsecond=0),
+                  EndTime=datetime.now(timezone.utc) + timedelta(minutes=1),
+                  Period=60, Statistics=["Sum"],
+              )["Datapoints"] for component, _ in sorted(expected)):
+                  print("PASS: both frontend and backend request counters have live CloudWatch data.", flush=True)
+                  break
+              time.sleep(5)
+          else:
+              raise RuntimeError("CloudWatch Metrics did not publish both request counters in time.")
+          PYTHON
+      - name: Confirm the existing staging ECS services are healthy
+        run: |
+          set -euo pipefail
+          aws ecs describe-services --cluster amaris-ecs-staging \
+            --services amaris-web-staging-stateless amaris-staging-singleton-jobs |
+            jq -e '.services | length == 2 and all(.[]; .runningCount == .desiredCount and .pendingCount == 0)'
