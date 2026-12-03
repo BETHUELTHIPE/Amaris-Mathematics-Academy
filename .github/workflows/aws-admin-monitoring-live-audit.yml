@@ -44,7 +44,12 @@ jobs:
             --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
           [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
           docker inspect --format 'Backend image {{.Config.Image}}' "$container"
-          docker exec -i "$container" python manage.py shell --interface python <<'PYTHON'
+          docker exec -i "$container" python -c '
+              import os, sys
+              from pathlib import Path
+              runtime = dict(field.split(b"=", 1) for field in Path("/proc/1/environ").read_bytes().split(b"\0") if b"=" in field)
+              os.execve(sys.executable, [sys.executable, "manage.py", "shell", "--interface", "python"], runtime)
+          ' <<'PYTHON'
           from unittest.mock import patch
           from django.conf import settings
           from django.contrib.auth import get_user_model
@@ -59,16 +64,17 @@ jobs:
                   paths.append(reverse("admin:" + name))
               except NoReverseMatch:
                   print(f"Route {name} is absent.")
+          hostname = "16.171.164.5" if "16.171.164.5" in settings.ALLOWED_HOSTS else "localhost"
           probe = Client(raise_request_exception=False)
           for url in paths[1:]:
-              assert probe.get(url, secure=True, HTTP_HOST="16.171.164.5").status_code == 302
+              assert probe.get(url, secure=True, HTTP_HOST=hostname).status_code == 302
           with patch("django.contrib.auth.middleware.get_user", return_value=staff):
               for url in paths[1:]:
-                  response = probe.get(url, secure=True, HTTP_HOST="16.171.164.5")
+                  response = probe.get(url, secure=True, HTTP_HOST=hostname)
                   assert response.status_code == 403, response.status_code
           with patch("django.contrib.auth.middleware.get_user", return_value=admin):
               for url in paths[:2]:
-                  response = probe.get(url, secure=True, HTTP_HOST="16.171.164.5")
+                  response = probe.get(url, secure=True, HTTP_HOST=hostname)
                   assert response.status_code == 200, response.status_code
               links = response.context_data.get("aws_monitoring_links", [])
               for link in links:
@@ -83,7 +89,9 @@ jobs:
           for host in i-02855f007d15af597 i-04918fba31c9802e5; do
             bash deploy/aws/ecs/run-on-host.sh "$host" "$script"
           done
-          [[ "$(curl -sS -o /dev/null -w '%{http_code}' https://16.171.164.5/admin/monitoring/)" == 302 ]]
+          code="$(curl -sS -o /dev/null -w '%{http_code}' https://16.171.164.5/admin/monitoring/)"
+          echo "Public anonymous Admin monitoring request: HTTP $code"
+          [[ "$code" == 302 ]]
           aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-staging-singleton-jobs \
             --query 'services[].{service:serviceName,task:taskDefinition,running:runningCount,desired:desiredCount}'
           aws cloudwatch get-dashboard --dashboard-name Amaris-staging-API --query DashboardName --output text
@@ -92,7 +100,7 @@ jobs:
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           since="$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
           aws xray get-trace-summaries --start-time "$since" --end-time "$now" \
-            --query '{received:length(TraceSummaries),sampling:ApproximateTime}' --output json
+            --query '{received:length(TraceSummaries)}' --output json
           while IFS= read -r cluster; do
             [[ -n "$cluster" ]] || continue
             aws ecs list-services --cluster "$cluster" --query 'length(serviceArns)' --output text |
