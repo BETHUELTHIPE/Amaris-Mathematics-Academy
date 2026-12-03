@@ -5,6 +5,7 @@ from hashlib import pbkdf2_hmac, sha256
 import hmac
 import json
 import os
+from pathlib import Path
 import secrets
 import sys
 from urllib.error import HTTPError
@@ -21,7 +22,8 @@ ROOT = "/amaris/production"
 DATABASE = ROOT + "/database-url"
 PENDING = ROOT + "/bootstrap/database-url"
 DJANGO_KEY = ROOT + "/application/django-secret-key"
-TLS_OPTIONS = "sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt"
+CA_FILE = "certificates/supabase-production-ca.crt"
+TLS_OPTIONS = f"sslmode=verify-full&sslrootcert=/app/{CA_FILE}"
 APP_TABLE = r"^(auth_|content_|django_|student_)"
 TABLE_SELECT = f"""
     SELECT c.oid, n.nspname, c.relname, c.relrowsecurity
@@ -190,8 +192,22 @@ def verify_dsn(dsn):
     assert parsed.scheme == "postgresql" and parsed.username == ROLE + "." + PROJECT
     assert (parsed.hostname or "").endswith(".pooler.supabase.com") and parsed.port == 5432
     assert parsed.password and parsed.path == "/postgres" and parsed.query == TLS_OPTIONS
-    with psycopg.connect(dsn, connect_timeout=15) as db:
-        return verify_connection(db)
+    ca_path = Path(__file__).resolve().parents[3] / "backend" / CA_FILE
+    try:
+        with psycopg.connect(dsn, sslrootcert=str(ca_path), connect_timeout=15) as db:
+            return verify_connection(db)
+    except psycopg.OperationalError as exc:
+        message = str(exc).lower()
+        failures = {
+            "certificate verify failed": "certificate did not validate",
+            "does not match host name": "server certificate hostname mismatch",
+            "tenant or user not found": "pooler could not resolve the project login",
+            "password authentication failed": "pooler rejected the password",
+            "timeout expired": "connection timed out",
+            "connection refused": "pooler connection refused",
+        }
+        detail = next((label for part, label in failures.items() if part in message), "unclassified connection failure")
+        raise RuntimeError(f"Supabase session pooler: {detail}") from None
 
 
 def main():
@@ -204,6 +220,8 @@ def main():
 
     final = read_param(ssm, DATABASE)
     pending = read_param(ssm, PENDING)
+    if pending:
+        pending = urlunsplit(urlsplit(pending)._replace(query=TLS_OPTIONS))
     if not final:
         if not pending:
             host = pooler_host()
