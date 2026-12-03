@@ -31,12 +31,14 @@ jobs:
       REDIS_URL: 'redis://127.0.0.1:6379/0'
       CELERY_BROKER_URL: 'redis://127.0.0.1:6379/0'
       CELERY_RESULT_BACKEND: 'redis://127.0.0.1:6379/1'
+      PAYFAST_MODE: sandbox
+      PAYSTACK_ENABLED: 'false'
       DJANGO_CACHE_URL: 'redis://127.0.0.1:6379/2'
       DJANGO_PUBLIC_CACHE_URL: 'redis://127.0.0.1:6379/3'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 49dc816302b5a1ced00ae05edae76e9a0923606f
+          ref: b5b8a799f572da486845456aefd56201770bc14b
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -66,12 +68,16 @@ jobs:
           part = src[start:end]
           part, changes = re.subn(r'(?m)^enable_confirmations\s*=\s*(true|false)', 'enable_confirmations = true', part)
           assert changes == 1
-          part = re.sub(r'(?m)^max_frequency\s*=.*', 'max_frequency = "1s"', part)
+          part, frequency_changes = re.subn(r'(?m)^max_frequency\s*=.*', 'max_frequency = "1s"', part)
+          if not frequency_changes:
+              part += '\nmax_frequency = "1s"\n'
           extra = "\n"
           for key, template in (("confirmation","confirm-signup"),("recovery","recovery"),("magic_link","magic-link-login")):
               assert f"\n[auth.email.template.{key}]" not in src
               extra += f'\n[auth.email.template.{key}]\nsubject = "Amaris E2E {key}"\ncontent_path = "./supabase/templates/{template}.html"\n'
-          path.write_text(src[:start] + part + src[end:] + extra)
+          config = src[:start] + part + src[end:] + extra
+          config = re.sub(r'(?m)^email_sent\s*=\s*\d+', 'email_sent = 30', config)
+          path.write_text(config)
           for name in ('config.jsonc', 'config.json'):
               path.with_name(name).unlink(missing_ok=True)
           PY
@@ -86,6 +92,30 @@ jobs:
           set -euo pipefail
           python -m pip install --quiet -r backend/requirements.txt
           python backend/manage.py migrate --noinput
+          python backend/manage.py shell --interface=python <<'PY'
+          from datetime import timedelta
+          from django.contrib.auth import get_user_model
+          from django.utils import timezone
+          from content.models import Course, CourseCategory, CourseModule, Lesson, TutorAvailabilitySlot
+
+          category = CourseCategory.objects.create(name="Isolated QA", slug="isolated-qa")
+          course = Course.objects.create(
+              category=category, title="Isolated Student Mathematics", slug="isolated-student-mathematics",
+              short_description="Local checkout test", description="Local checkout test",
+              curriculum="CAPS", academic_level="Grade 12", price="950.00", status=Course.Status.PUBLISHED,
+          )
+          module = CourseModule.objects.create(course=course, title="Algebra", order=1, is_published=True)
+          Lesson.objects.create(module=module, title="Algebra", slug="algebra", order=1, is_published=True)
+          tutor = get_user_model().objects.create_user(
+              username="isolated-tutor", first_name="Isolated", last_name="Tutor", email="tutor@example.test",
+          )
+          start = timezone.now() + timedelta(days=1)
+          TutorAvailabilitySlot.objects.create(
+              tutor=tutor, programme="caps", subject="mathematics", level="Grade 12",
+              starts_at=start, ends_at=start + timedelta(hours=1),
+              zoom_join_url="https://zoom.example.test/j/000000000",
+          )
+          PY
           docker build -f deploy/aws/frontend.Dockerfile -t amaris-student-local \
             --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 frontend
       - name: Register, verify, sign in and recover a disposable local student
@@ -101,6 +131,23 @@ jobs:
           cleanup() {
             local result=$?
             if (( result != 0 )); then
+              auth="$(docker ps -q --filter name=supabase_auth)"
+              if [[ "$auth" =~ ^[a-f0-9]{12,64}$ ]]; then
+                docker logs --tail 75 "$auth" 2>&1 | python -c 'import json,sys
+          for line in sys.stdin:
+              try:
+                  row = json.loads(line)
+              except ValueError:
+                  continue
+              if row.get("path") != "/recover":
+                  continue
+              kind = row.get("error_code", "none")
+              if not isinstance(kind,str) or not kind.replace("_","").isalnum():
+                  kind = "unknown"
+              error = str(row.get("error", "")).lower()
+              categories = [word for word in ("template", "rate", "smtp", "email", "pkce", "redirect", "password") if word in error]
+              print("Isolated Auth recovery HTTP", row.get("status"), "code", kind, "categories", categories)' || true
+              fi
               docker logs --tail 14 amaris-student-local 2>&1 | grep -E 'student_registration_failed|error|Error|listening' | grep -Eiv 'email=|token=|password=' || true
             fi
             docker stop amaris-student-local >/dev/null 2>&1 || true
