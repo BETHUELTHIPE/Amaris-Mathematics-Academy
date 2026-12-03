@@ -1,0 +1,79 @@
+name: Verify and synchronize the staging Auth letterhead
+on:
+  push:
+    branches: [ops/aws-staging-auth-letterhead-20261203]
+    paths: [.github/workflows/aws-staging-auth-letterhead-sync.yml]
+permissions:
+  contents: read
+concurrency:
+  group: amaris-staging-auth-letterhead
+  cancel-in-progress: false
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-staging-auth-letterhead-20261203' && github.event.head_commit.message == 'Synchronize the tested letterhead in staging Supabase Auth'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: staging
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {ref: 'fcb691549a78aac6e9337f189bd6508482fbb14a', persist-credentials: false}
+      - name: Verify and apply only the branded staging mail templates
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -p test_configure_supabase_auth_otp.py
+          python - <<'PY'
+          import os
+          import runpy
+          from urllib.error import URLError
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+
+          adapter = runpy.run_path("scripts/configure_supabase_auth_otp.py")
+          desired = adapter["desired_config"]()
+          request = adapter["request_config"]
+          token = os.environ.get("SUPABASE_ACCESS_TOKEN")
+          if not token:
+              raise SystemExit("BLOCK: protected staging Auth Management API credential is missing.")
+          project = "atyhhjwwxgzeurnwayay"
+          before = request("GET", project, token)
+          if not (before.get("external_email_enabled") and before.get("smtp_host") and before.get("smtp_admin_email")):
+              raise SystemExit("BLOCK: staging Auth email and custom SMTP must be configured.")
+
+          asset = "/brand/amaris-academy-icon-192.png"
+          canonical = "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site"
+          available = None
+          for origin in (canonical, str(before.get("site_url", "")).rstrip("/")):
+              parsed = urlsplit(origin)
+              if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                      or parsed.hostname.endswith(".onrender.com") or parsed.query or parsed.fragment):
+                  continue
+              try:
+                  with urlopen(origin + asset, timeout=12) as response:
+                      if response.read(8) == b"\x89PNG\r\n\x1a\n" and urlsplit(response.url).hostname == parsed.hostname:
+                          available = origin
+                          break
+              except (OSError, URLError, TimeoutError):
+                  continue
+          if not available:
+              raise SystemExit("BLOCK: the letterhead logo was not available at the company or staging HTTPS URL.")
+
+          keys = ("mailer_templates_", "mailer_subjects_")
+          target = {
+              key: value.replace(canonical + asset, available + asset)
+              for key, value in desired.items() if key.startswith(keys)
+          }
+          assert len([key for key in target if key.startswith("mailer_templates_")]) == 13
+          preserve = {
+              key: value for key, value in before.items()
+              if key.startswith(("smtp_", "mailer_notifications_", "mailer_otp_"))
+              or key in ("external_email_enabled", "mailer_autoconfirm", "site_url", "uri_allow_list")
+          }
+          if any(before.get(key) != value for key, value in target.items()):
+              request("PATCH", project, token, target)
+          after = request("GET", project, token)
+          if not all(after.get(key) == value for key, value in (target | preserve).items()):
+              raise SystemExit("BLOCK: staging Auth templates or the preserved configuration did not verify.")
+          print("PASS: all 13 staging Auth and security templates use the company letterhead and a verified logo.")
+          PY
