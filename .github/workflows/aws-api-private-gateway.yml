@@ -1,0 +1,210 @@
+name: Activate and verify private ECS API monitoring
+on:
+  push:
+    branches: [ops/aws-api-cloudwatch-20261203]
+    paths: [.github/workflows/aws-api-private-gateway.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Monitor the private frontend-to-Django API on each existing ECS host
+        run: |
+          set -euo pipefail
+          repository=public.ecr.aws/aws-observability/aws-for-fluent-bit
+          manifest="$(docker buildx imagetools inspect "$repository:stable")"
+          digest="$(awk '$1=="Digest:" && !seen {print $2; seen=1}' <<< "$manifest")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          script="$RUNNER_TEMP/amaris-install-private-api.sh"
+          {
+            printf 'image=%q\n' "$repository@$digest"
+            printf 'fragment=%q\n' "$(base64 -w0 deploy/aws/api-monitoring/nginx-api-logs.conf)"
+            printf 'reconciler=%q\n' "$(base64 -w0 deploy/aws/api-monitoring/reconcile-staging-private.sh)"
+            cat <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" =~ ^i-[a-f0-9]{17}$ ]]
+          root=/opt/amaris-staging/private-api-cloudwatch
+          group=/amaris/mathematics-academy/staging
+          stream="api/private-$1"
+          unit=amaris-staging-private-api-cloudwatch
+          install -d -m 0700 "$root"
+          if ! aws logs create-log-stream --log-group-name "$group" --log-stream-name "$stream" --region eu-north-1 2>"$root/cloudwatch-error"; then
+            if ! grep -Fq ResourceAlreadyExistsException "$root/cloudwatch-error"; then
+              cat "$root/cloudwatch-error" >&2
+              exit 1
+            fi
+          fi
+          event="$(jq -nc --argjson time "$(date +%s%3N)" '[{timestamp:$time,message:"Amaris private API log transport preflight"}]')"
+          aws logs put-log-events --log-group-name "$group" --log-stream-name "$stream" --region eu-north-1 --log-events "$event" >/dev/null
+          docker pull "$image" >/dev/null
+          printf '%s\n' "$image" > "$root/image"
+          printf '%s\n' "$1" > "$root/instance"
+          printf '%s' "$reconciler" | base64 -d > "$root/reconcile.sh"
+          chmod 700 "$root/reconcile.sh"
+          printf '%s' "$fragment" | base64 -d > "$root/nginx.conf"
+          cat >> "$root/nginx.conf" <<'NGINX'
+
+          map $remote_addr $amaris_private_api_component {
+              default 0;
+              127.0.0.1 $amaris_api_component;
+              ::1 $amaris_api_component;
+          }
+          NGINX
+          cat > "$root/fluent-bit.conf" <<CONFIG
+          [SERVICE]
+              Flush 2
+              Log_Level warn
+              Parsers_File /fluent-bit/etc/parsers.conf
+              storage.path /state/buffers
+
+          [INPUT]
+              Name tail
+              Tag amaris.staging.private-api
+              Path /sources/*/*-json.log
+              Parser docker
+              DB /state/private-cms.db
+              Read_from_Head false
+              Skip_Long_Lines true
+              storage.type filesystem
+
+          [FILTER]
+              Name grep
+              Match amaris.staging.private-api
+              Regex log ^\{"event":"amaris_api_request",
+
+          [OUTPUT]
+              Name cloudwatch_logs
+              Match amaris.staging.private-api
+              region eu-north-1
+              log_group_name $group
+              log_stream_name $stream
+              log_key log
+              auto_create_group false
+              storage.total_limit_size 32M
+          CONFIG
+          rollback() {
+            systemctl disable --now "$unit.timer" >/dev/null 2>&1 || true
+            bash "$root/reconcile.sh" rollback || true
+          }
+          trap rollback ERR
+          cat > "/etc/systemd/system/$unit.service" <<UNIT
+          [Unit]
+          Description=Reconcile private API monitoring on Amaris staging web tasks
+          After=network-online.target docker.service
+          Requires=docker.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/bin/bash $root/reconcile.sh
+          UNIT
+          cat > "/etc/systemd/system/$unit.timer" <<UNIT
+          [Unit]
+          Description=Maintain API monitoring when Amaris replaces staging web tasks
+
+          [Timer]
+          OnBootSec=30
+          OnUnitActiveSec=30
+          AccuracySec=5
+
+          [Install]
+          WantedBy=timers.target
+          UNIT
+          systemctl daemon-reload
+          if ! systemctl start "$unit.service"; then
+            journalctl -n 16 --no-pager -u "$unit.service" >&2
+            rollback
+            exit 1
+          fi
+          if ! grep -qE '^[0-9a-f]{64}$' "$root/active-tasks"; then
+            echo 'No current Amaris staging web task was found.' >&2
+            rollback
+            exit 1
+          fi
+          systemctl enable --now "$unit.timer"
+          echo 'PASS: current and replacement ECS web tasks have private API monitoring.'
+          HOST
+          } > "$script"
+          for host in i-02855f007d15af597 i-04918fba31c9802e5; do
+            bash deploy/aws/ecs/run-on-host.sh "$host" "$script" "$host"
+            curl -fsS --max-time 15 -o /dev/null https://16.171.164.5/health/ready
+          done
+      - name: Verify private Django API calls from the real frontend on both hosts
+        run: |
+          set -euo pipefail
+          start="$(date +%s%3N)"
+          probe="$RUNNER_TEMP/amaris-private-api-probe.sh"
+          cat > "$probe" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          frontend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=frontend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
+          [[ "$frontend" =~ ^[a-f0-9]{12,64}$ && "$1" =~ ^[0-9]+$ ]]
+          docker exec -i "$frontend" node - "$1" <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          async function probe() {
+            const field = fs.readFileSync("/proc/1/environ","utf8").split("\0").find(x => x.startsWith("CMS_API_URL="));
+            const base = new URL(field.slice("CMS_API_URL=".length));
+            assert.equal(base.hostname, "127.0.0.1");
+            assert.equal(base.port, "8080");
+            const url = new URL("/api/v1/courses/", base);
+            url.searchParams.set("private_probe", process.argv[2]);
+            const response = await fetch(url, { headers: { Host: "16.171.164.5" }, signal: AbortSignal.timeout(12000) });
+            assert.equal(response.status, 200);
+            assert.match(response.headers.get("content-type"), /^application\/json/);
+            console.log("PASS: the real frontend container reached the private Django API through its ECS gateway.");
+          }
+          probe().catch(error => { console.error(error.message); process.exitCode = 1; });
+          NODE
+          HOST
+          hosts=(i-02855f007d15af597 i-04918fba31c9802e5)
+          for host in "${hosts[@]}"; do
+            bash deploy/aws/ecs/run-on-host.sh "$host" "$probe" "$GITHUB_RUN_ID"
+          done
+          group=/amaris/mathematics-academy/staging
+          for host in "${hosts[@]}"; do
+            verified=false
+            for attempt in {1..36}; do
+              entries="$(aws logs filter-log-events --log-group-name "$group" --log-stream-names "api/private-$host" --start-time "$start" \
+                --filter-pattern '{ $.event = "amaris_api_request" && $.component = "backend" && $.routeGroup = "courses" }')"
+              if jq -e --arg marker "$GITHUB_RUN_ID" '
+                any(.events[]; (.message | fromjson | .status == "200" and .method == "GET")) and
+                all(.events[]; (.message | contains($marker) | not) and
+                  (.message | fromjson | keys == ["component","durationSeconds","event","method","routeGroup","status","statusClass"]))
+              ' <<< "$entries" >/dev/null; then
+                verified=true
+                echo "PASS: CloudWatch received sanitized private frontend-to-Django traffic on $host."
+                break
+              fi
+              sleep 5
+            done
+            [[ "$verified" == true ]]
+          done
+          aws ecs describe-services --cluster amaris-ecs-staging \
+            --services amaris-web-staging-stateless amaris-staging-singleton-jobs |
+            jq -e '.services | length == 2 and all(.[]; .runningCount == .desiredCount and .pendingCount == 0)'
