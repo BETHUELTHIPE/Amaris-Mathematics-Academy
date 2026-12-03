@@ -1,0 +1,106 @@
+name: Install and verify the private staging monitoring stack
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-staging-private-consoles-install.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install private consoles on the existing staging hosts
+        run: |
+          set -euo pipefail
+          scripts=deploy/aws/private-consoles
+          bash -n "$scripts/install-private-consoles.sh"
+          python -m py_compile "$scripts/django-metrics-relay.py"
+          pinned() {
+            local repository="$1" tag="$2" manifest digest
+            manifest="$(docker buildx imagetools inspect "$repository:$tag")"
+            digest="$(awk '$1=="Digest:" && !seen {print $2; seen=1}' <<< "$manifest")"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            docker buildx imagetools inspect --raw "$repository@$digest" |
+              jq -e 'any(.manifests[]; .platform.os=="linux" and .platform.architecture=="arm64")' >/dev/null
+            printf '%s@%s\n' "$repository" "$digest"
+          }
+          grafana="$(pinned grafana/grafana 13.3.2)"
+          prometheus="$(pinned prom/prometheus v3.13.5)"
+          echo "Verified ARM64 images $grafana and $prometheus"
+          payload="$(tar -C "$scripts" -czf - django-metrics-relay.py install-private-consoles.sh amaris-staging-dashboard.json | base64 -w0)"
+          installer="$RUNNER_TEMP/amaris-consoles-installer.sh"
+          {
+            printf 'PAYLOAD=%q\nexport GRAFANA_IMAGE=%q\nexport PROMETHEUS_IMAGE=%q\n' "$payload" "$grafana" "$prometheus"
+            cat <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s' "$PAYLOAD" | base64 -d | tar -xzf - -C "$tmp"
+          export RELAY_B64="$(base64 -w0 "$tmp/django-metrics-relay.py")"
+          export DASHBOARD_B64="$(base64 -w0 "$tmp/amaris-staging-dashboard.json")"
+          bash "$tmp/install-private-consoles.sh" "$1"
+          HOST
+          } > "$installer"
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$installer" 10.86.0.38
+          bash deploy/aws/ecs/run-on-host.sh i-04918fba31c9802e5 "$installer" 10.86.0.202
+      - name: Verify the real data sources before the Celery pause
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/amaris-live-private-consoles-check.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          base=http://10.86.0.202
+          secret="$(aws ssm get-parameter --region eu-north-1 --name /amaris/staging/monitoring/flower-basic-auth \
+            --with-decryption --query Parameter.Value --output text)"
+          [[ "$secret" =~ ^amaris:[a-f0-9]{64}$ ]]
+          flowers="$base:5555/admin/monitoring/flower/api/workers?status=true"
+          prom="$base:9090/admin/monitoring/prometheus/api/v1/query"
+          ready=false
+          for _ in {1..16}; do
+            if workers="$(printf 'user = "%s"\n' "$secret" | curl -K - -sf --max-time 3 "$flowers")" &&
+              jq -e 'any(.[]; .==true)' <<< "$workers" >/dev/null &&
+              curls="$(curl -fsS -G --max-time 3 --data-urlencode 'query=up{job="django"}' "$prom")" &&
+              jq -e '.data.result | length == 2 and all(.[]; .value[1]=="1")' <<< "$curls" >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 4
+          done
+          [[ "$ready" == true ]] || { echo 'A Django scrape or a Celery heartbeat is missing.' >&2; exit 1; }
+          unset secret
+          grafana="$base:3000/admin/monitoring/grafana"
+          curl -fsS --max-time 10 "$grafana/api/dashboards/uid/amaris-staging-operations" |
+            jq -e '.dashboard.uid=="amaris-staging-operations" and (.dashboard.panels|length)==4' >/dev/null
+          curl -fsS --max-time 10 "$grafana/api/ds/query" \
+            -H 'Content-Type: application/json' \
+            --data '{"from":"now-5m","to":"now","queries":[{"refId":"A","datasource":{"uid":"amaris-prometheus"},"expr":"up{job=\"django\"}","instant":true}]}' |
+            jq -e '.results.A.frames | length >= 2' >/dev/null
+          echo 'PASS: both Django scrapes, a live Flower worker and a Grafana query returned actual staging data.'
+          HOST
+          bash deploy/aws/ecs/run-on-host.sh i-04918fba31c9802e5 "$script"
