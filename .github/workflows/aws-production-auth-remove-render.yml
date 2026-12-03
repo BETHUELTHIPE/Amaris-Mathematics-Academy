@@ -1,0 +1,105 @@
+name: Remove Render URLs from production Auth emails
+on:
+  push:
+    branches: [ops/remove-render-from-production-auth-mail-20261203]
+    paths: [.github/workflows/aws-production-auth-remove-render.yml]
+permissions:
+  contents: read
+concurrency:
+  group: amaris-production-auth-letterhead-once
+  cancel-in-progress: false
+jobs:
+  production:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/remove-render-from-production-auth-mail-20261203' && github.event.head_commit.message == 'Remove Render URLs from the production Amaris Auth emails'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment: production
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_PRODUCTION_AUTH_MANAGEMENT_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {ref: '412a7134cc56dbb520bcf8535c53ac92c2837793', persist-credentials: false}
+      - name: Verify and apply the tested letterhead without changing Auth routing
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -p test_configure_supabase_auth_otp.py
+          python - <<'PY'
+          import os
+          import runpy
+          from pathlib import Path
+          from time import sleep
+          from urllib.request import urlopen
+
+          project = "epkcuseloinygkakxxdu"
+          token = os.environ.get("SUPABASE_ACCESS_TOKEN")
+          if not token:
+              raise SystemExit("BLOCK: the protected production Auth Management API credential is missing.")
+          adapter = runpy.run_path("scripts/configure_supabase_auth_otp.py")
+          request = adapter["request_config"]
+          desired = adapter["desired_config"]()
+
+          logo = "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png"
+          logo_bytes = Path("frontend/public/brand/amaris-academy-icon-192.png").read_bytes()
+          try:
+              with urlopen(logo, timeout=15) as response:
+                  logo_verified = response.url == logo and response.read(len(logo_bytes) + 1) == logo_bytes
+          except OSError:
+              logo_verified = False
+          if not logo_verified:
+              raise SystemExit("BLOCK: the approved logo did not verify over HTTPS.")
+
+          def references_render(value):
+              return "onrender.com" in str(value or "").lower() or "api.render.com" in str(value or "").lower()
+
+          before = request("GET", project, token)
+          if (before.get("external_email_enabled") is not True or before.get("mailer_autoconfirm") is not False
+                  or not before.get("smtp_host") or not before.get("smtp_admin_email")):
+              raise SystemExit("BLOCK: production email verification or custom SMTP is not configured as expected.")
+          target = {key: value for key, value in desired.items() if key.startswith("mailer_templates_")}
+          if len(target) != 13 or any(references_render(text) or logo not in text for text in target.values()):
+              raise SystemExit("BLOCK: the candidate does not contain all 13 verified company letterheads.")
+          routing_placeholders = ("{{ .ConfirmationURL }}", "{{ .Token }}", "{{ .TokenHash }}", "{{ .RedirectTo }}")
+          for key, new_content in target.items():
+              old = before.get(key)
+              if not isinstance(old, str) or not old.strip():
+                  raise SystemExit("BLOCK: cannot recover an existing production Auth template if verification fails.")
+              if any(tag in old and tag not in new_content for tag in routing_placeholders):
+                  raise SystemExit("BLOCK: a production authentication placeholder would be lost.")
+
+          controls = {
+              key: value for key, value in before.items()
+              if key.startswith(("mailer_notifications_", "mailer_subjects_", "mailer_otp_"))
+              or key in {
+                  "external_email_enabled", "mailer_autoconfirm", "site_url", "uri_allow_list",
+                  "smtp_host", "smtp_port", "smtp_user", "smtp_admin_email", "smtp_sender_name",
+              }
+          }
+          changes = {key: value for key, value in target.items() if before.get(key) != value}
+
+          def readback(expected):
+              for attempt in range(3):
+                  if attempt:
+                      sleep(attempt)
+                  current = request("GET", project, token)
+                  if all(current.get(key) == value for key, value in expected.items()):
+                      break
+              return current
+
+          if changes:
+              request("PATCH", project, token, changes)
+          after = readback(target | controls)
+          if not all(after.get(key) == value for key, value in (target | controls).items()):
+              restore = {key: before[key] for key in changes if after.get(key) == changes[key]}
+              if restore:
+                  request("PATCH", project, token, restore)
+                  after = readback({key: before[key] for key in changes})
+              if all(after.get(key) == before[key] for key in changes):
+                  raise SystemExit("BLOCK: readback differed from expectations. Prior templates verified.")
+              raise SystemExit("BLOCK: a concurrent or unexpected template change requires production review.")
+
+          print("PASS: all 13 live production Auth letterheads use the verified logo and contain zero Render URLs.")
+          print("PASS: SMTP, OTP, email verification, subjects, notification switches and redirect settings were preserved.")
+          print(f"Production Auth default Site URL still points to Render: {references_render(after.get('site_url'))}.")
+          allowlist = str(after.get("uri_allow_list") or "").split(",")
+          print(f"Production Auth redirect allowlist entries referencing Render: {sum(references_render(v) for v in allowlist)}.")
+          PY
