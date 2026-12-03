@@ -61,3 +61,10 @@ jobs:
             jq '[.tasks[] | {revision:(.taskDefinitionArn|split("/")[-1]),state:.lastStatus,health:.healthStatus}]'
           aws cloudwatch describe-alarms --alarm-names amaris-staging-alb-5xx amaris-staging-target-5xx amaris-staging-slow-responses \
             --query 'MetricAlarms[].{name:AlarmName,state:StateValue}'
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless \
+            --query 'services[0].deploymentConfiguration.{strategy:strategy,minutes:bakeTimeInMinutes,rollback:alarms.rollback}'
+          for name in amaris-staging-stateless amaris-staging-web-green; do
+            group="$(aws elbv2 describe-target-groups --names "$name" --query 'TargetGroups[0].TargetGroupArn' --output text)"
+            aws elbv2 describe-target-group-attributes --target-group-arn "$group" \
+              --query 'Attributes[?Key==`deregistration_delay.timeout_seconds`].Value' --output text
+          done
