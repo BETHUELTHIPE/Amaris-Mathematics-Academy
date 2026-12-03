@@ -1,0 +1,101 @@
+name: Prepare private AWS staging console access
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-staging-private-consoles-access.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Create the staging-only private console network rules and credentials
+        run: |
+          set -euo pipefail
+          region=eu-north-1
+          instance=i-04918fba31c9802e5
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          parameter=/amaris/staging/monitoring/flower-basic-auth
+          address=10.86.0.202
+          ids="$(aws ec2 describe-instances --instance-ids "$instance")"
+          task="$(aws ecs describe-services --cluster "$cluster" --services "$web")"
+          [[ "$(jq -r '.services[0].taskDefinition|split("/")[-1]' <<< "$task")" == amaris-ecs-staging-alb-web:34 ]]
+          task_group="$(jq -er '.services[0].networkConfiguration.awsvpcConfiguration.securityGroups | if length == 1 then .[0] else error("unexpected stage network") end' <<< "$task")"
+          [[ "$task_group" == sg-030f8f05d8da5e044 ]]
+          vpc="$(jq -er '.Reservations[0].Instances[0].VpcId' <<< "$ids")"
+          eni="$(jq -er '.Reservations[0].Instances[0].NetworkInterfaces[]|select(.Attachment.DeviceIndex==0)|.NetworkInterfaceId' <<< "$ids")"
+          [[ "$(jq -r '.Reservations[0].Instances[0].PrivateIpAddress' <<< "$ids")" == "$address" ]]
+          group_name=amaris-staging-private-admin-consoles
+          group="$(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$vpc" "Name=group-name,Values=$group_name" --query 'SecurityGroups[0].GroupId' --output text)"
+          if [[ "$group" == None ]]; then
+            group="$(aws ec2 create-security-group --vpc-id "$vpc" --group-name "$group_name" \
+              --description 'Private Amaris staging Django admin console endpoints' \
+              --tag-specifications 'ResourceType=security-group,Tags=[{Key=Environment,Value=staging},{Key=Project,Value=Amaris}]' \
+              --query GroupId --output text)"
+          fi
+          [[ "$group" =~ ^sg-[a-f0-9]+$ ]]
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == 110156539003 ]]
+          private_rule() {
+            local target="$1" port="$2" source="$3" out="$RUNNER_TEMP/amaris-monitoring-sg-error"
+            if ! aws ec2 authorize-security-group-ingress --group-id "$target" \
+              --protocol tcp --port "$port" --source-group "$source" >/dev/null 2>"$out"; then
+              grep -qF InvalidPermission.Duplicate "$out" || { cat "$out" >&2; return 1; }
+            fi
+          }
+          for port in 3000 5555 9090; do
+            private_rule "$group" "$port" "$task_group"
+          done
+          private_rule sg-037ced8e9b8da3084 9818 "$group"
+          private_rule sg-037ced8e9b8da3084 6379 "$group"
+          mapfile -t groups < <(jq -r '.Reservations[0].Instances[0].NetworkInterfaces[]|select(.Attachment.DeviceIndex==0)|.Groups[].GroupId' <<< "$ids")
+          if ! printf '%s\n' "${groups[@]}" | grep -Fxq "$group"; then
+            aws ec2 modify-network-interface-attribute --network-interface-id "$eni" --groups "${groups[@]}" "$group"
+          fi
+          profile="$(jq -er '.Reservations[0].Instances[0].IamInstanceProfile.Arn|split("/")[-1]' <<< "$ids")"
+          instance_role="$(aws iam get-instance-profile --instance-profile-name "$profile" --query InstanceProfile.Roles[0].RoleName --output text)"
+          exec_role="$(aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:34 --query taskDefinition.executionRoleArn --output text)"
+          exec_role="${exec_role##*/}"
+          [[ "$instance_role" == amaris-ecs-staging-* && "$exec_role" == amaris-ecs-staging-* ]]
+          permission="$(jq -nc --arg resource "arn:aws:ssm:$region:$account:parameter$parameter" \
+            '{Version:"2012-10-17",Statement:[{Effect:"Allow",Action:["ssm:GetParameter","ssm:GetParameters"],Resource:$resource}]}')"
+          for role in "$instance_role" "$exec_role"; do
+            aws iam put-role-policy --role-name "$role" --policy-name AmarisStagingReadFlowerConsoleSecret --policy-document "$permission"
+          done
+          err="$RUNNER_TEMP/amaris-monitoring-parameter-error"
+          if ! aws ssm get-parameter --name "$parameter" --query Parameter.Type --output text >/dev/null 2>"$err"; then
+            grep -qF ParameterNotFound "$err" || { cat "$err" >&2; exit 1; }
+            password="$(openssl rand -hex 32)"
+            echo "::add-mask::$password"
+            aws ssm put-parameter --name "$parameter" --type SecureString --value "amaris:$password" \
+              --tags Key=Environment,Value=staging Key=Project,Value=Amaris >/dev/null
+          fi
+          aws ec2 describe-security-groups --group-ids "$group" |
+            jq -e --arg source "$task_group" '.SecurityGroups[0].IpPermissions | length == 3 and
+            all(.[]; .IpProtocol=="tcp" and .IpRanges==[] and .Ipv6Ranges==[] and (.UserIdGroupPairs|map(.GroupId))==[$source])'
+          echo 'PASS: monitored endpoints have staging task security-group access only.'
