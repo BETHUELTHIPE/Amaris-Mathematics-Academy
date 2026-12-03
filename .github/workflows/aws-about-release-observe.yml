@@ -58,3 +58,5 @@ jobs:
             --query taskArns --output text)"
           aws ecs describe-tasks --cluster amaris-ecs-staging --tasks $ARNS |
             jq '[.tasks[]|{revision:(.taskDefinitionArn|split("/")[-1]),state:.lastStatus,health:.healthStatus}]'
+          aws cloudwatch describe-alarms --alarm-names amaris-staging-alb-5xx amaris-staging-target-5xx amaris-staging-slow-responses \
+            --query 'MetricAlarms[].{state:StateValue,actions:ActionsEnabled}'
