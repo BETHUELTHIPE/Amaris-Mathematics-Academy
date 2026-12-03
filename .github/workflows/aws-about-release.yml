@@ -1,0 +1,109 @@
+name: Publish the approved About page to AWS staging
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-about-release.yml]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.head_commit.message == 'Publish the approved About page to existing AWS staging' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Preload the verified frontend on the two existing hosts before pausing Celery
+        run: |
+          set -euo pipefail
+          frontend=8950ce9b97248649bbe6d26e4dd5fa9f2073d6b7
+          digest="$(aws ecr describe-images --repository-name amaris-staging-frontend --image-ids "imageTag=about-frontend-$frontend" \
+            --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          shell="$RUNNER_TEMP/about-pull-host.sh"
+          cat > "$shell" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" =~ ^[a-f0-9]{64}$ ]]
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          aws ecr get-login-password --region eu-north-1 | docker login --username AWS --password-stdin "$registry" >/dev/null
+          docker pull "$registry/amaris-staging-frontend@sha256:$1" >/dev/null
+          docker logout "$registry" >/dev/null
+          echo 'PASS: the verified ARM64 frontend is available on this existing staging host.'
+          HOST
+          for host in i-02855f007d15af597 i-04918fba31c9802e5; do
+            bash deploy/aws/ecs/run-on-host.sh "$host" "$shell" "${digest#sha256:}"
+          done
+      - name: Publish the frontend and validate both green tasks before shifting traffic
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet 'boto3>=1.43.119,<2'
+          python deploy/aws/activate-about-frontend.py
+      - name: Resume Celery if this run paused it
+        if: always()
+        env:
+          AMARIS_RECOVER_ABOUT: '1'
+        run: |
+          python -c 'import boto3' 2>/dev/null || python -m pip install --quiet 'boto3>=1.43.119,<2'
+          python deploy/aws/activate-about-frontend.py
+      - name: Verify the live About page on mobile and desktop
+        if: success()
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 15 https://16.171.164.5/health/ready -o /dev/null
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node <<'JS'
+          const { chromium } = require("playwright");
+          const assert = require("node:assert/strict");
+          (async () => {
+            const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ["--no-sandbox"] });
+            try {
+              for (const width of [390, 1440]) {
+                const page = await browser.newPage({ viewport: { width, height: 900 } });
+                await page.goto("https://16.171.164.5/about", { waitUntil: "domcontentloaded", timeout: 22000 });
+                const card = page.locator("#founder-qualifications article").filter({
+                  has: page.getByRole("heading", { name: "Bachelor of Science (BSc) in Physics", exact: true }),
+                });
+                assert.equal(await card.count(), 1);
+                assert(await card.getByText("2007 · Partially completed", { exact: true }).isVisible());
+                const photo = page.getByRole("img", { name: /Bethuel Moukangwe, Founder and Managing Director/ });
+                await photo.scrollIntoViewIfNeeded();
+                assert(await photo.isVisible());
+                assert(await photo.evaluate(async image => {
+                  await image.decode();
+                  return image.naturalWidth > 0 && new URL(image.currentSrc).pathname === "/founder-bethuel-moukangwe.jpg";
+                }));
+                console.log("PASS:", width, "px shows the exact Physics entry and founder portrait on live AWS staging.");
+                await page.close();
+              }
+            } finally { await browser.close(); }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          JS
