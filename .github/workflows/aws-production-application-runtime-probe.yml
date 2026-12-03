@@ -1,0 +1,51 @@
+name: Verify production credentials from private AWS ECS tasks
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-application-runtime-probe.yml, deploy/aws/production/application-runtime-probe.py]
+permissions: {}
+concurrency:
+  group: amaris-production-application-runtime-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.event.head_commit.message == 'Verify production credential injection on private ECS tasks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify protected runtime startup across both private subnets
+        run: |
+          set -euo pipefail
+          source=public.ecr.aws/docker/library/python:3.13.15-slim
+          image_manifest="$(docker buildx imagetools inspect "$source")"
+          digest="$(awk '$1=="Digest:" && !seen {print $2; seen=1}' <<< "$image_manifest")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect --raw "$source@$digest" |
+            jq -e 'any(.manifests[]; .platform.architecture=="arm64" and .platform.os=="linux")' >/dev/null
+          export PROBE_IMAGE="$source@$digest"
+          python -m pip install --quiet 'boto3>=1.43.119,<2'
+          python deploy/aws/production/application-runtime-probe.py
