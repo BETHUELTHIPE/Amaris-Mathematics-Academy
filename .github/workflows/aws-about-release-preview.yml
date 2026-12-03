@@ -1,0 +1,61 @@
+name: Verify the updated About page in the AWS frontend image
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-about-release-preview.yml]
+permissions: { contents: read }
+jobs:
+  about:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8950ce9b97248649bbe6d26e4dd5fa9f2073d6b7
+          persist-credentials: false
+      - name: Run the About page regressions and build the AWS frontend container
+        run: |
+          set -euo pipefail
+          node --test frontend/tests/about-founder-profile.test.mjs
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-about-preview \
+            --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 frontend
+      - name: Check the credential and portrait in the running frontend
+        run: |
+          set -euo pipefail
+          docker run --rm --detach --name amaris-about-preview -p 127.0.0.1:3000:3000 amaris-about-preview
+          trap 'docker stop amaris-about-preview >/dev/null 2>&1 || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused --max-time 10 http://127.0.0.1:3000/about -o "$RUNNER_TEMP/about.html"
+          grep -qF 'Bachelor of Science (BSc) in Physics' "$RUNNER_TEMP/about.html"
+          grep -qF '2007 · Partially completed' "$RUNNER_TEMP/about.html"
+          curl -fsS --max-time 12 http://127.0.0.1:3000/founder-bethuel-moukangwe.jpg -o "$RUNNER_TEMP/photo.jpg"
+          cmp "$RUNNER_TEMP/photo.jpg" frontend/public/founder-bethuel-moukangwe.jpg
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node <<'JS'
+          const { chromium } = require("playwright");
+          const assert = require("node:assert/strict");
+          (async () => {
+            const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ["--no-sandbox"] });
+            try {
+              for (const width of [390, 1440]) {
+                const page = await browser.newPage({ viewport: { width, height: 900 } });
+                await page.goto("http://127.0.0.1:3000/about", { waitUntil: "domcontentloaded" });
+                const qualification = page.locator("#founder-qualifications article").filter({
+                  has: page.getByRole("heading", { name: "Bachelor of Science (BSc) in Physics", exact: true }),
+                });
+                assert.equal(await qualification.count(), 1);
+                assert.equal(await qualification.getByText("2007 · Partially completed", { exact: true }).isVisible(), true);
+                const photo = page.getByRole("img", { name: /Bethuel Moukangwe, Founder and Managing Director/ });
+                await photo.scrollIntoViewIfNeeded();
+                assert.equal(await photo.isVisible(), true);
+                assert(await photo.evaluate(async image => {
+                  await image.decode();
+                  return image.naturalWidth === 1080 && new URL(image.currentSrc).pathname === "/founder-bethuel-moukangwe.jpg";
+                }));
+                console.log("PASS:", width, "px shows the exact Physics entry and original portrait in the AWS frontend build.");
+                await page.close();
+              }
+            } finally { await browser.close(); }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          JS
