@@ -14,7 +14,7 @@ const qualifications = [
     description: "Professional training in data engineering, Python, SQL and ETL workflows.",
   },
   {
-    title: "BSc Physics",
+    title: "Bachelor of Science (BSc) in Physics",
     institution: "University of Pretoria",
     dates: "2007 · Partially completed",
     description: "University-level Physics studies; the degree was not completed.",
