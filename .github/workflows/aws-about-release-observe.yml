@@ -60,3 +60,9 @@ jobs:
             jq '[.tasks[]|{revision:(.taskDefinitionArn|split("/")[-1]),state:.lastStatus,health:.healthStatus}]'
           aws cloudwatch describe-alarms --alarm-names amaris-staging-alb-5xx amaris-staging-target-5xx amaris-staging-slow-responses \
             --query 'MetricAlarms[].{state:StateValue,actions:ActionsEnabled}'
+          jobs="$(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-staging-singleton-jobs \
+            --query 'taskArns[0]' --output text)"
+          if [[ "$jobs" != None ]]; then
+            aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "$jobs" \
+              --query 'tasks[].{state:lastStatus,containers:containers[].{name:name,state:lastStatus}}'
+          fi
