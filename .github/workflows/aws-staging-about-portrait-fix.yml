@@ -1,0 +1,79 @@
+name: Restore and verify the founder portrait on AWS staging
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-staging-about-portrait-fix.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 11
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Restore the photo on the live HTTPS gateway
+        run: |
+          set -euo pipefail
+          origin=https://16.171.164.5
+          curl -sS --max-time 10 -D "$RUNNER_TEMP/image-redirect" -o /dev/null \
+            "$origin/_next/image?url=%2Ffounder-bethuel-moukangwe.jpg&w=640&q=75"
+          awk 'tolower($1)=="location:" {print "Previous image redirect " $2}' "$RUNNER_TEMP/image-redirect"
+          bash -n deploy/aws/about-portrait-gateway.sh
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 deploy/aws/about-portrait-gateway.sh
+          curl -fsS --max-time 14 "$origin/founder-bethuel-moukangwe.jpg" -o "$RUNNER_TEMP/photo.jpg"
+          curl -fsSL --max-time 14 "$origin/_next/image?url=%2Ffounder-bethuel-moukangwe.jpg&w=640&q=75" -o "$RUNNER_TEMP/page-photo.jpg"
+          cmp "$RUNNER_TEMP/photo.jpg" "$RUNNER_TEMP/page-photo.jpg"
+          curl -fsS --max-time 10 "$origin/health/ready" -o /dev/null
+      - name: Verify whether the portrait decodes on desktop and mobile
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          cat > photo.cjs <<'JS'
+          const { chromium } = require("playwright");
+          const assert = require("node:assert/strict");
+          (async () => {
+            const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ["--no-sandbox"] });
+            try {
+              for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
+                const page = await browser.newPage({ viewport });
+                await page.goto("https://16.171.164.5/about", { waitUntil: "domcontentloaded", timeout: 22000 });
+                const photo = page.getByRole("img", {name:/Bethuel Moukangwe, Founder and Managing Director/});
+                await photo.scrollIntoViewIfNeeded();
+                const state = await photo.evaluate(async (image) => {
+                  try { await image.decode(); } catch {}
+                  const box = image.getBoundingClientRect();
+                  return {url:image.currentSrc, width:image.naturalWidth, height:image.naturalHeight,
+                          visible:box.width > 0 && box.height > 0 && getComputedStyle(image).visibility === "visible"};
+                });
+                console.log(viewport.width, JSON.stringify(state));
+                assert(state.visible && state.width > 0 && state.height > 0, "Browser could not display the portrait.");
+                await page.close();
+              }
+            } finally { await browser.close(); }
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          JS
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node photo.cjs
