@@ -1,0 +1,59 @@
+name: Inspect staging private monitoring startup
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-staging-private-consoles-diagnose.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect private console startup on its existing staging host
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/amaris-private-console-diagnostics.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          free -m
+          for tool in grafana prometheus flower; do
+            name="amaris-private-$tool"
+            docker inspect --format '{{.Name}} state={{.State.Status}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "$name" || true
+          done
+          docker logs --tail 60 amaris-private-grafana 2>&1 |
+            grep -Ei 'permissions|read.only|denied|failed|config|listen|error|fatal' |
+            grep -Eiv 'password|token|secret|cookie|credential|api.key' | tail -18 || true
+          docker logs --tail 30 amaris-private-prometheus 2>&1 |
+            grep -Ei 'permissions|failed|listen|error|fatal' |
+            grep -Eiv 'password|token|secret|cookie|credential|api.key' | tail -13 || true
+          docker logs --tail 30 amaris-private-flower 2>&1 |
+            grep -Ei 'SSL.*Error|PermissionError|Errno|TimeoutError|ModuleNotFoundError|Usage:|NotImplementedError|TypeError|OSError|ConnectionRefusedError' |
+            grep -Eiv 'rediss?://|password|token|secret|cookie|credential|api.key' | tail -10 || true
+          ss -ltn 'sport = :3000 or sport = :9090 or sport = :5555 or sport = :6379'
+          HOST
+          bash deploy/aws/ecs/run-on-host.sh i-04918fba31c9802e5 "$script"
