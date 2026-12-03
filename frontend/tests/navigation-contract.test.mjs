@@ -67,3 +67,12 @@ test("footer retains payment policies and a validated Django Admin destination",
   assert.match(footerSource, /href="\/payment-policy"/);
   assert.match(footerSource, /href="\/working-policy"/);
 });
+
+test("shows the official logo beside Amaris on desktop and mobile", () => {
+  const logo = headerSource.match(/<Image\s+src=\{academyBrand\.logoPath\}[\s\S]+?\/>/)?.[0];
+  assert.ok(logo, "the header must render the configured logo as an image");
+  assert.match(logo, /\bunoptimized\b/);
+  assert.match(logo, /\bsize-12\b/);
+  assert.match(logo, /\bsm:size-14\b/);
+  assert.doesNotMatch(logo, /\bhidden\b/);
+});
