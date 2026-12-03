@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(git diff --name-only e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3 HEAD)" == .github/workflows/publish-official-letterhead-change.yml ]]
-          base64 -d <<'PATCH' | gzip -d | git apply --index
+          base64 -d <<'PATCH' | gzip -d | git apply --index --exclude='.github/workflows/**'
           H4sIAAAAAAAAA7xc6XLbSJL+r6eoxURsgyYIERRFUbTpaNqSbcXIkkZiu6PX62CAQJFEGwTQOHS0
           xxH7EPsu+38fZZ9kM+sACgclSvK0ekwRhaysqqysvOrTuN5iQTqdpZcSe9eEX6tsvnsTxl8XfniT
           7NprO/aSTpJF9txOaMfO0lUnTCPzbu2T+SM77HiBS2/JwHGc7uF8zzQH84N5d7i/T6xud9Dv73Q6
@@ -304,17 +304,14 @@ jobs:
               {"path": name, "contents": base64.b64encode(Path(name).read_bytes()).decode()}
               for name in paths if name
           ]
-          assert len(files) == 23
+          assert len(files) == 21
           request = {
               "query": "mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid signature{isValid}}}}",
               "variables": {"input": {
                   "branch": {"repositoryNameWithOwner": os.environ["GITHUB_REPOSITORY"], "branchName": os.environ["GITHUB_REF_NAME"]},
                   "expectedHeadOid": os.environ["GITHUB_SHA"],
                   "message": {"headline": "Use the Amaris letterhead for emails and generated documents"},
-                  "fileChanges": {
-                      "additions": files,
-                      "deletions": [{"path": ".github/workflows/publish-official-letterhead-change.yml"}],
-                  },
+                  "fileChanges": {"additions": files},
               }},
           }
           print(json.dumps(request))
