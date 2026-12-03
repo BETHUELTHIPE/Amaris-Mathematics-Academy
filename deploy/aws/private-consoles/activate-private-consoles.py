@@ -107,10 +107,22 @@ def prepare(web):
 
 def canary(revision, web):
     started = "private-console-" + RUN
-    launched = ecs.run_task(cluster=CLUSTER, taskDefinition=revision, launchType="EC2", count=1,
-                            networkConfiguration=web["networkConfiguration"], startedBy=started, clientToken=started)
-    arns = [t["taskArn"] for t in launched["tasks"]]
+    # Use the exact candidate backend configuration without starting a second
+    # copy of the frontend merely to test the Django Admin proxy.
+    registered = ecs.describe_task_definition(taskDefinition=revision)["taskDefinition"]
+    fields = ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
+    probe = {key: value for key, value in registered.items() if key in fields}
+    probe["family"] = "amaris-staging-private-consoles-canary"
+    backend, = [row for row in probe["containerDefinitions"] if row["name"] == "backend"]
+    for field in ("dependsOn", "links"):
+        backend.pop(field, None)
+    probe["containerDefinitions"] = [backend]
+    canary_revision = ecs.register_task_definition(**probe)["taskDefinition"]["taskDefinitionArn"]
+    arns = []
     try:
+        launched = ecs.run_task(cluster=CLUSTER, taskDefinition=canary_revision, launchType="EC2", count=1,
+                                networkConfiguration=web["networkConfiguration"], startedBy=started, clientToken=started)
+        arns = [t["taskArn"] for t in launched["tasks"]]
         assert not launched["failures"] and len(arns) == 1, "No spare ENI is available for the isolated console check."
         def running():
             row, = details(arns)
@@ -124,7 +136,8 @@ def canary(revision, web):
             ecs.stop_task(cluster=CLUSTER, task=arn, reason="Private console candidate check complete")
         if arns:
             ecs.get_waiter("tasks_stopped").wait(cluster=CLUSTER, tasks=arns, WaiterConfig={"Delay": 5, "MaxAttempts": 35})
-    print("PASS: all three tools worked on the exact candidate revision before pausing Celery.", flush=True)
+        ecs.deregister_task_definition(taskDefinition=canary_revision)
+    print("PASS: all three tools worked with the candidate Django settings before pausing Celery.", flush=True)
 
 
 def marker(info):
@@ -139,6 +152,8 @@ def restore_jobs():
     if state["desiredCount"] != 1:
         ecs.update_service(cluster=CLUSTER, service=JOBS, desiredCount=1)
     wait(250, "Celery worker and Beat did not return to steady state.", lambda: steady(service(JOBS), BASE_JOBS, 1))
+    rows = tasks(JOBS)
+    assert len(rows) == 1 and {c["name"] for c in rows[0]["containers"] if c["lastStatus"] == "RUNNING"} == {"celery-worker", "celery-beat"}
     ecs.untag_resource(resourceArn=state["serviceArn"], tagKeys=[TAG])
     print("PASS: restored the original Celery worker and Beat service.", flush=True)
 
