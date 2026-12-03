@@ -79,6 +79,28 @@ jobs:
               assert all("onrender.com" not in link["url"] for link in links)
               print("Optional private console feature:", settings.MONITORING_CONSOLE_ENABLED)
               print("PASS: the running Django image rendered the admin monitoring page and enforced access boundaries.")
+          from django.db import transaction
+          from secrets import token_urlsafe
+          with transaction.atomic():
+              password = token_urlsafe(32)
+              signed_in = Client(enforce_csrf_checks=True, raise_request_exception=False)
+              try:
+                  auth = get_user_model()
+                  account = auth.objects.create_user(username="admin-monitor-check-" + token_urlsafe(12),
+                                                     password=password, is_active=True, is_staff=True, is_superuser=True)
+                  login = signed_in.get(reverse("admin:login"), secure=True, HTTP_HOST=hostname)
+                  assert login.status_code == 200
+                  reply = signed_in.post(
+                      reverse("admin:login"), secure=True, HTTP_HOST=hostname, HTTP_ORIGIN="https://" + hostname,
+                      data={"username": account.get_username(), "password": password,
+                            "csrfmiddlewaretoken": signed_in.cookies["csrftoken"].value},
+                  )
+                  assert reply.status_code == 302 and "_auth_user_id" in signed_in.session
+                  tools = signed_in.get("/admin/monitoring/", secure=True, HTTP_HOST=hostname)
+                  assert tools.status_code == 200 and len(tools.context_data["aws_monitoring_links"]) >= 4
+              finally:
+                  transaction.set_rollback(True)
+          print("PASS: a CSRF-protected synthetic superuser session opened the deployed monitoring dashboard and was rolled back.")
           PYTHON
           HOST
           for host in i-02855f007d15af597 i-04918fba31c9802e5; do
@@ -89,6 +111,8 @@ jobs:
           [[ "$code" == 302 ]]
           aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-staging-singleton-jobs \
             --query 'services[].{service:serviceName,task:taskDefinition,running:runningCount,desired:desiredCount}'
+          aws logs describe-log-streams --log-group-name /amaris/mathematics-academy/staging --log-stream-name-prefix api/ |
+            jq -e '[.logStreams[] | select((.lastIngestionTime // 0) > (now - 3600) * 1000)] | length > 0'
           aws cloudwatch get-dashboard --dashboard-name Amaris-staging-API --query DashboardName --output text
           aws cloudwatch describe-alarms --alarm-names amaris-staging-api-frontend-5xx amaris-staging-api-backend-5xx \
             --query 'MetricAlarms[].{name:AlarmName,state:StateValue,actionsEnabled:ActionsEnabled}'
