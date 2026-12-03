@@ -1,0 +1,104 @@
+name: Browser acceptance with a dedicated AWS staging student
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-student-browser-live.yml]
+permissions: {}
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    environment: staging
+    env:
+      TEST_STUDENT_EMAIL: ${{ secrets.STAGING_TEST_STUDENT_EMAIL }}
+      TEST_STUDENT_PASSWORD: ${{ secrets.STAGING_TEST_STUDENT_PASSWORD }}
+    steps:
+      - name: Test real student sign-in, dashboard, browsing and sign-out
+        run: |
+          set -euo pipefail
+          [[ -n "$TEST_STUDENT_EMAIL" && -n "$TEST_STUDENT_PASSWORD" ]]
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node <<'JS'
+          const { chromium, expect } = require("playwright");
+          const assert = require("node:assert/strict");
+          const site = "https://16.171.164.5";
+          const routes = ["/dashboard","/dashboard/orders","/dashboard/notifications","/dashboard/library",
+                          "/book-online-live-class","/request-a-video"];
+          const never = /temporarily unavailable|internal server error|something went wrong/i;
+          const errors = [];
+          async function check(name, fn) {
+            try { await fn(); console.log("PASS",name); return true; }
+            catch (error) { errors.push(name); console.log("FAIL",name,error.name); return false; }
+          }
+          (async () => {
+            const browser = await chromium.launch({executablePath:process.env.CHROME,args:["--no-sandbox"]});
+            const desktop = {width:1440,height:900};
+            const settings = {viewport:desktop,locale:"en-ZA",timezoneId:"Africa/Johannesburg"};
+            try {
+              const visitor = await browser.newPage(settings);
+              for (const route of routes) {
+                await check("anonymous browser goes to login from "+route, async () => {
+                  await visitor.goto(site+route,{waitUntil:"domcontentloaded",timeout:18000});
+                  await visitor.waitForURL(url=>url.origin===site&&url.pathname==="/login",{timeout:16000});
+                  const u = new URL(visitor.url());
+                  assert.equal(u.searchParams.get("next"),route);
+                  assert.equal(await visitor.getByRole("button",{name:"Log in securely"}).isVisible(),true);
+                });
+              }
+              await visitor.close();
+              const page = await browser.newPage(settings);
+              const login = await check("real verified staging student signs in and opens the dashboard",async () => {
+                await page.goto(site+"/login?next=%2Fdashboard",{waitUntil:"domcontentloaded"});
+                await page.locator('[name="email"]').fill(process.env.TEST_STUDENT_EMAIL);
+                await page.locator('[name="password"]').fill(process.env.TEST_STUDENT_PASSWORD);
+                await page.getByRole("button",{name:"Log in securely"}).click();
+                await page.waitForURL(url=>url.origin===site&&url.pathname==="/dashboard",{timeout:28000});
+                await page.getByRole("heading",{name:"My learning workflows"}).waitFor({timeout:15000});
+              });
+              if (login) {
+                for (const width of [390,834,1440]) {
+                  await page.setViewportSize({width,height:900});
+                  for (const route of routes) {
+                    await check(width+"px signed-in "+route,async () => {
+                      const response = await page.goto(site+route,{waitUntil:"domcontentloaded",timeout:24000});
+                      assert.equal(response?.status(),200);
+                      assert.equal(new URL(page.url()).pathname,route);
+                      await page.locator("main h1").first().waitFor({timeout:12000});
+                      await page.waitForLoadState("networkidle",{timeout:12000}).catch(()=>{});
+                      assert.equal(await page.locator("main").getByText(never).count(),0);
+                      assert(await page.evaluate(()=>Math.max(document.body.scrollWidth,document.documentElement.scrollWidth)<=window.innerWidth+2));
+                    });
+                  }
+                }
+                await check("dashboard workflow refresh keeps the real session",async()=>{
+                  await page.goto(site+"/dashboard",{waitUntil:"domcontentloaded"});
+                  await page.getByRole("button",{name:"Refresh my workflow progress"}).click();
+                  await page.getByRole("heading",{name:"My learning workflows"}).waitFor({timeout:16000});
+                  await page.reload({waitUntil:"domcontentloaded"});
+                  await page.getByRole("heading",{name:"My learning workflows"}).waitFor();
+                  assert.equal(await page.getByText("Workflow status is temporarily unavailable.").count(),0);
+                });
+                await check("live booking accepts the registered profile and offers the filters",async()=>{
+                  await page.goto(site+"/book-online-live-class",{waitUntil:"domcontentloaded"});
+                  await page.getByRole("heading",{name:"Choose your programme, topic and tutor time."}).waitFor();
+                  assert.equal(await page.locator('[name="programme"]').count(),1);
+                  assert.equal(await page.locator('[name="subject"]').count(),1);
+                  assert.equal(await page.getByText(/^Registered student:/).count(),1);
+                });
+                await check("student signs out and dashboard requires login again",async()=>{
+                  await page.setViewportSize(desktop);
+                  await page.goto(site+"/dashboard",{waitUntil:"domcontentloaded"});
+                  const button = page.getByRole("button",{name:"Sign out",exact:true}).filter({visible:true}).first();
+                  await button.click();
+                  await page.waitForURL(url=>url.origin===site&&url.pathname!=="/dashboard",{timeout:16000}).catch(()=>{});
+                  await page.goto(site+"/dashboard",{waitUntil:"domcontentloaded"});
+                  await page.waitForURL(url=>url.origin===site&&url.pathname==="/login",{timeout:16000});
+                });
+              }
+              await page.close();
+            } finally { await browser.close(); }
+            if (errors.length) { console.error("Failed journey groups:",errors.join(" | ")); process.exitCode=1; }
+          })().catch(error=>{console.error("Student browser harness failed:",error.name);process.exitCode=1;});
+          JS
