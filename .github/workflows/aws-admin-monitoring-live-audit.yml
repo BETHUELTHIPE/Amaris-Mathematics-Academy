@@ -44,12 +44,7 @@ jobs:
             --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
           [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
           docker inspect --format 'Backend image {{.Config.Image}}' "$container"
-          docker exec -i "$container" python -c '
-              import os, sys
-              from pathlib import Path
-              runtime = dict(field.split(b"=", 1) for field in Path("/proc/1/environ").read_bytes().split(b"\0") if b"=" in field)
-              os.execve(sys.executable, [sys.executable, "manage.py", "shell", "--interface", "python"], runtime)
-          ' <<'PYTHON'
+          docker exec -i "$container" python -c 'import os, sys; from pathlib import Path; runtime = dict(field.split(b"=", 1) for field in Path("/proc/1/environ").read_bytes().split(b"\0") if b"=" in field); os.execve(sys.executable, [sys.executable, "manage.py", "shell", "--interface", "python"], runtime)' <<'PYTHON'
           from unittest.mock import patch
           from django.conf import settings
           from django.contrib.auth import get_user_model
