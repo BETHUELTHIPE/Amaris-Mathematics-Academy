@@ -1,4 +1,5 @@
 import json
+from http.client import IncompleteRead
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -41,18 +42,36 @@ class MonitoringAdminTests(SimpleTestCase):
         request.user = self.staff
         self.assertEqual(self.site.get_app_list(request), [])
 
-    @override_settings(AMARIS_ADMIN_AWS_REGION="eu-north-1", MONITORING_CONSOLE_ENABLED=False)
+    @override_settings(
+        AMARIS_ADMIN_AWS_REGION="eu-north-1",
+        AMARIS_ADMIN_API_DASHBOARD_NAME="Amaris-staging-API",
+        MONITORING_CONSOLE_ENABLED=False,
+    )
     @patch("django.contrib.admin.AdminSite.each_context", return_value={})
     def test_aws_dashboard_exposes_console_links_without_private_upstreams(self, _context):
         request = self.factory.get("/admin/monitoring/")
         request.user = self.superuser
         response = self.site.monitoring_home(request)
         links = response.context_data["aws_monitoring_links"]
-        self.assertEqual([row["title"] for row in links], [
-            "ECS services", "CloudWatch logs", "CloudWatch alarms", "X-Ray traces"
-        ])
+        self.assertEqual(
+            [row["title"] for row in links],
+            ["CloudWatch API dashboard", "ECS services", "CloudWatch logs", "CloudWatch alarms", "X-Ray traces"],
+        )
         self.assertTrue(all(row["url"].startswith("https://eu-north-1.console.aws.amazon.com/") for row in links))
+        self.assertEqual(
+            links[0]["url"],
+            "https://eu-north-1.console.aws.amazon.com/cloudwatch/home?region=eu-north-1#dashboards:name=Amaris-staging-API",
+        )
         self.assertEqual(response.context_data["monitoring_services"], [])
+
+    @override_settings(AMARIS_ADMIN_AWS_REGION="eu-north-1", AMARIS_ADMIN_API_DASHBOARD_NAME="bad/name?redirect=1")
+    @patch("django.contrib.admin.AdminSite.each_context", return_value={})
+    def test_unconfigured_or_invalid_dashboard_name_uses_console_index(self, _context):
+        request = self.factory.get("/admin/monitoring/")
+        request.user = self.superuser
+        row = self.site.monitoring_home(request).context_data["aws_monitoring_links"][0]
+        self.assertEqual(row["title"], "CloudWatch dashboards")
+        self.assertEqual(row["url"].partition("#")[2], "dashboards:")
 
     @override_settings(AMARIS_ADMIN_AWS_REGION="eu-north-1.attacker.invalid", MONITORING_CONSOLE_ENABLED=False)
     @patch("django.contrib.admin.AdminSite.each_context", return_value={})
@@ -66,6 +85,21 @@ class MonitoringAdminTests(SimpleTestCase):
         request.user = self.staff
         with self.assertRaises(PermissionDenied):
             self.site.monitoring_home(request)
+
+    def test_monitoring_home_rejects_writes(self):
+        request = self.factory.post("/admin/monitoring/")
+        request.user = self.superuser
+        self.assertEqual(self.site.monitoring_home(request).status_code, 405)
+
+    @override_settings(MONITORING_CONSOLE_ENABLED=True, MONITORING_PROMETHEUS_URL="http://prometheus:9090")
+    @patch("amaris_cms.monitoring_admin.urllib_request.build_opener")
+    def test_interrupted_upstream_response_returns_bad_gateway(self, opener_factory):
+        reply = opener_factory.return_value.open.return_value
+        reply.status = 200
+        reply.read.side_effect = IncompleteRead(b"partial")
+        request = self.factory.get("/admin/monitoring/prometheus/")
+        request.user = self.superuser
+        self.assertEqual(self.site.monitoring_console(request, "prometheus").status_code, 502)
 
     @override_settings(MONITORING_CONSOLE_ENABLED=False)
     def test_disabled_monitoring_returns_503(self):
@@ -332,12 +366,23 @@ class RealMonitoringStatusTests(SimpleTestCase):
         MONITORING_PROMETHEUS_URL="",
         MONITORING_FLOWER_URL="",
     )
-    @patch("amaris_cms.monitoring_status._request", return_value=(200, b"ok"))
+    @patch("amaris_cms.monitoring_status._request", return_value=(200, b'{"database":"ok"}'))
     def test_live_only_when_server_really_responds(self, request_probe):
         response = {record["name"]: record for record in monitor_statuses()}
         self.assertEqual(response["grafana"]["status"], "reachable")
         self.assertEqual(response["prometheus"]["status"], "unconfigured")
         self.assertTrue(request_probe.called)
+
+    @patch("amaris_cms.monitoring_status._request")
+    def test_a_reachable_grafana_with_a_failing_database_is_degraded(self, request_probe):
+        request_probe.return_value = (200, b'{"database":"failing"}')
+        self.assertEqual(_probe("grafana", "http://grafana:3000", 1), "degraded")
+
+    @patch("amaris_cms.monitoring_status._request")
+    def test_prometheus_requires_query_readiness(self, request_probe):
+        request_probe.return_value = (503, b"Starting")
+        self.assertEqual(_probe("prometheus", "http://prometheus:9090", 1), "unavailable")
+        request_probe.assert_called_once_with("http://prometheus:9090/admin/monitoring/prometheus/-/ready")
 
     @override_settings(
         MONITORING_CONSOLE_ENABLED=True,

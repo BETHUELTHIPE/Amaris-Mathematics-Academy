@@ -10,6 +10,7 @@ import json
 import re
 import time
 from functools import lru_cache
+from http.client import HTTPException
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
@@ -27,7 +28,7 @@ TOOL_SPECS = (
         "prometheus",
         "Prometheus",
         "MONITORING_PROMETHEUS_URL",
-        "/admin/monitoring/prometheus/-/healthy",
+        "/admin/monitoring/prometheus/-/ready",
     ),
     ("flower", "Flower", "MONITORING_FLOWER_URL", "/admin/monitoring/flower/"),
 )
@@ -87,9 +88,16 @@ def _probe(tool, endpoint, time_bucket):
         return "invalid_config"
     try:
         checks = {name: path for name, _, _, path in TOOL_SPECS}
-        status, _ = _request(endpoint.rstrip("/") + checks[tool])
+        status, body = _request(endpoint.rstrip("/") + checks[tool])
         if status != 200:
             return "unavailable"
+        if tool == "grafana":
+            try:
+                health = json.loads(body)
+            except (ValueError, UnicodeError):
+                return "degraded"
+            if not isinstance(health, dict) or health.get("database") != "ok":
+                return "degraded"
         if tool == "flower":
             worker_status, workers_payload = _request(
                 endpoint.rstrip("/") + "/admin/monitoring/flower/api/workers?status=true"
@@ -107,7 +115,7 @@ def _probe(tool, endpoint, time_bucket):
             if not isinstance(workers, dict) or not any(value is True for value in workers.values()):
                 return "degraded"
         return "reachable"
-    except (KeyError, ValueError, urllib_error.URLError, TimeoutError, OSError):
+    except (KeyError, ValueError, OSError, HTTPException):
         return "unavailable"
 
 
