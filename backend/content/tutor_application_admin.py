@@ -32,7 +32,7 @@ class QualificationInline(admin.TabularInline):
 
 @admin.register(TutorApplication)
 class TutorApplicationAdmin(admin.ModelAdmin):
-    list_display = ("reference", "full_name", "qualification", "status", "submitted_at", "acknowledgement_sent_at")
+    list_display = ("reference", "full_name", "qualification", "status", "submitted_at", "acknowledgement_sent_at", "admin_notice_sent_at")
     list_filter = ("status", "submitted_at", "acknowledgement_sent_at")
     search_fields = ("full_name", "email", "qualification", "institution")
     readonly_fields = tuple(
