@@ -319,5 +319,10 @@ jobs:
           }
           print(json.dumps(request))
           PY
-          gh api graphql --input "$RUNNER_TEMP/letterhead-commit.json" |
-            jq -er 'if .data.createCommitOnBranch.commit.signature.isValid then .data.createCommitOnBranch.commit.oid else error("GitHub did not verify the new commit") end'
+          if ! gh api graphql --input "$RUNNER_TEMP/letterhead-commit.json" > "$RUNNER_TEMP/letterhead-commit-result.json"; then
+            jq -r '.errors[]?.message // empty' "$RUNNER_TEMP/letterhead-commit-result.json"
+            exit 1
+          fi
+          tip="$(jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/letterhead-commit-result.json")"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$tip" |
+            jq -er --arg tip "$tip" 'if .commit.verification.verified then $tip else error(.commit.verification.reason) end'
