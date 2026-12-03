@@ -66,7 +66,7 @@ def letterhead_parts(subject: str, body: str) -> tuple[str, str]:
         '<!doctype html><html lang="en"><meta charset="utf-8"><body style="font-family:Arial,sans-serif;color:#263852">'
         '<table role="presentation" style="width:100%;max-width:660px;margin:auto;border:1px solid #dce4ef">'
         '<tr><td style="padding:20px;border-top:7px solid #ffcc66">'
-        f'<img src="{website}/brand/amaris-academy-icon-192.png" alt="{name} logo" width="64" height="64">'
+        f'<img src="{logo}" alt="{name} logo" width="64" height="64">'
         f"<h1>{name}</h1><p>{tagline}</p><p>{director}</p></td></tr>"
         f'<tr><td style="padding:12px 20px;background:#f6f8fc">{contacts}<br>{address}<br>'
         f'<a href="{website}">{website}</a></td></tr>'
