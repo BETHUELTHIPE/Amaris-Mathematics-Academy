@@ -1,0 +1,39 @@
+name: Verify targeted patches for the student frontend dependencies
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-student-dependency-check.yml]
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 9bcc0d08be04f984132b16c5d7e67e5d58add3cb
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Limit the update to the affected transitive versions
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync, writeFileSync} from "node:fs";
+          const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+          manifest.overrides["@esbuild-kit/core-utils"] = {esbuild: "0.25.12"};
+          manifest.overrides["fflate@>=0.7.0 <0.7.5"] = "0.7.5";
+          writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n");
+          JS
+          npm install --package-lock-only --ignore-scripts --no-fund --no-audit
+          printf 'Remediation patch gzipped base64: '
+          git diff --binary -- package.json package-lock.json | gzip -n | base64 -w0
+          printf '\n'
+      - run: npm run install:ci
+      - run: npm audit --audit-level=moderate
+      - run: npm run typecheck
+      - run: npm test
