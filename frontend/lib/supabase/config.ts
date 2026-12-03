@@ -49,7 +49,7 @@ export async function isGoogleSignInAvailable(): Promise<boolean> {
     });
     if (!response.ok) return false;
 
-    const settings = await response.json();
+    const settings = await response.json() as { external?: { google?: unknown } } | null;
     return settings?.external?.google === true;
   } catch {
     return false;
