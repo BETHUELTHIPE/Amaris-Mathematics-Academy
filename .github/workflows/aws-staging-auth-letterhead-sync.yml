@@ -54,15 +54,26 @@ jobs:
           keys = ("mailer_templates_", "mailer_subjects_")
           target = {key: value for key, value in desired.items() if key.startswith(keys)}
           assert len([key for key in target if key.startswith("mailer_templates_")]) == 13
+          preserved_keys = {
+              "smtp_host", "smtp_port", "smtp_user", "smtp_admin_email", "smtp_sender_name",
+              "external_email_enabled", "mailer_autoconfirm", "site_url", "uri_allow_list",
+              "mailer_otp_length", "mailer_otp_exp",
+          }
           preserve = {
               key: value for key, value in before.items()
-              if key.startswith(("smtp_", "mailer_notifications_", "mailer_otp_"))
-              or key in ("external_email_enabled", "mailer_autoconfirm", "site_url", "uri_allow_list")
+              if key in preserved_keys or key.startswith("mailer_notifications_")
           }
-          if any(before.get(key) != value for key, value in target.items()):
+          def mismatches(config, expected):
+              return [key for key, value in expected.items() if config.get(key) != value]
+
+          if mismatches(before, target):
               request("PATCH", project, token, target)
           after = request("GET", project, token)
-          if not all(after.get(key) == value for key, value in (target | preserve).items()):
+          incorrect_templates = mismatches(after, target)
+          changed_settings = mismatches(after, preserve)
+          if incorrect_templates or changed_settings:
+              print("Staging fields that differ from approved templates:", incorrect_templates)
+              print("Staging delivery or account settings that changed:", changed_settings)
               raise SystemExit("BLOCK: staging Auth templates or the preserved configuration did not verify.")
           print("PASS: all 13 staging Auth and security templates use the company letterhead and a verified logo.")
           PY
