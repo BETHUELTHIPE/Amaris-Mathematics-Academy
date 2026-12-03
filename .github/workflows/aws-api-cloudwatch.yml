@@ -43,4 +43,11 @@ jobs:
           workers="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-staging-singleton-jobs)"
           jq '{runningJobs:.services[0].runningCount}' <<< "$workers"
           aws ecs list-services --cluster amaris-ecs-production --query 'length(serviceArns)'
-          aws sns list-topics --query 'Topics[?ends_with(TopicArn,\`amaris-staging-cloudwatch-alarms\`)].TopicArn'
+          aws logs describe-log-groups --log-group-name-prefix /amaris/mathematics-academy/staging --query 'logGroups[].{name:logGroupName,retention:retentionInDays}'
+          jq '.services[0] | {strategy:.deploymentConfiguration.strategy,deploymentAlarms:.deploymentConfiguration.alarms,deployments:(.deployments|length),desiredCount,pendingCount}' <<< "$service"
+          aws ecs describe-task-definition --task-definition "$definition" |
+            jq '.taskDefinition | {networkMode,executionRoleArn,taskRoleArn,cpu,memory,containers:[.containerDefinitions[]|{name,cpu,memory,memoryReservation,commandOwnsNginx:(.command//[]|join(" ")|contains("nginx")),log:.logConfiguration.logDriver}]}'
+          hosts="$(aws ecs list-container-instances --cluster amaris-ecs-staging --query 'containerInstanceArns[]' --output text)"
+          read -r -a host_array <<< "$hosts"
+          aws ecs describe-container-instances --cluster amaris-ecs-staging --container-instances "${host_array[@]}" |
+            jq '[.containerInstances[]|{id:.ec2InstanceId,agentConnected,free:[.remainingResources[]|select(.name=="CPU" or .name=="MEMORY")|{name,amount:.integerValue}]}]'
