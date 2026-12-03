@@ -1,0 +1,81 @@
+name: Clean up and move production Auth redirects to AWS
+on:
+  push:
+    branches: [ops/aws-production-auth-redirect-cutover-20261203]
+    paths: [.github/workflows/aws-production-auth-redirect-cutover.yml, deploy/aws/production/auth_redirects.py, deploy/aws/production/test_auth_redirects.py]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: amaris-production-auth-redirects
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Verify the redirect plan and the live AWS route checks
+        run: python -m unittest discover -s deploy/aws/production -p test_auth_redirects.py -v
+  redundant-redirect:
+    needs: verify
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-production-auth-redirect-cutover-20261203' && github.event.head_commit.message == 'Remove the redundant production Render redirect'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    permissions: {contents: read}
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_PRODUCTION_AUTH_MANAGEMENT_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Remove redundant explicit Render entries and verify the current default
+        run: python deploy/aws/production/auth_redirects.py remove-redundant
+  cutover:
+    needs: verify
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.ref == 'refs/heads/ops/aws-production-auth-redirect-cutover-20261203' && github.event.head_commit.message == 'Switch production Auth redirects to the verified AWS application'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: production
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Find the healthy production service and confirm the approved CloudFront hostname
+        run: |
+          set -euo pipefail
+          aws ecs describe-services --cluster amaris-ecs-production --services amaris-web-production |
+            jq -e '.services | any(.serviceName=="amaris-web-production" and .status=="ACTIVE" and .desiredCount>=2 and .runningCount>=.desiredCount)' >/dev/null
+          aws cloudformation describe-stacks --stack-name amaris-production-edge > "$RUNNER_TEMP/production-edge.json"
+          domain="$(jq -er '.Stacks[0] | select(.StackStatus=="CREATE_COMPLETE" or .StackStatus=="UPDATE_COMPLETE") | .Outputs[] | select(.OutputKey=="CloudFrontDomain") | .OutputValue' "$RUNNER_TEMP/production-edge.json")"
+          id="$(jq -er '.Stacks[0].Outputs[] | select(.OutputKey=="CloudFrontDistribution") | .OutputValue' "$RUNNER_TEMP/production-edge.json")"
+          [[ "$domain" =~ ^[a-z0-9]+\.cloudfront\.net$ ]]
+          aws cloudfront get-distribution --id "$id" |
+            jq -e --arg domain "$domain" '.Distribution | .Status=="Deployed" and .DomainName==$domain and .DistributionConfig.Enabled and
+              any(.DistributionConfig.Origins.Items[]; (.VpcOriginConfig.VpcOriginId//"")!="")' >/dev/null
+          printf 'PRODUCTION_ORIGIN=https://%s\n' "$domain" >> "$GITHUB_ENV"
+      - name: Verify the production Auth routes and apply the redirect URL changes
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_PRODUCTION_AUTH_MANAGEMENT_TOKEN }}
+        run: python deploy/aws/production/auth_redirects.py apply --origin "$PRODUCTION_ORIGIN"
