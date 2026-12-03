@@ -1,0 +1,60 @@
+name: Inspect private AWS staging API traffic and log routing
+on:
+  push:
+    branches: [ops/aws-api-cloudwatch-20261203]
+    paths: [.github/workflows/aws-api-private-path-inspection.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect the internal gateway path and CloudWatch stream routing
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          aws ecs describe-services --cluster "$cluster" \
+            --services amaris-web-staging-stateless amaris-staging-singleton-jobs \
+            --query 'services[].{service:serviceName,running:runningCount,desired:desiredCount,deployment:deploymentConfiguration.{strategy:strategy,minimum:minimumHealthyPercent,maximum:maximumPercent,hookCount:length(lifecycleHooks || `[]`)}}'
+          aws ecs describe-clusters --clusters "$cluster" --include SETTINGS --query 'clusters[].settings'
+          task="$(aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          aws ecs describe-task-definition --task-definition "$task" |
+            jq '.taskDefinition | [.containerDefinitions[] | select(.name=="frontend") | {
+              usesCmsProxy: any(.command[]?; contains("CMS_API_URL=http://127.0.0.1:8080/")) or any(.environment[]?; .name=="CMS_API_URL" and (.value|startswith("http://127.0.0.1:8080/"))),
+              directDjango: any(.command[]?; contains("CMS_API_URL=http://127.0.0.1:8000/")) or any(.environment[]?; .name=="CMS_API_URL" and (.value|startswith("http://127.0.0.1:8000/")))
+            }]'
+          group=/amaris/mathematics-academy/staging
+          prefix=api/cms/
+          streams="$(aws logs describe-log-streams --log-group-name "$group" --log-stream-name-prefix "$prefix")"
+          jq '[.logStreams[] | {apiCanaryStream:true, hasEvents:has("lastEventTimestamp")}]' <<< "$streams"
+          while IFS= read -r stream; do
+            aws logs get-log-events --log-group-name "$group" --log-stream-name "$stream" --limit 25 |
+              jq '{lines:(.events|length),apiEvents:[.events[].message|fromjson?|select(.event=="amaris_api_request")|{component,routeGroup,statusClass}]}'
+          done < <(jq -r '.logStreams[].logStreamName' <<< "$streams")
+          instances="$(aws ecs list-container-instances --cluster "$cluster" --query 'containerInstanceArns' --output text)"
+          aws ecs describe-container-instances --cluster "$cluster" --container-instances $instances |
+            jq '[.containerInstances[] | {running:.runningTasksCount,resources:[.remainingResources[] | select(.name=="CPU" or .name=="MEMORY" or .name=="ENI")|{name,value:.integerValue}], trunking:any(.attributes[]; .name=="ecs.awsvpc-trunk-id")}]'
