@@ -29,7 +29,9 @@ def _safe_site_url() -> str:
         return ""
     return (
         site_url
-        if parts.scheme == "https" and parts.hostname and not (parts.username or parts.password or parts.query or parts.fragment)
+        if parts.scheme == "https"
+        and parts.hostname
+        and not (parts.username or parts.password or parts.query or parts.fragment)
         else ""
     )
 
