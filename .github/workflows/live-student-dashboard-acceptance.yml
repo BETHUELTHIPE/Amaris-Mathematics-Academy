@@ -11,7 +11,9 @@ jobs:
     name: Verify the AWS staging student experience
     runs-on: ubuntu-24.04
     timeout-minutes: 18
-    environment: staging
+    environment:
+      name: staging
+      deployment: false
     defaults:
       run:
         working-directory: frontend
