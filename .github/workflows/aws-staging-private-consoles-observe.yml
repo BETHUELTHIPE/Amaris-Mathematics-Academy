@@ -68,3 +68,9 @@ jobs:
             aws elbv2 describe-target-group-attributes --target-group-arn "$group" \
               --query 'Attributes[?Key==`deregistration_delay.timeout_seconds`].Value' --output text
           done
+          jobs="$(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-staging-singleton-jobs \
+            --query taskArns --output text)"
+          if [[ -n "$jobs" ]]; then
+            aws ecs describe-tasks --cluster amaris-ecs-staging --tasks $jobs \
+              --query 'tasks[].{state:lastStatus,health:healthStatus,containers:containers[].{name:name,state:lastStatus}}'
+          fi
