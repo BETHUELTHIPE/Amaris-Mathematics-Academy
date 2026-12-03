@@ -1,0 +1,63 @@
+name: Check the founder photo on the live AWS About page
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-staging-about-portrait-check.yml]
+permissions: {}
+jobs:
+  portrait:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Check the About HTML, direct portrait and optimized portrait
+        run: |
+          set -euo pipefail
+          origin=https://16.171.164.5
+          curl -fsS --max-time 16 "$origin/about" -o "$RUNNER_TEMP/about.html"
+          python - "$RUNNER_TEMP/about.html" <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import sys
+          class Photos(HTMLParser):
+              def handle_starttag(self, name, attrs):
+                  fields = dict(attrs)
+                  if name == "img" and "Bethuel Moukangwe" in fields.get("alt", ""):
+                      print("Portrait HTML", {key: fields.get(key) for key in ("src", "srcset", "loading", "class")})
+          Photos().feed(Path(sys.argv[1]).read_text())
+          PY
+          curl -sS --max-time 16 -o "$RUNNER_TEMP/amaris-original" -w 'Direct portrait HTTP %{http_code} type %{content_type} size %{size_download}\n' \
+            "$origin/founder-bethuel-moukangwe.jpg"
+          curl -sS --max-time 16 -o /dev/null -w 'Optimized portrait HTTP %{http_code} type %{content_type} size %{size_download}\n' \
+            "$origin/_next/image?url=%2Ffounder-bethuel-moukangwe.jpg&w=640&q=75"
+          file "$RUNNER_TEMP/amaris-original"
+      - name: Verify whether the portrait decodes on desktop and mobile
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          cat > photo.cjs <<'JS'
+          const { chromium } = require("playwright");
+          const assert = require("node:assert/strict");
+          (async () => {
+            const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ["--no-sandbox"] });
+            try {
+              for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
+                const page = await browser.newPage({ viewport });
+                await page.goto("https://16.171.164.5/about", { waitUntil: "domcontentloaded", timeout: 22000 });
+                const photo = page.getByRole("img", {name:/Bethuel Moukangwe, Founder and Managing Director/});
+                await photo.scrollIntoViewIfNeeded();
+                const state = await photo.evaluate(async (image) => {
+                  try { await image.decode(); } catch {}
+                  const box = image.getBoundingClientRect();
+                  return {url:image.currentSrc, width:image.naturalWidth, height:image.naturalHeight,
+                          visible:box.width > 0 && box.height > 0 && getComputedStyle(image).visibility === "visible"};
+                });
+                console.log(viewport.width, JSON.stringify(state));
+                assert(state.visible && state.width > 0 && state.height > 0, "Browser could not display the portrait.");
+                await page.close();
+              }
+            } finally { await browser.close(); }
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          JS
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node photo.cjs
