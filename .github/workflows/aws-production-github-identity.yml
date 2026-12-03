@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   bootstrap:
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && github.event.head_commit.message == 'Establish dedicated short-lived production GitHub preflight access'
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy' && github.run_attempt == '1' && (github.event.head_commit.message == 'Establish dedicated short-lived production GitHub preflight access' || github.event.head_commit.message == 'Repair immutable identity for the existing production preflight role')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     environment: {name: production, deployment: false}
@@ -17,6 +17,7 @@ jobs:
     env:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
+      IAM_OPERATION: ${{ github.event.head_commit.message }}
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -37,7 +38,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Configure only the branch-scoped read-only production role
+      - name: Create or update only the branch-scoped read-only production role
         run: |
           set -euo pipefail
           [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
@@ -45,7 +46,10 @@ jobs:
           provider=arn:aws:iam::110156539003:oidc-provider/token.actions.githubusercontent.com
           if aws cloudformation describe-stacks --stack-name "$name" > "$RUNNER_TEMP/stack" 2> "$RUNNER_TEMP/err"; then
             jq -e '.Stacks[0].StackStatus=="CREATE_COMPLETE" or .Stacks[0].StackStatus=="UPDATE_COMPLETE"' "$RUNNER_TEMP/stack" >/dev/null
+            if [[ "$IAM_OPERATION" != "Repair immutable identity for the existing production preflight role" ]]; then exit 0; fi
+            register="$(jq -er '.Stacks[0].Parameters[] | select(.ParameterKey=="CreateGitHubProvider") | .ParameterValue | select(.=="true" or .=="false")' "$RUNNER_TEMP/stack")"
           else
+            [[ "$IAM_OPERATION" == "Establish dedicated short-lived production GitHub preflight access" ]]
             grep -Fq "Stack with id $name does not exist" "$RUNNER_TEMP/err" || { cat "$RUNNER_TEMP/err" >&2; exit 1; }
             register=true
             if aws iam list-open-id-connect-providers | jq -e --arg p "$provider" 'any(.OpenIDConnectProviderList[]; .Arn==$p)' >/dev/null; then
@@ -53,10 +57,10 @@ jobs:
                 jq -e '.Url=="token.actions.githubusercontent.com" and (.ClientIDList|index("sts.amazonaws.com")!=null)' >/dev/null
               register=false
             fi
-            aws cloudformation deploy --stack-name "$name" --template-file deploy/aws/production/github-identity.json \
-              --capabilities CAPABILITY_NAMED_IAM --parameter-overrides "CreateGitHubProvider=$register" \
-              --no-fail-on-empty-changeset --tags Environment=production Project=Amaris
           fi
+          aws cloudformation deploy --stack-name "$name" --template-file deploy/aws/production/github-identity.json \
+            --capabilities CAPABILITY_NAMED_IAM --parameter-overrides "CreateGitHubProvider=$register" \
+            --no-fail-on-empty-changeset --tags Environment=production Project=Amaris
   verify:
     needs: bootstrap
     if: >-
@@ -67,7 +71,8 @@ jobs:
            (needs.bootstrap.result == 'skipped' &&
             (github.event.head_commit.message == 'Verify existing read-only production GitHub identity' ||
              (github.run_attempt != '1' &&
-              github.event.head_commit.message == 'Establish dedicated short-lived production GitHub preflight access')))) }}
+              (github.event.head_commit.message == 'Establish dedicated short-lived production GitHub preflight access' ||
+               github.event.head_commit.message == 'Repair immutable identity for the existing production preflight role'))))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {id-token: write}
