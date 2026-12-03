@@ -58,7 +58,7 @@
               "Condition": {
                 "StringEquals": {
                   "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                  "token.actions.githubusercontent.com:sub": "repo:BETHUELTHIPE/Amaris-Mathematics-Academy:ref:refs/heads/ops/aws-xray-ecs-deploy"
+                  "token.actions.githubusercontent.com:sub": "repo:BETHUELTHIPE@93348615/Amaris-Mathematics-Academy@1361449505:ref:refs/heads/ops/aws-xray-ecs-deploy"
                 }
               }
             }
