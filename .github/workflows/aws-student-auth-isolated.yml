@@ -49,6 +49,9 @@ jobs:
           mkdir "$root"
           cd "$root"
           supabase init
+          if [[ -f supabase/config.jsonc ]]; then
+            supabase config convert --to toml --reason "Use the CI template setup"
+          fi
           mkdir -p supabase/templates
           cp "$GITHUB_WORKSPACE"/frontend/email-templates/{confirm-signup,recovery,magic-link-login}.html supabase/templates/
           python - <<'PY'
@@ -67,9 +70,12 @@ jobs:
               assert f"\n[auth.email.template.{key}]" not in src
               extra += f'\n[auth.email.template.{key}]\nsubject = "Amaris E2E {key}"\ncontent_path = "./supabase/templates/{template}.html"\n'
           path.write_text(src[:start] + part + src[end:] + extra)
+          for name in ('config.jsonc', 'config.json'):
+              path.with_name(name).unlink(missing_ok=True)
           PY
+          supabase config validate
           supabase start --ignore-health-check > "$RUNNER_TEMP/local-supabase-start.log" 2>&1 ||
-            { sed -n '1,35p' "$RUNNER_TEMP/local-supabase-start.log"; exit 1; }
+            { tail -n 35 "$RUNNER_TEMP/local-supabase-start.log"; exit 1; }
           (supabase status -o env 2>/dev/null) > "$RUNNER_TEMP/amaris-auth-env"
           grep -q '^API_URL="http://127.0.0.1:54321"' "$RUNNER_TEMP/amaris-auth-env"
           curl -fsS --retry 10 --retry-all-errors http://127.0.0.1:54324/api/v1/messages >/dev/null
