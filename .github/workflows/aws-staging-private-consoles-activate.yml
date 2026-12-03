@@ -40,6 +40,13 @@ jobs:
       - name: Check private consoles before launching the candidate
         run: |
           set -euo pipefail
+          group="$(aws ec2 describe-instances --instance-ids i-04918fba31c9802e5 |
+            jq -er '.Reservations[0].Instances[0].NetworkInterfaces[]|select(.Attachment.DeviceIndex==0)|.Groups[] |
+              select(.GroupName=="amaris-staging-private-admin-consoles")|.GroupId')"
+          aws ec2 describe-security-groups --group-ids sg-030f8f05d8da5e044 |
+            jq -e --arg group "$group" '[.SecurityGroups[0].IpPermissionsEgress[] |
+              select(.IpProtocol=="tcp" and .FromPort==.ToPort and any(.UserIdGroupPairs[]; .GroupId==$group)) | .FromPort] |
+              (contains([3000,5555,9090]))' >/dev/null
           script="$RUNNER_TEMP/check-stage-console-stack.sh"
           cat > "$script" <<'HOST'
           #!/usr/bin/env bash
