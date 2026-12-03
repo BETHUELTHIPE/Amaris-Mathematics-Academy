@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: b683c9f64469b45372a4976b8c12d5ef0d34520e
+          ref: 3cc0bfbf8fdef33b3c8846dc631eaa1c8990dc57
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: b683c9f64469b45372a4976b8c12d5ef0d34520e
+          ref: 3cc0bfbf8fdef33b3c8846dc631eaa1c8990dc57
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
