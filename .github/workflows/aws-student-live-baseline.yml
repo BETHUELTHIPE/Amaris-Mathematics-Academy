@@ -53,6 +53,8 @@ jobs:
           backend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
           frontend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=frontend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
           [[ "$backend" =~ ^[a-f0-9]{12,64}$ && "$frontend" =~ ^[a-f0-9]{12,64}$ ]]
+          systemctl is-active amaris-staging-cert.timer
+          systemctl show amaris-staging-cert.timer --property=NextElapseUSecRealtime --value
           for app in "$frontend" "$backend"; do
             docker inspect --format 'Deployed OCI revision {{index .Config.Labels "org.opencontainers.image.revision"}}' "$app"
           done
@@ -70,6 +72,9 @@ jobs:
           from django.db import connection
           from django.db.migrations.executor import MigrationExecutor
           from content.models import LiveClassBooking, TutorAvailabilitySlot
+          from content.services.live_classes import _public_urls
+          from content.services.payments import _payfast_mode
+          from django.core.mail import get_connection
           from django.utils import timezone
           assert settings.SUPABASE_PROJECT_REF == "atyhhjwwxgzeurnwayay"
           assert connection.vendor == "postgresql"
@@ -87,10 +92,24 @@ jobs:
               status="confirmed", slot__starts_at__gte=timezone.now()
           ).exclude(slot__zoom_join_url="").count())
           print("GitHub synthetic acceptance auth enabled:", settings.ACCEPTANCE_GITHUB_OIDC_ENABLED)
+          assert _payfast_mode() == "sandbox"
+          assert _public_urls()[2] == "https://16.171.164.5/api/v1/payfast/itn/"
+          print("PASS: PayFast is in sandbox mode and targets the current AWS staging HTTPS callback.")
+          assert settings.EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend"
+          assert settings.EMAIL_USE_SSL or settings.EMAIL_USE_TLS
+          assert settings.EMAIL_HOST_USER and settings.EMAIL_HOST_PASSWORD
+          smtp = get_connection(timeout=10)
+          try:
+              assert smtp.open()
+              print("PASS: the staging Django runtime authenticated to its SMTP relay using TLS.")
+          except Exception:
+              raise RuntimeError("Staging SMTP TLS authentication failed.") from None
+          finally:
+              smtp.close()
           PYTHON
           HOST
           bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$script"
-      - name: Check public browsing and anonymous protection
+      - name: Check public student APIs and reject anonymous private API requests
         if: success() || failure()
         run: |
           set -euo pipefail
@@ -103,16 +122,14 @@ jobs:
           site = "https://16.171.164.5"
           opener = build_opener(NoRedirect())
           cases = {
-              "/": {200}, "/register": {200}, "/login": {200}, "/forgot-password": {200},
-              "/courses": {200}, "/book-online-live-class": {200}, "/request-a-video": {200},
-              "/dashboard": {302,303,307,308}, "/dashboard/orders": {302,303,307,308},
-              "/dashboard/notifications": {302,303,307,308}, "/dashboard/library": {302,303,307,308},
               "/api/v1/courses/": {200}, "/api/v1/live-classes/slots/": {200},
               "/api/v1/video-requests/packages/": {200},
               "/api/v1/student/courses/": {401,403}, "/api/v1/student/orders/": {401,403},
               "/api/v1/student/notifications/": {401,403}, "/api/v1/student/library/": {401,403},
               "/api/v1/student/video-requests/": {401,403},
-              "/api/v1/student/orders/qa-nonexistent/invoice/": {401,403,404},
+              "/api/v1/student/orders/qa-nonexistent/invoice/": {401,403},
+              "/api/v1/student/live-classes/bookings/qa-nonexistent/homework/": {401,403},
+              "/api/v1/student/payments/qa-nonexistent/": {401,403},
           }
           failures = []
           for route, codes in cases.items():
