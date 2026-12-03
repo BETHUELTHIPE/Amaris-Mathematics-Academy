@@ -1,0 +1,93 @@
+name: Verify both ECS tasks reach the private consoles
+on:
+  push:
+    branches: [ops/aws-staging-private-consoles-20261203]
+    paths: [.github/workflows/aws-staging-private-consoles-connect.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: staging
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Permit only the staging website tasks to reach the private consoles
+        run: |
+          set -euo pipefail
+          tasks=sg-030f8f05d8da5e044
+          host=i-04918fba31c9802e5
+          group="$(aws ec2 describe-instances --instance-ids "$host" |
+            jq -er '.Reservations[0].Instances[0].NetworkInterfaces[] | select(.Attachment.DeviceIndex==0) | .Groups[] |
+            select(.GroupName=="amaris-staging-private-admin-consoles") | .GroupId')"
+          [[ "$group" =~ ^sg-[a-f0-9]+$ ]]
+          aws ec2 describe-security-groups --group-ids "$tasks" |
+            jq '.SecurityGroups[0].IpPermissionsEgress | [.[]|{protocol:.IpProtocol,from:.FromPort,to:.ToPort,groups:[.UserIdGroupPairs[].GroupId],cidr:[.IpRanges[].CidrIp]}]'
+          for port in 3000 5555 9090; do
+            permission="$(jq -nc --argjson port "$port" --arg group "$group" \
+              '[{IpProtocol:"tcp",FromPort:$port,ToPort:$port,UserIdGroupPairs:[{GroupId:$group,Description:"Private staging Django admin console"}]}]')"
+            err="$RUNNER_TEMP/amaris-console-egress"
+            if ! aws ec2 authorize-security-group-egress --group-id "$tasks" --ip-permissions "$permission" >/dev/null 2>"$err"; then
+              grep -qF InvalidPermission.Duplicate "$err" || { cat "$err" >&2; exit 1; }
+            fi
+          done
+          script="$RUNNER_TEMP/amaris-private-console-ecs-network.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          backend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
+          [[ "$backend" =~ ^[0-9a-f]{12,64}$ ]]
+          docker exec -i "$backend" python - <<'PY'
+          import socket
+          from urllib.error import HTTPError, URLError
+          from urllib.request import urlopen, build_opener, ProxyHandler
+          origin = "http://10.86.0.202"
+          paths = {3000:"/admin/monitoring/grafana/api/health", 9090:"/admin/monitoring/prometheus/-/ready",
+                   5555:"/admin/monitoring/flower/api/workers?status=true"}
+          failures = []
+          for port, path in paths.items():
+              try:
+                  with socket.create_connection(("10.86.0.202", port), timeout=4):
+                      pass
+              except OSError as error:
+                  print(f"Private TCP {port}: {type(error).__name__}", flush=True)
+                  failures.append(port)
+                  continue
+              for name, opener in (("direct", build_opener(ProxyHandler({})).open), ("default", urlopen)):
+                  try:
+                      with opener(f"{origin}:{port}{path}", timeout=4) as reply:
+                          code = reply.status
+                  except HTTPError as error:
+                      code = error.code
+                  except (URLError, TimeoutError) as error:
+                      code = type(error).__name__
+                  print(f"Private HTTP {port} {name}: {code}", flush=True)
+                  if code != (401 if port == 5555 else 200):
+                      failures.append(port)
+          assert not failures, f"Console connectivity check failed on ports {sorted(set(failures))}"
+          PY
+          HOST
+          for instance in i-02855f007d15af597 i-04918fba31c9802e5; do
+            bash deploy/aws/ecs/run-on-host.sh "$instance" "$script"
+          done
