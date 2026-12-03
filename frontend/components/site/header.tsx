@@ -1,4 +1,5 @@
 /* eslint-disable @next/next/no-html-link-for-pages -- header uses intentional full-page anchors to avoid public-route Link hydration */
+import Image from "next/image";
 import { Mail, MapPin, Phone } from "lucide-react";
 import { AuthControls } from "@/components/site/auth-controls";
 import { ShareWebsiteButton } from "@/components/site/share-website-button";
@@ -25,7 +26,14 @@ export async function Header() {
       </div>
       <div className="mx-auto flex h-20 max-w-7xl items-center justify-between gap-6 px-5 lg:px-8">
         <a href="/" className="relative z-10 flex shrink-0 items-center gap-3 font-semibold tracking-tight" aria-label="Amaris Mathematics Academy home">
-          <span aria-hidden="true" className="grid size-12 shrink-0 place-items-center rounded-xl bg-[#ffcc66] text-base font-black text-[#07152d] shadow-[0_8px_22px_rgba(0,0,0,.22)] ring-1 ring-[#ffcc66]/70 sm:hidden">A</span><span aria-hidden="true" className="hidden size-14 shrink-0 rounded-xl bg-white bg-contain bg-center bg-no-repeat p-1 shadow-[0_8px_22px_rgba(0,0,0,.22)] ring-1 ring-[#ffcc66]/70 sm:block" style={{ backgroundImage: `url(${academyBrand.logoPath})` }} />
+          <Image
+            src={academyBrand.logoPath}
+            alt=""
+            width={56}
+            height={56}
+            unoptimized
+            className="size-12 shrink-0 rounded-xl bg-white object-contain p-1 shadow-[0_8px_22px_rgba(0,0,0,.22)] ring-1 ring-[#ffcc66]/70 sm:size-14"
+          />
           <span className="leading-tight">Amaris <span className="hidden text-white/60 sm:inline">Mathematics Academy</span></span>
         </a>
         <AuthControls links={links} />
