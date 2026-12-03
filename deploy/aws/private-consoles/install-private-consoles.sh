@@ -63,16 +63,20 @@ backend_image="$(docker inspect --format '{{.Config.Image}}' "$backend")"
 [[ "$backend_image" =~ ^110156539003\.dkr\.ecr\.eu-north-1\.amazonaws\.com/amaris-staging-frontend@sha256:[a-f0-9]{64}$ ]]
 docker exec -i "$backend" python - <<'PY' >> "$root/flower/runtime.env"
 import os
+import socket
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, urlencode, urlunsplit
 
 values = dict(part.split(b"=", 1) for part in Path("/proc/1/environ").read_bytes().split(b"\0") if b"=" in part)
 uri = urlsplit(os.fsdecode(values[b"CELERY_BROKER_URL"]))
-assert uri.scheme == "rediss" and uri.hostname == "10.86.0.38" and uri.port == 6379
+assert uri.scheme == "rediss" and uri.hostname and uri.port in (None, 6379)
+addresses = {info[4][0] for info in socket.getaddrinfo(uri.hostname, uri.port or 6379, socket.AF_INET)}
+assert addresses and all(ip_address(address) in ip_network("10.86.0.0/16") for address in addresses)
+print("Private broker addresses: " + ", ".join(sorted(addresses)), file=__import__("sys").stderr)
 query = parse_qs(uri.query)
-assert query.get("ssl_cert_reqs") in (["required"], ["CERT_REQUIRED"])
-if "ssl_ca_certs" in query:
-    query["ssl_ca_certs"] = ["/run/amaris-value-ca.crt"]
+query["ssl_cert_reqs"] = ["required"]
+query["ssl_ca_certs"] = ["/run/amaris-value-ca.crt"]
 print("CELERY_BROKER_URL=" + urlunsplit(uri._replace(query=urlencode(query, doseq=True))))
 PY
 docker exec -i "$backend" python - <<'PY' > "$root/flower/valkey-ca.crt"
