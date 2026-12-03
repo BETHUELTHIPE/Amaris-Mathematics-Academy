@@ -74,3 +74,13 @@ jobs:
             aws ecs describe-tasks --cluster amaris-ecs-staging --tasks $jobs \
               --query 'tasks[].{state:lastStatus,health:healthStatus,containers:containers[].{name:name,state:lastStatus}}'
           fi
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-staging-singleton-jobs \
+            --query 'services[0].{placement:placementConstraints,events:events[:8].{time:createdAt,message:message}}'
+          mapfile -t stopped < <(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-staging-singleton-jobs \
+            --desired-status STOPPED --max-results 12 --output json | jq -r '.taskArns[]')
+          if (( "${#stopped[@]}" )); then
+            aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${stopped[@]}" \
+              --query 'tasks[].{stoppedAt:stoppedAt,code:stopCode,reason:stoppedReason,container:containers[].{name:name,reason:reason,exit:exitCode}}'
+          fi
+          aws ec2 describe-instances --instance-ids i-02855f007d15af597 i-04918fba31c9802e5 |
+            jq '[.Reservations[].Instances[]|{instance:.InstanceId,interfaces:(.NetworkInterfaces|length)}]'
