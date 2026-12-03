@@ -31,6 +31,8 @@ jobs:
       REDIS_URL: 'redis://127.0.0.1:6379/0'
       CELERY_BROKER_URL: 'redis://127.0.0.1:6379/0'
       CELERY_RESULT_BACKEND: 'redis://127.0.0.1:6379/1'
+      DJANGO_CACHE_URL: 'redis://127.0.0.1:6379/2'
+      DJANGO_PUBLIC_CACHE_URL: 'redis://127.0.0.1:6379/3'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -50,7 +52,7 @@ jobs:
           cd "$root"
           supabase init
           if [[ -f supabase/config.jsonc ]]; then
-            supabase config convert --to toml --reason "Use the CI template setup"
+            supabase config convert --to toml --reason ci-or-deploy
           fi
           mkdir -p supabase/templates
           cp "$GITHUB_WORKSPACE"/frontend/email-templates/{confirm-signup,recovery,magic-link-login}.html supabase/templates/
@@ -62,7 +64,7 @@ jobs:
           start = src.index("[auth.email]")
           end = src.find("\n[", start + 1)
           part = src[start:end]
-          part, changes = re.subn(r'(?m)^enable_confirmations\s*=\s*false', 'enable_confirmations = true', part)
+          part, changes = re.subn(r'(?m)^enable_confirmations\s*=\s*(true|false)', 'enable_confirmations = true', part)
           assert changes == 1
           part = re.sub(r'(?m)^max_frequency\s*=.*', 'max_frequency = "1s"', part)
           extra = "\n"
@@ -92,9 +94,8 @@ jobs:
           source "$RUNNER_TEMP/amaris-auth-env"
           export SUPABASE_URL="$API_URL" SUPABASE_PUBLISHABLE_KEY="${ANON_KEY:-$PUBLISHABLE_KEY}"
           export SITE_URL=http://localhost:3000 CMS_API_URL=http://127.0.0.1:8000/api/v1
-          export AMARIS_PASSWORD_RECOVERY_SECRET="$(openssl rand -hex 48)"
-          echo "::add-mask::$AMARIS_PASSWORD_RECOVERY_SECRET"
-          export AUTH_RECOVERY_SECRET="$AMARIS_PASSWORD_RECOVERY_SECRET"
+          export PASSWORD_RECOVERY_SIGNING_SECRET="$(openssl rand -hex 48)"
+          echo "::add-mask::$PASSWORD_RECOVERY_SIGNING_SECRET"
           python backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/student-django.log" 2>&1 &
           backend=$!
           cleanup() {
@@ -108,7 +109,7 @@ jobs:
           trap cleanup EXIT
           docker run --rm -d --network host --name amaris-student-local \
             -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY -e SITE_URL -e CMS_API_URL \
-            -e AMARIS_PASSWORD_RECOVERY_SECRET -e AUTH_RECOVERY_SECRET amaris-student-local
+            -e PASSWORD_RECOVERY_SIGNING_SECRET amaris-student-local
           curl -fsS --retry 15 --retry-all-errors --retry-delay 2 --max-time 10 http://localhost:3000/register >/dev/null
           cp frontend/e2e/student-auth-journey.mjs "$RUNNER_TEMP/"
           cd "$RUNNER_TEMP"
