@@ -53,3 +53,9 @@ jobs:
             --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
           aws ecs describe-service-deployments --service-deployment-arns "$latest" \
             --query 'serviceDeployments[].{status:status,stage:lifecycleStage,reason:statusReason}'
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless \
+            --query 'services[0].events[:5].{time:createdAt,message:message}'
+          web_tasks="$(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless \
+            --query 'taskArns' --output text)"
+          aws ecs describe-tasks --cluster amaris-ecs-staging --tasks $web_tasks |
+            jq '[.tasks[] | {revision:(.taskDefinitionArn|split("/")[-1]),state:.lastStatus,health:.healthStatus}]'
