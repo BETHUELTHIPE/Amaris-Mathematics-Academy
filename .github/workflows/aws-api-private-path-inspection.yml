@@ -58,3 +58,30 @@ jobs:
           instances="$(aws ecs list-container-instances --cluster "$cluster" --query 'containerInstanceArns' --output text)"
           aws ecs describe-container-instances --cluster "$cluster" --container-instances $instances |
             jq '[.containerInstances[] | {running:.runningTasksCount,resources:[.remainingResources[] | select(.name=="CPU" or .name=="MEMORY" or .name=="ENI")|{name,value:.integerValue}], trunking:any(.attributes[]; .name=="ecs.awsvpc-trunk-id")}]'
+          script="$RUNNER_TEMP/amaris-private-api-path.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          for container in $(docker ps -q --filter label=com.amazonaws.ecs.container-name=frontend); do
+            docker exec "$container" node -e '
+              const config = Object.fromEntries(require("fs").readFileSync("/proc/1/environ","utf8").split("\0").filter(Boolean).map(field => {
+                const delimiter = field.indexOf("="); return [field.slice(0, delimiter), field.slice(delimiter + 1)];
+              }));
+              for (const name of ["CMS_API_URL","NEXT_PUBLIC_CMS_API_URL"]) {
+                if (!config[name]) {console.log(name + " unset"); continue;}
+                const url = new URL(config[name]);
+                const disposition =
+                  ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ? "loopback port " + url.port :
+                  url.hostname === "16.171.164.5" ? "public staging gateway" :
+                  "different host";
+                console.log(name + " " + disposition);
+              }
+            '
+          done
+          if [[ -r /var/log/ecs/ecs-agent.log ]]; then
+            errors="$(grep -Ei -c 'awslogs.*(AccessDenied|failed to create log stream)|AccessDenied.*logs:CreateLogStream' /var/log/ecs/ecs-agent.log || true)"
+            echo "ECS awslogs permission errors: $errors"
+          fi
+          HOST
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$script"
+          bash deploy/aws/ecs/run-on-host.sh i-04918fba31c9802e5 "$script"
