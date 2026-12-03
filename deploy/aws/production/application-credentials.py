@@ -171,7 +171,14 @@ def pooler_host():
     ]
     locations.append(os.environ.get("PRODUCTION_DB_ENDPOINT_SOURCE"))
     for item in filter(None, locations):
-        parsed = urlsplit(item)
+        # The management API can return bracketed password placeholders, which
+        # are not legal URL authority characters. Pooler discovery needs no password.
+        scheme, protocol, remainder = item.partition("://")
+        userinfo, separator, endpoint = remainder.rpartition("@")
+        if scheme not in ("postgres", "postgresql") or not protocol or not separator:
+            continue
+        username = userinfo.split(":", 1)[0]
+        parsed = urlsplit(f"{scheme}://{username}@{endpoint}")
         if (parsed.hostname and parsed.hostname.endswith(".pooler.supabase.com")
                 and (parsed.username or "").endswith("." + PROJECT) and parsed.path == "/postgres"):
             return parsed.hostname
