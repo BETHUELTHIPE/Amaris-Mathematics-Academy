@@ -2,7 +2,7 @@ name: Install and verify the private staging monitoring stack
 on:
   push:
     branches: [ops/aws-staging-private-consoles-20261203]
-    paths: [.github/workflows/aws-staging-private-consoles-install.yml]
+    paths: [.github/workflows/aws-staging-private-consoles-install.yml, deploy/aws/private-consoles/install-private-consoles.sh]
 permissions: {}
 jobs:
   verify:
