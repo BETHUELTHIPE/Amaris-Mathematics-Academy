@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { getSiteUrl } from "../lib/supabase/config.ts";
+import { getSiteUrl, isGoogleSignInAvailable } from "../lib/supabase/config.ts";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const registration = source("../app/register/page.tsx");
@@ -18,7 +18,9 @@ test("students register by email only, without a Google registration button", ()
   assert.match(registration, /name="password"/);
 });
 
-test("returning Google students can sign in and email login remains available", () => {
+test("Google is shown when available and email login remains available", () => {
+  assert.match(login, /googleEnabled &&/);
+  assert.match(login, /isGoogleSignInAvailable\(\)/);
   assert.match(login, /GoogleAuthButton label="Sign in with Google"/);
   assert.match(login, /<form action=\{loginAction\}/);
 });
@@ -71,4 +73,36 @@ test("Google sign-in remains on login, with no Google signup or GitHub social op
   assert.match(actions, /provider:\s*"google"/);
   assert.doesNotMatch(actions, /provider:\s*"github"/);
   assert.doesNotMatch(button, /github\.com|githubAuthAction/i);
+});
+
+test("provider availability follows the active Supabase project's settings", async (t) => {
+  const originalUrl = process.env.SUPABASE_URL;
+  const originalKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.SUPABASE_URL = "https://auth.example.test";
+  process.env.SUPABASE_PUBLISHABLE_KEY = "synthetic-publishable-key";
+  t.after(() => {
+    if (originalUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalUrl;
+    if (originalKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY;
+    else process.env.SUPABASE_PUBLISHABLE_KEY = originalKey;
+    globalThis.fetch = originalFetch;
+  });
+
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url: String(url), key: options.headers.apikey });
+    return Response.json({ external: { google: requests.length === 1 } });
+  };
+  assert.equal(await isGoogleSignInAvailable(), true);
+  assert.equal(await isGoogleSignInAvailable(), false);
+  assert.deepEqual(requests[0], {
+    url: "https://auth.example.test/auth/v1/settings",
+    key: "synthetic-publishable-key",
+  });
+
+  globalThis.fetch = async () => new Response("", { status: 503 });
+  assert.equal(await isGoogleSignInAvailable(), false);
+  globalThis.fetch = async () => { throw new Error("Synthetic network failure"); };
+  assert.equal(await isGoogleSignInAvailable(), false);
 });
