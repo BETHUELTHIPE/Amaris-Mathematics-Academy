@@ -43,3 +43,9 @@ jobs:
           aws ecs list-service-deployments --cluster amaris-ecs-staging --service amaris-web-staging-stateless \
             --max-results 3 --query 'serviceDeployments[].{status:status,created:createdAt}'
           curl -fsS --max-time 10 -o /dev/null https://16.171.164.5/health/ready
+          mapfile -t pending < <(aws ecs list-tasks --cluster amaris-ecs-staging --started-by private-console-47129371719-1 --output json |
+            jq -r '.taskArns[]')
+          if (( "${#pending[@]}" )); then
+            aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${pending[@]}" \
+              --query 'tasks[].{last:lastStatus,health:healthStatus,containers:containers[].{name:name,last:lastStatus,health:healthStatus,exit:exitCode}}'
+          fi
