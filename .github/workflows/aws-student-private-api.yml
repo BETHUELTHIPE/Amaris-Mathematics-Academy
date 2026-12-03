@@ -1,0 +1,92 @@
+name: Verify live private student APIs and sandbox access boundaries
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-student-private-api.yml]
+permissions: {}
+jobs:
+  api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: staging
+    env:
+      QA_EMAIL: ${{ secrets.STAGING_TEST_STUDENT_EMAIL }}
+      QA_PASSWORD: ${{ secrets.STAGING_TEST_STUDENT_PASSWORD }}
+      QA_PUBLIC_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Check genuine verified identity, student ownership and private downloads
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          from urllib.error import HTTPError
+          from urllib.parse import quote
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = build_opener(NoRedirect())
+          root = "https://16.171.164.5/api/v1/"
+          auth = "https://atyhhjwwxgzeurnwayay.supabase.co/auth/v1/token?grant_type=password"
+          email, password, key = [os.environ[name] for name in ("QA_EMAIL","QA_PASSWORD","QA_PUBLIC_KEY")]
+          assert all((email,password,key)), "Staging student or Supabase configuration is incomplete."
+          def request(url, headers=None, data=None):
+              try:
+                  reply = opener.open(Request(url, headers=headers or {}, data=data), timeout=20)
+              except HTTPError as error:
+                  reply = error
+              with reply:
+                  return reply.code, reply.headers, reply.read(8 * 1024 * 1024)
+          code, _, data = request(auth, {"apikey":key,"Content-Type":"application/json"},
+                                  json.dumps({"email":email,"password":password}).encode())
+          assert code==200, f"Provider password sign-in HTTP {code}"
+          signed = json.loads(data)
+          assert signed["user"]["email"].casefold()==email.strip().casefold()
+          assert signed["user"]["email_confirmed_at"] and signed["access_token"]
+          print("PASS: configured staging test student is verified and can sign in through Supabase.", flush=True)
+          bearer = {"Authorization":"Bearer "+signed["access_token"]}
+          def read(path, expected=200):
+              code, headers, data = request(root+path,bearer)
+              assert code==expected, (path.rsplit("/",2)[0],code)
+              assert "no-store" in headers.get("Cache-Control","").lower() and "public" not in headers.get("Cache-Control","").lower()
+              return json.loads(data) if "application/json" in headers.get("Content-Type","") else data
+          def denied(path):
+              assert request(root+path)[0] in {401,403,404}
+          paths = ("courses","orders","notifications","library","video-requests")
+          records = {}
+          for name in paths:
+              route = "student/"+name+"/"
+              records[name] = read(route)
+              denied(route)
+              assert isinstance(records[name],dict if name=="library" else list)
+              print("PASS: authenticated, private and anonymous-denied "+name, flush=True)
+          read("student/orders/student-qa-nonexistent/invoice/",404)
+          read("student/live-classes/bookings/student-qa-nonexistent/homework/",404)
+          read("student/video-requests/student-qa-nonexistent/video/",404)
+          print("PASS: nonexistent private invoice, homework and requested-video identifiers reveal no resource.", flush=True)
+          invoice_count=0
+          for order in [o for o in records["orders"] if o.get("invoice_ready")][:3]:
+              ref = quote(order["reference"],safe="")
+              paths = {"course":f"student/orders/{ref}/invoice/",
+                       "live_class":f"student/live-classes/bookings/{ref}/invoice/",
+                       "video_request":f"student/video-requests/{ref}/invoice/"}
+              path=paths[order["kind"]]
+              issued=read(path)
+              assert isinstance(issued,bytes) and issued.startswith(b"%PDF")
+              denied(path)
+              invoice_count+=1
+          print("Real private PDFs downloaded:",invoice_count,flush=True)
+          lesson_count=0
+          for order in records["courses"][:3]:
+              course=order["course"]
+              lesson=course.get("first_lesson_slug")
+              if not lesson:
+                  continue
+              path=f"student/lessons/{quote(course['slug'],safe='')}/{quote(lesson,safe='')}/"
+              obj=read(path)
+              assert obj["lesson"]["slug"]==lesson
+              denied(path)
+              lesson_count+=1
+          print("Real authorized paid lessons checked:",lesson_count,flush=True)
+          print("HTTP-only evidence omitted credentials, signed URLs and private record contents.",flush=True)
+          PY
