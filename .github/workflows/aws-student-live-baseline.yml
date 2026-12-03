@@ -8,7 +8,9 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    environment: staging
+    environment:
+      name: staging
+      deployment: false
     permissions: {contents: read, id-token: write}
     env:
       AWS_REGION: eu-north-1
@@ -58,6 +60,16 @@ jobs:
           for app in "$frontend" "$backend"; do
             docker inspect --format 'Deployed OCI revision {{index .Config.Labels "org.opencontainers.image.revision"}}' "$app"
           done
+          docker exec "$frontend" node -e '
+            const {readFileSync} = require("node:fs");
+            const vars = Object.fromEntries(readFileSync("/proc/1/environ", "utf8").split("\0").filter(s=>s.includes("=")).map(s=>[s.slice(0,s.indexOf("=")),s.slice(s.indexOf("=")+1)]));
+            const flags = {
+              "password recovery signing": (vars.PASSWORD_RECOVERY_SIGNING_SECRET || "").length >= 43,
+              "canonical AWS staging callback origin": vars.SITE_URL?.replace(/\/$/,"") === "https://16.171.164.5",
+              "Django upstream": Boolean(vars.CMS_API_URL),
+            };
+            for (const [label,ok] of Object.entries(flags)) console.log("Staging frontend " + label + " configured: " + ok);
+          '
           docker exec -i "$backend" python - <<'PYTHON'
           import os
           from pathlib import Path
@@ -75,6 +87,7 @@ jobs:
           from content.services.live_classes import _public_urls
           from content.services.payments import _payfast_mode
           from django.core.mail import get_connection
+          from content.tutor_academic_models import TutorAcademicRecord
           from django.utils import timezone
           assert settings.SUPABASE_PROJECT_REF == "atyhhjwwxgzeurnwayay"
           assert connection.vendor == "postgresql"
@@ -92,6 +105,15 @@ jobs:
               status="confirmed", slot__starts_at__gte=timezone.now()
           ).exclude(slot__zoom_join_url="").count())
           print("GitHub synthetic acceptance auth enabled:", settings.ACCEPTANCE_GITHUB_OIDC_ENABLED)
+          for store in ("student_private", "homework_primary", "homework_secondary"):
+              target = settings.STORAGES[store]
+              options = target.get("OPTIONS", {})
+              print(f"Private {store} storage active: {bool(options.get('bucket_name') and options.get('querystring_auth'))}")
+          homework = TutorAcademicRecord.objects.exclude(homework_file="")
+          print("Existing homework files:", homework.count())
+          print("Homework files verified on both providers:", homework.filter(
+              homework_primary_at__isnull=False, homework_backup_at__isnull=False,
+          ).count())
           assert _payfast_mode() == "sandbox"
           assert _public_urls()[2] == "https://16.171.164.5/api/v1/payfast/itn/"
           print("PASS: PayFast is in sandbox mode and targets the current AWS staging HTTPS callback.")
