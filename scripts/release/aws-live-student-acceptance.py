@@ -7,7 +7,6 @@ import re
 import secrets
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from urllib.error import HTTPError
@@ -247,13 +246,11 @@ def main():
         owner = provision(admin, "amaris-live", created)
         other = provision(admin, "amaris-other", created)
         print("PASS: disposable verified students authenticated to staging.", flush=True)
-        with tempfile.TemporaryDirectory() as folder:
-            file = Path(folder) / "lesson.mp4"
-            subprocess.run(["ffmpeg","-loglevel","error","-f","lavfi","-i","color=c=navy:s=160x90:r=10","-t","1",
-                            "-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(file)], check=True)
-            encoded = base64.urlsafe_b64encode(file.read_bytes()).decode().rstrip("=")
-            started = True
-            slot = int(re.search(r"QA_SLOT_ID:(\d+)", fixture("prepare", encoded)).group(1))
+        movie = base64.b64decode(Path("scripts/release/fixtures/student-acceptance-mp4.base64").read_text())
+        assert movie[4:8] == b"ftyp"
+        encoded = base64.urlsafe_b64encode(movie).decode().rstrip("=")
+        started = True
+        slot = int(re.search(r"QA_SLOT_ID:(\d+)", fixture("prepare", encoded)).group(1))
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=os.environ["CHROME"], args=["--no-sandbox"])
             try:
