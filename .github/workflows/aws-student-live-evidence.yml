@@ -68,14 +68,14 @@ jobs:
           from content.tutor_academic_models import TutorAcademicRecord
           assert settings.SUPABASE_PROJECT_REF=="atyhhjwwxgzeurnwayay"
           print("PAYSTACK_ENABLED:",os.getenv("PAYSTACK_ENABLED","false").lower()=="true")
-          key="47281718108-1"
-          for payment in Payment.objects.filter(course__slug="amaris-qa-"+key):
+          keys=("amaris-qa-47281718108-1", "amaris-qa-47282556000-1")
+          for payment in Payment.objects.filter(course__slug__in=keys):
               print("Course acceptance transaction", payment.reference, payment.status,
                     "verified", bool(payment.gateway_verified_at),
                     "outbox", list(NotificationOutbox.objects.filter(payment=payment).values_list("status",flat=True)))
               print("Independent provider evidence:",list(PaymentWebhookEvent.objects.filter(
                         local_reference=payment.reference).values_list("state","last_error_code")[:4]))
-          for booking in LiveClassBooking.objects.filter(slot__tutor__username="amaris-qa-"+key):
+          for booking in LiveClassBooking.objects.filter(slot__tutor__username__in=keys):
               print("Booking acceptance transaction",booking.reference, booking.status,"verified",bool(booking.gateway_verified_at))
               record=TutorAcademicRecord.objects.filter(booking=booking).first()
               if record:
@@ -88,3 +88,17 @@ jobs:
           PY
           HOST
           bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$RUNNER_TEMP/live-evidence.sh"
+      - name: Remove only the previous disposable playback test object
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == '110156539003' ]]
+          bucket="amaris-mathematics-academy-media-stage-$account-eu-north-1"
+          target="academy-media/videos/staging/amaris-qa-47281718108-1.mp4"
+          versions="$(aws s3api list-object-versions --bucket "$bucket" --prefix "$target" --expected-bucket-owner "$account")"
+          while IFS= read -r version; do
+            aws s3api delete-object --bucket "$bucket" --key "$target" --version-id "$version" --expected-bucket-owner "$account" >/dev/null
+          done < <(jq -r --arg key "$target" '[.Versions[]?,.DeleteMarkers[]?] | .[] | select(.Key == $key) | .VersionId' <<<"$versions")
+          aws s3api list-object-versions --bucket "$bucket" --prefix "$target" --expected-bucket-owner "$account" |
+            jq -e --arg key "$target" '[.Versions[]?,.DeleteMarkers[]?] | map(select(.Key == $key)) | length == 0' >/dev/null
+          echo 'PASS: previous synthetic media object versions removed.'
