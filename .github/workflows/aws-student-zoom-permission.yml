@@ -1,0 +1,42 @@
+name: Check the Academy staging Zoom scheduling permissions
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-student-zoom-permission.yml]
+permissions: {}
+jobs:
+  zoom:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: {name: staging, deployment: false}
+    env:
+      ZOOM_STAGING_ACCOUNT: ${{ secrets.ZOOM_ATTENDANCE_ACCOUNT_ID || secrets.ZOOM_ACCOUNT_ID }}
+      ZOOM_STAGING_CLIENT: ${{ secrets.ZOOM_STAGING_CLIENT_ID || secrets.ZOOM_CLIENT_ID }}
+      ZOOM_STAGING_SECRET: ${{ secrets.ZOOM_STAGING_CLIENT_SECRET || secrets.ZOOM_CLIENT_SECRET }}
+    steps:
+      - name: Check staging Zoom authentication without printing tokens
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          values=[os.getenv(k,"") for k in ("ZOOM_STAGING_ACCOUNT","ZOOM_STAGING_CLIENT","ZOOM_STAGING_SECRET")]
+          if not all(values):
+              print("Zoom staging OAuth credential presence:",[bool(v) for v in values])
+              raise SystemExit(0)
+          account,client,secret=values
+          data=urllib.parse.urlencode({"grant_type":"account_credentials","account_id":account}).encode()
+          headers={"Authorization":"Basic "+base64.b64encode(f"{client}:{secret}".encode()).decode(),"Content-Type":"application/x-www-form-urlencoded"}
+          try:
+              with urllib.request.urlopen(urllib.request.Request("https://zoom.us/oauth/token",data=data,headers=headers),timeout=20) as reply:
+                  token=json.load(reply)
+              print("Staging Zoom OAuth token accepted:",bool(token.get("access_token")))
+              scopes=token.get("scope","").split()
+              print("Zoom meeting creation scope present:",any(v.startswith(("meeting:write","meeting:write:meeting")) for v in scopes))
+          except urllib.error.HTTPError as exc:
+              print("Staging Zoom OAuth rejected the protected credentials with HTTP",exc.code)
+          PY
