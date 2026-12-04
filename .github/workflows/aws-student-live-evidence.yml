@@ -1,0 +1,90 @@
+name: Inspect authenticated student acceptance evidence on AWS staging
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-student-live-evidence.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Confirm current payment, attendance and homework records
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/live-evidence.sh" <<'HOST'
+          set -euo pipefail
+          docker logs --since 15m amaris-gateway 2>&1 | awk '
+          /"POST \/api\/v1\/payfast\/itn\// {payfast[$9]++}
+          /"POST \/api\/v1\/webhooks\/zoom\/attendance\// {zoom[$9]++}
+          END {
+            for (status in payfast) if(status ~ /^[0-9][0-9][0-9]$/) print "Recent PayFast edge callback HTTP", status, "count", payfast[status];
+            for (status in zoom) if(status ~ /^[0-9][0-9][0-9]$/) print "Recent Zoom edge callback HTTP", status, "count", zoom[status];
+            if (length(payfast) == 0) print "No recent PayFast notification reached staging";
+            if (length(zoom) == 0) print "No recent Zoom attendance event reached staging";
+          }'
+          backend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
+          [[ "$backend" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$backend" python - <<'PY'
+          import os
+          from pathlib import Path
+          from django.conf import settings
+          for word in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if b"=" in word:
+                  k,v=word.split(b"=",1)
+                  os.environ[os.fsdecode(k)]=os.fsdecode(v)
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          import django
+          django.setup()
+          from django.utils import timezone
+          from content.models import LiveClassBooking, Payment
+          from content.payment_models import PaymentWebhookEvent, NotificationOutbox
+          from content.tutor_academic_models import TutorAcademicRecord
+          assert settings.SUPABASE_PROJECT_REF=="atyhhjwwxgzeurnwayay"
+          print("PAYSTACK_ENABLED:",os.getenv("PAYSTACK_ENABLED","false").lower()=="true")
+          key="47281718108-1"
+          for payment in Payment.objects.filter(course__slug="amaris-qa-"+key):
+              print("Course acceptance transaction", payment.reference, payment.status,
+                    "verified", bool(payment.gateway_verified_at),
+                    "outbox", list(NotificationOutbox.objects.filter(payment=payment).values_list("status",flat=True)))
+              print("Independent provider evidence:",list(PaymentWebhookEvent.objects.filter(
+                        local_reference=payment.reference).values_list("state","last_error_code")[:4]))
+          for booking in LiveClassBooking.objects.filter(slot__tutor__username="amaris-qa-"+key):
+              print("Booking acceptance transaction",booking.reference, booking.status,"verified",bool(booking.gateway_verified_at))
+              record=TutorAcademicRecord.objects.filter(booking=booking).first()
+              if record:
+                  print("Student homework stored:",bool(record.homework_primary_at),"Supabase backup:",bool(record.homework_backup_at))
+          print("Confirmed paid Zoom bookings in the current hour for the requested student:",
+                LiveClassBooking.objects.filter(student__email__iexact="bethuelmoukangwe8@gmail.com",
+                    slot__starts_at__lte=timezone.now(),slot__ends_at__gt=timezone.now(),
+                    status__in=["confirmed","completed"],gateway_verified_at__isnull=False).exclude(slot__zoom_join_url="").count())
+          print("Recorded actual Zoom joins:",TutorAcademicRecord.objects.exclude(zoom_joined_at=None).count())
+          PY
+          HOST
+          bash deploy/aws/ecs/run-on-host.sh i-02855f007d15af597 "$RUNNER_TEMP/live-evidence.sh"
