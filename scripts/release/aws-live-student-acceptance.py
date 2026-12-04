@@ -120,12 +120,13 @@ def hosted_payment(browser, checkout, amount):
         form = "".join(f'<input type="hidden" name="{html.escape(name)}" value="{html.escape(value)}">'
                        for name, value in fields.items())
         page.set_content('<form method="post" action="' + GATEWAY + '">' + form + '<button>Open test checkout</button></form>')
-        page.get_by_role("button", name="Open test checkout").click(timeout=20000)
-        page.wait_for_url(lambda url: urlsplit(url).hostname == "sandbox.payfast.co.za", timeout=40000)
+        page.get_by_role("button", name="Open test checkout").click(no_wait_after=True, timeout=30000)
+        page.wait_for_url(lambda url: urlsplit(url).hostname == "sandbox.payfast.co.za", wait_until="domcontentloaded", timeout=75000)
         page.get_by_text("Complete Payment", exact=True).wait_for(timeout=25000)
         print("PASS: reached the official PayFast Sandbox completion screen.", flush=True)
-        page.get_by_text("Complete Payment", exact=True).click(timeout=20000)
-        print("Submitted the PayFast Sandbox completion action.", flush=True)
+        page.get_by_text("Complete Payment", exact=True).click(no_wait_after=True, timeout=30000)
+        page.get_by_text("Your payment was successful!", exact=False).wait_for(timeout=70000)
+        print("PASS: PayFast Sandbox confirmed that its test wallet payment succeeded.", flush=True)
     except BrowserError:
         print("PayFast Sandbox browser checkpoint:", urlsplit(page.url).hostname or "local",
               urlsplit(page.url).path, flush=True)
