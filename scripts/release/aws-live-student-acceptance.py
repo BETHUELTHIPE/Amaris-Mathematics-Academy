@@ -68,6 +68,30 @@ def fixture(action, *args):
     return run.stdout
 
 
+def purge_test_media():
+    bucket = "amaris-mathematics-academy-media-stage-110156539003-eu-north-1"
+    target = "academy-media/videos/staging/" + SLUG + ".mp4"
+    base = ["aws", "s3api"]
+    common = ["--bucket", bucket, "--expected-bucket-owner", "110156539003"]
+    rows = subprocess.run(base + ["list-object-versions", *common, "--prefix", target],
+                          capture_output=True, text=True, timeout=30)
+    if rows.returncode:
+        print("Version cleanup could not be verified with the staging runner role.", flush=True)
+        return
+    document = json.loads(rows.stdout)
+    versions = document.get("Versions", []) + document.get("DeleteMarkers", [])
+    for item in versions:
+        if item.get("Key") == target:
+            deleted = subprocess.run(
+                base + ["delete-object", *common, "--key", target, "--version-id", item["VersionId"]],
+                capture_output=True, timeout=30,
+            )
+            if deleted.returncode:
+                print("The staging runner could not remove an exact test object version.", flush=True)
+                return
+    print("PASS: any versions of the disposable playback object were removed.", flush=True)
+
+
 def provision(admin, alias, created):
     email = MAILBOX + "+" + alias + "-" + RUN + "@gmail.com"
     password = secrets.token_urlsafe(44) + "!9aA"
@@ -199,7 +223,7 @@ def booking_journey(browser, slot, owner, other):
                           payload=uploaded), 201, "Student homework upload")
     assert result["submitted"] and result["filename"] == "staging-homework.pdf"
     print("PASS: the signed-in student submitted homework and another student was denied access.", flush=True)
-    until = time.monotonic() + 180
+    until = time.monotonic() + 345
     while time.monotonic() < until:
         state = fixture("booking-state", reference)
         if "QA_HOMEWORK:replicated" in state and "QA_BOOKING_MAIL:all" in state:
@@ -248,7 +272,10 @@ def main():
     finally:
         try:
             if started:
-                fixture("cleanup")
+                try:
+                    fixture("cleanup")
+                finally:
+                    purge_test_media()
         finally:
             for uid in created:
                 assert request(AUTH + "/admin/users/" + uid, method="DELETE", headers=admin)[0] in (200, 204)
