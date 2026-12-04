@@ -48,7 +48,7 @@ def owned_booking(reference):
 
 if action == "prepare":
     assert len(args) == 1
-    body = base64.urlsafe_b64decode(args[0])
+    body = base64.urlsafe_b64decode(args[0] + '=' * (-len(args[0]) % 4))
     assert body[4:8] == b"ftyp" and len(body) < 15000
     assert settings.ACADEMY_MEDIA_BUCKET.startswith("amaris-") and "stag" in settings.ACADEMY_MEDIA_BUCKET
     s3_client().put_object(Bucket=settings.ACADEMY_MEDIA_BUCKET, Key=key, Body=body, ContentType="video/mp4", ServerSideEncryption="AES256")
@@ -97,7 +97,7 @@ elif action == "booking-state":
 elif action == "payment-state":
     payment = Payment.objects.get(reference=args[0], course__slug=slug, student__email=email)
     print("QA_PAYMENT:" + payment.status)
-    for event in PaymentWebhookEvent.objects.filter(payment_reference=payment.reference).order_by("-created_at")[:4]:
+    for event in PaymentWebhookEvent.objects.filter(local_reference=payment.reference).order_by("-created_at")[:4]:
         print("QA_GATEWAY_EVENT:" + event.state + ":" + (event.last_error_code or "none"))
     print("QA_RECEIPT:" + ("sent" if NotificationOutbox.objects.filter(payment=payment, status="sent").exists() else "pending"))
 elif action == "cleanup":
