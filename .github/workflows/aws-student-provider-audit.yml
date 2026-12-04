@@ -8,7 +8,9 @@ jobs:
   providers:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
-    environment: staging
+    environment:
+      name: staging
+      deployment: false
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
       QA_EMAIL: ${{ secrets.STAGING_TEST_STUDENT_EMAIL }}
@@ -41,6 +43,14 @@ jobs:
                   for name in ("external_email_enabled","mailer_autoconfirm","mailer_otp_length","external_google_enabled"):
                       print(name,cfg.get(name))
                   print("Staging SMTP configured:",bool(cfg.get("smtp_host") and cfg.get("smtp_user")))
+              request=Request(f"https://api.supabase.com/v1/projects/{account}/api-keys?reveal=true",headers={"Authorization":"Bearer "+access})
+              try:
+                  with urlopen(request,timeout=15) as reply:
+                      keys=json.load(reply)
+                  has_admin=any(k.get("name") in ("service_role","default") and str(k.get("api_key") or k.get("secret_jwt_template") or "").startswith(("eyJ","sb_secret_")) for k in keys if isinstance(k,dict) and (k.get("name")=="service_role" or k.get("type")=="secret" or str(k.get("api_key","")).startswith("sb_secret_")))
+                  print("Staging project administrator key available to the protected runner:",has_admin)
+              except HTTPError as error:
+                  print("Protected runner API-key permission HTTP",error.code)
           else:
               print("No protected staging Auth Management credential.")
           if all(os.environ.get(name) for name in ("QA_EMAIL","QA_PASSWORD","QA_PUBLIC_KEY")):
