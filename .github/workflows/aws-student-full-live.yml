@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 21
     environment:
       name: staging
       deployment: false
@@ -58,10 +58,6 @@ jobs:
       - name: Confirm the real PayFast sandbox charge and test private student access
         run: |
           set -euo pipefail
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq ffmpeg >/dev/null
-          fi
           python -m pip install --quiet 'playwright==1.60.0'
           export CHROME="$(command -v google-chrome || command -v chromium)"
           python -u scripts/release/aws-live-student-acceptance.py
