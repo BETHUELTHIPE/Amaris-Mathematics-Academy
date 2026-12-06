@@ -1,6 +1,7 @@
 import tempfile
 import uuid
 from datetime import timedelta
+from io import BytesIO
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -8,6 +9,7 @@ from django.core import mail
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from pypdf import PdfReader
 from rest_framework.test import APIClient
 from content.authentication import SupabaseStudentAuthentication
 from content.tutor_personnel_models import TutorPersonnelRecord as Record
@@ -43,6 +45,10 @@ class PersonnelTests(TestCase):
         self.assertEqual(row.status,"accepted")
         self.assertTrue(bytes(row.pdf).startswith(b"%PDF"))
         original=bytes(row.pdf)
+        for page in PdfReader(BytesIO(original)).pages:
+            self.assertIn("Managing Director: Bethuel Moukangwe", page.extract_text())
+            self.assertIn("27 Tshivhase Street", page.extract_text())
+            self.assertTrue(page.images)
         self.assertEqual(self.req("post","tutor-personnel-accept",[row.id],data).status_code,200)
         row.refresh_from_db()
         self.assertEqual(bytes(row.pdf),original)

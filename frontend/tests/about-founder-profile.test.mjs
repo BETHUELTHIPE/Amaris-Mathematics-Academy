@@ -7,7 +7,7 @@ const profile = await readFile(new URL("../components/site/about-founder-profile
 
 test("About page keeps founder details and accessible education and technology sections", () => {
   assert.match(about, /FounderProfile/);
-  assert.match(about, /founder-bethuel-moukangwe\.jpg/);
+  assert.match(about, /<Image\b[^>]*src="\/founder-bethuel-moukangwe\.jpg"[^>]*\bunoptimized\b/);
   for (const anchor of ["founder-qualifications", "founder-experience", "academy-technology"]) {
     assert.match(profile, new RegExp('id="' + anchor + '"'));
     assert.match(profile, new RegExp('aria-labelledby="' + anchor + '-title"'));
@@ -19,6 +19,7 @@ test("academic credentials distinguish complete degrees from partial studies", (
   assert.match(profile, /Completed November 2019/);
   assert.match(profile, /EXPLOREAI Academy, South Africa/);
   assert.match(profile, /16 January – 30 July 2023/);
+  assert.match(profile, /Bachelor of Science \(BSc\) in Physics/);
   assert.match(profile, /2007 · Partially completed/);
   assert.match(profile, /the degree was not completed/);
 });

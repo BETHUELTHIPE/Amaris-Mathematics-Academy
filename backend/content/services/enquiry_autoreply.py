@@ -6,7 +6,6 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from django.conf import settings
-from django.core.mail import EmailMultiAlternatives
 from django.db.models import Q
 from django.utils import timezone
 
@@ -20,7 +19,7 @@ from content.models import (
     PricingPlan,
     SiteSettings,
 )
-from content.services.official_letterhead import official_letterhead_html
+from content.services.official_letterhead import official_letterhead_email
 
 from .live_classes import LIVE_CLASS_PRICE
 
@@ -361,21 +360,14 @@ def auto_reply_to_enquiry(enquiry: ContactEnquiry) -> AutoReplyResult:
         site = SiteSettings.objects.first()
         reply_to = [site.email] if site and site.email else None
         clean_subject = _clean(enquiry.subject, 120).title() or "Your enquiry"
-        message = EmailMultiAlternatives(
+        message = official_letterhead_email(
             subject=f"Re: {clean_subject} — Amaris Mathematics Academy",
-            body=reply_text,
-            from_email=None,
+            heading=f"Response to your {clean_subject} enquiry",
+            body_lines=reply_text.splitlines(),
+            reference=f"ENQ-{enquiry.pk}",
             to=[enquiry.email],
             reply_to=reply_to,
-        )
-        message.attach_alternative(
-            official_letterhead_html(
-                heading=f"Response to your {clean_subject} enquiry",
-                body_lines=reply_text.splitlines(),
-                reference=f"ENQ-{enquiry.pk}",
-                site=site,
-            ),
-            "text/html",
+            site=site,
         )
         sent = message.send(fail_silently=False)
         if sent != 1:

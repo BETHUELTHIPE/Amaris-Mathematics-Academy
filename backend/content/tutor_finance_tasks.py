@@ -1,11 +1,11 @@
 """Scheduled reconciliation: no bank transfer without a verified provider integration."""
 
 from celery import shared_task
-from django.core.mail import send_mail
 from django.db import transaction
 from django.utils import timezone
 
 from content.models import LiveClassBooking, Payment, VideoRequest
+from content.services.official_letterhead import official_letterhead_email
 from content.services.tutor_finance import (
     record_course_sale,
     record_existing_video_sale,
@@ -101,9 +101,10 @@ def email_tutor_payout_receipt(_self):
         tutor = payout.earning.tutor
         if not tutor.email:
             return 0
-        sent = send_mail(
+        message = official_letterhead_email(
             subject="Amaris tutor payment confirmation",
-            message=(
+            heading="Tutor payment confirmation",
+            body_lines=(
                 f"Dear {tutor.get_full_name().strip() or tutor.get_username()},\n\n"
                 "Your tutor payout has been confirmed by the payment provider.\n"
                 f"Service: {payout.earning.get_service_display()}\n"
@@ -115,12 +116,11 @@ def email_tutor_payout_receipt(_self):
                 f"Destination account: ****{payout.bank_last_four}\n\n"
                 "This confirmation is issued only after provider verification.\n"
                 "Amaris Mathematics Academy"
-            ),
-            from_email=None,
-            recipient_list=[tutor.email],
-            fail_silently=False,
+            ).splitlines(),
+            reference=payout.earning.source_reference,
+            to=[tutor.email],
         )
-        if sent != 1:
+        if message.send(fail_silently=False) != 1:
             raise OSError("The mail provider did not accept the payment notification.")
         payout.receipt_emailed_at = timezone.now()
         payout.save(update_fields=["receipt_emailed_at", "updated_at"])
