@@ -1,0 +1,132 @@
+name: Apply the approved letterhead to the existing Amaris file alerts
+
+on:
+  push:
+    branches: [ops/aws-file-storage-alerts]
+    paths: [.github/workflows/aws-file-alert-letterhead.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-file-storage-alerts
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-file-storage-alerts' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 21
+    environment:
+      name: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8397ceb417f7b53e6523f2189d8a8dca9a93b936
+          path: verified-file-alert-baseline
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7ed4264aca513016c1f8a12cab3f861919cef93e
+          path: verified-file-alert-letterhead
+          persist-credentials: false
+      - name: Test and replace only the existing file-alert function code
+        run: |
+          python3 -m pip install --quiet 'boto3==1.40.43'
+          python3 -m unittest discover -s verified-file-alert-letterhead/deploy/aws/file-alerts -v
+          python3 - <<'PY'
+          import io
+          import json
+          import os
+          from pathlib import Path
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+
+          import boto3
+
+          stack_name = "amaris-file-storage-alerts"
+          session = boto3.Session(region_name="eu-north-1")
+          assert session.client("sts").get_caller_identity()["Account"] == "110156539003"
+          cfn = session.client("cloudformation")
+          functions = session.client("lambda")
+
+          def current_code():
+              details = functions.get_function(FunctionName=stack_name)
+              assert details["Configuration"]["State"] == "Active"
+              assert details["Configuration"]["LastUpdateStatus"] == "Successful"
+              with urlopen(details["Code"]["Location"], timeout=20) as response:
+                  body = response.read(2_000_000)
+              with ZipFile(io.BytesIO(body)) as bundle:
+                  return bundle.read("index.py").decode("utf-8")
+
+          def source(checkout):
+              return (Path(checkout) / "deploy/aws/file-alerts/notify.py").read_text()
+
+          old = source("verified-file-alert-baseline")
+          updated = source("verified-file-alert-letterhead")
+          assert old != updated and "27 Tshivhase Street" in updated
+
+          stack, = cfn.describe_stacks(StackName=stack_name)["Stacks"]
+          assert stack["StackStatus"] in {"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"}
+          template = cfn.get_template(StackName=stack_name, TemplateStage="Original")["TemplateBody"]
+          if isinstance(template, str):
+              template = json.loads(template)
+          code = template["Resources"]["NotifyOperator"]["Properties"]["Code"]
+          if code["ZipFile"] == updated and current_code() == updated:
+              print("PASS: the approved letterhead code is already deployed.")
+              raise SystemExit(0)
+          assert code["ZipFile"] == old and current_code() == old, "Live file-alert code differs from the previously deployed baseline."
+          code["ZipFile"] = updated
+          params = [{"ParameterKey": v["ParameterKey"], "UsePreviousValue": True} for v in stack["Parameters"]]
+          change = cfn.create_change_set(
+              StackName=stack_name, ChangeSetName=f"letterhead-{os.environ['GITHUB_RUN_ID']}",
+              ChangeSetType="UPDATE", TemplateBody=json.dumps(template),
+              Parameters=params, Capabilities=stack.get("Capabilities", ["CAPABILITY_IAM"]),
+              Description="Apply verified Amaris letterhead to the existing file-alert Lambda function",
+          )["Id"]
+          executed = False
+          try:
+              cfn.get_waiter("change_set_create_complete").wait(ChangeSetName=change, WaiterConfig={"Delay": 5, "MaxAttempts": 45})
+              result = cfn.describe_change_set(ChangeSetName=change)
+              resource, = [row["ResourceChange"] for row in result["Changes"]]
+              assert (resource["Action"], resource["LogicalResourceId"], resource["ResourceType"], resource["Replacement"]) == (
+                  "Modify", "NotifyOperator", "AWS::Lambda::Function", "False",
+              )
+              assert all(not item.get("Target", {}).get("Name") or item["Target"]["Name"] == "Code"
+                         for item in resource.get("Details", []))
+              assert current_code() == old
+              cfn.execute_change_set(ChangeSetName=change)
+              executed = True
+          finally:
+              if not executed:
+                  cfn.delete_change_set(ChangeSetName=change)
+          cfn.get_waiter("stack_update_complete").wait(StackName=stack_name, WaiterConfig={"Delay": 6, "MaxAttempts": 85})
+          assert current_code() == updated
+          mappings = functions.list_event_source_mappings(FunctionName=stack_name)["EventSourceMappings"]
+          assert len(mappings) == 1 and mappings[0]["State"] == "Enabled"
+          print("PASS: the existing AWS file-alert Lambda is running the exact branded code with its event source enabled.")
+          PY
