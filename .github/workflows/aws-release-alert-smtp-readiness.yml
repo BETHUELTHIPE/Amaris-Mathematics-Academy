@@ -1,0 +1,26 @@
+name: Verify GitHub release-alert SMTP settings are available
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-release-alert-smtp-readiness.yml]
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment:
+      name: production
+      deployment: false
+    steps:
+      - name: Report only the presence of the three protected settings
+        env:
+          SMTP_USER_AVAILABLE: ${{ secrets.AMARIS_NOTIFY_SMTP_USER != '' }}
+          SMTP_PASSWORD_AVAILABLE: ${{ secrets.AMARIS_NOTIFY_SMTP_APP_PASSWORD != '' }}
+          SMTP_RECIPIENT_AVAILABLE: ${{ secrets.AMARIS_NOTIFY_TO != '' }}
+        run: |
+          set -euo pipefail
+          printf 'AMARIS_NOTIFY_SMTP_USER available: %s\n' "$SMTP_USER_AVAILABLE"
+          printf 'AMARIS_NOTIFY_SMTP_APP_PASSWORD available: %s\n' "$SMTP_PASSWORD_AVAILABLE"
+          printf 'AMARIS_NOTIFY_TO available: %s\n' "$SMTP_RECIPIENT_AVAILABLE"
+          [[ "$SMTP_USER_AVAILABLE" == true && "$SMTP_PASSWORD_AVAILABLE" == true && "$SMTP_RECIPIENT_AVAILABLE" == true ]]
