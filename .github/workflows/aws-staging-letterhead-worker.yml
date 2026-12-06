@@ -1,0 +1,150 @@
+name: Complete the company letterhead release for AWS staging notifications
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-staging-letterhead-worker.yml]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      LETTERHEAD_SHA: 6005d136521293c77ae1eb8e99bd822ad9e3ebee
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      - name: Restart the existing singleton on the verified letterhead image
+        run: |
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2'
+          cat > "$RUNNER_TEMP/staging-letterhead-worker.py" <<'PY'
+          import importlib.util
+          import json
+          import os
+          import signal
+          import time
+          from urllib.request import urlopen
+
+          os.environ["LETTERHEAD_SOURCE_DIR"] = os.environ["GITHUB_WORKSPACE"]
+          spec = importlib.util.spec_from_file_location("letterhead", "deploy/aws/activate-staging-letterhead.py")
+          release = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(release)
+          roll = release.roll
+          signal.signal(signal.SIGTERM, roll.terminate)
+          assert roll.session.client("sts").get_caller_identity()["Account"] == roll.ACCOUNT
+
+          web_revision = "amaris-ecs-staging-alb-web:38"
+          candidate = "amaris-ecs-staging-singleton-jobs:15"
+          old = roll.BASE_JOBS
+          names = {"celery-worker", "celery-beat"}
+          state = roll.service(roll.JOBS)
+          backend = release.release_image("backend")
+          old_digest = release.old_backend.split("@", 1)[1]
+
+          def running(revision, digest):
+              info = roll.service(roll.JOBS)
+              if not roll.steady(info, revision, 1) or info["deployments"][0]["rolloutState"] != "COMPLETED":
+                  return False
+              rows = roll.tasks(roll.JOBS)
+              if len(rows) != 1 or not rows[0]["taskDefinitionArn"].endswith("/" + revision):
+                  return False
+              return rows[0]["healthStatus"] == "HEALTHY" and {
+                  c["name"] for c in rows[0]["containers"] if c["lastStatus"] == "RUNNING"
+                  and c.get("healthStatus") == "HEALTHY" and c.get("imageDigest") == digest
+              } == names
+
+          def configure(**values):
+              roll.ecs.update_service(cluster=roll.CLUSTER, service=roll.JOBS, **values)
+
+          def zero(revision):
+              info = roll.service(roll.JOBS)
+              return roll.steady(info, revision, 0) and info["deployments"][0]["rolloutState"] == "COMPLETED" and not roll.tasks(roll.JOBS)
+
+          def verify_web():
+              assert roll.steady(roll.service(roll.WEB), web_revision, 2)
+              with urlopen(roll.ORIGIN + "/health/version/", timeout=15) as response:
+                  assert json.load(response)["git_sha"] == release.source
+
+          def report():
+              info = roll.service(roll.JOBS)
+              for deployment in info["deployments"]:
+                  print("ECS", deployment["status"], deployment["taskDefinition"].rsplit("/", 1)[-1],
+                        deployment.get("rolloutState"), deployment["desiredCount"], deployment["runningCount"],
+                        deployment["pendingCount"], flush=True)
+              rows = roll.tasks(roll.JOBS)
+              for row in rows:
+                  print("Task", row["lastStatus"], row.get("healthStatus"),
+                        [(c["name"], c["lastStatus"], c.get("healthStatus")) for c in row["containers"]], flush=True)
+
+          if os.environ.get("RECOVER_STAGING_WORKER") == "1":
+              if roll.marker(state) != roll.RUN:
+                  raise SystemExit(0)
+              current = state["taskDefinition"].rsplit("/", 1)[-1]
+              if current != old:
+                  configure(desiredCount=0)
+                  roll.wait(150, "Candidate jobs did not stop.", lambda: zero(current))
+                  configure(taskDefinition=old)
+                  roll.wait(100, "Original definition did not settle at zero.", lambda: zero(old))
+              configure(desiredCount=1)
+              roll.wait(270, "Original worker and Beat did not recover.", lambda: running(old, old_digest))
+              roll.ecs.untag_resource(resourceArn=state["serviceArn"], tagKeys=[roll.TAG])
+              print("PASS: restored the original worker and Beat; both containers are healthy.", flush=True)
+              raise SystemExit(0)
+
+          definition = roll.ecs.describe_task_definition(taskDefinition=candidate)["taskDefinition"]
+          assert definition["status"] == "ACTIVE"
+          assert {c["name"] for c in definition["containerDefinitions"]} == names
+          for container in definition["containerDefinitions"]:
+              assert container["image"] == backend
+              assert f"export RELEASE_GIT_SHA={release.source}\n" in container["entryPoint"][2]
+          verify_web()
+          assert running(old, old_digest) and roll.marker(state) is None
+          roll.ecs.tag_resource(resourceArn=state["serviceArn"], tags=[{"key": roll.TAG, "value": roll.RUN}])
+          configure(desiredCount=0)
+          roll.wait(150, "Original jobs did not stop.", lambda: zero(old))
+          print("PASS: original singleton stopped cleanly.", flush=True)
+          configure(taskDefinition=candidate)
+          roll.wait(125, "Candidate definition did not complete while scaled to zero.", lambda: zero(candidate))
+          print("PASS: ECS completed the candidate definition at zero tasks.", flush=True)
+          configure(desiredCount=1)
+          deadline = time.monotonic() + 335
+          while not running(candidate, backend.split("@", 1)[1]):
+              report()
+              if time.monotonic() >= deadline:
+                  raise RuntimeError("The letterhead worker and Beat did not finish starting.")
+              time.sleep(18)
+          verify_web()
+          roll.ecs.untag_resource(resourceArn=state["serviceArn"], tagKeys=[roll.TAG])
+          print("PASS: the staging notification worker and Beat are healthy on the exact letterhead backend; both web replicas are healthy.", flush=True)
+          PY
+          exec python3 "$RUNNER_TEMP/staging-letterhead-worker.py"
+      - name: Restore the original singleton if the worker update was interrupted
+        if: failure() || cancelled()
+        env:
+          RECOVER_STAGING_WORKER: '1'
+        run: |
+          if [[ -s "$RUNNER_TEMP/staging-letterhead-worker.py" ]]; then
+            python3 "$RUNNER_TEMP/staging-letterhead-worker.py"
+          fi
