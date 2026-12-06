@@ -56,7 +56,7 @@ def assert_no_horizontal_overflow(page: Page, surface: str) -> None:
 
 def check_site_logo(page: Page, viewport_name: str) -> None:
     home = page.get_by_role("link", name="Amaris Mathematics Academy home")
-    require(home.is_visible(), "Home link is not visible")
+    home.wait_for(state="visible")
     for label, surface in (("header", home), ("footer", page.locator("footer"))):
         logo = surface.locator("img")
         logo.wait_for(state="visible")
