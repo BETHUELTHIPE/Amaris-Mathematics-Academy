@@ -19,3 +19,22 @@ The JSON artifact contains sanitized metadata and candidate endpoints only.
 It is discovery evidence, not evidence that end-to-end tests passed. Browser,
 authentication, sandbox payment, mobile/tablet/desktop, accessibility and
 performance tests follow after identifying the actual student staging endpoint.
+
+## Deployed-site audits
+
+After discovery, the workflow audits the actual public AWS load balancer using
+Chromium, Firefox and WebKit at 320, 390, 768, 1024 and 1440 pixels. It checks
+public student routes, discovered course pages and anonymous access gates.
+Non-read browser requests are blocked. Screenshots and numeric layout reports
+are retained as artifacts; authentication tokens and browser storage state are
+not recorded.
+
+Lighthouse then measures six public student entry routes on mobile and desktop,
+three samples each. The additional remote-site gate requires p75 LCP <= 2.5 s,
+CLS <= 0.10 and TBT <= 200 ms. TBT is a lab diagnostic, not INP. Existing build
+Lighthouse gates remain unchanged. This does not establish field Core Web Vitals
+or signed-in page performance.
+
+Real signup/verification, password login, enrolled lessons/progress, sandbox
+settlement and confirmed bookings remain NOT RUN until HTTPS, synthetic student
+credentials and sandbox payment configuration have been verified.

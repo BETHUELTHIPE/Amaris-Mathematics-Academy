@@ -6,6 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 from urllib.parse import urlsplit, urlunsplit
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+import re
 
 REGION = "eu-north-1"
 ACCOUNT = "110156539003"
@@ -22,6 +25,8 @@ ALLOWED = {
     ("elbv2", "describe-load-balancers"),
     ("elbv2", "describe-listeners"),
     ("acm", "describe-certificate"),
+    ("elbv2", "describe-rules"),
+    ("cloudfront", "list-distributions"),
 }
 
 def aws(service, operation, *arguments):
@@ -166,6 +171,50 @@ def main():
     if report["browser_base_url"] and os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             stream.write("base_url=" + report["browser_base_url"] + "\n")
+    # Prefer an HTTPS CloudFront distribution whose default origin is this ALB.
+    report["cdn_candidates"] = []
+    for origin in candidates:
+        dns = urlsplit(origin).hostname
+        query = ("DistributionList.Items[?Origins.Items[?DomainName=='" + dns + "']]."
+                 "{domain:DomainName,aliases:Aliases.Items,origins:Origins.Items[].{id:Id,domain:DomainName},default_origin:DefaultCacheBehavior.TargetOriginId,enabled:Enabled,status:Status}")
+        try:
+            distributions = aws("cloudfront", "list-distributions", "--query", query)
+            for distribution in distributions or []:
+                default_matches = any(item.get("domain") == dns and item.get("id") == distribution.get("default_origin") for item in distribution.get("origins", []))
+                if not default_matches or not distribution.get("enabled"):
+                    continue
+                hosts = [host for host in (distribution.get("aliases") or []) if "*" not in host]
+                hosts.append(distribution["domain"])
+                report["cdn_candidates"].extend("https://" + host for host in hosts)
+        except RuntimeError as error:
+            report.setdefault("warnings", []).append(str(error))
+    report["endpoint_checks"] = []
+    selected = None
+    for candidate in list(dict.fromkeys(report["cdn_candidates"] + candidates)):
+        probe = {"url": candidate}
+        try:
+            request = Request(candidate + "/", headers={"User-Agent": "Amaris-Staging-QA/1.0"})
+            with urlopen(request, timeout=15) as response:
+                content = response.read(8192).decode("utf-8", errors="replace")
+                probe.update(status=response.status, content_type=response.headers.get("Content-Type", ""))
+                title = re.search(r"<title[^>]*>(.*?)</title>", content, re.I | re.S)
+                if title:
+                    probe["title"] = " ".join(title.group(1).split())[:120]
+                if response.status == 200 and "text/html" in probe["content_type"] and selected is None:
+                    selected = candidate
+        except HTTPError as error:
+            probe["status"] = error.code
+        except (URLError, TimeoutError, OSError) as error:
+            probe["error"] = type(error).__name__
+            reason = getattr(error, "reason", None)
+            if reason:
+                probe["reason_type"] = type(reason).__name__
+        report["endpoint_checks"].append(probe)
+    report["browser_base_url"] = selected
+    # A previous candidate output is superseded by the last value for this key.
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            stream.write("base_url=" + (selected or "") + "\n")
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n")

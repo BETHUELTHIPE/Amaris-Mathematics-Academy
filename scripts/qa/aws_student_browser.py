@@ -1,6 +1,7 @@
 """Read-only anonymous student-route audit against the discovered AWS staging site."""
 import json
 import os
+import re
 from pathlib import Path
 import sys
 from urllib.parse import urlsplit
@@ -28,10 +29,11 @@ VITALS = """(() => {
 })();"""
 
 def main():
-    if urlsplit(BASE).hostname != "amaris-staging-alb-1489821288.eu-north-1.elb.amazonaws.com":
+    if not BASE.startswith(("http://", "https://")) or not os.environ.get("AWS_DISCOVERY_CONFIRMED"):
         raise RuntimeError("This audit is restricted to the explicitly discovered Amaris AWS staging endpoint.")
     OUT.mkdir(parents=True, exist_ok=True)
     results = []
+    detailed_failures = 0
     with sync_playwright() as playwright:
         browser = getattr(playwright, ENGINE).launch(headless=True)
         try:
@@ -94,11 +96,14 @@ def main():
                             name = path.strip("/").replace("/", "-") or "home"
                             page.screenshot(path=str(OUT / f"{width}-{name}.png"), full_page=True, mask=[page.locator("input")])
                     except Exception as error:
-                        record["failures"] = [type(error).__name__]
+                        record["failures"] = [type(error).__name__ + ": " + re.sub(r"(?i)(token|key|password|authorization)[=: ]+[^ ]+", "[redacted]", str(error).splitlines()[0])[:400]]
                     finally:
                         page.remove_listener("pageerror", handler)
                     results.append(record)
                     print(f'{record["status"]} {ENGINE} {width} {path}')
+                    if record["status"] == "FAIL" and detailed_failures < 20:
+                        print("AMARIS_BROWSER_FAILURE=" + json.dumps(record, separators=(",", ":")))
+                        detailed_failures += 1
                 for path in AUTH_GATES:
                     record = {"route": path, "browser": ENGINE, "width": width, "check": "anonymous-access-gate", "status": "FAIL"}
                     try:
@@ -110,7 +115,7 @@ def main():
                         if not allowed:
                             record["failures"] = ["Protected page did not require sign-in"]
                     except Exception as error:
-                        record["failures"] = [type(error).__name__]
+                        record["failures"] = [type(error).__name__ + ": " + re.sub(r"(?i)(token|key|password|authorization)[=: ]+[^ ]+", "[redacted]", str(error).splitlines()[0])[:400]]
                     results.append(record)
                     print(f'{record["status"]} {ENGINE} {width} access-gate {path}')
                 context.close()

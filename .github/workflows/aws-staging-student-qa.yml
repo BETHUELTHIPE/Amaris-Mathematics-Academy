@@ -81,6 +81,7 @@ jobs:
       - name: Audit public student routes and access gates
         env:
           AWS_STUDENT_BASE_URL: ${{ needs.discover.outputs.base_url }}
+          AWS_DISCOVERY_CONFIRMED: "true"
           QA_BROWSER: ${{ matrix.browser }}
         run: python scripts/qa/aws_student_browser.py
       - name: Preserve route results and screenshots
@@ -89,5 +90,47 @@ jobs:
         with:
           name: aws-student-browser-${{ matrix.browser }}
           path: artifacts/aws-browser/
+          if-no-files-found: warn
+          retention-days: 7
+
+  performance:
+    name: AWS Lighthouse (${{ matrix.profile }})
+    needs: [discover, browser]
+    if: >-
+      always() && needs.discover.result == 'success' &&
+      needs.discover.outputs.base_url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [mobile, desktop]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+      - name: Install locked Lighthouse dependencies without lifecycle scripts
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-fund
+      - name: Measure deployed AWS student entry routes
+        env:
+          AWS_STUDENT_BASE_URL: ${{ needs.discover.outputs.base_url }}
+          AWS_DISCOVERY_CONFIRMED: "true"
+          QA_PERF_PROFILE: ${{ matrix.profile }}
+        run: node scripts/qa/aws_student_performance.mjs
+      - name: Preserve raw Lighthouse reports and summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-student-performance-${{ matrix.profile }}
+          path: artifacts/aws-performance/
           if-no-files-found: warn
           retention-days: 7
