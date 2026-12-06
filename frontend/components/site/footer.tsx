@@ -1,3 +1,4 @@
+import Image from "next/image";
 import { Clock3, Mail, MapPin, MessageCircle, Phone } from "lucide-react";
 import { getManagedBrand, getManagedNavigation } from "@/lib/cms";
 
@@ -11,7 +12,14 @@ export async function Footer() {
       <div className="mx-auto grid max-w-7xl gap-10 px-5 py-14 sm:grid-cols-2 lg:grid-cols-[1.35fr_.7fr_1.15fr] lg:px-8">
         <div className="max-w-md">
           <div className="flex items-center gap-3 font-semibold">
-            <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#ffcc66] text-sm font-black text-[#07152d] sm:hidden">A</span><span aria-hidden="true" className="hidden size-11 shrink-0 rounded-xl bg-white bg-contain bg-center bg-no-repeat p-1 sm:block" style={{ backgroundImage: `url(${academyBrand.logoPath})` }} />
+            <Image
+              src={academyBrand.logoPath}
+              alt=""
+              width={44}
+              height={44}
+              unoptimized
+              className="size-11 shrink-0 rounded-xl bg-white object-contain p-1"
+            />
             <span>{academyBrand.name}</span>
           </div>
           <p className="mt-5 text-sm leading-7 text-white/58">Structured mathematics courses for South African school, TVET and university students. Learn clearly, practise deliberately and track real progress.</p>

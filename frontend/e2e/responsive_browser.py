@@ -52,9 +52,27 @@ def assert_no_horizontal_overflow(page: Page, surface: str) -> None:
     )
 
 
+def check_site_logo(page: Page, viewport_name: str) -> None:
+    home = page.get_by_role("link", name="Amaris Mathematics Academy home")
+    home.wait_for(state="visible")
+    for label, surface in (("header", home), ("footer", page.locator("footer"))):
+        logo = surface.locator("img")
+        logo.wait_for(state="visible")
+        logo.scroll_into_view_if_needed()
+        require(
+            logo.evaluate("""async (image) => {
+              await image.decode();
+              const box = image.getBoundingClientRect();
+              return image.naturalWidth > 0 && box.width >= 40 && box.height >= 40;
+            }"""),
+            f"Academy {label} logo is missing or too small on {viewport_name}",
+        )
+    page.evaluate("window.scrollTo(0, 0)")
+
+
 def check_navigation(page: Page, viewport_name: str) -> None:
     goto(page, "/")
-    require(page.get_by_role("link", name="Amaris Mathematics Academy home").is_visible(), "Home link is not visible")
+    check_site_logo(page, viewport_name)
     if viewport_name in {"mobile", "tablet"}:
         menu = page.locator("summary").filter(has_text="Menu")
         require(menu.is_visible(), f"Compact navigation menu is missing on {viewport_name}")
