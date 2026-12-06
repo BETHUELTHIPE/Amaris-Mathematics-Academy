@@ -1,0 +1,183 @@
+name: Release the approved responsive Amaris logo on AWS staging
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-staging-responsive-logo-rollout.yml]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 52
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      LOGO_SHA: 20baa7828657c8972abe2549ea8c7f4cb99f24af
+      LOGO_BUILD_RUN: '47677368473'
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Wait for the exact verified browser checks and ARM64 frontend image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..92}; do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LOGO_BUILD_RUN")"
+            jq -e --arg sha "$LOGO_SHA" '.head_sha == $sha and .path == ".github/workflows/aws-responsive-logo-candidate.yml"' <<< "$run" >/dev/null
+            if [[ "$(jq -r .status <<< "$run")" == completed ]]; then
+              jq -e '.conclusion == "success"' <<< "$run" >/dev/null
+              exit 0
+            fi
+            sleep 15
+          done
+          echo 'The verified logo image was unavailable before the release timeout.' >&2
+          exit 1
+      - name: Verify both new replicas and shift public staging traffic
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2'
+          cat > "$RUNNER_TEMP/verify-responsive-logo.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          task="arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1"
+          frontend="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=$task" --filter label=com.amazonaws.ecs.container-name=frontend)"
+          [[ "$frontend" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$frontend" node - <<'NODE'
+          const assert = require("node:assert/strict");
+          const origin = "http://127.0.0.1:3000";
+          (async () => {
+            const page = await fetch(origin, {signal: AbortSignal.timeout(15000)});
+            assert.equal(page.status, 200);
+            const header = (await page.text()).match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0];
+            assert(header, "Missing website header");
+            const logo = header.match(/<span[^>]+size-12[^>]*sm:size-14[^>]*background-image:url\(([^)]+)\)/)?.[1];
+            assert(logo, "Missing the responsive company logo in the rendered header");
+            const url = new URL(logo, origin);
+            assert(url.origin === origin || url.protocol === "https:");
+            const image = await fetch(url, {signal: AbortSignal.timeout(10000)});
+            assert(image.ok && image.headers.get("content-type")?.startsWith("image/"));
+            assert((await image.arrayBuffer()).byteLength > 0);
+            console.log("PASS: replica serves the responsive logo in the website header.");
+          })().catch(e => { console.error(e.name + ": " + e.message); process.exitCode = 1; });
+          NODE
+          SH
+          cat > "$RUNNER_TEMP/deploy-responsive-logo.py" <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          import re
+          import signal
+          import subprocess
+
+          spec = importlib.util.spec_from_file_location("rollout", "deploy/aws/private-consoles/activate-private-consoles.py")
+          roll = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(roll)
+          roll.BASE_WEB = "amaris-ecs-staging-alb-web:38"
+          roll.BASE_JOBS = "amaris-ecs-staging-singleton-jobs:15"
+          roll.TAG = "AmarisResponsiveLogoCeleryPause"
+          signal.signal(signal.SIGTERM, roll.terminate)
+          assert roll.session.client("sts").get_caller_identity()["Account"] == roll.ACCOUNT
+
+          def verify_logo(task, _mode):
+              instance, = roll.ecs.describe_container_instances(
+                  cluster=roll.CLUSTER, containerInstances=[task["containerInstanceArn"]],
+              )["containerInstances"]
+              host = instance["ec2InstanceId"]
+              assert host in roll.HOSTS
+              subprocess.run(["bash", "deploy/aws/ecs/run-on-host.sh", host,
+                              os.path.join(os.environ["RUNNER_TEMP"], "verify-responsive-logo.sh"),
+                              task["taskArn"].rsplit("/", 1)[-1]], check=True, timeout=120)
+              return host
+
+          if os.getenv("RECOVER_LOGO_JOBS") == "1":
+              roll.restore_jobs()
+              raise SystemExit(0)
+
+          web = roll.service(roll.WEB)
+          assert roll.steady(web, roll.BASE_WEB, 2)
+          assert roll.steady(roll.service(roll.JOBS), roll.BASE_JOBS, 1)
+          source = os.environ["LOGO_SHA"]
+          assert re.fullmatch(r"[0-9a-f]{40}", source)
+          ecr_repository = "amaris-staging-frontend"
+          ecr_uri = f"{roll.ACCOUNT}.dkr.ecr.{roll.REGION}.amazonaws.com/{ecr_repository}"
+          details, = roll.session.client("ecr").describe_images(
+              repositoryName=ecr_repository, imageIds=[{"imageTag": f"responsive-logo-{source}"}],
+          )["imageDetails"]
+          digest = details["imageDigest"]
+          assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+          original = roll.ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          fields = roll.ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
+          definition = {key: value for key, value in original.items() if key in fields}
+          frontend, = [entry for entry in definition["containerDefinitions"] if entry["name"] == "frontend"]
+          assert frontend["image"] == ecr_uri + "@sha256:099e56c0bb4278b4c1a1fab61291d62727207b9ae6e5465d7156cc62969a896e"
+          frontend["image"] = f"{ecr_uri}@{digest}"
+          definition["tags"] = [{"key": "Environment", "value": "staging"}, {"key": "FrontendReleaseGitSha", "value": source}]
+          revision = roll.ecs.register_task_definition(**definition)["taskDefinition"]["taskDefinitionArn"]
+          roll.verify_admin = verify_logo
+          roll.promote(revision, web)
+          jobs = roll.tasks(roll.JOBS)
+          job, = jobs
+          assert job["healthStatus"] == "HEALTHY"
+          assert {c["name"] for c in job["containers"] if c["healthStatus"] == "HEALTHY" and c["lastStatus"] == "RUNNING"} == {
+              "celery-worker", "celery-beat",
+          }
+          print("PASS: the responsive logo is live on both staging replicas; the original notification worker and scheduler are healthy.")
+          PY
+          bash -n "$RUNNER_TEMP/verify-responsive-logo.sh"
+          python3 "$RUNNER_TEMP/deploy-responsive-logo.py"
+      - name: Restore the original staging worker if the rollout was interrupted
+        if: failure() || cancelled()
+        env:
+          RECOVER_LOGO_JOBS: '1'
+        run: |
+          if [[ -s "$RUNNER_TEMP/deploy-responsive-logo.py" ]]; then
+            python3 "$RUNNER_TEMP/deploy-responsive-logo.py"
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.LOGO_SHA }}
+          path: verified-logo-build
+          persist-credentials: false
+      - name: Test the public staging logo at phone, tablet and desktop widths
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet -r verified-logo-build/frontend/e2e/requirements.txt
+          python3 -m playwright install --with-deps chromium
+          E2E_BASE_URL=https://16.171.164.5 PYTHONPATH=verified-logo-build/frontend/e2e python3 - <<'PY'
+          from playwright.sync_api import sync_playwright
+          from responsive_browser import assert_no_horizontal_overflow, check_site_logo, goto
+
+          with sync_playwright() as p, p.chromium.launch() as browser:
+              for width in (320, 390, 834, 1440, 1920):
+                  page = browser.new_page(viewport={"width": width, "height": 900})
+                  goto(page, "/")
+                  check_site_logo(page, f"live staging {width}px")
+                  assert_no_horizontal_overflow(page, f"live staging {width}px")
+                  page.close()
+                  print(f"PASS: the public AWS staging site shows its logo at {width}px.")
+          PY
