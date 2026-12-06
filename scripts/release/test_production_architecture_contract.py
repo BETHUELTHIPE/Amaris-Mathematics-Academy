@@ -45,8 +45,16 @@ class ProductionArchitectureContractTests(unittest.TestCase):
 
     def test_monitoring_is_private_and_alert_routing_exists(self) -> None:
         nginx = text("backend/nginx/default.conf")
-        self.assertIn("location ^~ /monitoring/flower/ { return 404; }", nginx)
-        self.assertIn("location ^~ /monitoring/grafana/ { return 404; }", nginx)
+        self.assertIn("location = /metrics { return 404; }", nginx)
+        self.assertIn("location = /_monitoring_auth {\n        internal;", nginx)
+        self.assertIn("proxy_pass http://amaris_django/admin/monitoring/access/;", nginx)
+        self.assertNotIn("auth_request off", nginx)
+        for name in ("flower", "prometheus", "grafana", "cadvisor", "alertmanager"):
+            location = nginx.split(f"location ^~ /monitoring/{name}/ {{", 1)[1].split("}", 1)[0]
+            self.assertIn("include /etc/nginx/snippets/monitoring-proxy.conf;", location)
+        proxy = text("backend/nginx/monitoring-proxy.conf")
+        self.assertIn("auth_request /_monitoring_auth;", proxy)
+        self.assertNotIn("satisfy any", proxy)
         self.assertIn("location ^~ /monitoring/pgadmin/ { return 404; }", nginx)
         self.assertIn("limit_req_zone", nginx)
 
