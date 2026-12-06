@@ -9,6 +9,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import re
+import socket
 
 REGION = "eu-north-1"
 ACCOUNT = "110156539003"
@@ -27,6 +28,8 @@ ALLOWED = {
     ("acm", "describe-certificate"),
     ("elbv2", "describe-rules"),
     ("cloudfront", "list-distributions"),
+    ("ec2", "describe-instances"),
+    ("ssm", "describe-instance-information"),
 }
 
 def aws(service, operation, *arguments):
@@ -96,7 +99,7 @@ def describe_service(service):
                 for arn in item.get("LoadBalancerArns", []):
                     balances = aws("elbv2", "describe-load-balancers", "--load-balancer-arns", arn)
                     for balance in balances.get("LoadBalancers", []):
-                        details = {"dns": balance.get("DNSName"), "scheme": balance.get("Scheme"), "state": balance.get("State", {}).get("Code"), "listeners": []}
+                        details = {"ip_address_type": balance.get("IpAddressType"), "dns": balance.get("DNSName"), "scheme": balance.get("Scheme"), "state": balance.get("State", {}).get("Code"), "listeners": []}
                         listeners = aws("elbv2", "describe-listeners", "--load-balancer-arn", arn)
                         for listener in listeners.get("Listeners", []):
                             entry = {"protocol": listener.get("Protocol"), "port": listener.get("Port"), "certificate_domains": []}
@@ -188,10 +191,16 @@ def main():
                 report["cdn_candidates"].extend("https://" + host for host in hosts)
         except RuntimeError as error:
             report.setdefault("warnings", []).append(str(error))
+    report["proxy_configured"] = any(os.environ.get(key) for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"))
     report["endpoint_checks"] = []
     selected = None
     for candidate in list(dict.fromkeys(report["cdn_candidates"] + candidates)):
         probe = {"url": candidate}
+        try:
+            addresses = socket.getaddrinfo(urlsplit(candidate).hostname, 443 if candidate.startswith("https:") else 80, type=socket.SOCK_STREAM)
+            probe["address_families"] = sorted(set("IPv6" if item[0] == socket.AF_INET6 else "IPv4" for item in addresses))
+        except OSError as error:
+            probe["dns_error"] = type(error).__name__
         try:
             request = Request(candidate + "/", headers={"User-Agent": "Amaris-Staging-QA/1.0"})
             with urlopen(request, timeout=15) as response:
@@ -209,8 +218,19 @@ def main():
             reason = getattr(error, "reason", None)
             if reason:
                 probe["reason_type"] = type(reason).__name__
+                probe["reason"] = str(reason).splitlines()[0][:240]
+                probe["errno"] = getattr(reason, "errno", None)
         report["endpoint_checks"].append(probe)
+    report["ssm_instances"] = []
+    try:
+        instances = aws("ec2", "describe-instances", "--filters", "Name=ip-address,Values=16.171.164.5", "--query", "Reservations[].Instances[].{id:InstanceId,state:State.Name,type:InstanceType}")
+        for instance in instances:
+            managed = aws("ssm", "describe-instance-information", "--filters", "Key=InstanceIds,Values=" + instance["id"], "--query", "InstanceInformationList[].{id:InstanceId,ping:PingStatus,platform:PlatformType,agent:AgentVersion}")
+            report["ssm_instances"].append({"instance": instance, "ssm": managed})
+    except RuntimeError as error:
+        report.setdefault("warnings", []).append(str(error))
     report["browser_base_url"] = selected
+    report["student_test_status"] = "READY_TO_TEST" if selected else "BLOCKED_NO_REACHABLE_ENDPOINT"
     # A previous candidate output is superseded by the last value for this key.
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
@@ -219,7 +239,7 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n")
     print("AMARIS_AWS_DISCOVERY=" + json.dumps(report, separators=(",", ":")))
-    return 0
+    return 0 if selected else 2
 
 if __name__ == "__main__":
     try:
