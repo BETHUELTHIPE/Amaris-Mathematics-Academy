@@ -1,0 +1,89 @@
+name: Release the approved company letterhead on AWS staging
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-staging-letterhead-rollout.yml]
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      LETTERHEAD_SHA: 6005d136521293c77ae1eb8e99bd822ad9e3ebee
+      LETTERHEAD_BUILD_RUN: '47637642309'
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Require the successful immutable letterhead build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..50}; do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LETTERHEAD_BUILD_RUN")"
+            jq -e --arg sha "$LETTERHEAD_SHA" '.head_sha == $sha and .path == ".github/workflows/aws-amaris-letterhead-candidate.yml"' <<< "$run" >/dev/null
+            if [[ "$(jq -r .status <<< "$run")" == completed ]]; then
+              jq -e '.conclusion == "success"' <<< "$run" >/dev/null
+              exit 0
+            fi
+            sleep 15
+          done
+          echo 'The exact candidate did not complete in time.' >&2
+          exit 1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.LETTERHEAD_SHA }}
+          path: verified-letterhead
+          persist-credentials: false
+      - name: Verify both private replicas before the blue-green traffic shift
+        run: |
+          set -euo pipefail
+          bash -n deploy/aws/verify-staging-letterhead.sh
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2'
+          export LETTERHEAD_SOURCE_DIR="$GITHUB_WORKSPACE/verified-letterhead"
+          exec python3 deploy/aws/activate-staging-letterhead.py
+      - name: Verify the public site serves both exact branded policy PDFs
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 15 https://16.171.164.5/health/version/ |
+            jq -e --arg sha "$LETTERHEAD_SHA" '.git_sha == $sha' >/dev/null
+          for policy in payment working; do
+            curl -fsS --max-time 15 "https://16.171.164.5/policies/$policy-policy.pdf" -o "$RUNNER_TEMP/$policy-policy.pdf"
+            cmp "verified-letterhead/frontend/public/policies/$policy-policy.pdf" "$RUNNER_TEMP/$policy-policy.pdf"
+            echo "PASS: the public staging $policy policy is the verified letterhead PDF."
+          done
+      - name: Recover the original staging worker if this rollout was interrupted
+        if: failure() || cancelled()
+        env:
+          AMARIS_RECOVER_LETTERHEAD: 1
+        run: |
+          if python3 -c 'import boto3' >/dev/null 2>&1; then
+            python3 deploy/aws/activate-staging-letterhead.py
+          fi
