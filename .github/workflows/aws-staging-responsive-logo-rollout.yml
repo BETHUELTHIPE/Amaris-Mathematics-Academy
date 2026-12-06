@@ -19,8 +19,8 @@ jobs:
     env:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
-      LOGO_SHA: 8f56d8a053453307065aaeb2a205c0391e928a4f
-      LOGO_BUILD_RUN: '47677903630'
+      LOGO_SHA: 5c0d0a1340d2ec5b97ce1cb8cfa826b76985cbbb
+      LOGO_BUILD_RUN: '47678337046'
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
