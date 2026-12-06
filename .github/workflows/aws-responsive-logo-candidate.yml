@@ -21,7 +21,7 @@ jobs:
           npm ci --include=dev
           npm audit --audit-level=high
           npm run typecheck
-          npm run test:unit
+          npm test
           npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
           NODE_ENV=production NITRO_PRESET=node NEXT_PUBLIC_SITE_URL=https://16.171.164.5 npm exec -- vite build --config vite.node.config.ts
       - name: Verify the real logo loads at mobile, tablet and desktop sizes
