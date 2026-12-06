@@ -44,7 +44,13 @@ jobs:
           jobs=amaris-staging-singleton-jobs
           aws ecs describe-services --cluster "$cluster" --services "$web" "$jobs" --output json |
             jq '[.services[] | {serviceName,taskDefinition,runningCount,pendingCount,desiredCount,
-              strategy:.deploymentConfiguration.strategy,rollback:.deploymentConfiguration.alarms.rollback}]'
+              strategy:.deploymentConfiguration.strategy,bakeMinutes:.deploymentConfiguration.bakeTimeInMinutes,rollback:.deploymentConfiguration.alarms.rollback}]'
+          current="$(aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 10 \
+            --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
+          if [[ -n "$current" && "$current" != None ]]; then
+            aws ecs describe-service-deployments --service-deployment-arns "$current" \
+              --query 'serviceDeployments[0].{status:status,stage:lifecycleStage,startedAt:startedAt,finishedAt:finishedAt}' --output json
+          fi
           members="$(aws ecs list-container-instances --status ACTIVE --cluster "$cluster" --query containerInstanceArns --output text)"
           read -r -a hosts <<< "$members"
           ids="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}" \
