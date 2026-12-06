@@ -27,6 +27,7 @@ const studentRoutes = [
 const serverErrors = new Rate('student_http_5xx');
 const protectedReads = new Rate('student_private_success');
 const halt = threshold => [{ threshold, abortOnFail: true, delayAbortEval: '12s' }];
+const loggedFailures = new Set();
 
 export const options = {
   scenarios: {
@@ -45,12 +46,26 @@ export const options = {
 function read(route, token) {
   const [name, path, expectsJSON] = route;
   const response = http.get(site + path, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: token ? { Authorization: `Bearer ${token}`, 'User-Agent': 'Amaris-Staging-Student-Load' }
+      : { 'User-Agent': 'Amaris-Staging-Student-Load' },
     redirects: 0,
     timeout: '8s',
     tags: { route: name },
   });
   serverErrors.add(response.status >= 500 && response.status < 600);
+  if (response.status !== 200) {
+    const signature = `${name}:${response.status}:${response.error_code || 0}`;
+    if (!loggedFailures.has(signature)) {
+      loggedFailures.add(signature);
+      const retryAfter = Number(response.headers['Retry-After']);
+      console.warn('STUDENT_RESPONSE_ERROR ' + JSON.stringify({
+        route: name,
+        status: response.status,
+        transportCode: response.error_code || null,
+        retryAfterSeconds: Number.isFinite(retryAfter) ? retryAfter : null,
+      }));
+    }
+  }
   const valid = check(response, {
     [`${name} returned 200`]: reply => reply.status === 200,
     [`${name} returned the expected content`]: reply => {
