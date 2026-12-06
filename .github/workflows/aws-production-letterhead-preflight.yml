@@ -43,6 +43,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
           import subprocess
 
           import boto3
@@ -88,6 +89,21 @@ jobs:
                                   or "aws support" in note.get("submittedBy", "").lower()
                                   for note in communication["communications"])
                   result.append((row["displayId"], row["status"], {"aws_reply": aws_reply}))
+                  for note in communication["communications"]:
+                      source = note.get("submittedBy", "").lower()
+                      if not any(phrase in source for phrase in ("aws-support", "amazon", "aws support")):
+                          continue
+                      body = str(note.get("body", ""))
+                      body = re.sub(r"https?://[^\s]+", "[link]", body)
+                      body = re.sub(r"[^\s<>]+@[^\s<>]+", "[email]", body)
+                      body = re.sub(r"(?<![a-zA-Z0-9])[a-zA-Z0-9_-]{20,}(?![a-zA-Z0-9])", "[redacted]", body)
+                      lines = [" ".join(line.split()) for line in body.splitlines()]
+                      related = [line for line in lines if re.search(
+                          r"cloudfront|account verification|verification process|verify your account|billing console|payment method|additional information|next step",
+                          line, re.I)]
+                      print("AWS reply date and case-related text:", note.get("timeCreated", "unknown"),
+                            ["".join(c for c in line if c.isprintable())[:450] for line in related[:8]], flush=True)
+                      break
               return result
 
           check("CloudFront account verification cases", support_cases)
