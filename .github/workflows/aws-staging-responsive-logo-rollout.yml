@@ -19,8 +19,8 @@ jobs:
     env:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
-      LOGO_SHA: 20baa7828657c8972abe2549ea8c7f4cb99f24af
-      LOGO_BUILD_RUN: '47677368473'
+      LOGO_SHA: 8f56d8a053453307065aaeb2a205c0391e928a4f
+      LOGO_BUILD_RUN: '47677903630'
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -75,7 +75,8 @@ jobs:
             assert.equal(page.status, 200);
             const header = (await page.text()).match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0];
             assert(header, "Missing website header");
-            const logo = header.match(/<span[^>]+size-12[^>]*sm:size-14[^>]*background-image:url\(([^)]+)\)/)?.[1];
+            const imageTag = header.match(/<img\b[^>]*class="[^"]*sm:size-14[^"]*"[^>]*>/)?.[0];
+          const logo = imageTag?.match(/\ssrc="([^"]+)"/)?.[1]?.replaceAll("&amp;", "&");
             assert(logo, "Missing the responsive company logo in the rendered header");
             const url = new URL(logo, origin);
             assert(url.origin === origin || url.protocol === "https:");
