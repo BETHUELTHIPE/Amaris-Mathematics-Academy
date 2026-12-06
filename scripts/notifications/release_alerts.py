@@ -12,6 +12,7 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 from email.utils import getaddresses
+from html import escape
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -53,6 +54,34 @@ def clean(value: object, length: int = 150) -> str:
     return " ".join(str(value or "").split())[:length]
 
 
+def letterhead_parts(subject: str, body: str) -> tuple[str, str]:
+    name = "Amaris Mathematics Academy"
+    tagline = "MATHEMATICS · LEARNING · PROGRESS"
+    director = "Managing Director: Bethuel Moukangwe"
+    contacts = "071 415 6665 · bethuelmoukangwe8@gmail.com"
+    address = "27 Tshivhase Street, Atteridgeville, Pretoria, Gauteng, 0008"
+    website = "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site"
+    logo = (
+        "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/"
+        "e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png"
+    )
+    text = "\n".join([name, tagline, director, contacts, address, website, "", body, "", name, contacts])
+    html = (
+        '<!doctype html><html lang="en"><meta charset="utf-8"><body style="font-family:Arial,sans-serif;color:#263852">'
+        '<table role="presentation" style="width:100%;max-width:660px;margin:auto;border:1px solid #dce4ef">'
+        '<tr><td style="padding:20px;border-top:7px solid #ffcc66">'
+        f'<img src="{logo}" alt="{name} logo" width="64" height="64">'
+        f"<h1>{name}</h1><p>{tagline}</p><p>{director}</p></td></tr>"
+        f'<tr><td style="padding:12px 20px;background:#f6f8fc">{contacts}<br>{address}<br>'
+        f'<a href="{website}">{website}</a></td></tr>'
+        f'<tr><td style="padding:20px"><h2>{escape(subject)}</h2><div style="line-height:1.7">'
+        f'{escape(body).replace(chr(10), "<br>")}</div></td></tr>'
+        f'<tr><td style="padding:16px 20px;border-top:2px solid #ffcc66">{name}<br>{contacts}</td></tr>'
+        "</table></body></html>"
+    )
+    return text, html
+
+
 def send_notification(subject: str, body: str, *, dry_run: bool = False) -> None:
     subject = clean(subject, 180)
     if dry_run:
@@ -70,7 +99,9 @@ def send_notification(subject: str, body: str, *, dry_run: bool = False) -> None
     mail["From"] = user
     mail["To"] = ", ".join(to)
     mail["Subject"] = subject
-    mail.set_content(body)
+    text, html = letterhead_parts(subject, body)
+    mail.set_content(text)
+    mail.add_alternative(html, subtype="html")
     # GMail STARTTLS. No insecure plaintext fallback.
     with smtplib.SMTP("smtp.gmail.com", 587, timeout=25) as smtp:
         smtp.ehlo()
