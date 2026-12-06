@@ -11,9 +11,9 @@ jobs:
     timeout-minutes: 6
     environment: {name: staging, deployment: false}
     env:
-      ZOOM_STAGING_ACCOUNT: ${{ secrets.ZOOM_ATTENDANCE_ACCOUNT_ID || secrets.ZOOM_ACCOUNT_ID }}
-      ZOOM_STAGING_CLIENT: ${{ secrets.ZOOM_STAGING_CLIENT_ID || secrets.ZOOM_CLIENT_ID }}
-      ZOOM_STAGING_SECRET: ${{ secrets.ZOOM_STAGING_CLIENT_SECRET || secrets.ZOOM_CLIENT_SECRET }}
+      ZOOM_STAGING_ACCOUNT: ${{ secrets.ZOOM_STAGING_ACCOUNT_ID || secrets.ZOOM_ATTENDANCE_ACCOUNT_ID || secrets.ZOOM_ACCOUNT_ID }}
+      ZOOM_STAGING_CLIENT: ${{ secrets.ZOOM_STAGING_CLIENT_ID || secrets.ZOOM_ATTENDANCE_CLIENT_ID || secrets.ZOOM_CLIENT_ID }}
+      ZOOM_STAGING_SECRET: ${{ secrets.ZOOM_STAGING_CLIENT_SECRET || secrets.ZOOM_ATTENDANCE_CLIENT_SECRET || secrets.ZOOM_CLIENT_SECRET }}
     steps:
       - name: Check staging Zoom authentication without printing tokens
         run: |
@@ -25,18 +25,22 @@ jobs:
           import urllib.parse
           import urllib.request
           values=[os.getenv(k,"") for k in ("ZOOM_STAGING_ACCOUNT","ZOOM_STAGING_CLIENT","ZOOM_STAGING_SECRET")]
-          if not all(values):
-              print("Zoom staging OAuth credential presence:",[bool(v) for v in values])
-              raise SystemExit(0)
+          missing=[name for name,value in zip(("account ID","client ID","client secret"),values) if not value]
+          if missing:
+              raise SystemExit("BLOCKED: staging Zoom OAuth is missing " + ", ".join(missing))
           account,client,secret=values
           data=urllib.parse.urlencode({"grant_type":"account_credentials","account_id":account}).encode()
           headers={"Authorization":"Basic "+base64.b64encode(f"{client}:{secret}".encode()).decode(),"Content-Type":"application/x-www-form-urlencoded"}
           try:
               with urllib.request.urlopen(urllib.request.Request("https://zoom.us/oauth/token",data=data,headers=headers),timeout=20) as reply:
                   token=json.load(reply)
-              print("Staging Zoom OAuth token accepted:",bool(token.get("access_token")))
-              scopes=token.get("scope","").split()
-              print("Zoom meeting creation scope present:",any(v.startswith(("meeting:write","meeting:write:meeting")) for v in scopes))
+              if not token.get("access_token"):
+                  raise SystemExit("BLOCKED: Zoom did not issue a staging access token")
+              scopes=set(token.get("scope","").split())
+              scheduling={"meeting:write:meeting:admin","meeting:write:meeting","meeting:write:admin","meeting:write"}
+              if not scopes & scheduling:
+                  raise SystemExit("BLOCKED: Zoom OAuth lacks the meeting creation scope")
+              print("PASS: Zoom accepted the staging credentials and returned a meeting creation scope.")
           except urllib.error.HTTPError as exc:
-              print("Staging Zoom OAuth rejected the protected credentials with HTTP",exc.code)
+              raise SystemExit(f"BLOCKED: Zoom rejected staging OAuth with HTTP {exc.code}") from None
           PY
