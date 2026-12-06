@@ -55,22 +55,19 @@ def assert_no_horizontal_overflow(page: Page, surface: str) -> None:
 def check_site_logo(page: Page, viewport_name: str) -> None:
     home = page.get_by_role("link", name="Amaris Mathematics Academy home")
     require(home.is_visible(), "Home link is not visible")
-    for surface in (home, page.get_by_role("contentinfo")):
-        logo = surface.locator('span[style*="background-image"]')
-        require(logo.is_visible(), f"Academy logo is not visible on {viewport_name}")
+    for label, surface in (("header", home), ("footer", page.locator("footer"))):
+        logo = surface.locator("img")
+        logo.wait_for(state="visible")
+        logo.scroll_into_view_if_needed()
         require(
-            logo.evaluate("""async (element) => {
-              const background = getComputedStyle(element).backgroundImage;
-              if (!background.startsWith('url("')) return false;
-              const image = new Image();
-              image.src = background.slice(5, -2);
+            logo.evaluate("""async (image) => {
               await image.decode();
-              const box = element.getBoundingClientRect();
+              const box = image.getBoundingClientRect();
               return image.naturalWidth > 0 && box.width >= 40 && box.height >= 40;
             }"""),
-            f"Academy logo image is missing or too small on {viewport_name}",
+            f"Academy {label} logo is missing or too small on {viewport_name}",
         )
-
+    page.evaluate("window.scrollTo(0, 0)")
 
 
 def check_navigation(page: Page, viewport_name: str) -> None:
