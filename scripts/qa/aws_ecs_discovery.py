@@ -155,6 +155,17 @@ def main():
         "services": records,
         "scope": "read-only AWS discovery; no deployments, commands, payments or student-data writes",
     }
+    candidates = sorted({
+        "http://" + balance["dns"]
+        for service in records if service.get("running", 0) > 0
+        for balance in service["load_balancers"]
+        if balance.get("scheme") == "internet-facing" and balance.get("state") == "active"
+        and any(listener.get("protocol") == "HTTP" and listener.get("port") == 80 for listener in balance["listeners"])
+    })
+    report["browser_base_url"] = candidates[0] if len(candidates) == 1 else None
+    if report["browser_base_url"] and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            stream.write("base_url=" + report["browser_base_url"] + "\n")
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n")

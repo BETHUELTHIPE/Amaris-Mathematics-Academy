@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: aws-student-qa-${{ github.ref }}
+  group: aws-student-qa-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -26,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: staging
+    outputs:
+      base_url: ${{ steps.discovery.outputs.base_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,6 +38,7 @@ jobs:
       - name: Validate discovery script
         run: python -m py_compile scripts/qa/aws_ecs_discovery.py
       - name: Verify account and discover staging services
+        id: discovery
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -51,5 +54,40 @@ jobs:
         with:
           name: aws-staging-discovery
           path: artifacts/aws-staging/discovery.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  browser:
+    name: AWS student browser checks (${{ matrix.browser }})
+    needs: discover
+    if: needs.discover.outputs.base_url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install pinned browser dependency
+        run: pip install -r frontend/e2e/requirements.txt
+      - name: Install browser and system dependencies
+        run: python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Audit public student routes and access gates
+        env:
+          AWS_STUDENT_BASE_URL: ${{ needs.discover.outputs.base_url }}
+          QA_BROWSER: ${{ matrix.browser }}
+        run: python scripts/qa/aws_student_browser.py
+      - name: Preserve route results and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-student-browser-${{ matrix.browser }}
+          path: artifacts/aws-browser/
           if-no-files-found: warn
           retention-days: 7
