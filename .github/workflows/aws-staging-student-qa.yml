@@ -1,0 +1,55 @@
+name: AWS staging student QA
+
+on:
+  pull_request:
+    branches: [main, codex/monitoring-services-20261013]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [codex/aws-student-workflow-qa]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-student-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: Read-only Amaris ECS staging discovery
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.ref == 'codex/aws-student-workflow-qa')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Validate discovery script
+        run: python -m py_compile scripts/qa/aws_ecs_discovery.py
+      - name: Verify account and discover staging services
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: eu-north-1
+          AWS_DEFAULT_REGION: eu-north-1
+          AWS_PAGER: ""
+          AWS_CLI_AUTO_PROMPT: "off"
+        run: python scripts/qa/aws_ecs_discovery.py
+      - name: Preserve sanitized discovery report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-staging-discovery
+          path: artifacts/aws-staging/discovery.json
+          if-no-files-found: warn
+          retention-days: 7
