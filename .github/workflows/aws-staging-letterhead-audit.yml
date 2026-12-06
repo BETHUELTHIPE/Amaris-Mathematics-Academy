@@ -46,14 +46,14 @@ jobs:
             jq '[.services[] | {serviceName,taskDefinition,runningCount,pendingCount,desiredCount,
               strategy:.deploymentConfiguration.strategy,bakeMinutes:.deploymentConfiguration.bakeTimeInMinutes,rollback:.deploymentConfiguration.alarms.rollback}]'
           aws ecs describe-services --cluster "$cluster" --services "$jobs" \
-            --query 'services[0].{placement:placementConstraints,events:events[0:6].[createdAt,message]}' --output json
+            --query 'services[0].{placement:placementConstraints,deployments:deployments[].{id:id,revision:taskDefinition,rolloutState:rolloutState,rolloutStateReason:rolloutStateReason,running:runningCount,pending:pendingCount,desired:desiredCount},events:events[0:8].[createdAt,message]}' --output json
           for status in RUNNING STOPPED; do
             ids="$(aws ecs list-tasks --cluster "$cluster" --service-name "$jobs" --desired-status "$status" \
               --query 'taskArns[0:4]' --output text)"
             if [[ -n "$ids" && "$ids" != None ]]; then
               read -r -a task_ids <<< "$ids"
               aws ecs describe-tasks --cluster "$cluster" --tasks "${task_ids[@]}" --output json |
-                jq '[.tasks[]|{lastStatus,healthStatus,stopCode,stoppedReason,createdAt,containers:[.containers[]|{name,lastStatus,healthStatus,exitCode,reason}]}]'
+                jq '[.tasks[]|{lastStatus,healthStatus,stopCode,stoppedReason,taskDefinitionArn,containerInstanceArn,createdAt,pullStartedAt,pullStoppedAt,startedAt,containers:[.containers[]|{name,lastStatus,healthStatus,exitCode,reason,imageDigest}]}]'
             fi
           done
           current="$(aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 10 \
@@ -64,6 +64,8 @@ jobs:
           fi
           members="$(aws ecs list-container-instances --status ACTIVE --cluster "$cluster" --query containerInstanceArns --output text)"
           read -r -a hosts <<< "$members"
+          aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}" --output json |
+            jq '[.containerInstances[] | {ec2InstanceId,containerInstanceArn,agentConnected,runningTasksCount,pendingTasksCount,resources:[.remainingResources[]|select(.name=="CPU" or .name=="MEMORY")|{name,integerValue}]}]'
           ids="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}" \
             --query 'containerInstances[?agentConnected].ec2InstanceId' --output text)"
           read -r -a instances <<< "$ids"
