@@ -78,9 +78,17 @@ jobs:
 
           def support_cases():
               support = session.client("support", region_name="us-east-1")
-              return [(row["displayId"], row["status"]) for row in
-                      support.describe_cases(includeResolvedCases=True, includeCommunications=False)["cases"]
-                      if "cloudfront" in row["subject"].lower() and "verif" in row["subject"].lower()]
+              cases = [row for row in support.describe_cases(includeResolvedCases=True, includeCommunications=False)["cases"]
+                       if "cloudfront" in row["subject"].lower() and "verif" in row["subject"].lower()]
+              result = []
+              for row in cases:
+                  communication = support.describe_communications(caseId=row["caseId"], maxResults=20)
+                  aws_reply = any("aws-support" in note.get("submittedBy", "").lower()
+                                  or "amazon" in note.get("submittedBy", "").lower()
+                                  or "aws support" in note.get("submittedBy", "").lower()
+                                  for note in communication["communications"])
+                  result.append((row["displayId"], row["status"], {"aws_reply": aws_reply}))
+              return result
 
           check("CloudFront account verification cases", support_cases)
           iam = session.client("iam")
