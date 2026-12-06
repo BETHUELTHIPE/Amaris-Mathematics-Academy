@@ -1,0 +1,106 @@
+name: Verify one fresh staging letterhead email in the approved test inbox
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-staging-letterhead-inbox.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-letterhead-inbox
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      LETTERHEAD_SHA: 6005d136521293c77ae1eb8e99bd822ad9e3ebee
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      - name: Use the deployed application image and live staging SMTP for one fixture message
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          service=amaris-staging-singleton-jobs
+          arn="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING |
+            jq -er '.taskArns | select(length==1) | .[0]')"
+          task="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$arn" |
+            jq -ec '.tasks[0] | select(.lastStatus=="RUNNING" and .healthStatus=="HEALTHY")')"
+          digest=sha256:8a02f416195ae50d96380deb61ce96ea048b71cf08a7fc305baa32147ecdf4a6
+          jq -e --arg digest "$digest" '.containers |
+            any(.name=="celery-worker" and .lastStatus=="RUNNING" and .healthStatus=="HEALTHY" and .imageDigest==$digest)' <<< "$task" >/dev/null
+          instance="$(jq -er .containerInstanceArn <<< "$task")"
+          host="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$instance" |
+            jq -er '.containerInstances[0] | select(.agentConnected) | .ec2InstanceId')"
+          mailbox="$(sed -n 's/^MAILBOX = "\([a-z0-9]*\)"$/\1/p' scripts/release/aws-live-student-acceptance.py)"
+          [[ "$mailbox" =~ ^[a-z0-9]+$ ]]
+          ref="AMA-LH-$GITHUB_RUN_ID"
+          cat > "$RUNNER_TEMP/send-letterhead-fixture.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          task="arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1"
+          docker_id="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=$task" --filter label=com.amazonaws.ecs.container-name=celery-worker)"
+          [[ "$docker_id" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$docker_id" python - "$2" "$3" "$4" <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          mailbox, reference, build = sys.argv[1:]
+          assert re.fullmatch(r"[a-z0-9]+", mailbox) and re.fullmatch(r"AMA-LH-[0-9]+", reference)
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if b"=" in entry:
+                  name, value = entry.split(b"=", 1)
+                  os.environ[os.fsdecode(name)] = os.fsdecode(value)
+          assert os.getenv("RELEASE_GIT_SHA") == build
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+          import django
+          django.setup()
+          from django.conf import settings
+          from content.services.official_letterhead import official_letterhead_email
+
+          assert settings.SUPABASE_PROJECT_REF == "atyhhjwwxgzeurnwayay"
+          assert settings.EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend"
+          address = f"{mailbox}+{reference.lower()}@gmail.com"
+          message = official_letterhead_email(
+              subject=f"Amaris staging letterhead delivery {reference}",
+              heading="Staging email delivery check",
+              to=[address],
+              body_lines=["This is a test of the Amaris Mathematics Academy email letterhead."],
+              reference=reference,
+          )
+          assert message.recipients() == [address]
+          html, mime = message.alternatives[0]
+          assert mime == "text/html" and "amaris-academy-icon-192.png" in html
+          assert all("27 Tshivhase Street" in part and reference in part for part in (html, message.body))
+          try:
+              sent = message.send()
+          except Exception as error:
+              print(f"Staging SMTP fixture failed ({type(error).__name__}).", file=sys.stderr)
+              raise SystemExit(1)
+          assert sent == 1
+          print(f"PASS: staging SMTP accepted one branded application email, reference {reference}.")
+          PY
+          SH
+          bash -n "$RUNNER_TEMP/send-letterhead-fixture.sh"
+          bash deploy/aws/ecs/run-on-host.sh "$host" "$RUNNER_TEMP/send-letterhead-fixture.sh" "${arn##*/}" "$mailbox" "$ref" "$LETTERHEAD_SHA"
