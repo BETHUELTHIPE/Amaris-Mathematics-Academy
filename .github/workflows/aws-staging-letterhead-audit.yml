@@ -1,0 +1,93 @@
+name: Check currently served AWS staging letterheads and rollout placement
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-staging-letterhead-audit.yml]
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read live ECS release state and free task network interfaces
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          jobs=amaris-staging-singleton-jobs
+          aws ecs describe-services --cluster "$cluster" --services "$web" "$jobs" --output json |
+            jq '[.services[] | {serviceName,taskDefinition,runningCount,pendingCount,desiredCount,
+              strategy:.deploymentConfiguration.strategy,rollback:.deploymentConfiguration.alarms.rollback}]'
+          members="$(aws ecs list-container-instances --status ACTIVE --cluster "$cluster" --query containerInstanceArns --output text)"
+          read -r -a hosts <<< "$members"
+          ids="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}" \
+            --query 'containerInstances[?agentConnected].ec2InstanceId' --output text)"
+          read -r -a instances <<< "$ids"
+          for instance in "${instances[@]}"; do
+            ec2="$(aws ec2 describe-instances --instance-ids "$instance" --query 'Reservations[0].Instances[0]' --output json)"
+            type="$(jq -er .InstanceType <<< "$ec2")"
+            used="$(jq -er '.NetworkInterfaces | length' <<< "$ec2")"
+            limit="$(aws ec2 describe-instance-types --instance-types "$type" --query 'InstanceTypes[0].NetworkInfo.MaximumNetworkInterfaces' --output text)"
+            printf 'Staging %s host uses %s of %s network interfaces.\n' "$type" "$used" "$limit"
+          done
+      - name: Read currently served policy PDFs and staging Auth templates
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          python3 -m pip install --quiet 'pypdf==6.10.0'
+          python3 - <<'PY'
+          from io import BytesIO
+          import json, os
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+          from pypdf import PdfReader
+          origin = "https://16.171.164.5"
+          for kind in ("payment", "working"):
+              try:
+                  with urlopen(f"{origin}/policies/{kind}-policy.pdf", timeout=15) as response:
+                      pdf = PdfReader(BytesIO(response.read()))
+              except HTTPError as error:
+                  print(f"Live staging {kind} policy returned HTTP {error.code}")
+                  continue
+              branded = sum(bool(page.images) and "27 Tshivhase Street" in " ".join(page.extract_text().split())
+                            and "Amaris Mathematics Academy" in " ".join(page.extract_text().split()) for page in pdf.pages)
+              print(f"Live staging {kind} policy branded pages: {branded}/{len(pdf.pages)}")
+          token = os.environ.get("SUPABASE_ACCESS_TOKEN")
+          if token:
+              req = Request("https://api.supabase.com/v1/projects/atyhhjwwxgzeurnwayay/config/auth",
+                            headers={"Authorization": "Bearer " + token})
+              with urlopen(req, timeout=20) as response:
+                  settings = json.load(response)
+              templates = [value for name, value in settings.items() if name.startswith("mailer_templates_")
+                           and name.endswith("_content") and isinstance(value, str) and value.strip()]
+              branded = sum("Amaris Mathematics Academy" in value and "amaris-academy-icon-192.png" in value
+                            and "27 Tshivhase Street" in value for value in templates)
+              print(f"Live staging Auth letterhead templates: {branded}/{len(templates)}")
+          PY
