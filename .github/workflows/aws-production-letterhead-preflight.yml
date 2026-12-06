@@ -1,0 +1,127 @@
+name: Inspect live production release gates and test the Amaris operational letterhead
+on:
+  push:
+    branches: [ops/aws-xray-ecs-deploy]
+    paths: [.github/workflows/aws-production-letterhead-preflight.yml]
+permissions: {}
+jobs:
+  production-baseline:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-xray-ecs-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: production, deployment: false}
+    permissions: {contents: read, id-token: write, deployments: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      PRODUCTION_SITE_URL: ${{ vars.AWS_PRODUCTION_SITE_URL }}
+      PRODUCTION_WEB: ${{ vars.AWS_PRODUCTION_WEB_SERVICE }}
+      PRODUCTION_JOBS: ${{ vars.AWS_PRODUCTION_JOBS_SERVICE }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read-only check of HTTPS, production services, deployment protection and alert function
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2'
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          import boto3
+          from botocore.exceptions import ClientError
+
+          session = boto3.Session(region_name="eu-north-1")
+          assert session.client("sts").get_caller_identity()["Account"] == "110156539003"
+
+          def check(label, read):
+              try:
+                  print(f"{label}: {read()}", flush=True)
+              except ClientError as error:
+                  print(f"{label}: {error.response['Error']['Code']}", flush=True)
+
+          cfn = session.client("cloudformation")
+          for key in ("foundation", "runtime", "edge", "compute-check", "application-identity"):
+              check("Production stack " + key, lambda: cfn.describe_stacks(StackName="amaris-production-" + key)["Stacks"][0]["StackStatus"])
+          ecs = session.client("ecs")
+          check("Production ECS cluster", lambda: [
+              (c["status"], c["activeServicesCount"], c["runningTasksCount"], c["pendingTasksCount"])
+              for c in ecs.describe_clusters(clusters=["amaris-ecs-production"])["clusters"]
+          ])
+          check("Production ECS services", lambda: [
+              arn.rsplit("/", 1)[-1] for page in ecs.get_paginator("list_services").paginate(cluster="amaris-ecs-production")
+              for arn in page["serviceArns"]
+          ])
+          cf = session.client("cloudfront")
+          check("Accessible CloudFront distributions", lambda: [
+              (v["DomainName"], v["Status"], v["Enabled"])
+              for page in cf.get_paginator("list_distributions").paginate()
+              for v in page.get("DistributionList", {}).get("Items", [])
+          ])
+
+          def support_cases():
+              support = session.client("support", region_name="us-east-1")
+              return [(row["displayId"], row["status"]) for row in
+                      support.describe_cases(includeResolvedCases=True, includeCommunications=False)["cases"]
+                      if "cloudfront" in row["subject"].lower() and "verif" in row["subject"].lower()]
+
+          check("CloudFront account verification cases", support_cases)
+          iam = session.client("iam")
+          check("Production deploy role exists", lambda: bool(iam.get_role(RoleName="amaris-production-github-deployment")["Role"]))
+          print("Production URL, web and jobs settings present:",
+                [bool(os.getenv(name)) for name in ("PRODUCTION_SITE_URL", "PRODUCTION_WEB", "PRODUCTION_JOBS")])
+          checks = subprocess.run(["gh", "api", "repos/" + os.environ["GITHUB_REPOSITORY"] + "/environments/production"],
+                                  capture_output=True, text=True)
+          if checks.returncode != 0:
+              print("Protected production environment metadata is unavailable to this token.")
+          else:
+              env = json.loads(checks.stdout)
+              print("Independent production review is configured:", any(
+                    x.get("type") == "required_reviewers" and x.get("prevent_self_review") and x.get("reviewers")
+                    for x in env.get("protection_rules", [])))
+
+          lam = session.client("lambda")
+          check("Existing file-alert Lambda", lambda: {
+              k: v for k, v in lam.get_function_configuration(FunctionName="amaris-file-storage-alerts").items()
+              if k in ("State", "LastUpdateStatus", "Runtime", "Handler", "CodeSha256")
+          })
+          def live_file_alert_branding():
+              template = cfn.get_template(StackName="amaris-file-storage-alerts")["TemplateBody"]
+              if isinstance(template, str):
+                  template = json.loads(template)
+              code = template["Resources"]["NotifyOperator"]["Properties"]["Code"]["ZipFile"]
+              return {"company": "Amaris Mathematics Academy" in code, "address": "27 Tshivhase Street" in code}
+          check("Existing file-alert CloudFormation letterhead", live_file_alert_branding)
+          PY
+  alert-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ff0f2c630e0dc66363900df2d21912377e19f955
+          persist-credentials: false
+      - name: Verify both alert senders without publishing an email
+        run: |
+          python3 -m pip install --quiet 'boto3==1.40.43'
+          python3 -m unittest discover -s scripts/notifications -p 'test_*.py' -v
+          python3 -m unittest discover -s deploy/aws/file-alerts -v
+          python3 scripts/notifications/release_alerts.py test --dry-run
