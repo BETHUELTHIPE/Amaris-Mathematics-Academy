@@ -1,0 +1,175 @@
+name: Verify WhatsApp on Amaris AWS staging
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-staging-whatsapp-audit.yml]
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect the installed Django route, scheduler and delivery records
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          aws ecs describe-services --cluster "$cluster" --services "$service" amaris-staging-singleton-jobs \
+            --query 'services[].{service:serviceName,running:runningCount,desired:desiredCount}' --output table
+          running="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+          [[ -n "$running" && "$running" != None ]]
+          read -r -a tasks <<< "$running"
+          rows="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${tasks[@]}" \
+            --query 'tasks[?lastStatus==`RUNNING`].[taskArn,containerInstanceArn]' --output text)"
+          [[ -n "$rows" ]]
+          script="$RUNNER_TEMP/whatsapp-presence.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          task="arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1"
+          backend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter "label=com.amazonaws.ecs.task-arn=$task")"
+          [[ "$backend" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$backend" python - <<'PY'
+          import os
+          from pathlib import Path
+          for entry in Path('/proc/1/environ').read_bytes().split(b'\0'):
+              if b'=' in entry:
+                  name, value = entry.split(b'=', 1)
+                  os.environ[os.fsdecode(name)] = os.fsdecode(value)
+          os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'amaris_cms.settings')
+          import django
+          django.setup()
+          from django.apps import apps
+          from django.conf import settings
+          from django.db import connection
+          from django.db.models import Count
+          from django.urls import Resolver404, resolve
+          assert settings.SUPABASE_PROJECT_REF == 'atyhhjwwxgzeurnwayay'
+          for path in ('/api/v1/whatsapp/webhook/', '/api/v1/student/whatsapp-preference/'):
+              try:
+                  resolve(path)
+                  installed = True
+              except Resolver404:
+                  installed = False
+              print(f'Staging Django route {path} installed: {installed}')
+          print('Staging WhatsApp notifications enabled:', bool(getattr(settings, 'WHATSAPP_NOTIFICATIONS_ENABLED', False)))
+          schedule = getattr(settings, 'CELERY_BEAT_SCHEDULE', {})
+          print('Staging WhatsApp dispatcher registered in Beat settings:', any(
+              job.get('task') == 'content.whatsapp.dispatch_whatsapp_booking_notifications' for job in schedule.values()
+          ))
+          for name in ('WHATSAPP_CLOUD_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_WABA_ID',
+                       'WHATSAPP_APP_SECRET', 'WHATSAPP_WEBHOOK_VERIFY_TOKEN'):
+              print(f'Staging runtime {name} present: {bool(os.getenv(name))}')
+          try:
+              delivery = apps.get_model('content', 'WhatsAppDelivery')
+          except LookupError:
+              print('Staging WhatsApp delivery model installed: False')
+          else:
+              table = delivery._meta.db_table in connection.introspection.table_names()
+              print('Staging WhatsApp delivery table available:', table)
+              if table:
+                  print('Staging WhatsApp delivery counts by status:', list(
+                      delivery.objects.values('status').annotate(total=Count('id')).order_by('status')
+                  ))
+          PY
+          HOST
+          while IFS=$'\t' read -r arn host; do
+            [[ "$arn" == arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/* ]]
+            instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" \
+              --query 'containerInstances[0].ec2InstanceId' --output text)"
+            echo "Checking one running ECS staging web replica."
+            bash deploy/aws/ecs/run-on-host.sh "$instance" "$script" "${arn##*/}"
+          done <<< "$rows"
+      - name: Check the public WhatsApp routes and contact link
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          site = 'https://16.171.164.5'
+          for path in ('/api/v1/whatsapp/webhook/', '/api/v1/student/whatsapp-preference/'):
+              try:
+                  with urlopen(site + path, timeout=15) as reply:
+                      status = reply.status
+              except HTTPError as error:
+                  status = error.code
+              print(f'Public staging {path} returned HTTP {status}')
+
+          class Links(HTMLParser):
+              found = False
+              def handle_starttag(self, tag, attrs):
+                  if tag == 'a':
+                      url = urlsplit(dict(attrs).get('href') or '')
+                      if url.scheme == 'https' and url.hostname in {'wa.me', 'api.whatsapp.com'}:
+                          self.found = True
+
+          with urlopen(site + '/contact', timeout=15) as reply:
+              links = Links()
+              links.feed(reply.read(2_000_000).decode())
+              print('Public AWS staging contact page has a WhatsApp chat link:', links.found)
+          PY
+      - name: Read Meta template status when the protected staging credentials are available
+        if: always()
+        env:
+          META_TOKEN: ${{ secrets.WHATSAPP_CLOUD_TOKEN || secrets.WHATSAPP_ACCESS_TOKEN }}
+          META_WABA: ${{ secrets.WHATSAPP_WABA_ID || vars.WHATSAPP_WABA_ID }}
+          META_VERSION: ${{ vars.WHATSAPP_GRAPH_API_VERSION || secrets.WHATSAPP_GRAPH_API_VERSION || 'v27.0' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          from urllib.request import urlopen, Request
+
+          token, waba, version = (os.getenv(k, '').strip() for k in ('META_TOKEN', 'META_WABA', 'META_VERSION'))
+          print('Protected staging Meta Cloud access token present:', bool(token))
+          print('Protected staging WhatsApp Business Account ID present:', bool(waba))
+          if not (token and waba.isdecimal() and re.fullmatch(r'v\d+\.\d+', version)):
+              print('Meta template approval could not be checked with the protected runner configuration.')
+              raise SystemExit(0)
+          for name in ('amaris_booking_confirmation', 'amaris_class_reminder'):
+              query = urlencode({'name': name, 'fields': 'name,category,status,language', 'limit': 100})
+              request = Request(f'https://graph.facebook.com/{version}/{waba}/message_templates?{query}',
+                                headers={'Authorization': 'Bearer ' + token})
+              try:
+                  with urlopen(request, timeout=15) as reply:
+                      matches = [item for item in json.load(reply).get('data', []) if item.get('name') == name]
+              except HTTPError as error:
+                  print(f'Meta template lookup returned HTTP {error.code}.')
+                  continue
+              if not matches:
+                  print(f'{name}: no matching template returned by Meta')
+              for item in matches:
+                  values = [str(item.get(key, '')) for key in ('language', 'status', 'category')]
+                  safe = [value if re.fullmatch(r'[A-Za-z_]{1,30}', value) else 'unknown' for value in values]
+                  print(f'{name}: ' + ' '.join(safe))
+          PY
