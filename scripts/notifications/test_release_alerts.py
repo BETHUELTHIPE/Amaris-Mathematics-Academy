@@ -50,6 +50,14 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("NOT RUN", subject)
         self.assertIn("skipped", body)
 
+    def test_html_and_plain_notifications_use_the_letterhead(self):
+        text, html = alerts.letterhead_parts("CI result", "Synthetic <result>")
+        self.assertIn("27 Tshivhase Street", text)
+        self.assertIn("27 Tshivhase Street", html)
+        self.assertIn("amaris-academy-icon-192.png", html)
+        self.assertIn("Synthetic &lt;result&gt;", html)
+        self.assertIn("Synthetic <result>", text)
+
     def test_email_header_safety_and_recipients(self):
         self.assertEqual(alerts.recipients("person@example.com, other@example.org"),
                          ["person@example.com", "other@example.org"])
