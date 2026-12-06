@@ -47,6 +47,15 @@ jobs:
               strategy:.deploymentConfiguration.strategy,bakeMinutes:.deploymentConfiguration.bakeTimeInMinutes,rollback:.deploymentConfiguration.alarms.rollback}]'
           aws ecs describe-services --cluster "$cluster" --services "$jobs" \
             --query 'services[0].{placement:placementConstraints,events:events[0:6].[createdAt,message]}' --output json
+          for status in RUNNING STOPPED; do
+            ids="$(aws ecs list-tasks --cluster "$cluster" --service-name "$jobs" --desired-status "$status" \
+              --query 'taskArns[0:4]' --output text)"
+            if [[ -n "$ids" && "$ids" != None ]]; then
+              read -r -a task_ids <<< "$ids"
+              aws ecs describe-tasks --cluster "$cluster" --tasks "${task_ids[@]}" --output json |
+                jq '[.tasks[]|{lastStatus,healthStatus,stopCode,stoppedReason,createdAt,containers:[.containers[]|{name,lastStatus,healthStatus,exitCode,reason}]}]'
+            fi
+          done
           current="$(aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 10 \
             --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
           if [[ -n "$current" && "$current" != None ]]; then
