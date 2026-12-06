@@ -1,0 +1,90 @@
+name: Verify the live responsive logo and restored staging notifications
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths: [.github/workflows/aws-staging-responsive-logo-verify.yml]
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      LOGO_SHA: 5c0d0a1340d2ec5b97ce1cb8cfa826b76985cbbb
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify two healthy web tasks and the healthy worker and scheduler
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          jobs=amaris-staging-singleton-jobs
+          digest=sha256:02c1861a353ba397c3b6b102fd0316802ddb857f472ffa27437c31ba3b723d1e
+          services="$(aws ecs describe-services --cluster "$cluster" --services "$web" "$jobs")"
+          jq -e --arg web "$web" --arg jobs "$jobs" '
+            (.failures|length)==0 and
+            any(.services[]; .serviceName==$web and .desiredCount==2 and .runningCount==2 and .pendingCount==0 and
+                (.taskDefinition|endswith("/amaris-ecs-staging-alb-web:39"))) and
+            any(.services[]; .serviceName==$jobs and .desiredCount==1 and .runningCount==1 and .pendingCount==0 and
+                (.taskDefinition|endswith("/amaris-ecs-staging-singleton-jobs:15")))' <<< "$services" >/dev/null
+          for service in "$web" "$jobs"; do
+            ids="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+            read -r -a tasks <<< "$ids"
+            aws ecs describe-tasks --cluster "$cluster" --tasks "${tasks[@]}" > "$RUNNER_TEMP/$service.json"
+          done
+          jq -e --arg digest "$digest" '(.tasks|length)==2 and
+            all(.tasks[]; .lastStatus=="RUNNING" and .healthStatus=="HEALTHY" and
+                any(.containers[]; .name=="frontend" and .lastStatus=="RUNNING" and .imageDigest==$digest))' "$RUNNER_TEMP/$web.json" >/dev/null
+          jq -e '(.tasks|length)==1 and .tasks[0].healthStatus=="HEALTHY" and
+            ([.tasks[0].containers[] | select(.lastStatus=="RUNNING" and .healthStatus=="HEALTHY") | .name] | sort) ==
+            ["celery-beat","celery-worker"]' "$RUNNER_TEMP/$jobs.json" >/dev/null
+          echo 'PASS: the exact logo image is on two healthy staging replicas. The notification worker and scheduler are both healthy.'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.LOGO_SHA }}
+          path: verified-logo-build
+          persist-credentials: false
+      - name: Test the public staging logo in all three browser engines
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet -r verified-logo-build/frontend/e2e/requirements.txt
+          python3 -m playwright install --with-deps chromium firefox webkit
+          E2E_BASE_URL=https://16.171.164.5 PYTHONPATH=verified-logo-build/frontend/e2e python3 - <<'PY'
+          from playwright.sync_api import sync_playwright
+          from responsive_browser import assert_no_horizontal_overflow, check_site_logo, goto
+
+          with sync_playwright() as p:
+              for engine in (p.chromium, p.firefox, p.webkit):
+                  with engine.launch() as browser:
+                      for width in (320, 390, 640, 834, 1440, 1920):
+                          page = browser.new_page(viewport={"width": width, "height": 900})
+                          goto(page, "/")
+                          check_site_logo(page, f"live staging {engine.name} {width}px")
+                          assert_no_horizontal_overflow(page, f"live staging {engine.name} {width}px")
+                          page.close()
+                      print(f"PASS: public AWS staging shows the header and footer logo in {engine.name} at six widths.", flush=True)
+          PY
