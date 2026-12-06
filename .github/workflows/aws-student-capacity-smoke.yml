@@ -1,0 +1,68 @@
+name: Verify AWS student journeys under bounded staging load
+on:
+  push:
+    branches: [ops/aws-student-e2e-20261203]
+    paths:
+      - .github/workflows/aws-student-capacity-smoke.yml
+      - scripts/release/aws-student-load.py
+      - deploy/aws/blue-green/staging-student-load.js
+permissions: {}
+concurrency:
+  group: amaris-staging-load-test
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/aws-student-e2e-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify two healthy staging replicas before student load
+        run: bash deploy/aws/blue-green/test-two-replica-k6.sh --check-only
+      - name: Run staged k6 reads with distinct verified student sessions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+          QA_PUBLIC_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+        run: python3 -u scripts/release/aws-student-load.py
+      - name: Verify staging health after student load
+        if: always()
+        run: bash deploy/aws/blue-green/test-two-replica-k6.sh --check-only
+      - name: Read deployed scaling, image and production service status
+        if: always()
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          definition="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].taskDefinition' --output text)"
+          aws ecs describe-task-definition --task-definition "$definition" \
+            --query 'taskDefinition.containerDefinitions[].{container:name,image:image}' --output table
+          aws application-autoscaling describe-scalable-targets --service-namespace ecs \
+            --resource-ids "service/$cluster/$service" "service/$cluster/amaris-web-staging-alb" \
+            --query 'ScalableTargets[].{service:ResourceId,min:MinCapacity,max:MaxCapacity,paused:SuspendedState.DynamicScalingOutSuspended}' --output json
+          aws ecs list-services --cluster amaris-ecs-production --query 'length(serviceArns)' --output text |
+            sed 's/^/Stockholm production ECS service count: /'

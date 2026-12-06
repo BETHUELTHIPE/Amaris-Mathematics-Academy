@@ -17,6 +17,10 @@ ips="$(jq -c '[.tasks[].attachments[]|select(.type=="ElasticNetworkInterface")|.
 aws elbv2 describe-target-health --target-group-arn "$target" --output json | jq -e --argjson ips "$ips" '[.TargetHealthDescriptions[]|select(.TargetHealth.State=="healthy")|.Target.Id]|unique|.==$ips' >/dev/null
 curl -fSs --max-time 15 https://16.171.164.5/health/ready/ | jq -e '.status=="ready"' >/dev/null
 echo 'Preflight PASS: two healthy tasks on distinct EC2 hosts and both matching ALB targets.'
+if [[ "${1:-}" == --check-only ]]; then
+  echo "Staging task definition: $rev"
+  exit 0
+fi
 docker run --rm -v "$PWD/deploy/aws/blue-green:/tests:ro" grafana/k6:0.54.0 run /tests/staging-smoke.js
 aws ecs describe-services --cluster "$cluster" --services "$service" --output json | jq -e '.services[0]|.runningCount==2 and .pendingCount==0 and .deployments[0].rolloutState=="COMPLETED"' >/dev/null
 aws elbv2 describe-target-health --target-group-arn "$target" --output json | jq -e --argjson ips "$ips" '[.TargetHealthDescriptions[]|select(.TargetHealth.State=="healthy")|.Target.Id]|unique|.==$ips' >/dev/null
