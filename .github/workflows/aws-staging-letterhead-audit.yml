@@ -45,6 +45,8 @@ jobs:
           aws ecs describe-services --cluster "$cluster" --services "$web" "$jobs" --output json |
             jq '[.services[] | {serviceName,taskDefinition,runningCount,pendingCount,desiredCount,
               strategy:.deploymentConfiguration.strategy,bakeMinutes:.deploymentConfiguration.bakeTimeInMinutes,rollback:.deploymentConfiguration.alarms.rollback}]'
+          aws ecs describe-services --cluster "$cluster" --services "$jobs" \
+            --query 'services[0].{placement:placementConstraints,events:events[0:6].[createdAt,message]}' --output json
           current="$(aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 10 \
             --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
           if [[ -n "$current" && "$current" != None ]]; then
