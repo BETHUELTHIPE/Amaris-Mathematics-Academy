@@ -55,3 +55,16 @@ TLS behavior, IPv4 availability or field Core Web Vitals. Authenticated tests
 remain blocked until dedicated synthetic credentials and HTTPS/sandbox settings
 are verified. The existing quality/security workflow also runs on this stacked
 PR; its release/publish jobs remain disabled for pull_request events.
+
+The initial ALB tunnel did not return an HTTP response. The connection now
+resolves a healthy private IPv4 target (port 8080) from the active
+`amaris-web-staging-stateless` service's target group, rather than assuming the
+SSM node can route to public IPv6. This bypasses the ALB for UI diagnostics and
+must not be reported as an ALB, public TLS or public performance pass.
+
+Fresh December dependency discovery identified 45 advisory entries across
+DRF 3.17.2 and Pillow 12.3.0. Pins are raised to DRF 3.18.3 and Pillow 13.0.0;
+the normal audit and Django tests must pass before treating that blocker as fixed.
+Upstream compatibility notes:
+- https://www.django-rest-framework.org/community/release-notes/#318x-series
+- https://pillow.readthedocs.io/en/stable/releasenotes/13.0.0.html

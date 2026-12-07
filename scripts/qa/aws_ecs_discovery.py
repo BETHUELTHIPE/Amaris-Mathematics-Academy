@@ -23,6 +23,7 @@ ALLOWED = {
     ("ecs", "list-tasks"),
     ("ecs", "describe-tasks"),
     ("elbv2", "describe-target-groups"),
+    ("elbv2", "describe-target-health"),
     ("elbv2", "describe-load-balancers"),
     ("elbv2", "describe-listeners"),
     ("acm", "describe-certificate"),
@@ -223,7 +224,7 @@ def main():
         report["endpoint_checks"].append(probe)
     report["ssm_instances"] = []
     try:
-        instances = aws("ec2", "describe-instances", "--filters", "Name=ip-address,Values=16.171.164.5", "--query", "Reservations[].Instances[].{id:InstanceId,state:State.Name,type:InstanceType}")
+        instances = aws("ec2", "describe-instances", "--filters", "Name=ip-address,Values=16.171.164.5", "--query", "Reservations[].Instances[].{id:InstanceId,state:State.Name,type:InstanceType,private_ip:PrivateIpAddress,ipv6:NetworkInterfaces[].Ipv6Addresses[].Ipv6Address,vpc:VpcId}")
         for instance in instances:
             managed = aws("ssm", "describe-instance-information", "--filters", "Key=InstanceIds,Values=" + instance["id"], "--query", "InstanceInformationList[].{id:InstanceId,ping:PingStatus,platform:PlatformType,agent:AgentVersion}")
             report["ssm_instances"].append({"instance": instance, "ssm": managed})

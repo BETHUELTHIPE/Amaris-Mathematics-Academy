@@ -1,5 +1,6 @@
 """Connect only to the authorized staging ALB through the existing SSM node."""
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ def main():
     args = parser.parse_args()
     transport = os.environ.get("QA_TRANSPORT")
     source = "http://" + HOST
+    remote_host, remote_port = HOST, 80
     if transport not in {"direct", "ssm"}:
         raise RuntimeError("No verified staging transport was selected.")
     process = None
@@ -47,7 +49,35 @@ def main():
         if transport == "ssm":
             if aws("sts", "get-caller-identity", "--query", "Account") != ACCOUNT:
                 raise RuntimeError("AWS account mismatch; no connection was opened.")
-            parameters = {"host": [HOST], "portNumber": ["80"], "localPortNumber": [str(PORT)]}
+            # The node cannot reach the ALB's IPv6 listener. Resolve one healthy,
+            # private frontend target belonging to the authorized active ECS service.
+            services = aws("ecs", "describe-services", "--cluster",
+                           "arn:aws:ecs:eu-north-1:110156539003:cluster/amaris-ecs-staging",
+                           "--services", "amaris-web-staging-stateless")
+            targets = []
+            for service in services.get("services", []):
+                if service.get("serviceName") != "amaris-web-staging-stateless" or service.get("runningCount", 0) < 1:
+                    continue
+                for balance in service.get("loadBalancers", []):
+                    group = balance.get("targetGroupArn")
+                    if not group:
+                        continue
+                    metadata = aws("elbv2", "describe-target-groups", "--target-group-arns", group)
+                    if not any(item.get("TargetType") == "ip" for item in metadata.get("TargetGroups", [])):
+                        continue
+                    health = aws("elbv2", "describe-target-health", "--target-group-arn", group)
+                    for item in health.get("TargetHealthDescriptions", []):
+                        target = item.get("Target", {})
+                        try:
+                            address = ipaddress.ip_address(target.get("Id", ""))
+                        except ValueError:
+                            continue
+                        if item.get("TargetHealth", {}).get("State") == "healthy" and address.version == 4 and address.is_private and target.get("Port") == 8080:
+                            targets.append((str(address), target["Port"]))
+            if not targets:
+                raise RuntimeError("No healthy private frontend target was discovered; no tunnel was opened.")
+            remote_host, remote_port = sorted(set(targets))[0]
+            parameters = {"host": [remote_host], "portNumber": [str(remote_port)], "localPortNumber": [str(PORT)]}
             process = subprocess.Popen(
                 ["aws", "ssm", "start-session", "--region", "eu-north-1",
                  "--target", NODE, "--document-name", "AWS-StartPortForwardingSessionToRemoteHost",
@@ -82,6 +112,8 @@ def main():
             time.sleep(1)
         report = {
             "transport": transport, "source": source, "browser_base_url": base,
+            "ssm_remote_host": remote_host, "ssm_remote_port": remote_port,
+            "load_balancer_bypassed": transport == "ssm",
             "status": "PASS" if ready else "BLOCKED", "probe": last,
             "scope": "existing-node port forwarding only; no remote shell commands or infrastructure changes",
             "performance_limit": "SSM transport lab timings do not establish public Internet performance",
