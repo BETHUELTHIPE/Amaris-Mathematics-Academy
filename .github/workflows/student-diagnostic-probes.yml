@@ -1,0 +1,82 @@
+name: Student diagnostic probes
+
+on:
+  push:
+    branches: [codex/aws-student-diagnostics]
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: npm ci
+      - run: pip install -r e2e/requirements.txt
+      - run: python -m playwright install --with-deps firefox
+      - name: Diagnose public-page browser errors in the isolated preview
+        env:
+          NODE_ENV: development
+          E2E_SYNTHETIC_STUDENT: "true"
+          CMS_API_URL: http://127.0.0.1:3001/api/v1
+          CSP_REPORT_ONLY: "true"
+        run: |
+          python -u - <<'PY' >/tmp/diagnostic-cms.log 2>&1 &
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(204 if self.path == "/health" else 404)
+                  self.end_headers()
+          ThreadingHTTPServer(("127.0.0.1", 3001), Handler).serve_forever()
+          PY
+          cms_pid=$!
+          npm run dev:ci >/tmp/diagnostic-site.log 2>&1 &
+          site_pid=$!
+          trap 'kill "$cms_pid" "$site_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl --fail --silent http://127.0.0.1:3000/ >/dev/null; then break; fi
+            sleep 1
+          done
+          python ../scripts/qa/diagnostic_local.py
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r frontend/e2e/requirements.txt
+      - run: python -m playwright install --with-deps firefox
+      - name: Install Session Manager plugin on disposable runner
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb --output /tmp/ssm-plugin.deb
+          sudo dpkg -i /tmp/ssm-plugin.deb
+      - name: Inspect public routes and anonymous gate without student data
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: eu-north-1
+          AWS_DEFAULT_REGION: eu-north-1
+          AWS_PAGER: ""
+          AWS_CLI_AUTO_PROMPT: "off"
+          AWS_STUDENT_BASE_URL: http://127.0.0.1:4310
+          QA_TRANSPORT: ssm
+        run: python scripts/qa/aws_student_connection.py browser
