@@ -28,6 +28,7 @@ jobs:
     environment: staging
     outputs:
       base_url: ${{ steps.discovery.outputs.base_url }}
+      transport: ${{ steps.discovery.outputs.transport }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,12 +58,51 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  browser:
-    name: AWS student browser checks (${{ matrix.browser }})
+
+  connection:
+    name: Verify existing SSM staging connection
     needs: discover
     if: needs.discover.outputs.base_url != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install AWS Session Manager plugin on disposable runner
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb --output /tmp/session-manager-plugin.deb
+          sudo dpkg -i /tmp/session-manager-plugin.deb
+          session-manager-plugin --version
+      - name: Probe staging HTML through the selected connection
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: eu-north-1
+          AWS_DEFAULT_REGION: eu-north-1
+          AWS_PAGER: ""
+          AWS_CLI_AUTO_PROMPT: "off"
+          QA_TRANSPORT: ${{ needs.discover.outputs.transport }}
+          AWS_STUDENT_BASE_URL: ${{ needs.discover.outputs.base_url }}
+        run: python scripts/qa/aws_student_connection.py probe
+      - name: Preserve sanitized connection result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-staging-connection
+          path: artifacts/aws-staging/connection.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  browser:
+    name: AWS student browser checks (${{ matrix.browser }})
+    needs: [discover, connection]
+    if: needs.discover.outputs.base_url != ''
+    runs-on: ubuntu-latest
     timeout-minutes: 45
+    environment: staging
     strategy:
       fail-fast: false
       matrix:
@@ -78,12 +118,25 @@ jobs:
         run: pip install -r frontend/e2e/requirements.txt
       - name: Install browser and system dependencies
         run: python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Install AWS Session Manager plugin on disposable runner
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb --output /tmp/session-manager-plugin.deb
+          sudo dpkg -i /tmp/session-manager-plugin.deb
+          session-manager-plugin --version
       - name: Audit public student routes and access gates
         env:
           AWS_STUDENT_BASE_URL: ${{ needs.discover.outputs.base_url }}
           AWS_DISCOVERY_CONFIRMED: "true"
           QA_BROWSER: ${{ matrix.browser }}
-        run: python scripts/qa/aws_student_browser.py
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: eu-north-1
+          AWS_DEFAULT_REGION: eu-north-1
+          AWS_PAGER: ""
+          AWS_CLI_AUTO_PROMPT: "off"
+          QA_TRANSPORT: ${{ needs.discover.outputs.transport }}
+        run: python scripts/qa/aws_student_connection.py browser
       - name: Preserve route results and screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -95,12 +148,13 @@ jobs:
 
   performance:
     name: AWS Lighthouse (${{ matrix.profile }})
-    needs: [discover, browser]
+    needs: [discover, connection, browser]
     if: >-
-      always() && needs.discover.result == 'success' &&
+      always() && needs.discover.result == 'success' && needs.connection.result == 'success' &&
       needs.discover.outputs.base_url != ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    environment: staging
     strategy:
       fail-fast: false
       matrix:
@@ -120,12 +174,25 @@ jobs:
       - name: Install locked Lighthouse dependencies without lifecycle scripts
         working-directory: frontend
         run: npm ci --ignore-scripts --no-fund
+      - name: Install AWS Session Manager plugin on disposable runner
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb --output /tmp/session-manager-plugin.deb
+          sudo dpkg -i /tmp/session-manager-plugin.deb
+          session-manager-plugin --version
       - name: Measure deployed AWS student entry routes
         env:
           AWS_STUDENT_BASE_URL: ${{ needs.discover.outputs.base_url }}
           AWS_DISCOVERY_CONFIRMED: "true"
           QA_PERF_PROFILE: ${{ matrix.profile }}
-        run: node scripts/qa/aws_student_performance.mjs
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: eu-north-1
+          AWS_DEFAULT_REGION: eu-north-1
+          AWS_PAGER: ""
+          AWS_CLI_AUTO_PROMPT: "off"
+          QA_TRANSPORT: ${{ needs.discover.outputs.transport }}
+        run: python scripts/qa/aws_student_connection.py performance
       - name: Preserve raw Lighthouse reports and summary
         if: always()
         uses: actions/upload-artifact@v4

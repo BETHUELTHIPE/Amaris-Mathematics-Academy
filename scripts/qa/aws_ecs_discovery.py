@@ -229,17 +229,26 @@ def main():
             report["ssm_instances"].append({"instance": instance, "ssm": managed})
     except RuntimeError as error:
         report.setdefault("warnings", []).append(str(error))
-    report["browser_base_url"] = selected
-    report["student_test_status"] = "READY_TO_TEST" if selected else "BLOCKED_NO_REACHABLE_ENDPOINT"
+    tunnel_available = any(
+        item["instance"]["id"] == "i-02855f007d15af597" and
+        item["instance"].get("state") == "running" and
+        any(node.get("ping") == "Online" for node in item["ssm"])
+        for item in report["ssm_instances"]
+    ) and "http://amaris-staging-alb-1489821288.eu-north-1.elb.amazonaws.com" in candidates
+    transport = "direct" if selected else ("ssm" if tunnel_available else "")
+    report["transport"] = transport
+    report["browser_base_url"] = selected or ("http://127.0.0.1:4310" if tunnel_available else None)
+    report["student_test_status"] = "READY_TO_TEST" if selected else ("SSM_CONNECTION_PENDING" if tunnel_available else "BLOCKED_NO_REACHABLE_ENDPOINT")
     # A previous candidate output is superseded by the last value for this key.
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
-            stream.write("base_url=" + (selected or "") + "\n")
+            stream.write("base_url=" + (report["browser_base_url"] or "") + "\n")
+            stream.write("transport=" + transport + "\n")
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n")
     print("AMARIS_AWS_DISCOVERY=" + json.dumps(report, separators=(",", ":")))
-    return 0 if selected else 2
+    return 0 if transport else 2
 
 if __name__ == "__main__":
     try:

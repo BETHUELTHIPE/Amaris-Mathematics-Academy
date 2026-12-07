@@ -38,3 +38,20 @@ or signed-in page performance.
 Real signup/verification, password login, enrolled lessons/progress, sandbox
 settlement and confirmed bookings remain NOT RUN until HTTPS, synthetic student
 credentials and sandbox payment configuration have been verified.
+
+## Existing-node SSM transport
+
+When the IPv6-only staging ALB cannot be reached by the runner, discovery selects
+SSM only if the previously supplied EC2 node `i-02855f007d15af597` is online.
+A separate connection gate forwards runner loopback port 4310 to that ALB on
+port 80 using AWS-StartPortForwardingSessionToRemoteHost. No remote shell command,
+security group, load balancer, ECS Exec, deployment or paid resource is changed.
+The plugin is installed from the official AWS package on disposable runners,
+before credentials are supplied. Each browser/performance job closes its own
+session and strips AWS credentials and runner tokens from test child processes.
+
+SSM timings include tunnel overhead and do not establish public-site latency,
+TLS behavior, IPv4 availability or field Core Web Vitals. Authenticated tests
+remain blocked until dedicated synthetic credentials and HTTPS/sandbox settings
+are verified. The existing quality/security workflow also runs on this stacked
+PR; its release/publish jobs remain disabled for pull_request events.

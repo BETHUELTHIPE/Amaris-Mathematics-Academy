@@ -1,0 +1,133 @@
+"""Connect only to the authorized staging ALB through the existing SSM node."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import build_opener, HTTPRedirectHandler
+
+from aws_ecs_discovery import aws, ACCOUNT
+
+NODE = "i-02855f007d15af597"
+HOST = "amaris-staging-alb-1489821288.eu-north-1.elb.amazonaws.com"
+PORT = 4310
+BASE = f"http://127.0.0.1:{PORT}"
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("probe", "browser", "performance"))
+    args = parser.parse_args()
+    transport = os.environ.get("QA_TRANSPORT")
+    source = "http://" + HOST
+    if transport not in {"direct", "ssm"}:
+        raise RuntimeError("No verified staging transport was selected.")
+    process = None
+    reader = None
+    state = {"session": None, "error": None}
+    def collect():
+        # Keep session output out of logs/artifacts: tokens must never be disclosed.
+        for line in process.stdout:
+            match = re.search(r"Starting session with SessionId:\s*([A-Za-z0-9_.:@-]+)", line)
+            if match:
+                state["session"] = match.group(1)
+            match = re.search(r"An error occurred \(([A-Za-z0-9]+)\)", line)
+            if match:
+                state["error"] = match.group(1)
+    try:
+        if transport == "ssm":
+            if aws("sts", "get-caller-identity", "--query", "Account") != ACCOUNT:
+                raise RuntimeError("AWS account mismatch; no connection was opened.")
+            parameters = {"host": [HOST], "portNumber": ["80"], "localPortNumber": [str(PORT)]}
+            process = subprocess.Popen(
+                ["aws", "ssm", "start-session", "--region", "eu-north-1",
+                 "--target", NODE, "--document-name", "AWS-StartPortForwardingSessionToRemoteHost",
+                 "--parameters", json.dumps(parameters),
+                 "--reason", "Read-only Amaris staging student browser QA"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                start_new_session=True,
+            )
+            reader = threading.Thread(target=collect, daemon=True)
+            reader.start()
+            base = BASE
+        else:
+            base = os.environ["AWS_STUDENT_BASE_URL"].rstrip("/")
+            if base != source and not base.startswith("https://"):
+                raise RuntimeError("Unexpected staging endpoint.")
+        opener = build_opener(NoRedirect)
+        ready = False
+        last = "NO_HTTP_RESPONSE"
+        for _ in range(30):
+            if process is not None and process.poll() is not None:
+                raise RuntimeError("SSM connection failed (" + (state["error"] or "PLUGIN_EXIT") + ").")
+            try:
+                with opener.open(base + "/", timeout=3) as response:
+                    ready = response.status == 200 and "text/html" in response.headers.get("Content-Type", "")
+                    last = "HTTP_" + str(response.status)
+                    if ready:
+                        break
+            except HTTPError as error:
+                last = "HTTP_" + str(error.code)
+            except (URLError, OSError, TimeoutError):
+                pass
+            time.sleep(1)
+        report = {
+            "transport": transport, "source": source, "browser_base_url": base,
+            "status": "PASS" if ready else "BLOCKED", "probe": last,
+            "scope": "existing-node port forwarding only; no remote shell commands or infrastructure changes",
+            "performance_limit": "SSM transport lab timings do not establish public Internet performance",
+        }
+        output = Path("artifacts/aws-staging/connection.json")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2) + "\n")
+        print("AMARIS_SSM_CONNECTION=" + json.dumps(report), flush=True)
+        if not ready:
+            raise RuntimeError("Staging HTTP readiness failed through the selected transport (" + last + ").")
+        if args.mode == "probe":
+            return 0
+        # Browser and Node children receive no AWS credentials or runner access tokens.
+        child_env = {key: value for key, value in os.environ.items()
+                     if not key.startswith(("AWS_", "ACTIONS_", "INPUT_")) and key != "GITHUB_TOKEN"}
+        child_env.update(AWS_STUDENT_BASE_URL=base, AWS_DISCOVERY_CONFIRMED="true",
+                         AWS_STUDENT_SOURCE_URL=source, QA_TRANSPORT=transport)
+        command = ([sys.executable, "scripts/qa/aws_student_browser.py"] if args.mode == "browser"
+                   else ["node", "scripts/qa/aws_student_performance.mjs"])
+        return subprocess.run(command, env=child_env, check=False).returncode
+    finally:
+        if process is not None:
+            if state["session"]:
+                # Explicitly close our own session; do not list or terminate other sessions.
+                try:
+                    subprocess.run(
+                        ["aws", "ssm", "terminate-session", "--region", "eu-north-1",
+                         "--session-id", state["session"]],
+                        capture_output=True, timeout=20, check=False,
+                    )
+                except subprocess.TimeoutExpired:
+                    print("Session termination API timed out; stopping the local tunnel.", file=sys.stderr)
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+            if reader:
+                reader.join(timeout=3)
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        raise SystemExit(main())
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        print("Staging connection blocked: " + str(error), file=sys.stderr)
+        raise SystemExit(1)
