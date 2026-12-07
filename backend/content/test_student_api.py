@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import override_settings
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.test import APIRequestFactory, APITestCase
 
@@ -178,6 +180,39 @@ class StudentJourneyApiTests(APITestCase):
                 email=student.email,
             )
         )
+
+
+    def test_dashboard_first_lesson_is_published_ordered_and_student_scoped(self):
+        self.authenticate()
+        module = self.lesson.module
+        Lesson.objects.create(
+            module=module, title="Draft", slug="draft", order=0, is_published=False,
+        )
+        self.lesson.publish_at = timezone.now() + timedelta(days=1)
+        self.lesson.save(update_fields=["publish_at"])
+        available = Lesson.objects.create(
+            module=module, title="Available lesson", slug="available", order=2, is_published=True,
+        )
+        hidden_module = CourseModule.objects.create(
+            course=self.course, title="Hidden module", order=0, is_published=False,
+        )
+        Lesson.objects.create(
+            module=hidden_module, title="Hidden", slug="hidden", order=0, is_published=True,
+        )
+        response = self.client.get(reverse("student-courses"), secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data[0]["first_lesson"], {"slug": available.slug, "title": available.title})
+        self.assertIsNone(response.data[0]["resume"]["last_lesson"])
+
+        self.authenticate(self.other)
+        response = self.client.get(reverse("student-courses"), secure=True)
+        self.assertEqual(response.data, [])
+
+        self.authenticate()
+        available.is_published = False
+        available.save(update_fields=["is_published"])
+        response = self.client.get(reverse("student-courses"), secure=True)
+        self.assertIsNone(response.data[0]["first_lesson"])
 
     def test_checkout_creation_and_status_polling_use_server_owned_facts(self):
         self.authenticate()

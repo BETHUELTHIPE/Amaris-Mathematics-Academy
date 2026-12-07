@@ -55,25 +55,35 @@ def main():
                            "arn:aws:ecs:eu-north-1:110156539003:cluster/amaris-ecs-staging",
                            "--services", "amaris-web-staging-stateless")
             targets = []
+            target_report = []
             for service in services.get("services", []):
                 if service.get("serviceName") != "amaris-web-staging-stateless" or service.get("runningCount", 0) < 1:
                     continue
                 for balance in service.get("loadBalancers", []):
                     group = balance.get("targetGroupArn")
-                    if not group:
+                    if not group or balance.get("containerPort") != 8080:
                         continue
                     metadata = aws("elbv2", "describe-target-groups", "--target-group-arns", group)
-                    if not any(item.get("TargetType") == "ip" for item in metadata.get("TargetGroups", [])):
-                        continue
+                    target_type = next((item.get("TargetType") for item in metadata.get("TargetGroups", [])), None)
                     health = aws("elbv2", "describe-target-health", "--target-group-arn", group)
                     for item in health.get("TargetHealthDescriptions", []):
                         target = item.get("Target", {})
+                        target_report.append({"type": target_type, "id": target.get("Id"), "port": target.get("Port"),
+                                              "health": item.get("TargetHealth", {}).get("State")})
+                        if item.get("TargetHealth", {}).get("State") != "healthy":
+                            continue
+                        host = target.get("Id", "")
+                        if target_type == "instance" and re.fullmatch(r"i-[0-9a-f]+", host):
+                            instances = aws("ec2", "describe-instances", "--instance-ids", host,
+                                            "--query", "Reservations[].Instances[].PrivateIpAddress")
+                            host = next(iter(instances), "")
                         try:
-                            address = ipaddress.ip_address(target.get("Id", ""))
+                            address = ipaddress.ip_address(host)
                         except ValueError:
                             continue
-                        if item.get("TargetHealth", {}).get("State") == "healthy" and address.version == 4 and address.is_private and target.get("Port") == 8080:
+                        if address.version == 4 and address.is_private and 1 <= target.get("Port", 0) <= 65535:
                             targets.append((str(address), target["Port"]))
+            print("AMARIS_SSM_TARGETS=" + json.dumps(target_report[:10]), flush=True)
             if not targets:
                 raise RuntimeError("No healthy private frontend target was discovered; no tunnel was opened.")
             remote_host, remote_port = sorted(set(targets))[0]

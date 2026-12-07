@@ -297,9 +297,15 @@ class ResumeSerializer(serializers.Serializer):
     progress_updated_at = serializers.DateTimeField(allow_null=True)
 
 
+class StudentCourseFirstLessonSerializer(serializers.Serializer):
+    slug = serializers.SlugField()
+    title = serializers.CharField()
+
+
 class StudentCourseEnrollmentSerializer(serializers.Serializer):
     course = CourseIdentitySerializer()
     resume = ResumeSerializer()
+    first_lesson = StudentCourseFirstLessonSerializer(allow_null=True)
 
 
 class LessonVideoSerializer(serializers.Serializer):

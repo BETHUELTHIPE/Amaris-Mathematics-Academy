@@ -21,6 +21,7 @@ export type ResumeState = {
 export type StudentCourse = {
   course: { slug: string; title: string };
   resume: ResumeState;
+  first_lesson?: { slug: string; title: string } | null;
 };
 
 export type CheckoutSession = {
