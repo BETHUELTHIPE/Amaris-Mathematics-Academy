@@ -14,6 +14,7 @@ ARTIFACT_DIR = Path(os.getenv("E2E_ARTIFACT_DIR", "artifacts/e2e"))
 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 
 VIEWPORTS = {
+    "small-mobile": {"width": 320, "height": 740},
     "mobile": {"width": 390, "height": 844},
     "tablet": {"width": 834, "height": 1112},
     "desktop": {"width": 1440, "height": 1000},
@@ -55,7 +56,7 @@ def assert_no_horizontal_overflow(page: Page, surface: str) -> None:
 def check_navigation(page: Page, viewport_name: str) -> None:
     goto(page, "/")
     require(page.get_by_role("link", name="Amaris Mathematics Academy home").is_visible(), "Home link is not visible")
-    if viewport_name in {"mobile", "tablet"}:
+    if viewport_name in {"small-mobile", "mobile", "tablet"}:
         menu = page.locator("summary").filter(has_text="Menu")
         require(menu.is_visible(), f"Compact navigation menu is missing on {viewport_name}")
         menu.click()
@@ -168,6 +169,35 @@ def check_dashboard(page: Page) -> None:
     assert_no_horizontal_overflow(page, "dashboard")
 
 
+
+def check_dashboard_course_states(page: Page) -> None:
+    cookie = {"name": "e2e-student-courses", "value": "enrolled", "url": BASE_URL}
+    try:
+        page.context.add_cookies([cookie])
+        goto(page, "/dashboard")
+        start = page.locator('#my-courses a[href="/learn/responsive-synthetic-mathematics/algebra?t=0"]')
+        resume = page.locator('#my-courses a[href="/learn/responsive-synthetic-resume/algebra?t=347"]')
+        require(start.is_visible(), "Enrolled student cannot start the first published lesson")
+        require(resume.is_visible(), "Existing lesson resume position is not preserved")
+        assert_no_horizontal_overflow(page, "enrolled dashboard with long course title")
+        start.click()
+        page.get_by_role("heading", name="Algebra foundations", exact=True).wait_for(state="visible")
+        require(page.get_by_text("Resume position 0:00", exact=True).is_visible(), "New lesson did not start at zero")
+        assert_no_horizontal_overflow(page, "protected lesson with long content")
+        goto(page, "/learn/responsive-synthetic-resume/algebra?t=347")
+        require(page.get_by_text("Resume position 5:47", exact=True).is_visible(), "Saved lesson position is incorrect")
+        assert_no_horizontal_overflow(page, "resumed lesson")
+
+        page.context.add_cookies([{**cookie, "value": "unavailable"}])
+        goto(page, "/dashboard")
+        require(page.get_by_role("status").is_visible(), "Course outage has no visible recovery state")
+        require(page.get_by_role("link", name="Try loading courses again").is_visible(), "Course outage has no retry link")
+        require(page.get_by_text("Your course shelf is waiting.", exact=True).count() == 0, "Outage is falsely shown as no enrollments")
+        assert_no_horizontal_overflow(page, "dashboard service outage")
+    finally:
+        page.context.clear_cookies(name="e2e-student-courses")
+
+
 def check_table(page: Page) -> None:
     goto(page, "/documents/invoice")
     table = page.get_by_role("table")
@@ -213,6 +243,7 @@ CHECKS = (
     ("offline-recovery", check_offline_recovery),
     ("slow-submission", check_slow_submission),
     ("dashboard", check_dashboard),
+    ("dashboard-course-states", check_dashboard_course_states),
     ("tables", check_table),
     ("checkout", check_checkout),
     ("lesson-interface", check_lesson_interface),

@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { cookies } from "next/headers";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { requireVerifiedStudent } from "@/lib/auth";
 
@@ -173,12 +174,51 @@ export async function getStudentLiveClassBooking(
   );
 }
 
+
+// Compiled out of production by the existing non-production E2E flag.
+function syntheticResume(courseSlug: string, started: boolean): ResumeState {
+  return {
+    course_slug: courseSlug, enrollment_status: "active",
+    progress_percent: started ? 42 : 0, last_position_seconds: started ? 347 : 0,
+    last_lesson: started ? { id: 1, slug: "algebra", title: "Algebra foundations", module: "Algebra" } : null,
+    progress_updated_at: null,
+  };
+}
+
 export async function getStudentCourses(): Promise<StudentCourse[]> {
-  if (__E2E_SYNTHETIC_STUDENT__) return [];
+  if (__E2E_SYNTHETIC_STUDENT__) {
+    const state = (await cookies()).get("e2e-student-courses")?.value;
+    if (state === "unavailable") throw new Error("Synthetic course-service outage.");
+    if (state !== "enrolled") return [];
+    return [
+      {
+        course: { slug: "responsive-synthetic-mathematics", title: "Mathematics" + "LongTitle".repeat(12) },
+        resume: syntheticResume("responsive-synthetic-mathematics", false),
+        first_lesson: { slug: "algebra", title: "Algebra foundations" },
+      },
+      {
+        course: { slug: "responsive-synthetic-resume", title: "Continue synthetic mathematics" },
+        resume: syntheticResume("responsive-synthetic-resume", true),
+        first_lesson: { slug: "algebra", title: "Algebra foundations" },
+      },
+    ];
+  }
   return studentFetch<StudentCourse[]>("/student/courses/");
 }
 
 export async function getProtectedLesson(courseSlug: string, lessonSlug: string): Promise<ProtectedLesson> {
+  if (__E2E_SYNTHETIC_STUDENT__ && ["responsive-synthetic-mathematics", "responsive-synthetic-resume"].includes(courseSlug) && lessonSlug === "algebra") {
+    return {
+      course_slug: courseSlug, course_title: "Synthetic Mathematics",
+      lesson: {
+        id: 1, slug: lessonSlug, title: "Algebra foundations",
+        summary: "Synthetic lesson for browser layout checks.",
+        lesson_body: "Synthetic lesson content. " + "LongContent".repeat(24),
+        duration_minutes: 20, module: "Algebra", video: null,
+      },
+      resume: syntheticResume(courseSlug, courseSlug.endsWith("-resume")),
+    };
+  }
   return studentFetch<ProtectedLesson>(
     `/student/lessons/${encodeURIComponent(courseSlug)}/${encodeURIComponent(lessonSlug)}/`,
   );
