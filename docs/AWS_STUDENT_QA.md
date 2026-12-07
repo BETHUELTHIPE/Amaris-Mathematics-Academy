@@ -80,3 +80,19 @@ The frontend refresh uses explicit patched framework versions and normal npm
 resolution, without --force or --legacy-peer-deps. A patch-only Satori override
 raises fflate 0.7.4 to 0.7.5 for GHSA-px8p-9vwx-vf98. The existing private braces
 mitigation is preserved. Audit results must be refreshed from the final lock.
+
+## User-confirmed synthetic student
+
+The user confirmed STAGING_STUDENT_EMAIL and STAGING_STUDENT_PASSWORD are
+configured for a dedicated synthetic staging student. The student job consumes
+those secrets only after the connection gate passes. It can test password
+login, private layouts at all five widths, a linked enrolled lesson, a small
+saved-position update and reload, sandbox-only checkout inspection and logout.
+It never submits the gateway form, captures private screenshots or stores
+browser state. Signup/email, payment settlement and booking/notification
+delivery are separately NOT RUN. The SSM path is an encrypted staging lab
+connection and does not verify public HTTPS, cookie transport or field timing.
+
+At 0ea2324, all 134 responsive/browser checks passed. The prior full Django
+suite passed 117 tests. A source-location architecture assertion needed to
+follow the extracted security middleware; its security requirements remain.

@@ -26,7 +26,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("probe", "browser", "performance"))
+    parser.add_argument("mode", choices=("probe", "browser", "performance", "student"))
     args = parser.parse_args()
     transport = os.environ.get("QA_TRANSPORT")
     source = "http://" + HOST
@@ -36,10 +36,14 @@ def main():
         raise RuntimeError("No verified staging transport was selected.")
     process = None
     reader = None
-    state = {"session": None, "error": None}
+    state = {"session": None, "error": None, "port_opened": False, "remote_connection_failed": False}
     def collect():
         # Keep session output out of logs/artifacts: tokens must never be disclosed.
         for line in process.stdout:
+            if "Port " in line and "opened" in line:
+                state["port_opened"] = True
+            if "Connection to destination port failed" in line or "Unable to connect to destination" in line:
+                state["remote_connection_failed"] = True
             match = re.search(r"Starting session with SessionId:\s*([A-Za-z0-9_.:@-]+)", line)
             if match:
                 state["session"] = match.group(1)
@@ -185,14 +189,18 @@ def main():
                         break
             except HTTPError as error:
                 last = "HTTP_" + str(error.code)
-            except (URLError, OSError, TimeoutError):
-                pass
+            except (URLError, OSError, TimeoutError) as error:
+                reason = getattr(error, "reason", error)
+                last = "NETWORK_" + type(reason).__name__ + "_" + str(getattr(reason, "errno", ""))
+
             time.sleep(1)
         report = {
             "transport": transport, "source": source, "browser_base_url": base,
             "ssm_remote_host": remote_host, "ssm_remote_port": remote_port,
             "load_balancer_bypassed": transport == "ssm", "target_source": target_source,
             "status": "PASS" if ready else "BLOCKED", "probe": last,
+            "session_started": bool(state["session"]), "local_port_opened": state["port_opened"],
+            "remote_connection_failed": state["remote_connection_failed"],
             "scope": "existing-node port forwarding only; no remote shell commands or infrastructure changes",
             "performance_limit": "SSM transport lab timings do not establish public Internet performance",
         }
@@ -200,6 +208,19 @@ def main():
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(report, indent=2) + "\n")
         print("AMARIS_SSM_CONNECTION=" + json.dumps(report), flush=True)
+        if not ready and transport == "ssm":
+            try:
+                node = aws("ec2", "describe-instances", "--instance-ids", NODE,
+                           "--query", "Reservations[].Instances[].{vpc:VpcId,subnet:SubnetId,groups:SecurityGroups[].GroupId}")
+                interfaces = aws("ec2", "describe-network-interfaces", "--filters",
+                                 "Name=addresses.private-ip-address,Values=" + remote_host,
+                                 "--query", "NetworkInterfaces[].{vpc:VpcId,subnet:SubnetId,groups:Groups[].GroupId}")
+                group_ids = sorted({group for item in node + interfaces for group in item.get("groups", [])})
+                permissions = aws("ec2", "describe-security-groups", "--group-ids", *group_ids,
+                                  "--query", "SecurityGroups[].{id:GroupId,inbound:IpPermissions[].{protocol:IpProtocol,from:FromPort,to:ToPort,ipv4:IpRanges[].CidrIp,ipv6:Ipv6Ranges[].CidrIpv6,groups:UserIdGroupPairs[].GroupId},outbound:IpPermissionsEgress[].{protocol:IpProtocol,from:FromPort,to:ToPort,ipv4:IpRanges[].CidrIp,ipv6:Ipv6Ranges[].CidrIpv6,groups:UserIdGroupPairs[].GroupId}}") if group_ids else []
+                print("AMARIS_SSM_NETWORK=" + json.dumps({"node": node, "task_interfaces": interfaces, "permissions": permissions}), flush=True)
+            except RuntimeError as error:
+                print("Network metadata unavailable: " + str(error), file=sys.stderr)
         if not ready:
             raise RuntimeError("Staging HTTP readiness failed through the selected transport (" + last + ").")
         if args.mode == "probe":
@@ -209,8 +230,12 @@ def main():
                      if not key.startswith(("AWS_", "ACTIONS_", "INPUT_")) and key != "GITHUB_TOKEN"}
         child_env.update(AWS_STUDENT_BASE_URL=base, AWS_DISCOVERY_CONFIRMED="true",
                          AWS_STUDENT_SOURCE_URL=source, QA_TRANSPORT=transport)
-        command = ([sys.executable, "scripts/qa/aws_student_browser.py"] if args.mode == "browser"
-                   else ["node", "scripts/qa/aws_student_performance.mjs"])
+        commands = {
+            "browser": [sys.executable, "scripts/qa/aws_student_browser.py"],
+            "student": [sys.executable, "scripts/qa/aws_student_journey.py"],
+            "performance": ["node", "scripts/qa/aws_student_performance.mjs"],
+        }
+        command = commands[args.mode]
         return subprocess.run(command, env=child_env, check=False).returncode
     finally:
         if process is not None:

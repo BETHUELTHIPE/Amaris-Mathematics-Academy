@@ -31,6 +31,8 @@ ALLOWED = {
     ("elbv2", "describe-rules"),
     ("cloudfront", "list-distributions"),
     ("ec2", "describe-instances"),
+    ("ec2", "describe-network-interfaces"),
+    ("ec2", "describe-security-groups"),
     ("ssm", "describe-instance-information"),
 }
 

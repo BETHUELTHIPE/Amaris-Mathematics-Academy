@@ -201,3 +201,49 @@ jobs:
           path: artifacts/aws-performance/
           if-no-files-found: warn
           retention-days: 7
+
+  student:
+    name: Synthetic student login, lessons, progress and sandbox inspection
+    needs: [discover, connection]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install pinned browser dependency
+        run: pip install -r frontend/e2e/requirements.txt
+      - name: Install Chromium and system dependencies
+        run: python -m playwright install --with-deps chromium
+      - name: Install AWS Session Manager plugin on disposable runner
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb --output /tmp/session-manager-plugin.deb
+          sudo dpkg -i /tmp/session-manager-plugin.deb
+          session-manager-plugin --version
+      - name: Test the user-confirmed synthetic staging student
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: eu-north-1
+          AWS_DEFAULT_REGION: eu-north-1
+          AWS_PAGER: ""
+          AWS_CLI_AUTO_PROMPT: "off"
+          QA_TRANSPORT: ${{ needs.discover.outputs.transport }}
+          AWS_STUDENT_BASE_URL: ${{ needs.discover.outputs.base_url }}
+          STAGING_STUDENT_EMAIL: ${{ secrets.STAGING_STUDENT_EMAIL }}
+          STAGING_STUDENT_PASSWORD: ${{ secrets.STAGING_STUDENT_PASSWORD }}
+        run: python scripts/qa/aws_student_connection.py student
+      - name: Preserve sanitized student journey results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-synthetic-student-journey
+          path: artifacts/aws-student/journey.json
+          if-no-files-found: warn
+          retention-days: 7
+
