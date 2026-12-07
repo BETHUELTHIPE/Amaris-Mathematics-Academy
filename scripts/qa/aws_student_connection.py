@@ -31,6 +31,7 @@ def main():
     transport = os.environ.get("QA_TRANSPORT")
     source = "http://" + HOST
     remote_host, remote_port = HOST, 80
+    target_source = "public-alb"
     if transport not in {"direct", "ssm"}:
         raise RuntimeError("No verified staging transport was selected.")
     process = None
@@ -104,8 +105,55 @@ def main():
                         if address.version == 4 and address.is_private and 1 <= target.get("Port", 0) <= 65535:
                             targets.append((str(address), target["Port"]))
             print("AMARIS_SSM_TARGETS=" + json.dumps(target_report[:10]), flush=True)
+            target_source = "registered-alb-target"
             if not targets:
-                raise RuntimeError("No healthy private frontend target was discovered; no tunnel was opened.")
+                # A healthy ECS container does not imply registration in the ALB.
+                # Inspect only this service's running task network metadata.
+                target_source = "running-ecs-task; ALB target registration remains unverified"
+                listed = aws("ecs", "list-tasks", "--cluster",
+                             "arn:aws:ecs:eu-north-1:110156539003:cluster/amaris-ecs-staging",
+                             "--service-name", "amaris-web-staging-stateless", "--desired-status", "RUNNING")
+                arns = listed.get("taskArns", [])
+                if arns:
+                    tasks = aws("ecs", "describe-tasks", "--cluster",
+                                "arn:aws:ecs:eu-north-1:110156539003:cluster/amaris-ecs-staging",
+                                "--tasks", *arns[:10])
+                    for task in tasks.get("tasks", []):
+                        if task.get("lastStatus") != "RUNNING":
+                            continue
+                        for container in task.get("containers", []):
+                            if container.get("name") != "cms" or container.get("lastStatus") != "RUNNING":
+                                continue
+                            for interface in container.get("networkInterfaces", []):
+                                value = interface.get("privateIpv4Address", "")
+                                try:
+                                    address = ipaddress.ip_address(value)
+                                except ValueError:
+                                    continue
+                                if address.version == 4 and address.is_private:
+                                    targets.append((str(address), 8080))
+                            if targets:
+                                continue
+                            # Bridge tasks expose a dynamic hostPort on their ECS node.
+                            bindings = [item for item in container.get("networkBindings", [])
+                                        if item.get("containerPort") == 8080 and item.get("protocol", "tcp") == "tcp"]
+                            parent = task.get("containerInstanceArn")
+                            if parent and bindings:
+                                nodes = aws("ecs", "describe-container-instances", "--cluster",
+                                            "arn:aws:ecs:eu-north-1:110156539003:cluster/amaris-ecs-staging",
+                                            "--container-instances", parent,
+                                            "--query", "containerInstances[].ec2InstanceId")
+                                for node in nodes:
+                                    addresses = aws("ec2", "describe-instances", "--instance-ids", node,
+                                                    "--query", "Reservations[].Instances[].PrivateIpAddress")
+                                    for value in addresses:
+                                        address = ipaddress.ip_address(value)
+                                        if address.version == 4 and address.is_private:
+                                            targets.extend((str(address), item["hostPort"]) for item in bindings
+                                                           if 1 <= item.get("hostPort", 0) <= 65535)
+                print("AMARIS_SSM_TASK_TARGETS=" + json.dumps({"source": target_source, "targets": targets}), flush=True)
+            if not targets:
+                raise RuntimeError("No reachable candidate from the active ECS frontend task metadata; no tunnel was opened.")
             remote_host, remote_port = sorted(set(targets))[0]
             parameters = {"host": [remote_host], "portNumber": [str(remote_port)], "localPortNumber": [str(PORT)]}
             process = subprocess.Popen(
@@ -143,7 +191,7 @@ def main():
         report = {
             "transport": transport, "source": source, "browser_base_url": base,
             "ssm_remote_host": remote_host, "ssm_remote_port": remote_port,
-            "load_balancer_bypassed": transport == "ssm",
+            "load_balancer_bypassed": transport == "ssm", "target_source": target_source,
             "status": "PASS" if ready else "BLOCKED", "probe": last,
             "scope": "existing-node port forwarding only; no remote shell commands or infrastructure changes",
             "performance_limit": "SSM transport lab timings do not establish public Internet performance",

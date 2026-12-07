@@ -22,6 +22,7 @@ ALLOWED = {
     ("ecs", "describe-task-definition"),
     ("ecs", "list-tasks"),
     ("ecs", "describe-tasks"),
+    ("ecs", "describe-container-instances"),
     ("elbv2", "describe-target-groups"),
     ("elbv2", "describe-target-health"),
     ("elbv2", "describe-load-balancers"),

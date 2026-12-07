@@ -68,7 +68,7 @@ export default async function DashboardPage() {
         <div id="overview" className="grid scroll-mt-24 gap-4 sm:grid-cols-3">
           {[
             ["Active courses", String(activeCourses)],
-            ["Lessons started", String(lessonsStarted)],
+            ["Courses started", String(lessonsStarted)],
             ["Completed courses", String(completedCourses)],
           ].map(([label, value]) => <div key={label} className="rounded-2xl border border-[#dce4ef] bg-white p-6">
             <p className="text-sm text-[#60708a]">{label}</p>
