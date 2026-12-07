@@ -68,3 +68,15 @@ the normal audit and Django tests must pass before treating that blocker as fixe
 Upstream compatibility notes:
 - https://www.django-rest-framework.org/community/release-notes/#318x-series
 - https://pillow.readthedocs.io/en/stable/releasenotes/13.0.0.html
+
+Dashboard fixes add usable navigation, genuine active/completed counts, a
+distinct retry state on API failure, and first-published-lesson links with
+student-scoped API tests. Isolated non-production browser fixtures cover empty,
+enrolled, resume and unavailable states without using any student account.
+320-pixel coverage is added to the existing browser suite. These fixtures do
+not establish that live authentication, progress writes or payments work.
+
+The frontend refresh uses explicit patched framework versions and normal npm
+resolution, without --force or --legacy-peer-deps. A patch-only Satori override
+raises fflate 0.7.4 to 0.7.5 for GHSA-px8p-9vwx-vf98. The existing private braces
+mitigation is preserved. Audit results must be refreshed from the final lock.

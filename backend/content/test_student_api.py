@@ -181,23 +181,37 @@ class StudentJourneyApiTests(APITestCase):
             )
         )
 
-
     def test_dashboard_first_lesson_is_published_ordered_and_student_scoped(self):
         self.authenticate()
         module = self.lesson.module
         Lesson.objects.create(
-            module=module, title="Draft", slug="draft", order=0, is_published=False,
+            module=module,
+            title="Draft",
+            slug="draft",
+            order=0,
+            is_published=False,
         )
         self.lesson.publish_at = timezone.now() + timedelta(days=1)
         self.lesson.save(update_fields=["publish_at"])
         available = Lesson.objects.create(
-            module=module, title="Available lesson", slug="available", order=2, is_published=True,
+            module=module,
+            title="Available lesson",
+            slug="available",
+            order=2,
+            is_published=True,
         )
         hidden_module = CourseModule.objects.create(
-            course=self.course, title="Hidden module", order=0, is_published=False,
+            course=self.course,
+            title="Hidden module",
+            order=0,
+            is_published=False,
         )
         Lesson.objects.create(
-            module=hidden_module, title="Hidden", slug="hidden", order=0, is_published=True,
+            module=hidden_module,
+            title="Hidden",
+            slug="hidden",
+            order=0,
+            is_published=True,
         )
         response = self.client.get(reverse("student-courses"), secure=True)
         self.assertEqual(response.status_code, 200)
