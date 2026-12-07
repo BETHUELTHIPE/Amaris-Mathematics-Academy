@@ -151,6 +151,7 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as error:
-        record("student-setup", "BLOCKED", error_type=type(error).__name__)
+        record("student-setup", "BLOCKED", error_type=type(error).__name__,
+               reason=str(error) if isinstance(error, AssertionError) else "Setup could not complete.")
         finish()
         raise SystemExit(2)

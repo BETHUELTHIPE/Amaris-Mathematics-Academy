@@ -96,3 +96,30 @@ connection and does not verify public HTTPS, cookie transport or field timing.
 At 0ea2324, all 134 responsive/browser checks passed. The prior full Django
 suite passed 117 tests. A source-location architecture assertion needed to
 follow the extracted security middleware; its security requirements remain.
+
+## Observed AWS and build evidence (2dc3e1)
+
+The SSM connection to the running frontend on private port 3000 passed using
+the existing security-group allowance; no network rule was changed.
+All three AWS browsers initially reported 100 public-route checks passing and
+five dashboard-gate failures. A follow-up probe confirmed both dashboard and
+documents reach the login page after the streamed redirect completes. The QA
+harness now waits for the redirect before judging the gate. No authentication
+exposure was established by those initial failures.
+
+The synthetic-student job received empty values for both named student secrets.
+It stopped before login. The user has been asked for the exact names/location;
+no credential values were requested or used from chat.
+
+The patched source passed frontend lint/types/build, 46 unit tests,
+accessibility checks and median Lighthouse 100/100 on home/courses/contact for
+both desktop and mobile (three retained runs each). The deployed AWS mobile lab
+had five routes within budget, but its first homepage sample reached LCP 2.76 s
+and TBT 293.5 ms; nearest-rank p75 over three samples therefore failed the
+unchanged 2.5 s / 200 ms remote budget. This is a real retained lab finding
+through SSM, not a field Core Web Vitals result or a pass for the deployed image.
+
+Expanded local coverage added public pages and guards at all five widths.
+A focused Firefox reproduction with full-load synchronization showed no
+JavaScript errors on the inspected public routes; visual audits now await load
+before advancing to another page. Full expanded revalidation is required.

@@ -113,8 +113,14 @@ def main():
                 for path in AUTH_GATES:
                     record = {"route": path, "browser": ENGINE, "width": width, "check": "anonymous-access-gate", "status": "FAIL"}
                     try:
-                        page.goto(BASE + path, wait_until="domcontentloaded", timeout=45000)
+                        response = page.goto(BASE + path, wait_until="domcontentloaded", timeout=45000)
+                        page.wait_for_url(
+                            lambda url: urlsplit(str(url)).hostname == urlsplit(BASE).hostname and
+                            urlsplit(str(url)).path in {"/login", "/session-expired"},
+                            timeout=15000,
+                        )
                         current = urlsplit(page.url)
+                        record["http_status"] = response.status if response else None
                         record["resolved_path"] = current.path
                         allowed = current.hostname == urlsplit(BASE).hostname and current.path in {"/login", "/session-expired"}
                         record["status"] = "PASS" if allowed else "FAIL"
@@ -124,6 +130,8 @@ def main():
                         record["failures"] = [type(error).__name__ + ": " + re.sub(r"(?i)(token|key|password|authorization)[=: ]+[^ ]+", "[redacted]", str(error).splitlines()[0])[:400]]
                     results.append(record)
                     print(f'{record["status"]} {ENGINE} {width} access-gate {path}')
+                    if record["status"] != "PASS":
+                        print("AMARIS_BROWSER_FAILURE=" + json.dumps(record, separators=(",", ":")))
                     if path == "/dashboard" and record["status"] != "PASS":
                         # Do not visit checkout pages unless anonymous identity was rejected.
                         break

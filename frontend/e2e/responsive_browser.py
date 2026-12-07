@@ -259,17 +259,20 @@ def check_public_student_pages(page: Page) -> None:
     page.route("**/*", readonly)
     errors = []
     def browser_error(error):
-        errors.append(type(error).__name__)
+        errors.append(re.sub(r"(?i)(token|key|password|authorization)[=: ]+[^ ]+", "[redacted]", str(error).splitlines()[0])[:300])
     page.on("pageerror", browser_error)
     try:
         for path in public_paths:
             errors.clear()
             goto(page, path)
+            page.wait_for_load_state("load")
+            page.wait_for_timeout(250)
             require(page.get_by_role("heading", level=1).count() == 1, f"{path} has an invalid primary heading")
             assert_no_horizontal_overflow(page, "anonymous " + path)
-            require(not errors, "Uncaught browser error on " + path)
+            require(not errors, "Uncaught browser error on " + path + ": " + str(errors[:2]))
         for path in protected_paths:
             goto(page, path)
+            page.wait_for_url(re.compile(r"/(login|session-expired)([?]|$)"), timeout=15000)
             require("/login?" in page.url or "/session-expired" in page.url,
                     "Anonymous access gate failed for " + path)
     finally:
