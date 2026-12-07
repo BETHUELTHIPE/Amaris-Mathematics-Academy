@@ -16,7 +16,8 @@ ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 VIEWPORTS = {
     "small-mobile": {"width": 320, "height": 740},
     "mobile": {"width": 390, "height": 844},
-    "tablet": {"width": 834, "height": 1112},
+    "tablet": {"width": 768, "height": 1112},
+    "laptop": {"width": 1024, "height": 900},
     "desktop": {"width": 1440, "height": 1000},
 }
 
@@ -237,6 +238,46 @@ def check_lesson_interface(page: Page) -> None:
     assert_no_horizontal_overflow(page, "lesson/course structure")
 
 
+
+def check_public_student_pages(page: Page) -> None:
+    public_paths = (
+        "/", "/courses", "/about", "/how-it-works", "/pricing", "/book-online-live-class",
+        "/contact", "/login", "/register", "/forgot-password", "/reset-password",
+        "/verify-email", "/session-expired", "/connection-lost",
+        "/payments/pending", "/payments/failed", "/payments/cancelled", "/privacy", "/terms",
+    )
+    protected_paths = (
+        "/dashboard", "/documents", "/documents/invoice", "/documents/letterhead",
+        "/learn/acceptance-capacity-mathematics/acceptance-algebra",
+        "/checkout/caps-grade-12-mathematics",
+        "/book-online-live-class/checkout?slot=00000000-0000-4000-8000-000000000000&topic=QA",
+        "/book-online-live-class/confirmation",
+    )
+    def readonly(route):
+        route.continue_() if route.request.method in {"GET", "HEAD", "OPTIONS"} else route.abort()
+    page.context.add_cookies([{"name": "e2e-anonymous", "value": "true", "url": BASE_URL}])
+    page.route("**/*", readonly)
+    errors = []
+    def browser_error(error):
+        errors.append(type(error).__name__)
+    page.on("pageerror", browser_error)
+    try:
+        for path in public_paths:
+            errors.clear()
+            goto(page, path)
+            require(page.get_by_role("heading", level=1).count() == 1, f"{path} has an invalid primary heading")
+            assert_no_horizontal_overflow(page, "anonymous " + path)
+            require(not errors, "Uncaught browser error on " + path)
+        for path in protected_paths:
+            goto(page, path)
+            require("/login?" in page.url or "/session-expired" in page.url,
+                    "Anonymous access gate failed for " + path)
+    finally:
+        page.remove_listener("pageerror", browser_error)
+        page.unroute("**/*", readonly)
+        page.context.clear_cookies(name="e2e-anonymous")
+
+
 CHECKS = (
     ("navigation", check_navigation),
     ("forms", check_form),
@@ -247,6 +288,7 @@ CHECKS = (
     ("tables", check_table),
     ("checkout", check_checkout),
     ("lesson-interface", check_lesson_interface),
+    ("public-student-pages", check_public_student_pages),
 )
 
 

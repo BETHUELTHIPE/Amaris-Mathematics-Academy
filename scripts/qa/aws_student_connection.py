@@ -113,7 +113,7 @@ def main():
             if not targets:
                 # A healthy ECS container does not imply registration in the ALB.
                 # Inspect only this service's running task network metadata.
-                target_source = "running-ecs-task; ALB target registration remains unverified"
+                target_source = "running-ecs-frontend:3000; ALB target registration remains unverified"
                 listed = aws("ecs", "list-tasks", "--cluster",
                              "arn:aws:ecs:eu-north-1:110156539003:cluster/amaris-ecs-staging",
                              "--service-name", "amaris-web-staging-stateless", "--desired-status", "RUNNING")
@@ -135,7 +135,8 @@ def main():
                                 except ValueError:
                                     continue
                                 if address.version == 4 and address.is_private:
-                                    targets.append((str(address), 8080))
+                                    frontend_running = any(item.get("name") == "frontend" and item.get("lastStatus") == "RUNNING" for item in task.get("containers", []))
+                                    targets.append((str(address), 3000 if frontend_running else 8080))
                             if targets:
                                 continue
                             # Bridge tasks expose a dynamic hostPort on their ECS node.
