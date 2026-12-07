@@ -78,7 +78,7 @@ export default async function DashboardPage() {
 
         {!courseServiceAvailable && <div id="my-courses" role="status" className="mt-6 scroll-mt-24 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-5 text-sm text-[#765314]">
           Course progress is temporarily unavailable. Your verified account remains secure; try again shortly.
-          <Link href="/dashboard" className="mt-3 block w-fit font-semibold underline">Try loading courses again</Link>
+          <form action="/dashboard" method="get" className="mt-3"><button type="submit" className="font-semibold underline">Try loading courses again</button></form>
         </div>}
 
         {courseServiceAvailable && (enrolledCourses.length > 0 ? <section id="my-courses" className="mt-6 scroll-mt-24 rounded-3xl border border-[#dce4ef] bg-white p-7 sm:p-9">

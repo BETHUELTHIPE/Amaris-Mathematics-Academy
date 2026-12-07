@@ -61,9 +61,29 @@ def main():
                     continue
                 for balance in service.get("loadBalancers", []):
                     group = balance.get("targetGroupArn")
-                    if not group or balance.get("containerPort") != 8080:
+                    if not group:
                         continue
                     metadata = aws("elbv2", "describe-target-groups", "--target-group-arns", group)
+                    frontend_groups = set()
+                    for definition in metadata.get("TargetGroups", []):
+                        for arn in definition.get("LoadBalancerArns", []):
+                            balancers = aws("elbv2", "describe-load-balancers", "--load-balancer-arns", arn)
+                            if not any(item.get("DNSName") == HOST for item in balancers.get("LoadBalancers", [])):
+                                continue
+                            listeners = aws("elbv2", "describe-listeners", "--load-balancer-arn", arn)
+                            for listener in listeners.get("Listeners", []):
+                                if listener.get("Port") != 80 or listener.get("Protocol") != "HTTP":
+                                    continue
+                                for action in listener.get("DefaultActions", []):
+                                    if action.get("TargetGroupArn"):
+                                        frontend_groups.add(action["TargetGroupArn"])
+                                    frontend_groups.update(item["TargetGroupArn"] for item in action.get("ForwardConfig", {}).get("TargetGroups", []))
+                    print("AMARIS_SSM_SERVICE_MAPPING=" + json.dumps({
+                        "container": balance.get("containerName"), "container_port": balance.get("containerPort"),
+                        "listener_80_target": group in frontend_groups,
+                    }), flush=True)
+                    if group not in frontend_groups:
+                        continue
                     target_type = next((item.get("TargetType") for item in metadata.get("TargetGroups", [])), None)
                     health = aws("elbv2", "describe-target-health", "--target-group-arn", group)
                     for item in health.get("TargetHealthDescriptions", []):

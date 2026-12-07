@@ -47,6 +47,8 @@ for (const route of routes) {
   console.log("AMARIS_PERFORMANCE_ROUTE="+JSON.stringify(row));
 }
 const result = {base_url:base, profile, routes:rows,
+  transport:process.env.QA_TRANSPORT || "direct", source_url:process.env.AWS_STUDENT_SOURCE_URL || base,
+  transport_limit:"SSM lab timings include tunnel overhead and bypass the ALB; public performance is not established.",
   scope:"Read-only Lighthouse lab checks of deployed AWS anonymous routes. Field INP and authenticated pages are not measured.",
   thresholds:{lcp_ms:2500, cls:0.1, tbt_ms:200},
   existing_gates:"Existing production-build Lighthouse score and timing gates are unchanged."};

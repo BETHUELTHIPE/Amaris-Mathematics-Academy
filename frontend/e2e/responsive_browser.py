@@ -191,7 +191,7 @@ def check_dashboard_course_states(page: Page) -> None:
         page.context.add_cookies([{**cookie, "value": "unavailable"}])
         goto(page, "/dashboard")
         require(page.get_by_role("status").is_visible(), "Course outage has no visible recovery state")
-        require(page.get_by_role("link", name="Try loading courses again").is_visible(), "Course outage has no retry link")
+        require(page.get_by_role("button", name="Try loading courses again").is_visible(), "Course outage has no retry link")
         require(page.get_by_text("Your course shelf is waiting.", exact=True).count() == 0, "Outage is falsely shown as no enrollments")
         assert_no_horizontal_overflow(page, "dashboard service outage")
     finally:

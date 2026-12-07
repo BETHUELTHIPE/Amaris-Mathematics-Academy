@@ -17,7 +17,13 @@ ROUTES = (
     "/verify-email", "/session-expired", "/connection-lost", "/payments/pending",
     "/payments/failed", "/payments/cancelled", "/privacy", "/terms",
 )
-AUTH_GATES = ("/dashboard", "/documents", "/documents/invoice", "/documents/letterhead")
+AUTH_GATES = (
+    "/dashboard", "/documents", "/documents/invoice", "/documents/letterhead",
+    "/learn/acceptance-capacity-mathematics/acceptance-algebra",
+    "/checkout/caps-grade-12-mathematics",
+    "/book-online-live-class/checkout?slot=00000000-0000-4000-8000-000000000000&topic=QA",
+    "/book-online-live-class/confirmation",
+)
 VITALS = """(() => {
   window.__studentQA = {lcp: null, cls: 0};
   try { new PerformanceObserver(list => {
@@ -118,11 +124,16 @@ def main():
                         record["failures"] = [type(error).__name__ + ": " + re.sub(r"(?i)(token|key|password|authorization)[=: ]+[^ ]+", "[redacted]", str(error).splitlines()[0])[:400]]
                     results.append(record)
                     print(f'{record["status"]} {ENGINE} {width} access-gate {path}')
+                    if path == "/dashboard" and record["status"] != "PASS":
+                        # Do not visit checkout pages unless anonymous identity was rejected.
+                        break
                 context.close()
         finally:
             browser.close()
     report = {
         "base_url": BASE, "browser": ENGINE, "results": results,
+        "transport": os.environ.get("QA_TRANSPORT", "direct"),
+        "source_url": os.environ.get("AWS_STUDENT_SOURCE_URL", BASE),
         "passed": sum(item["status"] == "PASS" for item in results),
         "failed": sum(item["status"] == "FAIL" for item in results),
         "scope": "Anonymous read-only AWS staging browser checks; non-GET requests blocked.",
