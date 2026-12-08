@@ -47,7 +47,8 @@ class LiveClassSlotResponseSerializer(serializers.Serializer):
 
 
 class LiveClassSlotView(APIView):
-    authentication_classes = ()
+    # Public without a token; use the existing per-student quota for verified sessions.
+    authentication_classes = (SupabaseStudentAuthentication,)
     permission_classes = (AllowAny,)
 
     @extend_schema(
