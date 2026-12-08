@@ -77,7 +77,9 @@ jobs:
           from decimal import Decimal
           from pathlib import Path
           from uuid import uuid4
-          from urllib.parse import urlsplit
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit, urlunsplit
+          from urllib.request import urlopen
 
           for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
               if entry:
@@ -99,6 +101,8 @@ jobs:
           from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
           from content.services.homework_storage import read_verified, replicate_one
           from content.tutor_academic_models import TutorAcademicRecord
+          from content.library_models import LibraryResource
+          from content.library_views import TutorLibraryDownloadView, TutorLibraryView
           from content.tutor_views import TutorAcademicBookingView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
           from content.services.tutor_finance import record_live_class_sale
           from content.tutor_finance_models import TutorContract, TutorEarning
@@ -120,6 +124,8 @@ jobs:
           name = f"qa-tutor-learning-{uuid4().hex}"
           factory = APIRequestFactory()
           key = None
+          library_key = None
+          library_storage = None
           stage = "synthetic booking"
           try:
               with transaction.atomic():
@@ -231,6 +237,48 @@ jobs:
                           assert b"".join(response.streaming_content) == sample
                           response.file_to_stream.close()
                   print("PASS: student upload reached private AWS and Supabase storage with matching bytes; the other tutor was denied.", flush=True)
+                  stage = "unpublished Library document and private download"
+                  library_storage = LibraryResource._meta.get_field("file").storage
+                  endpoint = str(getattr(library_storage, "endpoint_url", "") or "")
+                  bucket = str(getattr(library_storage, "bucket_name", "") or "")
+                  assert project in (urlsplit(endpoint).hostname or "") or bucket.startswith("amaris-staging-")
+                  pdf = b"%PDF-1.4\n% Synthetic Amaris tutor QA worksheet\n%%EOF\n"
+                  library_request = factory.post("/tutor/library/", {
+                      "title": name, "resource_type": "worksheet", "subject": "Mathematics",
+                      "level": "Grade 12", "sharing_permitted": "true", "is_published": "false",
+                      "file": SimpleUploadedFile("synthetic-worksheet.pdf", pdf, content_type="application/pdf"),
+                  }, format="multipart", secure=True)
+                  force_authenticate(library_request, user=tutor)
+                  uploaded = TutorLibraryView.as_view()(library_request)
+                  assert uploaded.status_code == 201
+                  item = LibraryResource.objects.get(pk=uploaded.data["id"], uploaded_by=tutor)
+                  library_key = item.file.name
+                  assert not item.is_published
+                  for actor, allowed in ((other, False), (tutor, True)):
+                      download = factory.get("/tutor/library/download/", secure=True)
+                      force_authenticate(download, user=actor)
+                      result = TutorLibraryDownloadView.as_view()(download,resource_id=item.pk)
+                      if not allowed:
+                          assert result.status_code == 404
+                          continue
+                      assert result.status_code == 302 and "no-store" in result["Cache-Control"]
+                      signed = result["Location"]
+                      target = urlsplit(signed)
+                      expected_host = urlsplit(endpoint).hostname
+                      assert target.scheme == "https" and (
+                          (expected_host and target.hostname == expected_host) or
+                          (bucket.startswith("amaris-staging-") and (target.hostname or "").startswith(bucket + ".") and
+                           (target.hostname or "").endswith(".amazonaws.com"))
+                      )
+                      with urlopen(signed, timeout=15) as download_result:
+                          assert download_result.read(len(pdf) + 1) == pdf
+                      unsigned = urlunsplit((target.scheme, target.netloc, target.path, "", ""))
+                      try:
+                          with urlopen(unsigned, timeout=15):
+                              raise AssertionError("Unsigned access was allowed")
+                      except HTTPError as unsigned_error:
+                          assert unsigned_error.code in (400, 401, 403, 404)
+                  print("PASS: the unpublished staging Library worksheet was private, signed, and owner-only.", flush=True)
                   transaction.set_rollback(True)
               assert not LiveClassBooking.objects.filter(reference=name).exists()
           except Exception as error:
@@ -238,6 +286,9 @@ jobs:
               print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}).", file=sys.stderr, flush=True)
               raise SystemExit(1) from None
           finally:
+              if library_key:
+                  library_storage.delete(library_key)
+                  assert not library_storage.exists(library_key)
               if key:
                   for storage in (secondary, primary):
                       storage.delete(key)
