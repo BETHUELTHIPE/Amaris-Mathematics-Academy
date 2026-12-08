@@ -59,13 +59,15 @@ jobs:
           host="$(jq -er .containerInstanceArn <<<"$row")"
           instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
           [[ "$instance" == i-02855f007d15af597 || "$instance" == i-04918fba31c9802e5 ]]
+          fixture="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+          printf 'TUTOR_VIDEO_FIXTURE=%s\n' "$fixture" >> "$GITHUB_ENV"
           cat > "$RUNNER_TEMP/tutor-learning.sh" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
-          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^[a-f0-9]{32}$ ]]
           container="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
           [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
-          docker exec -i "$container" python - "$2" <<'PY'
+          docker exec -i "$container" python - "$2" "$3" <<'PY'
           import hashlib
           import hmac
           import json
@@ -73,10 +75,12 @@ jobs:
           import sys
           import time
           import traceback
+          from types import SimpleNamespace
+          from unittest.mock import patch
           from datetime import timedelta
           from decimal import Decimal
           from pathlib import Path
-          from uuid import uuid4
+          from uuid import UUID, uuid4
           from urllib.error import HTTPError
           from urllib.parse import unquote, urlsplit, urlunsplit
           from urllib.request import Request, urlopen
@@ -144,13 +148,14 @@ jobs:
                       "provider": "s3", "filename": "qa-fixture.mp4", "size": len(video), "title": name,
                   }, format="json", secure=True)
                   force_authenticate(begin, user=tutor)
-                  opened = TutorVideoUploadStartView.as_view()(begin)
+                  with patch("content.services.course_media.uuid", SimpleNamespace(uuid4=lambda: UUID(sys.argv[2]))):
+                      opened = TutorVideoUploadStartView.as_view()(begin)
                   assert opened.status_code == 201
                   signed_upload = opened.data["url"]
                   endpoint = urlsplit(signed_upload)
                   assert endpoint.scheme == "https" and endpoint.hostname == f"{bucket}.s3.{settings.ACADEMY_MEDIA_REGION}.amazonaws.com"
                   object_key = unquote(endpoint.path.removeprefix("/"))
-                  assert object_key.startswith(PREFIX + "videos/") and object_key.endswith(".mp4")
+                  assert object_key == f"{PREFIX}videos/{sys.argv[2]}.mp4"
                   with urlopen(Request(signed_upload, method="PUT", data=video, headers=opened.data["headers"]), timeout=15) as result:
                       assert result.status in (200, 204)
                       video_key = object_key
@@ -180,13 +185,37 @@ jobs:
               code = sqlstate if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum() else "none"
               print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}, SQLSTATE {code}).", file=sys.stderr, flush=True)
               raise SystemExit(1) from None
-          finally:
-              if video_key:
-                  remove = {"Bucket": settings.ACADEMY_MEDIA_BUCKET, "Key": video_key}
-                  if video_version:
-                      remove["VersionId"] = video_version
-                  s3_client().delete_object(**remove)
-          print("PASS: fixture database rows rolled back and new private file objects removed.", flush=True)
+          print("PASS: fixture database rows rolled back.", flush=True)
           PY
           SH
-          bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-learning.sh" "${task##*/}" "$expected"
+          bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-learning.sh" "${task##*/}" "$expected" "$fixture"
+      - name: Remove the exact generated QA object version as the existing staging runner
+        if: always() && env.TUTOR_VIDEO_FIXTURE != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          owner=110156539003
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$owner" ]]
+          [[ "$TUTOR_VIDEO_FIXTURE" =~ ^[a-f0-9]{32}$ ]]
+          base=(--bucket "amaris-mathematics-academy-media-stage-${owner}-eu-north-1" --key "academy-media/videos/${TUTOR_VIDEO_FIXTURE}.mp4" --expected-bucket-owner "$owner")
+          tmp="$(mktemp)"
+          log="$(mktemp)"
+          trap 'rm -f -- "$tmp" "$log"' EXIT
+          if ! metadata="$(aws s3api head-object "${base[@]}" 2>"$log")"; then
+            grep -Eq '404|Not Found|NoSuchKey' "$log"
+            echo 'PASS: no QA object was created.'
+            exit 0
+          fi
+          version="$(jq -er .VersionId <<<"$metadata")"
+          etag="$(jq -er .ETag <<<"$metadata")"
+          jq -e '.ContentLength == 24 and .ContentType == "video/mp4" and .ServerSideEncryption == "AES256"' <<<"$metadata" >/dev/null
+          aws s3api get-object "${base[@]}" --version-id "$version" --if-match "$etag" "$tmp" >/dev/null
+          python - "$tmp" <<'PY'
+          import sys
+          from pathlib import Path
+          assert Path(sys.argv[1]).read_bytes() == bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
+          PY
+          aws s3api delete-object "${base[@]}" --version-id "$version" >/dev/null
+          if aws s3api head-object "${base[@]}" --version-id "$version" >"$log" 2>&1; then exit 1; fi
+          grep -Eq '404|Not Found|NoSuchVersion' "$log"
+          echo 'PASS: the exact QA video version was removed without changing the application task role.'
