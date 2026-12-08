@@ -1,0 +1,192 @@
+name: Verify private S3 tutor video submission on AWS staging
+
+on:
+  push:
+    branches: [qa/aws-tutor-staging-20261208]
+    paths: [.github/workflows/current-aws-staging-tutor-video.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-staging-20261208'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 59e28c632ce9765492199eac10a3af808feabc97
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Exercise private tutor workflow fixtures without external email or real bookings
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          expected='6005d136521293c77ae1eb8e99bd822ad9e3ebee'
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.runningCount==2 and .pendingCount==0 and (.deployments|length)==1' <<<"$state" >/dev/null
+          curl -fsS --max-time 12 https://16.171.164.5/health/version/ | jq -e --arg sha "$expected" '.git_sha==$sha' >/dev/null
+          task="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
+          row="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)"
+          jq -e '.lastStatus=="RUNNING" and .healthStatus=="HEALTHY"' <<<"$row" >/dev/null
+          host="$(jq -er .containerInstanceArn <<<"$row")"
+          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          [[ "$instance" == i-02855f007d15af597 || "$instance" == i-04918fba31c9802e5 ]]
+          cat > "$RUNNER_TEMP/tutor-learning.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{40}$ ]]
+          container="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$container" python - "$2" <<'PY'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import sys
+          import time
+          import traceback
+          from datetime import timedelta
+          from decimal import Decimal
+          from pathlib import Path
+          from uuid import uuid4
+          from urllib.error import HTTPError
+          from urllib.parse import unquote, urlsplit, urlunsplit
+          from urllib.request import Request, urlopen
+
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if entry:
+                  name, _, value = os.fsdecode(entry).partition("=")
+                  os.environ[name] = value
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.core import mail
+          from django.test import override_settings
+          from django.contrib.auth import get_user_model
+          from django.core.files.storage import storages
+          from django.core.files.uploadedfile import SimpleUploadedFile
+          from django.db import connection, transaction
+          from django.utils import timezone
+          from rest_framework.test import APIRequestFactory, force_authenticate
+          from content.authentication import SupabaseStudentPrincipal
+          from content.homework_views import StudentHomeworkView, TutorHomeworkDownloadView
+          from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+          from content.services.homework_storage import read_verified, replicate_one
+          from content.tutor_academic_models import TutorAcademicRecord
+          from content.services.course_media import PREFIX, s3_client
+          from content.tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
+          from content.services.tutor_personnel import agreement_version, deliver_one
+          from content.tutor_personnel_models import TutorPersonnelRecord as Personnel
+          from content.tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
+          from content.library_models import LibraryResource
+          from content.library_views import TutorLibraryDownloadView, TutorLibraryView
+          from content.tutor_views import TutorAcademicBookingView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+          from content.services.tutor_finance import record_live_class_sale
+          from content.tutor_finance_models import TutorContract, TutorEarning
+          from content.zoom_attendance_views import ZoomAttendanceWebhook
+
+          project = "atyhhjwwxgzeurnwayay"
+          db = urlsplit(settings.DATABASES["default"]["HOST"] if "://" in settings.DATABASES["default"]["HOST"] else "//" + settings.DATABASES["default"]["HOST"])
+          user = settings.DATABASES["default"]["USER"]
+          assert getattr(settings, "SUPABASE_PROJECT_REF", None) == project and connection.vendor == "postgresql"
+          assert db.hostname == f"db.{project}.supabase.co" or (db.hostname.endswith(".pooler.supabase.com") and user.endswith("." + project))
+          assert os.environ["RELEASE_GIT_SHA"] == sys.argv[1]
+          name = f"qa-tutor-extra-{uuid4().hex}"
+          factory = APIRequestFactory()
+          stage = "disposable staging actors"
+          personnel_artifacts = []
+          video_key = None
+          video_version = None
+          try:
+              with transaction.atomic():
+                  with connection.cursor() as cursor:
+                      cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '120s'")
+                  tutor = get_user_model().objects.create_user(username=name, email=f"{name}@example.test")
+                  other = get_user_model().objects.create_user(username=name + "-other", email=f"{name}-other@example.test")
+                  student = StudentRecord.objects.create(
+                      supabase_user_id=uuid4(), email=f"{name}-student@example.test", first_name="Synthetic", last_name="Student"
+                  )
+                  stage = "private S3 tutor video upload and ownership"
+                  bucket = settings.ACADEMY_MEDIA_BUCKET
+                  assert bucket.startswith("amaris-staging-")
+                  video = bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
+                  begin = factory.post("/tutor/videos/start/", {
+                      "provider": "s3", "filename": "qa-fixture.mp4", "size": len(video), "title": name,
+                  }, format="json", secure=True)
+                  force_authenticate(begin, user=tutor)
+                  opened = TutorVideoUploadStartView.as_view()(begin)
+                  assert opened.status_code == 201
+                  signed_upload = opened.data["url"]
+                  endpoint = urlsplit(signed_upload)
+                  assert endpoint.scheme == "https" and endpoint.hostname == f"{bucket}.s3.{settings.ACADEMY_MEDIA_REGION}.amazonaws.com"
+                  object_key = unquote(endpoint.path.removeprefix("/"))
+                  assert object_key.startswith(PREFIX + "videos/") and object_key.endswith(".mp4")
+                  with urlopen(Request(signed_upload, method="PUT", data=video, headers=opened.data["headers"]), timeout=15) as result:
+                      assert result.status in (200, 204)
+                      video_key = object_key
+                      video_version = result.headers.get("x-amz-version-id")
+                  details = {"provider": "s3", "submission": str(opened.data["submission"]), "ticket": opened.data["ticket"]}
+                  for actor, expected_status in ((other, 400), (tutor, 201), (tutor, 200)):
+                      finish = factory.post("/tutor/videos/finish/", details, format="json", secure=True)
+                      force_authenticate(finish, user=actor)
+                      outcome = TutorVideoUploadFinishView.as_view()(finish)
+                      assert outcome.status_code == expected_status
+                      if expected_status in (200, 201):
+                          assert outcome.data["ready"] is False and "no-store" in outcome["Cache-Control"]
+                  listing = factory.get("/tutor/videos/", secure=True)
+                  force_authenticate(listing, user=other)
+                  assert TutorVideoUploadView.as_view()(listing).data["videos"] == []
+                  try:
+                      with urlopen(urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path, "", "")), timeout=15):
+                          raise AssertionError("Unsigned video access was allowed")
+                  except HTTPError as unsigned_error:
+                      assert unsigned_error.code in (400, 401, 403, 404)
+                  print("PASS: S3 accepted a private tutor upload; only its owner finalized it, and the asset stayed unpublished.", flush=True)
+                  transaction.set_rollback(True)
+              assert not get_user_model().objects.filter(username=name).exists()
+          except Exception as error:
+              point = traceback.extract_tb(error.__traceback__)[-1]
+              sqlstate = getattr(getattr(error, "__cause__", None), "sqlstate", None)
+              code = sqlstate if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum() else "none"
+              print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}, SQLSTATE {code}).", file=sys.stderr, flush=True)
+              raise SystemExit(1) from None
+          finally:
+              if video_key:
+                  remove = {"Bucket": settings.ACADEMY_MEDIA_BUCKET, "Key": video_key}
+                  if video_version:
+                      remove["VersionId"] = video_version
+                  s3_client().delete_object(**remove)
+          print("PASS: fixture database rows rolled back and new private file objects removed.", flush=True)
+          PY
+          SH
+          bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-learning.sh" "${task##*/}" "$expected"
