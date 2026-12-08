@@ -305,10 +305,11 @@ class VideoRequestVideoDownloadView(VideoRequestStudentAPIView):
 
 
 class VideoRequestPackageView(APIView):
-    authentication_classes = ()
+    # Public without a token; use the existing per-student quota for verified sessions.
+    authentication_classes = (SupabaseStudentAuthentication,)
     permission_classes = (AllowAny,)
 
-    @extend_schema(responses={200: VideoRequestPackageResponseSerializer(many=True)}, auth=[])
+    @extend_schema(responses={200: VideoRequestPackageResponseSerializer(many=True)})
     def get(self, request):
         del request
         return Response(
