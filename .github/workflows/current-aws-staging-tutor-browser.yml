@@ -94,13 +94,26 @@ jobs:
                           assert page.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) <= innerWidth + 2")
                       print(f"PASS: all three tutor tabs fit and work by keyboard at {width}px.")
                   stage = "authenticated Library and personnel navigation"
-                  for path, title in zip(private_paths[1:], ("Library", "Employment and personnel forms"), strict=True):
+                  unavailable = []
+                  for path, title, marker in (
+                      (private_paths[1], "Library", "Upload a document for students"),
+                      (private_paths[2], "Employment and personnel forms", "Submit leave request"),
+                  ):
                       stage = "authenticated navigation for " + path
                       browser_get(page, path)
                       assert urlsplit(page.url).path.rstrip("/") == path
                       page.get_by_role("heading", level=1, name=title, exact=True).wait_for()
-                      assert page.get_by_role("alert").count() == 0
-                  print("PASS: approved tutor can open the private Library and personnel screens.")
+                      if path.endswith("/library"):
+                          content = page.get_by_text(marker, exact=True)
+                      else:
+                          content = page.get_by_role("heading", name=re.compile(r"leave", re.I)).first
+                      try:
+                          content.wait_for(timeout=8000)
+                      except Exception:
+                          unavailable.append(path)
+                          print("::error::Tutor feature content did not load for " + path)
+                      else:
+                          print("PASS: signed-in tutor can use the feature controls at " + path)
                   stage = "session persistence"
                   browser_get(page, "/tutor/dashboard")
                   page.reload(wait_until="domcontentloaded")
@@ -108,6 +121,8 @@ jobs:
                   print("PASS: approved tutor session persists on reload.")
                   context.close()
                   browser.close()
+                  stage = "signed-in feature availability"
+                  assert not unavailable
           except Exception as error:
               print(f"::error::BLOCKED at {stage} ({type(error).__name__}); no credentials or personal records logged.")
               raise SystemExit(1) from None
