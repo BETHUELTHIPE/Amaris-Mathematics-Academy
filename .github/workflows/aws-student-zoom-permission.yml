@@ -44,5 +44,23 @@ jobs:
                   raise SystemExit("BLOCKED: Zoom OAuth lacks the meeting creation scope")
               print("PASS: Zoom accepted the staging credentials and returned a meeting creation scope.")
           except urllib.error.HTTPError as exc:
-              raise SystemExit(f"BLOCKED: Zoom rejected staging OAuth with HTTP {exc.code}") from None
+              try:
+                  problem=json.loads(exc.read(8192))
+              except (ValueError,OSError):
+                  problem={}
+              if not isinstance(problem,dict):
+                  problem={}
+              code=str(problem.get("error","")).casefold()
+              reason=str(problem.get("reason",problem.get("error_description",""))).casefold()
+              if "account_id" in reason or "account id" in reason or "account does not" in reason:
+                  category="Zoom did not accept the Account ID for this Server-to-Server OAuth app"
+              elif "disabled" in reason or "inactive" in reason or "not active" in reason or "deactivat" in reason:
+                  category="Zoom reports the app is inactive or disabled"
+              elif code in {"invalid_client","unauthorized_client"} or "invalid client" in reason:
+                  category="Zoom did not accept this Client ID and Client Secret for the app"
+              elif code=="unsupported_grant_type":
+                  category="Zoom rejected this app for the account_credentials grant"
+              else:
+                  category="Zoom did not provide a recognized safe diagnostic"
+              raise SystemExit(f"BLOCKED: Zoom returned HTTP {exc.code}: {category}.") from None
           PY
