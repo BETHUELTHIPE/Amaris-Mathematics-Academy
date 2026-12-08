@@ -1,0 +1,209 @@
+name: Verify tutor contract, leave and resignation on AWS staging
+
+on:
+  push:
+    branches: [qa/aws-tutor-staging-20261208]
+    paths: [.github/workflows/current-aws-staging-tutor-personnel.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-staging-20261208'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 59e28c632ce9765492199eac10a3af808feabc97
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Exercise private tutor workflow fixtures without external email or real bookings
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          expected='6005d136521293c77ae1eb8e99bd822ad9e3ebee'
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.runningCount==2 and .pendingCount==0 and (.deployments|length)==1' <<<"$state" >/dev/null
+          curl -fsS --max-time 12 https://16.171.164.5/health/version/ | jq -e --arg sha "$expected" '.git_sha==$sha' >/dev/null
+          task="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
+          row="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)"
+          jq -e '.lastStatus=="RUNNING" and .healthStatus=="HEALTHY"' <<<"$row" >/dev/null
+          host="$(jq -er .containerInstanceArn <<<"$row")"
+          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          [[ "$instance" == i-02855f007d15af597 || "$instance" == i-04918fba31c9802e5 ]]
+          cat > "$RUNNER_TEMP/tutor-learning.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{40}$ ]]
+          container="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$container" python - "$2" <<'PY'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import sys
+          import time
+          import traceback
+          from datetime import timedelta
+          from decimal import Decimal
+          from pathlib import Path
+          from uuid import uuid4
+          from urllib.error import HTTPError
+          from urllib.parse import unquote, urlsplit, urlunsplit
+          from urllib.request import Request, urlopen
+
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if entry:
+                  name, _, value = os.fsdecode(entry).partition("=")
+                  os.environ[name] = value
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.core import mail
+          from django.test import override_settings
+          from django.contrib.auth import get_user_model
+          from django.core.files.storage import storages
+          from django.core.files.uploadedfile import SimpleUploadedFile
+          from django.db import connection, transaction
+          from django.utils import timezone
+          from rest_framework.test import APIRequestFactory, force_authenticate
+          from content.authentication import SupabaseStudentPrincipal
+          from content.homework_views import StudentHomeworkView, TutorHomeworkDownloadView
+          from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+          from content.services.homework_storage import read_verified, replicate_one
+          from content.tutor_academic_models import TutorAcademicRecord
+          from content.services.course_media import PREFIX, s3_client
+          from content.tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
+          from content.services.tutor_personnel import agreement_version, deliver_one
+          from content.tutor_personnel_models import TutorPersonnelRecord as Personnel
+          from content.tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
+          from content.library_models import LibraryResource
+          from content.library_views import TutorLibraryDownloadView, TutorLibraryView
+          from content.tutor_views import TutorAcademicBookingView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+          from content.services.tutor_finance import record_live_class_sale
+          from content.tutor_finance_models import TutorContract, TutorEarning
+          from content.zoom_attendance_views import ZoomAttendanceWebhook
+
+          project = "atyhhjwwxgzeurnwayay"
+          db = urlsplit(settings.DATABASES["default"]["HOST"] if "://" in settings.DATABASES["default"]["HOST"] else "//" + settings.DATABASES["default"]["HOST"])
+          user = settings.DATABASES["default"]["USER"]
+          assert getattr(settings, "SUPABASE_PROJECT_REF", None) == project and connection.vendor == "postgresql"
+          assert db.hostname == f"db.{project}.supabase.co" or (db.hostname.endswith(".pooler.supabase.com") and user.endswith("." + project))
+          assert os.environ["RELEASE_GIT_SHA"] == sys.argv[1]
+          name = f"qa-tutor-extra-{uuid4().hex}"
+          factory = APIRequestFactory()
+          stage = "disposable staging actors"
+          personnel_artifacts = []
+          video_key = None
+          video_version = None
+          try:
+              with transaction.atomic():
+                  with connection.cursor() as cursor:
+                      cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '120s'")
+                  tutor = get_user_model().objects.create_user(username=name, email=f"{name}@example.test")
+                  other = get_user_model().objects.create_user(username=name + "-other", email=f"{name}-other@example.test")
+                  student = StudentRecord.objects.create(
+                      supabase_user_id=uuid4(), email=f"{name}-student@example.test", first_name="Synthetic", last_name="Student"
+                  )
+                  stage = "contracts, leave, resignation and private personnel delivery"
+                  personnel_primary = storages["tutor_personnel_primary"]
+                  personnel_backup = storages["tutor_personnel_secondary"]
+                  assert personnel_primary.bucket_name.startswith("amaris-staging-")
+                  assert project in (urlsplit(personnel_backup.endpoint_url).hostname or "")
+                  stage = "synthetic personnel actors and documents"
+                  user_model = get_user_model()
+                  admin = user_model.objects.create_user(username=name + "-admin",
+                      email=f"{name}-admin@example.test", is_active=True, is_superuser=True, is_staff=True)
+                  contract = Personnel.objects.create(tutor=tutor, issued_by=admin, kind=Personnel.Kind.CONTRACT,
+                      status=Personnel.Status.OFFERED, body="Synthetic tutor agreement for isolated QA.")
+                  signature = {"version": agreement_version(contract), "signed_name": "QA Tutor", "consent": True}
+                  accept = factory.post("/tutor/personnel/accept/", signature, format="json", secure=True)
+                  force_authenticate(accept, user=tutor)
+                  accepted = TutorContractAcceptView.as_view()(accept, record_id=contract.pk)
+                  assert accepted.status_code == 200
+                  contract.refresh_from_db()
+                  assert contract.status == Personnel.Status.ACCEPTED
+                  ids = [contract.pk]
+                  future = (timezone.localdate() + timedelta(days=4)).isoformat()
+                  for kind in (Personnel.Kind.LEAVE, Personnel.Kind.RESIGNATION):
+                      identifier = uuid4()
+                      payload = {"id": str(identifier), "kind": kind, "body": "Synthetic personnel QA request.",
+                                 "start_date": future, "signed_name": "QA Tutor", "consent": True}
+                      if kind == Personnel.Kind.LEAVE:
+                          payload["end_date"] = future
+                      request = factory.post("/tutor/personnel/", payload, format="json", secure=True)
+                      force_authenticate(request, user=tutor)
+                      outcome = TutorPersonnelListView.as_view()(request)
+                      assert outcome.status_code == 201
+                      ids.append(identifier)
+                  stage = "personnel archive copies and isolated mail"
+                  with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+                                         TUTOR_PERSONNEL_ADMIN_EMAIL=admin.email):
+                      for identifier in ids:
+                          completed = Personnel.objects.get(pk=identifier, tutor=tutor)
+                          document = bytes(completed.pdf or b"")
+                          assert document.startswith(b"%PDF-")
+                          personnel_artifacts.append(completed.document_key)
+                          assert deliver_one(identifier)
+                          assert not deliver_one(identifier)
+                          assert read_verified(personnel_primary, completed.document_key, completed.sha256) == document
+                          assert read_verified(personnel_backup, completed.document_key, completed.sha256) == document
+                          assert mail.outbox[-1].to == [admin.email] and len(mail.outbox[-1].attachments) == 1
+                          for actor, expected_status in ((other, 404), (tutor, 200)):
+                              download = factory.get("/tutor/personnel/download/", secure=True)
+                              force_authenticate(download, user=actor)
+                              result = TutorPersonnelDownloadView.as_view()(download, record_id=identifier)
+                              assert result.status_code == expected_status and "no-store" in result["Cache-Control"]
+                              if expected_status == 200:
+                                  assert b"".join(result.streaming_content) == document
+                                  result.close()
+                      assert len(mail.outbox) == 3
+                  print("PASS: synthetic contract, leave and resignation PDFs reached both private stores; only the owner downloaded them and test mail stayed in memory.", flush=True)
+                  transaction.set_rollback(True)
+              assert not get_user_model().objects.filter(username=name).exists()
+          except Exception as error:
+              point = traceback.extract_tb(error.__traceback__)[-1]
+              sqlstate = getattr(getattr(error, "__cause__", None), "sqlstate", None)
+              code = sqlstate if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum() else "none"
+              print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}, SQLSTATE {code}).", file=sys.stderr, flush=True)
+              raise SystemExit(1) from None
+          finally:
+              for key_to_remove in personnel_artifacts:
+                  for storage in (personnel_backup, personnel_primary):
+                      storage.delete(key_to_remove)
+                      assert not storage.exists(key_to_remove)
+          print("PASS: fixture database rows rolled back and new private file objects removed.", flush=True)
+          PY
+          SH
+          bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-learning.sh" "${task##*/}" "$expected"
