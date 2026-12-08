@@ -1,0 +1,64 @@
+name: Read-only AWS staging backend smoke
+on:
+  push:
+    branches: [qa/backend-readiness-20261208]
+    paths: [.github/workflows/backend-readiness-smoke.yml]
+permissions: {}
+jobs:
+  live:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/backend-readiness-20261208'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify running services and deployed Django API
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          site=https://16.171.164.5
+          expected=6005d136521293c77ae1eb8e99bd822ad9e3ebee
+          version="$(curl -fsS --max-time 15 "$site/health/version/" | jq -er .git_sha)"
+          echo "Live staging backend SHA: $version"
+          [[ "$version" == "$expected" ]]
+          curl -fsS --max-time 15 "$site/health/ready/" | jq -e '.status=="ready"' >/dev/null
+          curl -fsS --max-time 15 "$site/health/dependencies/" | jq -e '.status=="ok" and .dependencies.postgresql and .dependencies.redis' >/dev/null
+          echo "PASS: public Django health, PostgreSQL, and Valkey"
+          read -ra services <<< "$(aws ecs list-services --cluster "$cluster" --query 'serviceArns[]' --output text)"
+          [[ ${#services[@]} -gt 0 && ${#services[@]} -le 10 ]]
+          runtime="$(aws ecs describe-services --cluster "$cluster" --services "${services[@]}" --output json)"
+          jq '.services[] | {serviceName, runningCount, desiredCount, pendingCount}' <<<"$runtime"
+          jq -e '.services | (([.[] | select(.serviceName=="amaris-web-staging-stateless" and .runningCount==2 and .pendingCount==0)]|length)==1) and (([.[] | select((.serviceName|test("worker")) and .runningCount==1 and .pendingCount==0)]|length)==1) and (([.[] | select((.serviceName|test("beat|scheduler")) and .runningCount==1 and .pendingCount==0)]|length)==1)' <<<"$runtime" >/dev/null
+          echo "PASS: two web replicas, one worker and one scheduler running"
+          failed=0
+          for route in bootstrap courses live-classes/slots video-requests/packages settings; do
+            status="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$site/api/v1/$route/")"
+            echo "Public $route: HTTP $status"
+            [[ "$status" == 200 ]] || failed=1
+          done
+          for route in student/courses student/orders student/notifications student/library tutor/dashboard tutor/library tutor/personnel tutor/earnings; do
+            status="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$site/api/v1/$route/")"
+            echo "Signed-out $route: HTTP $status"
+            [[ "$status" == 401 || "$status" == 403 ]] || failed=1
+          done
+          exit "$failed"
