@@ -81,5 +81,6 @@ jobs:
           python manage.py check --deploy --fail-level ERROR
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
+          python manage.py collectstatic --noinput
       - name: Run all Django regressions on PostgreSQL and Redis
         run: python manage.py test --verbosity 2
