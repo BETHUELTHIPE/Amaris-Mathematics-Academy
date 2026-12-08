@@ -64,25 +64,25 @@ class CatalogueThrottlingTests(SimpleTestCase):
         for url in self.urls:
             with self.subTest(url=url):
                 cache.clear()
-                self.assertEqual(self.client.get(url, HTTP_AUTHORIZATION="Bearer student-1").status_code, 200)
-                self.assertEqual(self.client.get(url, HTTP_AUTHORIZATION="Bearer student-2").status_code, 200)
-                self.assertEqual(self.client.get(url, HTTP_AUTHORIZATION="Bearer student-1").status_code, 429)
+                self.assertEqual(self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-1").status_code, 200)
+                self.assertEqual(self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-2").status_code, 200)
+                self.assertEqual(self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-1").status_code, 429)
 
     def test_guest_reads_remain_public_and_limited_separately(self):
         first, second = self.urls
-        self.assertEqual(self.client.get(first).status_code, 200)
-        self.assertEqual(self.client.get(second).status_code, 429)
+        self.assertEqual(self.client.get(first, secure=True).status_code, 200)
+        self.assertEqual(self.client.get(second, secure=True).status_code, 429)
         self.validate_token.assert_not_called()
-        self.assertEqual(self.client.get(second, HTTP_AUTHORIZATION="Bearer student-1").status_code, 200)
+        self.assertEqual(self.client.get(second, secure=True, HTTP_AUTHORIZATION="Bearer student-1").status_code, 200)
 
     def test_invalid_bearer_is_not_treated_as_a_guest(self):
         for url in self.urls:
             with self.subTest(url=url):
-                result = self.client.get(url, HTTP_AUTHORIZATION="Bearer expired")
+                result = self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer expired")
                 self.assertEqual(result.status_code, 401)
                 self.assertEqual(result.headers["WWW-Authenticate"], "Bearer")
 
     def test_guest_cannot_start_checkout(self):
         for name in ("live-class-checkout", "video-request-checkout"):
             with self.subTest(name=name):
-                self.assertEqual(self.client.post(reverse(name)).status_code, 401)
+                self.assertEqual(self.client.post(reverse(name), secure=True).status_code, 401)
