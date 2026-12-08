@@ -48,7 +48,11 @@ jobs:
           [[ ${#services[@]} -gt 0 && ${#services[@]} -le 10 ]]
           runtime="$(aws ecs describe-services --cluster "$cluster" --services "${services[@]}" --output json)"
           jq '.services[] | {serviceName, runningCount, desiredCount, pendingCount}' <<<"$runtime"
-          jq -e '.services | (([.[] | select(.serviceName=="amaris-web-staging-stateless" and .runningCount==2 and .pendingCount==0)]|length)==1) and (([.[] | select((.serviceName|test("worker")) and .runningCount==1 and .pendingCount==0)]|length)==1) and (([.[] | select((.serviceName|test("beat|scheduler")) and .runningCount==1 and .pendingCount==0)]|length)==1)' <<<"$runtime" >/dev/null
+          jq -e '.services | (([.[] | select(.serviceName=="amaris-web-staging-stateless" and .runningCount==2 and .pendingCount==0)]|length)==1) and (([.[] | select(.serviceName=="amaris-staging-singleton-jobs" and .runningCount==1 and .pendingCount==0)]|length)==1)' <<<"$runtime" >/dev/null
+          task="$(aws ecs list-tasks --cluster "$cluster" --service-name amaris-staging-singleton-jobs --desired-status RUNNING --query 'taskArns[0]' --output text)"
+          containers="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0].containers[].{name:name,state:lastStatus,health:healthStatus}' --output json)"
+          jq . <<<"$containers"
+          jq -e '([.[] | select((.name|test("worker")) and .state=="RUNNING" and .health!="UNHEALTHY")]|length)==1 and ([.[] | select((.name|test("beat|scheduler")) and .state=="RUNNING" and .health!="UNHEALTHY")]|length)==1' <<<"$containers" >/dev/null
           echo "PASS: two web replicas, one worker and one scheduler running"
           failed=0
           for route in bootstrap courses live-classes/slots video-requests/packages settings; do
