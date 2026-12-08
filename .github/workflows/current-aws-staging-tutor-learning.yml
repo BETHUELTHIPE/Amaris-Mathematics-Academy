@@ -139,6 +139,10 @@ jobs:
           stage = "synthetic booking"
           try:
               with transaction.atomic():
+                  # This one disposable transaction spans external storage round trips.
+                  # SET LOCAL expires at rollback; application settings remain unchanged.
+                  with connection.cursor() as cursor:
+                      cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '120s'")
                   tutor = get_user_model().objects.create_user(username=name, email=f"{name}@example.test")
                   other = get_user_model().objects.create_user(username=name + "-other", email=f"{name}-other@example.test")
                   student = StudentRecord.objects.create(
@@ -294,6 +298,7 @@ jobs:
                   personnel_backup = storages["tutor_personnel_secondary"]
                   assert personnel_primary.bucket_name.startswith("amaris-staging-")
                   assert project in (urlsplit(personnel_backup.endpoint_url).hostname or "")
+                  stage = "synthetic personnel actors and documents"
                   user_model = get_user_model()
                   admin = user_model.objects.create_user(username=name + "-admin",
                       email=f"{name}-admin@example.test", is_active=True, is_superuser=True, is_staff=True)
@@ -319,6 +324,7 @@ jobs:
                       outcome = TutorPersonnelListView.as_view()(request)
                       assert outcome.status_code == 201
                       ids.append(identifier)
+                  stage = "personnel archive copies and isolated mail"
                   with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
                                          TUTOR_PERSONNEL_ADMIN_EMAIL=admin.email):
                       for identifier in ids:
@@ -381,7 +387,9 @@ jobs:
               assert not LiveClassBooking.objects.filter(reference=name).exists()
           except Exception as error:
               point = traceback.extract_tb(error.__traceback__)[-1]
-              print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}).", file=sys.stderr, flush=True)
+              sqlstate = getattr(getattr(error, "__cause__", None), "sqlstate", None)
+              code = sqlstate if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum() else "none"
+              print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}, SQLSTATE {code}).", file=sys.stderr, flush=True)
               raise SystemExit(1) from None
           finally:
               if video_key:
