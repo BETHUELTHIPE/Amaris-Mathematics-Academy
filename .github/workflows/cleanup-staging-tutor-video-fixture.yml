@@ -1,0 +1,63 @@
+name: Clean up the isolated staging tutor video fixture
+on:
+  push:
+    branches: [qa/aws-tutor-staging-20261208]
+    paths: [.github/workflows/cleanup-staging-tutor-video-fixture.yml]
+permissions: {}
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-staging-20261208'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Remove the exact uploaded QA object version after verifying its bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          owner=110156539003
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$owner" ]]
+          bucket="amaris-mathematics-academy-media-stage-${owner}-eu-north-1"
+          key="academy-media/videos/12aa7a7b5f434ebb9d1dcd2295528d27.mp4"
+          base=(--bucket "$bucket" --key "$key" --expected-bucket-owner "$owner")
+          metadata="$(aws s3api head-object "${base[@]}")"
+          etag="$(jq -er .ETag <<<"$metadata")"
+          version="$(jq -er .VersionId <<<"$metadata")"
+          [[ "$version" != null && -n "$version" ]]
+          jq -e '.ContentLength == 24 and .ContentType == "video/mp4" and .ServerSideEncryption == "AES256"' <<<"$metadata" >/dev/null
+          tmp="$(mktemp)"
+          trap 'rm -f -- "$tmp"' EXIT
+          aws s3api get-object "${base[@]}" --version-id "$version" --if-match "$etag" "$tmp" >/dev/null
+          python - "$tmp" <<'PY'
+          import sys
+          from pathlib import Path
+          assert Path(sys.argv[1]).read_bytes() == bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
+          PY
+          aws s3api delete-object "${base[@]}" --version-id "$version" --if-match "$etag" >/dev/null
+          if aws s3api head-object "${base[@]}" --version-id "$version" >"$tmp" 2>&1; then
+            echo 'BLOCK: the exact QA version still exists.'
+            exit 1
+          fi
+          grep -Eq '404|Not Found|NoSuchVersion' "$tmp"
+          echo 'PASS: verified and removed only the exact private tutor video fixture version.'
