@@ -14,12 +14,18 @@ jobs:
   staging:
     if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-staging-20261208'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        form: [contract, leave, resignation]
     timeout-minutes: 8
     environment: {name: staging, deployment: false}
     permissions: {contents: read, id-token: write}
     env:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
+      QA_FORM: ${{ matrix.form }}
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -62,10 +68,10 @@ jobs:
           cat > "$RUNNER_TEMP/tutor-learning.sh" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
-          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^(contract|leave|resignation)$ ]]
           container="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
           [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
-          docker exec -i "$container" python - "$2" <<'PY'
+          docker exec -i "$container" python - "$2" "$3" <<'PY'
           import hashlib
           import hmac
           import json
@@ -125,6 +131,7 @@ jobs:
           name = f"qa-tutor-extra-{uuid4().hex}"
           factory = APIRequestFactory()
           stage = "disposable staging actors"
+          form_kind = sys.argv[2]
           personnel_artifacts = []
           video_key = None
           video_version = None
@@ -146,28 +153,29 @@ jobs:
                   user_model = get_user_model()
                   admin = user_model.objects.create_user(username=name + "-admin",
                       email=f"{name}-admin@example.test", is_active=True, is_superuser=True, is_staff=True)
-                  contract = Personnel.objects.create(tutor=tutor, issued_by=admin, kind=Personnel.Kind.CONTRACT,
-                      status=Personnel.Status.OFFERED, body="Synthetic tutor agreement for isolated QA.")
-                  signature = {"version": agreement_version(contract), "signed_name": "QA Tutor", "consent": True}
-                  accept = factory.post("/tutor/personnel/accept/", signature, format="json", secure=True)
-                  force_authenticate(accept, user=tutor)
-                  accepted = TutorContractAcceptView.as_view()(accept, record_id=contract.pk)
-                  assert accepted.status_code == 200
-                  contract.refresh_from_db()
-                  assert contract.status == Personnel.Status.ACCEPTED
-                  ids = [contract.pk]
-                  future = (timezone.localdate() + timedelta(days=4)).isoformat()
-                  for kind in (Personnel.Kind.LEAVE, Personnel.Kind.RESIGNATION):
+                  if form_kind == "contract":
+                      contract = Personnel.objects.create(tutor=tutor, issued_by=admin, kind=Personnel.Kind.CONTRACT,
+                          status=Personnel.Status.OFFERED, body="Synthetic tutor agreement for isolated QA.")
+                      signature = {"version": agreement_version(contract), "signed_name": "QA Tutor", "consent": True}
+                      accept = factory.post("/tutor/personnel/accept/", signature, format="json", secure=True)
+                      force_authenticate(accept, user=tutor)
+                      accepted = TutorContractAcceptView.as_view()(accept, record_id=contract.pk)
+                      assert accepted.status_code == 200
+                      contract.refresh_from_db()
+                      assert contract.status == Personnel.Status.ACCEPTED
+                      ids = [contract.pk]
+                  else:
                       identifier = uuid4()
-                      payload = {"id": str(identifier), "kind": kind, "body": "Synthetic personnel QA request.",
+                      future = (timezone.localdate() + timedelta(days=4)).isoformat()
+                      payload = {"id": str(identifier), "kind": form_kind, "body": "Synthetic personnel QA request.",
                                  "start_date": future, "signed_name": "QA Tutor", "consent": True}
-                      if kind == Personnel.Kind.LEAVE:
+                      if form_kind == "leave":
                           payload["end_date"] = future
                       request = factory.post("/tutor/personnel/", payload, format="json", secure=True)
                       force_authenticate(request, user=tutor)
                       outcome = TutorPersonnelListView.as_view()(request)
                       assert outcome.status_code == 201
-                      ids.append(identifier)
+                      ids = [identifier]
                   stage = "personnel archive copies and isolated mail"
                   local_mail = EmailBackend()
                   def isolated_letterhead(*args, **kwargs):
@@ -199,8 +207,8 @@ jobs:
                               if expected_status == 200:
                                   assert b"".join(result.streaming_content) == document
                                   result.close()
-                      assert len(mail.outbox) == 3
-                  print("PASS: synthetic contract, leave and resignation PDFs reached both private stores; only the owner downloaded them and test mail stayed in memory.", flush=True)
+                      assert len(mail.outbox) == 1
+                  print(f"PASS: synthetic {form_kind} PDF reached both private stores; only the owner downloaded it and test mail stayed in memory.", flush=True)
                   transaction.set_rollback(True)
               assert not get_user_model().objects.filter(username=name).exists()
           except Exception as error:
@@ -217,4 +225,4 @@ jobs:
           print("PASS: fixture database rows rolled back and new private file objects removed.", flush=True)
           PY
           SH
-          bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-learning.sh" "${task##*/}" "$expected"
+          bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-learning.sh" "${task##*/}" "$expected" "$QA_FORM"
