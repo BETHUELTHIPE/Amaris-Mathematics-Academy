@@ -11,8 +11,8 @@ jobs:
     timeout-minutes: 6
     environment: {name: staging, deployment: false}
     env:
-      ZOOM_STAGING_ACCOUNT: ${{ secrets.ZOOM_STAGING_ACCOUNT_ID || secrets.ZOOM_ATTENDANCE_ACCOUNT_ID || secrets.ZOOM_ACCOUNT_ID }}
-      ZOOM_STAGING_CLIENT: ${{ secrets.ZOOM_STAGING_CLIENT_ID || secrets.ZOOM_ATTENDANCE_CLIENT_ID || secrets.ZOOM_CLIENT_ID }}
+      ZOOM_STAGING_ACCOUNT: ${{ secrets.ZOOM_STAGING_ACCOUNT_ID || vars.ZOOM_STAGING_ACCOUNT_ID || secrets.ZOOM_ATTENDANCE_ACCOUNT_ID || vars.ZOOM_ATTENDANCE_ACCOUNT_ID || secrets.ZOOM_ACCOUNT_ID || vars.ZOOM_ACCOUNT_ID }}
+      ZOOM_STAGING_CLIENT: ${{ secrets.ZOOM_STAGING_CLIENT_ID || vars.ZOOM_STAGING_CLIENT_ID || secrets.ZOOM_ATTENDANCE_CLIENT_ID || vars.ZOOM_ATTENDANCE_CLIENT_ID || secrets.ZOOM_CLIENT_ID || vars.ZOOM_CLIENT_ID }}
       ZOOM_STAGING_SECRET: ${{ secrets.ZOOM_STAGING_CLIENT_SECRET || secrets.ZOOM_ATTENDANCE_CLIENT_SECRET || secrets.ZOOM_CLIENT_SECRET }}
     steps:
       - name: Check staging Zoom authentication without printing tokens
@@ -26,8 +26,10 @@ jobs:
           import urllib.request
           values=[os.getenv(k,"") for k in ("ZOOM_STAGING_ACCOUNT","ZOOM_STAGING_CLIENT","ZOOM_STAGING_SECRET")]
           missing=[name for name,value in zip(("account ID","client ID","client secret"),values) if not value]
+          print(f"Staging Zoom input presence: account ID={bool(values[0])}, client ID={bool(values[1])}, protected client secret={bool(values[2])}.")
           if missing:
-              raise SystemExit("BLOCKED: staging Zoom OAuth is missing " + ", ".join(missing))
+              detail = "; add ZOOM_STAGING_CLIENT_SECRET under staging environment Secrets (not Variables)" if not values[2] else ""
+              raise SystemExit("BLOCKED: staging Zoom OAuth is missing " + ", ".join(missing) + detail)
           account,client,secret=values
           data=urllib.parse.urlencode({"grant_type":"account_credentials","account_id":account}).encode()
           headers={"Authorization":"Basic "+base64.b64encode(f"{client}:{secret}".encode()).decode(),"Content-Type":"application/x-www-form-urlencoded"}
