@@ -1,0 +1,166 @@
+name: Rehearse announcement media upgrade on disposable PostgreSQL
+on:
+  push:
+    branches: [qa/backend-readiness-20261208]
+    paths: [.github/workflows/rehearse-announcement-media-upgrade.yml]
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - input: main
+            baseline: 3213656e4517f6fbe409ec9c48f59dee7536fa8e
+          - input: staging
+            baseline: 6005d136521293c77ae1eb8e99bd822ad9e3ebee
+          - input: clean
+            baseline: 6005d136521293c77ae1eb8e99bd822ad9e3ebee
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: rehearsal
+          POSTGRES_USER: rehearsal
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rehearsal -d rehearsal"
+          --health-interval 5s --health-timeout 4s --health-retries 12
+    env:
+      QA_HISTORY: ${{ matrix.input }}
+      DATABASE_URL: postgresql://rehearsal@127.0.0.1:5432/rehearsal
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      SUPABASE_DATABASE_REQUIRED: "false"
+      DATABASE_SSL_REQUIRED: "false"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.baseline }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6005d136521293c77ae1eb8e99bd822ad9e3ebee
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Install the pinned staging Django requirements
+        run: python -m pip install -r candidate/backend/requirements-dev.txt
+      - name: Prepare disposable database, fixtures and historical grants
+        run: |
+          set -euo pipefail
+          unset DJANGO_SETTINGS_MODULE
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          printf 'DJANGO_SECRET_KEY=%s\n' "$secret" >> "$GITHUB_ENV"
+          export DJANGO_SECRET_KEY="$secret"
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+              conn.execute("CREATE ROLE anon NOLOGIN")
+              conn.execute("CREATE ROLE authenticated NOLOGIN")
+          PY
+          [[ "$QA_HISTORY" == clean ]] && exit 0
+          python baseline/backend/manage.py migrate --noinput
+          python baseline/backend/manage.py shell -i python <<'PY'
+          from content.models import Announcement, AnnouncementMedia
+          from django.db import connection
+          import os
+          announcement = Announcement.objects.create(title="Migration QA", message="Fixture", is_published=True)
+          media = AnnouncementMedia.objects.create(announcement=announcement, title="Retain me", kind="pdf", file="qa/retained.pdf")
+          with connection.cursor() as cur:
+              cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid = 'content_announcementmedia'::regclass")
+              assert cur.fetchone()[0] == (os.environ["QA_HISTORY"] == "staging")
+              if os.environ["QA_HISTORY"] == "main":
+                  cur.execute("GRANT SELECT ON content_announcementmedia TO PUBLIC, anon, authenticated")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"QA_FIXTURE_ID={media.pk}\n")
+          PY
+      - name: Try the minimal forward bridge on a temporary checkout
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("candidate/backend/content/migrations/0014_announcement_media.py")
+          old = path.read_text()
+          anchor = "class Migration(migrations.Migration):"
+          operation = "        migrations.CreateModel("
+          assert old.count(anchor) == old.count(operation) == 1
+          bridge = '''class AdoptLegacyAnnouncementMedia(migrations.CreateModel):
+              def database_forwards(self, app_label, schema_editor, from_state, to_state):
+                  connection = schema_editor.connection
+                  if connection.vendor == "postgresql":
+                      from django.db.migrations.recorder import MigrationRecorder
+                      legacy = ("content", "0008_announcement_media")
+                      if legacy in MigrationRecorder(connection).applied_migrations():
+                          with connection.cursor() as cursor:
+                              cursor.execute("SELECT to_regclass(%s)", ["content_announcementmedia"])
+                              if cursor.fetchone()[0] is None:
+                                  raise RuntimeError("Legacy announcement migration has no table")
+                          return
+                  super().database_forwards(app_label, schema_editor, from_state, to_state)
+
+              def database_backwards(self, app_label, schema_editor, from_state, to_state):
+                  from django.db.migrations.exceptions import IrreversibleError
+                  raise IrreversibleError("Use application rollback; retain the shared media table.")
+
+
+          '''
+          path.write_text(old.replace(anchor, bridge + anchor).replace(operation, "        AdoptLegacyAnnouncementMedia("))
+          PY
+          python candidate/backend/manage.py migrate --noinput
+          python candidate/backend/manage.py migrate --check
+          python candidate/backend/manage.py makemigrations --check --dry-run
+      - name: Verify history, actual table shape, fixture data and private access
+        run: |
+          set -euo pipefail
+          python candidate/backend/manage.py shell -i python <<'PY'
+          import os
+          from django.db import connection
+          from django.db.migrations.recorder import MigrationRecorder
+          from content.models import AnnouncementMedia
+          history = os.environ["QA_HISTORY"]
+          table = "content_announcementmedia"
+          migrations = MigrationRecorder(connection).applied_migrations()
+          assert ("content", "0031_tutor_application_admin_notice") in migrations
+          assert (("content", "0008_announcement_media") in migrations) == (history == "main")
+          assert ("content", "0014_announcement_media") in migrations
+          with connection.cursor() as cur:
+              cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(%s)", [table])
+              assert cur.fetchall() == [(True,)]
+              cur.execute("""SELECT column_name, data_type, is_nullable FROM information_schema.columns
+                             WHERE table_schema = current_schema() AND table_name = %s""", [table])
+              assert {name: typ for name, typ, nullable in cur.fetchall() if nullable == "NO"} == {
+                  "id": "bigint", "created_at": "timestamp with time zone", "updated_at": "timestamp with time zone",
+                  "kind": "character varying", "title": "character varying", "file": "character varying",
+                  "order": "smallint", "announcement_id": "bigint",
+              }
+              cur.execute("""SELECT contype::text FROM pg_constraint WHERE conrelid = to_regclass(%s)""", [table])
+              assert {"f", "p", "c"} <= {row[0] for row in cur.fetchall()}
+              for role in ("anon", "authenticated"):
+                  for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"):
+                      cur.execute("SELECT has_table_privilege(%s, %s, %s)", [role, table, privilege])
+                      assert cur.fetchall() == [(False,)]
+          if history == "clean":
+              assert not AnnouncementMedia.objects.exists()
+          else:
+              media = AnnouncementMedia.objects.select_related("announcement").get(pk=int(os.environ["QA_FIXTURE_ID"]))
+              assert (media.title, str(media.file), media.announcement.title) == ("Retain me", "qa/retained.pdf", "Migration QA")
+          print("PASS: expected migration history, table, row-level security and denied Data API grants:", history)
+          PY
+          if [[ "$QA_HISTORY" != clean ]]; then
+            python baseline/backend/manage.py shell -i python <<'PY'
+          import os
+          from content.models import AnnouncementMedia
+          assert AnnouncementMedia.objects.get(pk=int(os.environ["QA_FIXTURE_ID"])).title == "Retain me"
+          print("PASS: previous Django code still reads the preserved fixture without reversing migrations.")
+          PY
+          fi
