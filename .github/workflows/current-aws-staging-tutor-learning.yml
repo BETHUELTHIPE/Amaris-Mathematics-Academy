@@ -90,6 +90,8 @@ jobs:
           import django
           django.setup()
           from django.conf import settings
+          from django.core import mail
+          from django.test import override_settings
           from django.contrib.auth import get_user_model
           from django.core.files.storage import storages
           from django.core.files.uploadedfile import SimpleUploadedFile
@@ -101,6 +103,9 @@ jobs:
           from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
           from content.services.homework_storage import read_verified, replicate_one
           from content.tutor_academic_models import TutorAcademicRecord
+          from content.services.tutor_personnel import agreement_version, deliver_one
+          from content.tutor_personnel_models import TutorPersonnelRecord as Personnel
+          from content.tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
           from content.library_models import LibraryResource
           from content.library_views import TutorLibraryDownloadView, TutorLibraryView
           from content.tutor_views import TutorAcademicBookingView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
@@ -126,6 +131,7 @@ jobs:
           key = None
           library_key = None
           library_storage = None
+          personnel_artifacts = []
           stage = "synthetic booking"
           try:
               with transaction.atomic():
@@ -279,6 +285,58 @@ jobs:
                       except HTTPError as unsigned_error:
                           assert unsigned_error.code in (400, 401, 403, 404)
                   print("PASS: the unpublished staging Library worksheet was private, signed, and owner-only.", flush=True)
+                  stage = "contracts, leave, resignation and private personnel delivery"
+                  personnel_primary = storages["tutor_personnel_primary"]
+                  personnel_backup = storages["tutor_personnel_secondary"]
+                  assert personnel_primary.bucket_name.startswith("amaris-staging-")
+                  assert project in (urlsplit(personnel_backup.endpoint_url).hostname or "")
+                  user_model = get_user_model()
+                  admin = user_model.objects.create_user(username=name + "-admin",
+                      email=f"{name}-admin@example.test", is_active=True, is_superuser=True, is_staff=True)
+                  contract = Personnel.objects.create(tutor=tutor, issued_by=admin, kind=Personnel.Kind.CONTRACT,
+                      status=Personnel.Status.OFFERED, body="Synthetic tutor agreement for isolated QA.")
+                  signature = {"version": agreement_version(contract), "signed_name": "QA Tutor", "consent": True}
+                  accept = factory.post("/tutor/personnel/accept/", signature, format="json", secure=True)
+                  force_authenticate(accept, user=tutor)
+                  accepted = TutorContractAcceptView.as_view()(accept, record_id=contract.pk)
+                  assert accepted.status_code == 200
+                  contract.refresh_from_db()
+                  assert contract.status == Personnel.Status.ACCEPTED
+                  ids = [contract.pk]
+                  future = (timezone.localdate() + timedelta(days=4)).isoformat()
+                  for kind in (Personnel.Kind.LEAVE, Personnel.Kind.RESIGNATION):
+                      identifier = uuid4()
+                      payload = {"id": str(identifier), "kind": kind, "body": "Synthetic personnel QA request.",
+                                 "start_date": future, "signed_name": "QA Tutor", "consent": True}
+                      if kind == Personnel.Kind.LEAVE:
+                          payload["end_date"] = future
+                      request = factory.post("/tutor/personnel/", payload, format="json", secure=True)
+                      force_authenticate(request, user=tutor)
+                      outcome = TutorPersonnelListView.as_view()(request)
+                      assert outcome.status_code == 201
+                      ids.append(identifier)
+                  with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+                                         TUTOR_PERSONNEL_ADMIN_EMAIL=admin.email):
+                      for identifier in ids:
+                          completed = Personnel.objects.get(pk=identifier, tutor=tutor)
+                          document = bytes(completed.pdf or b"")
+                          assert document.startswith(b"%PDF-")
+                          personnel_artifacts.append(completed.document_key)
+                          assert deliver_one(identifier)
+                          assert not deliver_one(identifier)
+                          assert read_verified(personnel_primary, completed.document_key, completed.sha256) == document
+                          assert read_verified(personnel_backup, completed.document_key, completed.sha256) == document
+                          assert mail.outbox[-1].to == [admin.email] and len(mail.outbox[-1].attachments) == 1
+                          for actor, expected_status in ((other, 404), (tutor, 200)):
+                              download = factory.get("/tutor/personnel/download/", secure=True)
+                              force_authenticate(download, user=actor)
+                              result = TutorPersonnelDownloadView.as_view()(download, record_id=identifier)
+                              assert result.status_code == expected_status and "no-store" in result["Cache-Control"]
+                              if expected_status == 200:
+                                  assert b"".join(result.streaming_content) == document
+                                  result.close()
+                      assert len(mail.outbox) == 3
+                  print("PASS: synthetic contract, leave and resignation PDFs reached both private stores; only the owner downloaded them and test mail stayed in memory.", flush=True)
                   transaction.set_rollback(True)
               assert not LiveClassBooking.objects.filter(reference=name).exists()
           except Exception as error:
@@ -286,6 +344,10 @@ jobs:
               print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}).", file=sys.stderr, flush=True)
               raise SystemExit(1) from None
           finally:
+              for key_to_remove in personnel_artifacts:
+                  for storage in (personnel_backup, personnel_primary):
+                      storage.delete(key_to_remove)
+                      assert not storage.exists(key_to_remove)
               if library_key:
                   library_storage.delete(library_key)
                   assert not library_storage.exists(library_key)
