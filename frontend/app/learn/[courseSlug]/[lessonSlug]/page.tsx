@@ -27,18 +27,19 @@ export default async function LessonPage({
     notFound();
   }
 
-  const requestedPosition = Math.max(0, Number(query.t ?? data.resume.last_position_seconds) || 0);
+  const rawPosition = Number(query.t ?? data.resume.last_position_seconds);
+  const requestedPosition = Number.isFinite(rawPosition) ? Math.min(86400, Math.max(0, Math.floor(rawPosition))) : 0;
   const minutes = Math.floor(requestedPosition / 60);
   const seconds = requestedPosition % 60;
 
   return <main className="min-h-screen bg-[#f5f7fb]"><Header />
-    <section className="mx-auto max-w-5xl px-5 py-12 lg:px-8 lg:py-16">
+    <section className="mx-auto max-w-5xl min-w-0 px-5 py-12 lg:px-8 lg:py-16">
       <Link href="/dashboard" className="inline-flex items-center gap-2 text-sm font-semibold text-[#1f5bbd]"><ArrowLeft className="size-4" />Student dashboard</Link>
-      <div className="mt-8 rounded-3xl border border-[#dce4ef] bg-white p-7 sm:p-10">
+      <div className="mt-8 rounded-3xl border border-[#dce4ef] min-w-0 break-words bg-white p-5 sm:p-10">
         <p className="eyebrow">{data.course_title} · {data.lesson.module}</p>
-        <h1 className="mt-4 text-4xl font-semibold tracking-[-.04em]">{data.lesson.title}</h1>
+        <h1 className="mt-4 break-words text-3xl sm:text-4xl font-semibold tracking-[-.04em]">{data.lesson.title}</h1>
         {data.lesson.summary && <p className="mt-4 text-lg leading-8 text-[#60708a]">{data.lesson.summary}</p>}
-        <div className="mt-5 inline-flex items-center gap-2 rounded-full bg-[#edf3ff] px-4 py-2 text-sm font-semibold text-[#1f5bbd]"><Clock3 className="size-4" />Resume position {minutes}:{String(seconds).padStart(2, "0")}</div>
+        <div className="mt-5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full bg-[#edf3ff] px-4 py-2 text-sm font-semibold text-[#1f5bbd]"><Clock3 className="size-4" />Resume position {minutes}:{String(seconds).padStart(2, "0")}</div>
         {data.lesson.video?.provider === "youtube" && data.lesson.video.youtube_video_id && (
           <div className="mt-8 aspect-video overflow-hidden rounded-2xl bg-black">
             <iframe
@@ -50,7 +51,7 @@ export default async function LessonPage({
             />
           </div>
         )}
-        <article className="prose prose-slate mt-8 max-w-none whitespace-pre-wrap">{data.lesson.lesson_body || "Lesson content is being prepared."}</article>
+        <article className="prose prose-slate mt-8 max-w-none whitespace-pre-wrap break-words">{data.lesson.lesson_body || "Lesson content is being prepared."}</article>
         <form action={saveLessonProgressAction} className="mt-8 flex flex-wrap items-center gap-3">
           <input type="hidden" name="courseSlug" value={courseSlug} />
           <input type="hidden" name="lessonSlug" value={lessonSlug} />

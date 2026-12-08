@@ -29,6 +29,11 @@ class ProductionArchitectureContractTests(unittest.TestCase):
 
     def test_edge_security_and_homepage_preload_are_enforced(self) -> None:
         worker = text("frontend/worker/index.ts")
+        security = text("frontend/worker/security.ts")
+        self.assertIn('import { rateLimitResponse, secureResponse } from "./security"', worker)
+        self.assertIn("await rateLimitResponse(request, env, url.pathname)", worker)
+        self.assertIn("return secureResponse(imageResponse, url.pathname, env)", worker)
+        self.assertIn("return secureResponse(response, url.pathname, env)", worker)
         for required in (
             "AUTH_RATE_LIMITER",
             "REGISTER_RATE_LIMITER",
@@ -41,7 +46,7 @@ class ProductionArchitectureContractTests(unittest.TestCase):
             "amaris-math-hero.webp",
             "rel=preload",
         ):
-            self.assertIn(required, worker)
+            self.assertIn(required, security)
 
     def test_monitoring_is_private_and_alert_routing_exists(self) -> None:
         nginx = text("backend/nginx/default.conf")

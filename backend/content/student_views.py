@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
@@ -52,12 +52,22 @@ class StudentAPIView(APIView):
 class StudentCoursesView(StudentAPIView):
     @extend_schema(responses=StudentCourseEnrollmentSerializer(many=True))
     def get(self, request):
+        first_lesson = Lesson.objects.filter(
+            Q(publish_at__isnull=True) | Q(publish_at__lte=timezone.now()),
+            module__course_id=OuterRef("course_id"),
+            module__is_published=True,
+            is_published=True,
+        ).order_by("module__order", "order", "pk")
         enrollments = (
             Enrollment.objects.filter(
                 student=request.user.student,
                 status__in=[Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED],
             )
             .select_related("course", "last_lesson", "last_lesson__module")
+            .annotate(
+                first_lesson_slug=Subquery(first_lesson.values("slug")[:1]),
+                first_lesson_title=Subquery(first_lesson.values("title")[:1]),
+            )
             .order_by("-enrolled_at")
         )
         return Response(
@@ -68,6 +78,11 @@ class StudentCoursesView(StudentAPIView):
                         "title": enrollment.course.title,
                     },
                     "resume": _resume_payload(enrollment),
+                    "first_lesson": (
+                        {"slug": enrollment.first_lesson_slug, "title": enrollment.first_lesson_title}
+                        if enrollment.first_lesson_slug
+                        else None
+                    ),
                 }
                 for enrollment in enrollments
             ]

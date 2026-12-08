@@ -6,6 +6,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import urlencode
 
 from playwright.sync_api import Browser, Page, sync_playwright
 
@@ -14,8 +15,10 @@ ARTIFACT_DIR = Path(os.getenv("E2E_ARTIFACT_DIR", "artifacts/e2e"))
 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 
 VIEWPORTS = {
+    "small-mobile": {"width": 320, "height": 740},
     "mobile": {"width": 390, "height": 844},
-    "tablet": {"width": 834, "height": 1112},
+    "tablet": {"width": 768, "height": 1112},
+    "laptop": {"width": 1024, "height": 900},
     "desktop": {"width": 1440, "height": 1000},
 }
 
@@ -55,7 +58,7 @@ def assert_no_horizontal_overflow(page: Page, surface: str) -> None:
 def check_navigation(page: Page, viewport_name: str) -> None:
     goto(page, "/")
     require(page.get_by_role("link", name="Amaris Mathematics Academy home").is_visible(), "Home link is not visible")
-    if viewport_name in {"mobile", "tablet"}:
+    if viewport_name in {"small-mobile", "mobile", "tablet"}:
         menu = page.locator("summary").filter(has_text="Menu")
         require(menu.is_visible(), f"Compact navigation menu is missing on {viewport_name}")
         menu.click()
@@ -168,6 +171,35 @@ def check_dashboard(page: Page) -> None:
     assert_no_horizontal_overflow(page, "dashboard")
 
 
+
+def check_dashboard_course_states(page: Page) -> None:
+    cookie = {"name": "e2e-student-courses", "value": "enrolled", "url": BASE_URL}
+    try:
+        page.context.add_cookies([cookie])
+        goto(page, "/dashboard")
+        start = page.locator('#my-courses a[href="/learn/responsive-synthetic-mathematics/algebra?t=0"]')
+        resume = page.locator('#my-courses a[href="/learn/responsive-synthetic-resume/algebra?t=347"]')
+        require(start.is_visible(), "Enrolled student cannot start the first published lesson")
+        require(resume.is_visible(), "Existing lesson resume position is not preserved")
+        assert_no_horizontal_overflow(page, "enrolled dashboard with long course title")
+        start.click()
+        page.get_by_role("heading", name="Algebra foundations", exact=True).wait_for(state="visible")
+        require(page.get_by_text("Resume position 0:00", exact=True).is_visible(), "New lesson did not start at zero")
+        assert_no_horizontal_overflow(page, "protected lesson with long content")
+        goto(page, "/learn/responsive-synthetic-resume/algebra?t=347")
+        require(page.get_by_text("Resume position 5:47", exact=True).is_visible(), "Saved lesson position is incorrect")
+        assert_no_horizontal_overflow(page, "resumed lesson")
+
+        page.context.add_cookies([{**cookie, "value": "unavailable"}])
+        goto(page, "/dashboard")
+        require(page.get_by_role("status").is_visible(), "Course outage has no visible recovery state")
+        require(page.get_by_role("button", name="Try loading courses again").is_visible(), "Course outage has no retry link")
+        require(page.get_by_text("Your course shelf is waiting.", exact=True).count() == 0, "Outage is falsely shown as no enrollments")
+        assert_no_horizontal_overflow(page, "dashboard service outage")
+    finally:
+        page.context.clear_cookies(name="e2e-student-courses")
+
+
 def check_table(page: Page) -> None:
     goto(page, "/documents/invoice")
     table = page.get_by_role("table")
@@ -207,15 +239,71 @@ def check_lesson_interface(page: Page) -> None:
     assert_no_horizontal_overflow(page, "lesson/course structure")
 
 
+
+def check_email_verification_layout(page: Page) -> None:
+    # Keep the six slots usable even when an unbroken address wraps.
+    email = "longverifiedstudentaddressfornarrowviewport@example.test"
+    goto(page, "/verify-email?" + urlencode({"email": email}))
+    require(page.get_by_text(email, exact=True).is_visible(), "Verification email is not visible")
+    require(page.locator('[data-slot="input-otp-slot"]').count() == 6, "Expected all six code slots")
+    require(page.get_by_label("Six-digit verification code").is_visible(), "Email code input is not visible")
+    assert_no_horizontal_overflow(page, "email verification")
+
+
+def check_public_student_pages(page: Page) -> None:
+    public_paths = (
+        "/", "/courses", "/about", "/how-it-works", "/pricing", "/book-online-live-class",
+        "/contact", "/login", "/register", "/forgot-password", "/reset-password",
+        "/verify-email", "/session-expired", "/connection-lost",
+        "/payments/pending", "/payments/failed", "/payments/cancelled", "/privacy", "/terms",
+    )
+    protected_paths = (
+        "/dashboard", "/documents", "/documents/invoice", "/documents/letterhead",
+        "/learn/acceptance-capacity-mathematics/acceptance-algebra",
+        "/checkout/caps-grade-12-mathematics",
+        "/book-online-live-class/checkout?slot=00000000-0000-4000-8000-000000000000&topic=QA",
+        "/book-online-live-class/confirmation",
+    )
+    def readonly(route):
+        route.continue_() if route.request.method in {"GET", "HEAD", "OPTIONS"} else route.abort()
+    page.context.add_cookies([{"name": "e2e-anonymous", "value": "true", "url": BASE_URL}])
+    page.route("**/*", readonly)
+    errors = []
+    def browser_error(error):
+        errors.append(re.sub(r"(?i)(token|key|password|authorization)[=: ]+[^ ]+", "[redacted]", str(error).splitlines()[0])[:300])
+    page.on("pageerror", browser_error)
+    try:
+        for path in public_paths:
+            errors.clear()
+            goto(page, path)
+            page.wait_for_load_state("load")
+            page.wait_for_timeout(250)
+            require(page.get_by_role("heading", level=1).count() == 1, f"{path} has an invalid primary heading")
+            assert_no_horizontal_overflow(page, "anonymous " + path)
+            require(not errors, "Uncaught browser error on " + path + ": " + str(errors[:2]))
+        for path in protected_paths:
+            goto(page, path)
+            page.wait_for_url(re.compile(r"/(login|session-expired)([?]|$)"), timeout=15000)
+            require("/login?" in page.url or "/session-expired" in page.url,
+                    "Anonymous access gate failed for " + path)
+    finally:
+        page.remove_listener("pageerror", browser_error)
+        page.unroute_all(behavior="wait")
+        page.context.clear_cookies(name="e2e-anonymous")
+
+
 CHECKS = (
     ("navigation", check_navigation),
     ("forms", check_form),
     ("offline-recovery", check_offline_recovery),
     ("slow-submission", check_slow_submission),
     ("dashboard", check_dashboard),
+    ("dashboard-course-states", check_dashboard_course_states),
     ("tables", check_table),
     ("checkout", check_checkout),
     ("lesson-interface", check_lesson_interface),
+    ("email-verification-layout", check_email_verification_layout),
+    ("public-student-pages", check_public_student_pages),
 )
 
 

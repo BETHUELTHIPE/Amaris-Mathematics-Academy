@@ -94,35 +94,40 @@ test("keeps the optimized hero background photo visible on the homepage", async 
 });
 
 test("protected application responses are never publicly cacheable", async () => {
-  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
-  workerUrl.searchParams.set("cache-test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
-
-  const response = await worker.fetch(
-    new Request("http://localhost/checkout", {
-      method: "POST",
-      headers: { "cf-connecting-ip": "203.0.113.10" },
-    }),
-    {
-      CHECKOUT_RATE_LIMITER: {
-        limit: async () => ({ success: false }),
-      },
-    },
-    {
-      waitUntil() {},
-      passThroughOnException() {},
-    },
-  );
-
+  // Standard Web API middleware is tested directly because the compiled worker
+  // imports cloudflare:workers, which the Node ESM loader cannot execute.
+  const { rateLimitResponse, secureResponse } = await import("../worker/security.ts");
+  const env = {
+    CHECKOUT_RATE_LIMITER: { limit: async () => ({ success: false }) },
+  };
+  const response = await rateLimitResponse(new Request("https://localhost/checkout", {
+    method: "POST", headers: { "cf-connecting-ip": "203.0.113.10" },
+  }), env, "/checkout");
   assert.equal(response.status, 429);
   assert.equal(response.headers.get("cache-control"), "private, no-store, max-age=0");
   assert.match(response.headers.get("vary") ?? "", /Cookie/i);
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
 
-  const workerSource = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
-  for (const prefix of ["/dashboard", "/documents", "/checkout", "/api/auth-state"]) {
-    assert.ok(workerSource.includes(prefix), `Missing protected prefix ${prefix}`);
+  for (const path of ["/dashboard", "/documents/invoice", "/checkout/course", "/learn/course/lesson",
+    "/book-online-live-class/checkout", "/book-online-live-class/confirmation", "/payments/pending", "/api/auth-state"]) {
+    const secured = secureResponse(new Response("protected", {
+      headers: { "Cache-Control": "public, max-age=3600" },
+    }), path, {});
+    assert.equal(secured.headers.get("cache-control"), "private, no-store, max-age=0", path);
+    assert.match(secured.headers.get("vary") ?? "", /Cookie/i, path);
   }
+});
+
+test("learning and checkout CSP permits only the configured external providers", async () => {
+  const { secureResponse } = await import("../worker/security.ts");
+  const response = secureResponse(new Response("ok"), "/learn/course/lesson", {});
+  const policy = response.headers.get("content-security-policy");
+  assert.match(policy, /form-action 'self' https:\/\/sandbox\.payfast\.co\.za https:\/\/www\.payfast\.co\.za(?:;|$)/);
+  assert.match(policy, /frame-src https:\/\/www\.youtube-nocookie\.com(?:;|$)/);
+  assert.doesNotMatch(policy, /(?:form-action|frame-src)[^;]*\*/);
+  const reportOnly = secureResponse(new Response("ok"), "/", { CSP_REPORT_ONLY: "true" });
+  assert.equal(reportOnly.headers.get("content-security-policy"), null);
+  assert.equal(reportOnly.headers.get("content-security-policy-report-only"), policy);
 });
 
 

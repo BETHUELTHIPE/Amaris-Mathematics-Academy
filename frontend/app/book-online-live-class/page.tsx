@@ -115,15 +115,15 @@ export default async function BookOnlineLiveClassPage({
 
         <form
           method="get"
-          className="mt-8 grid gap-5 rounded-3xl border border-[#dce4ef] bg-white p-6 sm:p-8 lg:grid-cols-2"
+          className="mt-8 grid grid-cols-1 gap-5 rounded-3xl border border-[#dce4ef] bg-white p-6 sm:p-8 lg:grid-cols-2"
         >
-          <label className="grid gap-2 text-sm font-semibold">
+          <label className="grid min-w-0 grid-cols-1 gap-2 text-sm font-semibold">
             Programme
             <select
               name="programme"
               required
               defaultValue={validProgramme}
-              className="min-h-12 rounded-xl border border-[#c9d5e5] bg-white px-4 font-normal"
+              className="min-h-12 w-full min-w-0 max-w-full rounded-xl border border-[#c9d5e5] bg-white px-4 font-normal"
             >
               <option value="">Choose programme</option>
               {programmes.map(([value, label]) => (
@@ -132,13 +132,13 @@ export default async function BookOnlineLiveClassPage({
             </select>
           </label>
 
-          <label className="grid gap-2 text-sm font-semibold">
+          <label className="grid min-w-0 grid-cols-1 gap-2 text-sm font-semibold">
             Subject
             <select
               name="subject"
               required
               defaultValue={validSubject}
-              className="min-h-12 rounded-xl border border-[#c9d5e5] bg-white px-4 font-normal"
+              className="min-h-12 w-full min-w-0 max-w-full rounded-xl border border-[#c9d5e5] bg-white px-4 font-normal"
             >
               <option value="">Choose subject</option>
               {subjects.map(([value, label]) => (
@@ -147,14 +147,14 @@ export default async function BookOnlineLiveClassPage({
             </select>
           </label>
 
-          <label className="grid gap-2 text-sm font-semibold">
+          <label className="grid min-w-0 grid-cols-1 gap-2 text-sm font-semibold">
             Grade / level
             <select
               name="level"
               required
               defaultValue={level}
               disabled={!validProgramme || !validSubject || levels.length === 0}
-              className="min-h-12 rounded-xl border border-[#c9d5e5] bg-white px-4 font-normal disabled:bg-[#f1f4f8]"
+              className="min-h-12 w-full min-w-0 max-w-full rounded-xl border border-[#c9d5e5] bg-white px-4 font-normal disabled:bg-[#f1f4f8]"
             >
               <option value="">
                 {validProgramme && validSubject
@@ -169,7 +169,7 @@ export default async function BookOnlineLiveClassPage({
             </select>
           </label>
 
-          <label className="grid gap-2 text-sm font-semibold">
+          <label className="grid min-w-0 grid-cols-1 gap-2 text-sm font-semibold">
             Topic
             <input
               name="topic"
@@ -178,14 +178,14 @@ export default async function BookOnlineLiveClassPage({
               maxLength={180}
               defaultValue={topic}
               placeholder="e.g. Grade 12 Calculus — differentiation"
-              className="min-h-12 rounded-xl border border-[#c9d5e5] px-4 font-normal"
+              className="min-h-12 w-full min-w-0 max-w-full rounded-xl border border-[#c9d5e5] px-4 font-normal"
             />
           </label>
 
           <div className="lg:col-span-2">
             <button
               type="submit"
-              className="inline-flex min-h-12 items-center justify-center rounded-full bg-[#0b2a5b] px-7 py-3 font-bold text-white"
+              className="inline-flex min-h-12 w-full min-w-0 items-center justify-center rounded-full bg-[#0b2a5b] px-4 py-3 text-center font-bold text-white sm:w-auto sm:px-7"
             >
               Show available tutor times
             </button>
@@ -212,16 +212,16 @@ export default async function BookOnlineLiveClassPage({
               No open tutor slot currently matches this selection. Choose another grade/level or check again later.
             </div>
           ) : (
-            <div className="mt-5 grid gap-4 lg:grid-cols-2">
+            <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
               {matchingSlots.map((slot) => {
                 const checkoutUrl =
                   `/book-online-live-class/checkout?slot=${encodeURIComponent(slot.id)}&topic=${encodeURIComponent(topic)}`;
                 return (
                   <article key={slot.id} className="rounded-2xl border border-[#dce4ef] bg-white p-6">
-                    <div className="flex items-start justify-between gap-4">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
                       <div>
-                        <p className="text-sm font-semibold text-[#1f5bbd]">{slot.tutor}</p>
-                        <h3 className="mt-2 text-xl font-semibold">{slot.level} · {slot.subject_label}</h3>
+                        <p className="text-sm font-semibold [overflow-wrap:anywhere] text-[#1f5bbd]">{slot.tutor}</p>
+                        <h3 className="mt-2 text-xl font-semibold [overflow-wrap:anywhere]">{slot.level} · {slot.subject_label}</h3>
                       </div>
                       <span className="rounded-full bg-[#daf5ec] px-3 py-1 text-xs font-bold text-[#13715f]">
                         Available
