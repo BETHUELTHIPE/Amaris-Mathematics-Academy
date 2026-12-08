@@ -55,7 +55,7 @@ jobs:
           jq -e '([.[] | select((.name|test("worker")) and .state=="RUNNING" and .health!="UNHEALTHY")]|length)==1 and ([.[] | select((.name|test("beat|scheduler")) and .state=="RUNNING" and .health!="UNHEALTHY")]|length)==1' <<<"$containers" >/dev/null
           echo "PASS: two web replicas, one worker and one scheduler running"
           failed=0
-          for route in bootstrap courses live-classes/slots video-requests/packages settings; do
+          for route in bootstrap courses live-classes/slots video-requests/packages; do
             status="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$site/api/v1/$route/")"
             echo "Public $route: HTTP $status"
             [[ "$status" == 200 ]] || failed=1
@@ -65,4 +65,14 @@ jobs:
             echo "Signed-out $route: HTTP $status"
             [[ "$status" == 401 || "$status" == 403 ]] || failed=1
           done
+          settings_status="$(curl -sS --max-time 15 -o "$RUNNER_TEMP/site-settings.json" -w '%{http_code}' "$site/api/v1/settings/")"
+          if [[ "$settings_status" == 200 ]]; then
+            echo "PASS: public site settings are configured"
+          elif [[ "$settings_status" == 404 ]] && jq -e '.detail=="Site settings have not been configured."' "$RUNNER_TEMP/site-settings.json" >/dev/null; then
+            echo "BLOCKED: the Django SiteSettings record is missing on staging"
+            failed=1
+          else
+            echo "FAIL: unexpected public site settings response HTTP $settings_status"
+            failed=1
+          fi
           exit "$failed"
