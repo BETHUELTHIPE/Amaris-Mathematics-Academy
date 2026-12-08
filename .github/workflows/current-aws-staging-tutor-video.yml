@@ -138,7 +138,7 @@ jobs:
                   )
                   stage = "private S3 tutor video upload and ownership"
                   bucket = settings.ACADEMY_MEDIA_BUCKET
-                  assert bucket.startswith("amaris-staging-")
+                  assert bucket == "amaris-mathematics-academy-media-stage-110156539003-eu-north-1"
                   video = bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
                   begin = factory.post("/tutor/videos/start/", {
                       "provider": "s3", "filename": "qa-fixture.mp4", "size": len(video), "title": name,
