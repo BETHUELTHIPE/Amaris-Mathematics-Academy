@@ -64,9 +64,15 @@ class CatalogueThrottlingTests(SimpleTestCase):
         for url in self.urls:
             with self.subTest(url=url):
                 cache.clear()
-                self.assertEqual(self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-1").status_code, 200)
-                self.assertEqual(self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-2").status_code, 200)
-                self.assertEqual(self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-1").status_code, 429)
+                self.assertEqual(
+                    self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-1").status_code, 200
+                )
+                self.assertEqual(
+                    self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-2").status_code, 200
+                )
+                self.assertEqual(
+                    self.client.get(url, secure=True, HTTP_AUTHORIZATION="Bearer student-1").status_code, 429
+                )
 
     def test_guest_reads_remain_public_and_limited_separately(self):
         first, second = self.urls
