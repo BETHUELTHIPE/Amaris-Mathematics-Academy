@@ -54,7 +54,7 @@ jobs:
           from pathlib import Path
           assert Path(sys.argv[1]).read_bytes() == bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
           PY
-          aws s3api delete-object "${base[@]}" --version-id "$version" --if-match "$etag" >/dev/null
+          aws s3api delete-object "${base[@]}" --version-id "$version" >/dev/null
           if aws s3api head-object "${base[@]}" --version-id "$version" >"$tmp" 2>&1; then
             echo 'BLOCK: the exact QA version still exists.'
             exit 1
