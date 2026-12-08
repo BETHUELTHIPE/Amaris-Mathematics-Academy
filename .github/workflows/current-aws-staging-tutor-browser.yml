@@ -1,0 +1,107 @@
+name: Current AWS staging tutor browser acceptance
+on:
+  push:
+    branches: [qa/aws-tutor-staging-20261208]
+permissions:
+  contents: read
+jobs:
+  approved-tutor-browser:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install pinned Chromium runner
+        run: |
+          python -m pip install --quiet playwright==1.60.0
+          python -m playwright install --with-deps chromium
+      - name: Verify tutor browser on the current approved staging release
+        env:
+          QA_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+          QA_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+        run: |
+          python -u - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+
+          from playwright.sync_api import sync_playwright
+
+          origin = "https://16.171.164.5"
+          expected = "6005d136521293c77ae1eb8e99bd822ad9e3ebee"
+          approved = "2351cb430f5976021719b1c7fb36bd3ec0559d79a32b694c38b7f4a0313bb03a"
+          stage = "verified staging HTTPS version"
+
+          def match_origin(address):
+              target = urlsplit(address)
+              return target.scheme == "https" and target.netloc == "16.171.164.5"
+
+          def browser_get(page, path):
+              response = page.goto(origin + path, wait_until="domcontentloaded")
+              assert response and response.status < 400 and match_origin(page.url)
+
+          try:
+              with urlopen(origin + "/health/version/", timeout=20) as response:
+                  payload = json.load(response)
+                  assert match_origin(response.geturl()) and payload.get("git_sha") == expected
+              print("PASS: verified staging HTTPS and expected backend release.")
+              stage = "approved QA tutor credentials"
+              email = os.environ.get("QA_TUTOR_EMAIL", "").strip().lower()
+              password = os.environ.get("QA_TUTOR_PASSWORD", "")
+              assert email and password and hashlib.sha256(email.encode()).hexdigest() == approved
+
+              with sync_playwright() as playwright:
+                  browser = playwright.chromium.launch(headless=True)
+                  context = browser.new_context(viewport={"width": 390, "height": 844}, locale="en-ZA")
+                  page = context.new_page()
+                  page.set_default_timeout(20000)
+                  stage = "anonymous tutor routes"
+                  private_paths = ["/tutor/dashboard", "/tutor/dashboard/library", "/tutor/dashboard/personnel"]
+                  for path in private_paths:
+                      browser_get(page, path)
+                      assert urlsplit(page.url).path == "/tutor/login"
+                  print("PASS: dashboard, Library and personnel screens require tutor sign-in.")
+                  stage = "approved tutor sign-in"
+                  browser_get(page, "/tutor/login")
+                  page.locator('input[name="email"]').fill(email)
+                  page.locator('input[name="password"]').fill(password)
+                  page.get_by_role("button", name=re.compile(r"Sign in to tutor dashboard", re.I)).click()
+                  page.wait_for_url(re.compile(r"^https://16[.]171[.]164[.]5/tutor/dashboard(?:[/?#]|$)"), timeout=40000)
+                  page.get_by_role("heading", name="Your teaching slots").wait_for()
+                  print("PASS: the approved staging tutor signed into the teaching dashboard.")
+                  stage = "keyboard navigation and responsive tutor tabs"
+                  for width in (320, 390, 768, 1024, 1440, 1920):
+                      page.set_viewport_size({"width": width, "height": 900})
+                      for label, heading in (("Teaching", "Teaching activity"), ("Performance", "Student performance"), ("Earnings", "Payments & service activity")):
+                          tab = page.get_by_role("button", name=label, exact=True)
+                          tab.focus()
+                          page.keyboard.press("Enter")
+                          page.get_by_role("heading", name=heading, exact=True).wait_for()
+                          assert tab.get_attribute("aria-pressed") == "true"
+                          assert page.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) <= innerWidth + 2")
+                      print(f"PASS: all three tutor tabs fit and work by keyboard at {width}px.")
+                  stage = "authenticated Library and personnel navigation"
+                  for path in private_paths[1:]:
+                      browser_get(page, path)
+                      assert urlsplit(page.url).path.rstrip("/") == path
+                      assert page.get_by_role("heading", level=1).first.is_visible()
+                  print("PASS: approved tutor can open the private Library and personnel screens.")
+                  stage = "session persistence"
+                  browser_get(page, "/tutor/dashboard")
+                  page.reload(wait_until="domcontentloaded")
+                  page.get_by_role("heading", name="Your teaching slots").wait_for()
+                  print("PASS: approved tutor session persists on reload.")
+                  context.close()
+                  browser.close()
+          except Exception as error:
+              print(f"::error::BLOCKED at {stage} ({type(error).__name__}); no credentials or personal records logged.")
+              raise SystemExit(1) from None
+          PY
