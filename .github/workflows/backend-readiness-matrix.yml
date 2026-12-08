@@ -1,0 +1,83 @@
+name: Isolated backend readiness matrix
+on:
+  push:
+    branches: [qa/backend-readiness-20261208]
+    paths: [.github/workflows/backend-readiness-matrix.yml]
+permissions:
+  contents: read
+env:
+  PYTHON_VERSION: "3.13.15"
+jobs:
+  backend-quality:
+    name: 'Backend evidence (${{ matrix.target }})'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: main
+            ref: 3213656e4517f6fbe409ec9c48f59dee7536fa8e
+          - target: staging-baseline
+            ref: 6005d136521293c77ae1eb8e99bd822ad9e3ebee
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: amaris_ci
+          POSTGRES_USER: amaris_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U amaris_ci -d amaris_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DATABASE_URL: postgresql://amaris_ci@127.0.0.1:5432/amaris_ci
+      DATABASE_SSL_REQUIRED: "false"
+      # Django TestCase deliberately keeps transactions open; production remains 30s by default.
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: "0"
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Generate an ephemeral Django secret
+        shell: bash
+        run: |
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          printf 'DJANGO_SECRET_KEY=%s\n' "$secret" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements-dev.txt
+      - name: Check deployment settings and PostgreSQL migrations
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          python manage.py check --deploy --fail-level ERROR
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+      - name: Run all Django regressions on PostgreSQL and Redis
+        run: python manage.py test --verbosity 2
