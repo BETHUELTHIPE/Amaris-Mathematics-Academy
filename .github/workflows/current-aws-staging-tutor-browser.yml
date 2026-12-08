@@ -2,6 +2,7 @@ name: Current AWS staging tutor browser acceptance
 on:
   push:
     branches: [qa/aws-tutor-staging-20261208]
+    paths: [.github/workflows/current-aws-staging-tutor-browser.yml]
 permissions:
   contents: read
 jobs:
@@ -66,8 +67,12 @@ jobs:
                   stage = "anonymous tutor routes"
                   private_paths = ["/tutor/dashboard", "/tutor/dashboard/library", "/tutor/dashboard/personnel"]
                   for path in private_paths:
-                      browser_get(page, path)
-                      assert urlsplit(page.url).path == "/tutor/login"
+                      stage = "anonymous protection for " + path
+                      response = page.goto(origin + path, wait_until="commit")
+                      assert response and response.status < 400
+                      page.wait_for_url(re.compile(re.escape(origin) + r"/tutor/login/?(?:[?#].*)?$"))
+                      page.locator('input[name="email"]').wait_for()
+                      print(f"PASS: signed-out {path} redirected to tutor sign-in.")
                   print("PASS: dashboard, Library and personnel screens require tutor sign-in.")
                   stage = "approved tutor sign-in"
                   browser_get(page, "/tutor/login")
@@ -89,10 +94,12 @@ jobs:
                           assert page.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) <= innerWidth + 2")
                       print(f"PASS: all three tutor tabs fit and work by keyboard at {width}px.")
                   stage = "authenticated Library and personnel navigation"
-                  for path in private_paths[1:]:
+                  for path, title in zip(private_paths[1:], ("Library", "Employment and personnel forms"), strict=True):
+                      stage = "authenticated navigation for " + path
                       browser_get(page, path)
                       assert urlsplit(page.url).path.rstrip("/") == path
-                      assert page.get_by_role("heading", level=1).first.is_visible()
+                      page.get_by_role("heading", level=1, name=title, exact=True).wait_for()
+                      assert page.get_by_role("alert").count() == 0
                   print("PASS: approved tutor can open the private Library and personnel screens.")
                   stage = "session persistence"
                   browser_get(page, "/tutor/dashboard")
