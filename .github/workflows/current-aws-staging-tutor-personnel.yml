@@ -78,6 +78,7 @@ jobs:
           from pathlib import Path
           from uuid import uuid4
           from urllib.error import HTTPError
+          from unittest.mock import patch
           from urllib.parse import unquote, urlsplit, urlunsplit
           from urllib.request import Request, urlopen
 
@@ -91,7 +92,7 @@ jobs:
           django.setup()
           from django.conf import settings
           from django.core import mail
-          from django.test import override_settings
+          from django.core.mail.backends.locmem import EmailBackend
           from django.contrib.auth import get_user_model
           from django.core.files.storage import storages
           from django.core.files.uploadedfile import SimpleUploadedFile
@@ -105,7 +106,7 @@ jobs:
           from content.tutor_academic_models import TutorAcademicRecord
           from content.services.course_media import PREFIX, s3_client
           from content.tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
-          from content.services.tutor_personnel import agreement_version, deliver_one
+          from content.services.tutor_personnel import agreement_version, deliver_one, official_letterhead_email
           from content.tutor_personnel_models import TutorPersonnelRecord as Personnel
           from content.tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
           from content.library_models import LibraryResource
@@ -168,18 +169,28 @@ jobs:
                       assert outcome.status_code == 201
                       ids.append(identifier)
                   stage = "personnel archive copies and isolated mail"
-                  with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
-                                         TUTOR_PERSONNEL_ADMIN_EMAIL=admin.email):
-                      for identifier in ids:
+                  local_mail = EmailBackend()
+                  def isolated_letterhead(*args, **kwargs):
+                      message = official_letterhead_email(*args, **kwargs)
+                      message.connection = local_mail
+                      return message
+                  with patch.object(settings, "TUTOR_PERSONNEL_ADMIN_EMAIL", admin.email), patch(
+                      "content.services.tutor_personnel.official_letterhead_email", side_effect=isolated_letterhead
+                  ):
+                      for number, identifier in enumerate(ids, 1):
+                          stage = f"personnel fixture {number}: read saved PDF"
                           completed = Personnel.objects.get(pk=identifier, tutor=tutor)
                           document = bytes(completed.pdf or b"")
                           assert document.startswith(b"%PDF-")
                           personnel_artifacts.append(completed.document_key)
+                          stage = f"personnel fixture {number}: archive and isolated delivery"
                           assert deliver_one(identifier)
+                          stage = f"personnel fixture {number}: verify delivery idempotency"
                           assert not deliver_one(identifier)
                           assert read_verified(personnel_primary, completed.document_key, completed.sha256) == document
                           assert read_verified(personnel_backup, completed.document_key, completed.sha256) == document
                           assert mail.outbox[-1].to == [admin.email] and len(mail.outbox[-1].attachments) == 1
+                          stage = f"personnel fixture {number}: verify ownership"
                           for actor, expected_status in ((other, 404), (tutor, 200)):
                               download = factory.get("/tutor/personnel/download/", secure=True)
                               force_authenticate(download, user=actor)
