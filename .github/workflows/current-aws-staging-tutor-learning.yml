@@ -78,8 +78,8 @@ jobs:
           from pathlib import Path
           from uuid import uuid4
           from urllib.error import HTTPError
-          from urllib.parse import urlsplit, urlunsplit
-          from urllib.request import urlopen
+          from urllib.parse import unquote, urlsplit, urlunsplit
+          from urllib.request import Request, urlopen
 
           for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
               if entry:
@@ -103,6 +103,8 @@ jobs:
           from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
           from content.services.homework_storage import read_verified, replicate_one
           from content.tutor_academic_models import TutorAcademicRecord
+          from content.services.course_media import PREFIX, s3_client
+          from content.tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
           from content.services.tutor_personnel import agreement_version, deliver_one
           from content.tutor_personnel_models import TutorPersonnelRecord as Personnel
           from content.tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
@@ -132,6 +134,8 @@ jobs:
           library_key = None
           library_storage = None
           personnel_artifacts = []
+          video_key = None
+          video_version = None
           stage = "synthetic booking"
           try:
               with transaction.atomic():
@@ -337,6 +341,42 @@ jobs:
                                   result.close()
                       assert len(mail.outbox) == 3
                   print("PASS: synthetic contract, leave and resignation PDFs reached both private stores; only the owner downloaded them and test mail stayed in memory.", flush=True)
+                  stage = "private S3 tutor video upload and ownership"
+                  bucket = settings.ACADEMY_MEDIA_BUCKET
+                  assert bucket.startswith("amaris-staging-")
+                  video = bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
+                  begin = factory.post("/tutor/videos/start/", {
+                      "provider": "s3", "filename": "qa-fixture.mp4", "size": len(video), "title": name,
+                  }, format="json", secure=True)
+                  force_authenticate(begin, user=tutor)
+                  opened = TutorVideoUploadStartView.as_view()(begin)
+                  assert opened.status_code == 201
+                  signed_upload = opened.data["url"]
+                  endpoint = urlsplit(signed_upload)
+                  assert endpoint.scheme == "https" and endpoint.hostname == f"{bucket}.s3.{settings.ACADEMY_MEDIA_REGION}.amazonaws.com"
+                  object_key = unquote(endpoint.path.removeprefix("/"))
+                  assert object_key.startswith(PREFIX + "videos/") and object_key.endswith(".mp4")
+                  with urlopen(Request(signed_upload, method="PUT", data=video, headers=opened.data["headers"]), timeout=15) as result:
+                      assert result.status in (200, 204)
+                      video_key = object_key
+                      video_version = result.headers.get("x-amz-version-id")
+                  details = {"provider": "s3", "submission": str(opened.data["submission"]), "ticket": opened.data["ticket"]}
+                  for actor, expected_status in ((other, 400), (tutor, 201), (tutor, 200)):
+                      finish = factory.post("/tutor/videos/finish/", details, format="json", secure=True)
+                      force_authenticate(finish, user=actor)
+                      outcome = TutorVideoUploadFinishView.as_view()(finish)
+                      assert outcome.status_code == expected_status
+                      if expected_status in (200, 201):
+                          assert outcome.data["ready"] is False and "no-store" in outcome["Cache-Control"]
+                  listing = factory.get("/tutor/videos/", secure=True)
+                  force_authenticate(listing, user=other)
+                  assert TutorVideoUploadView.as_view()(listing).data["videos"] == []
+                  try:
+                      with urlopen(urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path, "", "")), timeout=15):
+                          raise AssertionError("Unsigned video access was allowed")
+                  except HTTPError as unsigned_error:
+                      assert unsigned_error.code in (400, 401, 403, 404)
+                  print("PASS: S3 accepted a private tutor upload; only its owner finalized it, and the asset stayed unpublished.", flush=True)
                   transaction.set_rollback(True)
               assert not LiveClassBooking.objects.filter(reference=name).exists()
           except Exception as error:
@@ -344,6 +384,11 @@ jobs:
               print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}).", file=sys.stderr, flush=True)
               raise SystemExit(1) from None
           finally:
+              if video_key:
+                  remove = {"Bucket": settings.ACADEMY_MEDIA_BUCKET, "Key": video_key}
+                  if video_version:
+                      remove["VersionId"] = video_version
+                  s3_client().delete_object(**remove)
               for key_to_remove in personnel_artifacts:
                   for storage in (personnel_backup, personnel_primary):
                       storage.delete(key_to_remove)
