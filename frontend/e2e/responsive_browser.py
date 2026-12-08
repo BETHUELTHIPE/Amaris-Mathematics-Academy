@@ -6,6 +6,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import urlencode
 
 from playwright.sync_api import Browser, Page, sync_playwright
 
@@ -239,6 +240,16 @@ def check_lesson_interface(page: Page) -> None:
 
 
 
+def check_email_verification_layout(page: Page) -> None:
+    # Keep the six slots usable even when an unbroken address wraps.
+    email = "longverifiedstudentaddressfornarrowviewport@example.test"
+    goto(page, "/verify-email?" + urlencode({"email": email}))
+    require(page.get_by_text(email, exact=True).is_visible(), "Verification email is not visible")
+    require(page.locator('[data-slot="input-otp-slot"]').count() == 6, "Expected all six code slots")
+    require(page.get_by_label("Six-digit verification code").is_visible(), "Email code input is not visible")
+    assert_no_horizontal_overflow(page, "email verification")
+
+
 def check_public_student_pages(page: Page) -> None:
     public_paths = (
         "/", "/courses", "/about", "/how-it-works", "/pricing", "/book-online-live-class",
@@ -277,7 +288,7 @@ def check_public_student_pages(page: Page) -> None:
                     "Anonymous access gate failed for " + path)
     finally:
         page.remove_listener("pageerror", browser_error)
-        page.unroute("**/*", readonly)
+        page.unroute_all(behavior="wait")
         page.context.clear_cookies(name="e2e-anonymous")
 
 
@@ -291,6 +302,7 @@ CHECKS = (
     ("tables", check_table),
     ("checkout", check_checkout),
     ("lesson-interface", check_lesson_interface),
+    ("email-verification-layout", check_email_verification_layout),
     ("public-student-pages", check_public_student_pages),
 )
 
