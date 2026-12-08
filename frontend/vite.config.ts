@@ -61,6 +61,13 @@ export default defineConfig(async () => {
       // Compile this non-secret test switch into development E2E builds only.
       __E2E_SYNTHETIC_STUDENT__: JSON.stringify(syntheticE2EStudent),
     },
+    // Keep Lucide's ESM client modules in the same form on both sides of
+    // the RSC boundary; inconsistent dev pre-bundles break dynamic imports.
+    environments: {
+      client: { optimizeDeps: { exclude: ["lucide-react"] } },
+      rsc: { optimizeDeps: { exclude: ["lucide-react"], include: ["ipaddr.js"] } },
+      ssr: { optimizeDeps: { exclude: ["lucide-react"] } },
+    },
     server: {
       host: "0.0.0.0",
       allowedHosts: ["terminal.local"],
