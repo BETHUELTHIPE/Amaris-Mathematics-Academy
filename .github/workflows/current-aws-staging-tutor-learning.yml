@@ -99,7 +99,9 @@ jobs:
           from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
           from content.services.homework_storage import read_verified, replicate_one
           from content.tutor_academic_models import TutorAcademicRecord
-          from content.tutor_views import TutorAcademicBookingView, TutorSlotCreateView, TutorSlotUpdateView
+          from content.tutor_views import TutorAcademicBookingView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+          from content.services.tutor_finance import record_live_class_sale
+          from content.tutor_finance_models import TutorContract, TutorEarning
           from content.zoom_attendance_views import ZoomAttendanceWebhook
 
           project = "atyhhjwwxgzeurnwayay"
@@ -168,6 +170,22 @@ jobs:
                   record.refresh_from_db()
                   assert record.score == 78
                   print("PASS: the tutor recorded progress for their verified ended booking; another tutor was denied.", flush=True)
+                  stage = "synthetic held earnings and ownership"
+                  TutorContract.objects.create(tutor=tutor, service=TutorContract.Service.LIVE_CLASS,
+                      tutor_percent=Decimal("30.00"), effective_from=start - timedelta(days=1),
+                      contract_reference=name)
+                  booking.paid_at = start
+                  booking.save(update_fields=["paid_at"])
+                  earning = record_live_class_sale(booking)
+                  assert earning and earning.tutor_amount == Decimal("75.00") and earning.state == TutorEarning.State.HELD
+                  assert record_live_class_sale(booking).pk == earning.pk
+                  for actor, expected_total in ((tutor, Decimal("75.00")), (other, Decimal("0.00"))):
+                      finance = factory.get("/tutor/earnings/", secure=True)
+                      force_authenticate(finance, user=actor)
+                      result = TutorEarningsView.as_view()(finance)
+                      assert result.status_code == 200 and "no-store" in result["Cache-Control"]
+                      assert Decimal(result.data["total"]) == expected_total and Decimal(result.data["paid_out"]) == 0
+                  print("PASS: fixture earnings are held, credited only once and visible only to the correct tutor; no payout.", flush=True)
                   stage = "signed attendance event"
                   joined = start + timedelta(minutes=5)
                   body = json.dumps({"event": "meeting.participant_joined", "payload": {"account_id": account, "object": {
