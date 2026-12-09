@@ -1,4 +1,4 @@
-name: Verify paid requested-video playback and access in browser
+name: Verify paid requested-video playback with a Chromium-supported MP4 codec
 on:
   push:
     branches: [qa/aws-tutor-payments-release-20261209]
@@ -85,7 +85,7 @@ jobs:
           trap 'docker rm -f student-e2e-{api,db,kv,front} >/dev/null 2>&1 || true; docker network rm student-e2e >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true; rm -rf "$tmp" "$QA_SHARED_ENV"' EXIT
           export QA_DATA_FILE="$tmp/qa.json"
           command -v ffmpeg >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y ffmpeg; }
-          timeout 20s ffmpeg -loglevel error -f lavfi -i color=c=blue:s=96x64:r=12 -t 2 -pix_fmt yuv420p -c:v libx264 -movflags +faststart "$tmp/qa-sample.mp4"
+          timeout 20s ffmpeg -loglevel error -f lavfi -i color=c=blue:s=96x64:r=12 -t 2 -pix_fmt yuv420p -c:v libaom-av1 -cpu-used 8 -crf 40 -b:v 0 -movflags +faststart "$tmp/qa-sample.mp4"
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
           timeout 90s docker pull "$backend"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$backend")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
