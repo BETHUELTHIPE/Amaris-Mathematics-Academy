@@ -1,0 +1,131 @@
+name: Student dashboard frontend to Django E2E with disposable records
+on:
+  push:
+    branches: [qa/aws-tutor-payments-release-20261209]
+    paths: ['.github/workflows/aws-student-dashboard-full-e2e.yml', 'deploy/aws/qa-student-dashboard-e2e.py', 'deploy/aws/qa-student-dashboard-ledger.py','deploy/aws/qa-student-dashboard-auth.py','deploy/aws/qa_student_dashboard_settings.py']
+permissions: {}
+jobs:
+  student:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 27
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ee6c3781e6f3ff7c18f37168db07cbd2964c52fa
+          path: frontend-release
+          sparse-checkout: frontend/app/dashboard
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Prepare runtime read-only staging Auth configuration and enumerate exact student pages
+        run: |
+          set -euo pipefail
+          test "$(git -C frontend-release rev-parse HEAD)" = ee6c3781e6f3ff7c18f37168db07cbd2964c52fa
+          git -C frontend-release ls-tree -r --name-only HEAD frontend/app/dashboard | awk '/\/page\.(tsx|ts|jsx|js)$/ {sub(/^frontend\/app/,""); sub(/\/page\.[^.]+$/,""); print}' | jq -Rn '[inputs]' > "$RUNNER_TEMP/student-routes.json"
+          jq -e 'length>0' "$RUNNER_TEMP/student-routes.json"
+          printf 'QA_STUDENT_ROUTES=%s\nQA_SHARED_ENV=%s\n' "$RUNNER_TEMP/student-routes.json" "$RUNNER_TEMP/student-auth.env" >> "$GITHUB_ENV"
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2' 'playwright==1.57.0' 'psycopg[binary]>=3.2,<4' 'python-dotenv>=1,<2'
+          python3 - <<'PY'
+          import os, re, runpy
+          from pathlib import Path
+          cfg=runpy.run_path("deploy/aws/qa-tutor-payments-staging-browser.py")["runtime"]()
+          key=cfg.get("SUPABASE_PUBLISHABLE_KEY") or cfg.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") or cfg.get("SUPABASE_ANON_KEY")
+          assert key and re.fullmatch(r"[A-Za-z0-9._-]{20,1000}",key)
+          print("::add-mask::"+key)
+          p=Path(os.environ["RUNNER_TEMP"])/"student-auth.env"
+          p.touch(mode=0o600,exist_ok=False)
+          p.write_text("SUPABASE_URL=https://atyhhjwwxgzeurnwayay.supabase.co\nSUPABASE_PUBLISHABLE_KEY="+key+"\n")
+          with Path(os.environ["GITHUB_ENV"]).open("a") as out:
+              out.write("QA_PUBLIC_KEY="+key+"\n")
+          PY
+      - name: Create two temporary verified Auth identities without sending email
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN || secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          QA_ACTOR=owner python3 -u deploy/aws/qa-student-dashboard-auth.py create
+          QA_ACTOR=other python3 -u deploy/aws/qa-student-dashboard-auth.py create
+      - name: Test the immutable release images in the browser with isolated PostgreSQL
+        run: |
+          set -euo pipefail
+          python3 -m playwright install --with-deps chromium
+          tmp="$(mktemp -d)"
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          ecr="$registry/amaris-staging-frontend"
+          backend="$ecr@sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1"
+          frontend="$ecr@sha256:9c168fd1861c84dcce5634d1f905b3fd0051f1227d8350d81119a5900bbad488"
+          trap 'docker rm -f student-e2e-{api,db,kv,front} >/dev/null 2>&1 || true; docker network rm student-e2e >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true; rm -rf "$tmp" "$QA_SHARED_ENV"' EXIT
+          export QA_DATA_FILE="$tmp/qa.json"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker pull "$backend"
+          docker pull "$frontend"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$backend")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$frontend")" = ee6c3781e6f3ff7c18f37168db07cbd2964c52fa
+          docker network create student-e2e
+          docker run -d --name student-e2e-db --network student-e2e -e POSTGRES_DB=student_e2e -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa postgres:17-alpine
+          docker run -d --name student-e2e-kv --network student-e2e valkey/valkey:8-alpine
+          for attempt in {1..30}; do
+            if docker exec student-e2e-db pg_isready -U qa -d student_e2e && docker exec student-e2e-kv valkey-cli ping | grep -qx PONG; then break; fi
+            [[ "$attempt" -lt 30 ]]
+            sleep 2
+          done
+          django_secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$django_secret"
+          docker run -d --name student-e2e-api --network student-e2e -p 127.0.0.1:8100:8000 \
+            --env-file "$QA_SHARED_ENV" -e DJANGO_SECRET_KEY="$django_secret" -e DJANGO_DEBUG=true \
+            -e DJANGO_SETTINGS_MODULE=qa_student_dashboard_settings -e PYTHONPATH=/tmp:/app \
+            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,student-e2e-api -e PUBLIC_SITE_URL=http://localhost:3101 \
+            -e DATABASE_URL=postgres://qa:qa@student-e2e-db:5432/student_e2e -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
+            -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false \
+            -e REDIS_URL=redis://student-e2e-kv:6379/0 -e CELERY_BROKER_URL=redis://student-e2e-kv:6379/0 -e CELERY_RESULT_BACKEND=redis://student-e2e-kv:6379/1 \
+            -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend \
+            -v "$GITHUB_WORKSPACE/deploy/aws/qa_student_dashboard_settings.py:/tmp/qa_student_dashboard_settings.py:ro" \
+            -v "$GITHUB_WORKSPACE/deploy/aws/qa-student-dashboard-ledger.py:/tmp/qa-student-dashboard-ledger.py:ro" \
+            "$backend" gunicorn amaris_cms.asgi:application --config /app/gunicorn.conf.py
+          docker exec student-e2e-api python manage.py migrate --noinput --verbosity 0
+          docker exec -e QA_MODE=seed -e OWNER_QA_EMAIL -e OWNER_QA_ID -e OTHER_QA_EMAIL -e OTHER_QA_ID student-e2e-api python manage.py shell -c 'exec(open("/tmp/qa-student-dashboard-ledger.py").read())' | awk '/^QA_DATA / {sub(/^QA_DATA /,""); print}' > "$QA_DATA_FILE"
+          jq -e '.course and .booking and .video' "$QA_DATA_FILE" >/dev/null
+          docker run -d --name student-e2e-front --network student-e2e -p 127.0.0.1:3101:3000 \
+            --env-file "$QA_SHARED_ENV" -e CMS_API_URL=http://student-e2e-api:8000/api/v1 -e SITE_URL=http://localhost:3101 "$frontend"
+          for port_path in "8100/health/ready/" "3101/login"; do
+            for attempt in {1..30}; do
+              if curl -fsS --max-time 4 "http://localhost:$port_path" >/dev/null; then break; fi
+              [[ "$attempt" -lt 30 ]]
+              sleep 2
+            done
+          done
+          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN python3 -u deploy/aws/qa-student-dashboard-e2e.py
+          docker exec -e QA_MODE=verify student-e2e-api python manage.py shell -c 'exec(open("/tmp/qa-student-dashboard-ledger.py").read())'
+      - name: Remove both exact temporary Auth identities
+        if: always() && (env.OWNER_QA_ID != '' || env.OTHER_QA_ID != '')
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN || secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -u
+          result=0
+          if [[ -n "${OWNER_QA_ID:-}" ]]; then QA_ACTOR=owner python3 -u deploy/aws/qa-student-dashboard-auth.py cleanup || result=1; fi
+          if [[ -n "${OTHER_QA_ID:-}" ]]; then QA_ACTOR=other python3 -u deploy/aws/qa-student-dashboard-auth.py cleanup || result=1; fi
+          exit "$result"
