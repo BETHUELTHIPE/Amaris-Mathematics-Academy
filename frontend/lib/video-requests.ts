@@ -31,7 +31,8 @@ async function fetchVideoRequestPackages(url: string): Promise<VideoRequestPacka
   try {
     const response = await fetch(url, {
       headers: { Accept: "application/json" },
-      next: { revalidate: revalidateSeconds },
+      // One freshness owner: do not layer framework revalidation beneath the process cache.
+      cache: "no-store",
       signal: AbortSignal.timeout(4_000),
     });
     if (!response.ok) return null;
