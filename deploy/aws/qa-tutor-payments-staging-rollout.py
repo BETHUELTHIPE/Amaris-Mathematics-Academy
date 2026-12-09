@@ -177,6 +177,7 @@ with urlopen(roll.ORIGIN + "/health/version/", timeout=15) as response:
 backend_image = image("backend", backend_sha)
 frontend_image = image("frontend", frontend_sha)
 assert backend_image == expected_backend
+assert frontend_image == os.environ['EXPECTED_TUTOR_FRONTEND_DIGEST']
 web_data = task_definition(web["taskDefinition"])
 jobs_data = task_definition(jobs["taskDefinition"])
 for row in web_data["containerDefinitions"]:
