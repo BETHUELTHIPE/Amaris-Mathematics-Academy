@@ -138,9 +138,17 @@ def test():
         buyer.on("requestfailed", lambda req: print("Checkout browser request failed.", flush=True)
                  if urlsplit(req.url).path.rstrip("/") == "/api/video-requests/checkout" else None)
         form = buyer.locator('form:has(select[name="request_type"])')
-        for name, value in (("programme","caps"), ("subject","mathematics"), ("level","Grade 12"),
-                            ("topic","__custom__"), ("request_type","chapter_topic")):
-            form.locator(f'select[name="{name}"]').select_option(value)
+        submit = form.get_by_role("button", name="Review secure payment")
+        expect(submit).to_be_enabled(timeout=25000)
+        selected = (("programme","caps"), ("subject","mathematics"), ("level","Grade 12"),
+                    ("topic","__custom__"), ("request_type","chapter_topic"))
+        for name, value in selected:
+            control = form.locator(f'select[name="{name}"]')
+            expect(control).to_be_enabled()
+            control.select_option(value)
+            expect(control).to_have_value(value)
+        for name, value in selected:
+            expect(form.locator(f'select[name="{name}"]')).to_have_value(value)
         form.locator('input[name="customTopic"]').fill("Synthetic tutor-requested lesson")
         form.locator('textarea[name="instructions"]').fill("Synthetic test material only.")
         form.locator('input[name="documents"]').set_input_files({
