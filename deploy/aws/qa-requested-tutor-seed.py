@@ -22,7 +22,8 @@ if mode == "actors":
     assert not VideoRequest.objects.exists()
     tutor = user.objects.create_user(username="qa-tutor", email=os.environ["TUTOR_QA_EMAIL"], first_name="Fixture")
     tutor.groups.add(Group.objects.get_or_create(name="Tutors")[0])
-    user.objects.create_superuser(username="qa-review", email="qa-review-secret@example.test", password=os.environ["QA_STAFF_PASSWORD"])
+    staff = user.objects.create_superuser(username="qa-review", email="qa-review-secret@example.test", password=os.environ["QA_STAFF_PASSWORD"])
+    assert staff.is_active and staff.is_superuser and staff.is_staff and staff.has_perm("content.change_videorequest")
     for person in ("OWNER", "OTHER"):
         StudentRecord.objects.create(
             supabase_user_id=uuid.UUID(os.environ[f"{person}_QA_ID"]),

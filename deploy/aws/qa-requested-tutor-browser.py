@@ -8,7 +8,7 @@ import sys
 import traceback
 import uuid
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import boto3
 from botocore.exceptions import ClientError
@@ -239,18 +239,37 @@ def test():
         buyer.goto(ORIGIN + details, wait_until="domcontentloaded")
         expect(buyer.locator("video")).to_have_count(0)
         staff = browser.new_context().new_page()
-        staff.goto(ADMIN + f"/admin/content/videorequest/{request_id}/change/", wait_until="domcontentloaded")
-        staff.locator('input[name="username"]').fill("qa-review")
-        staff.locator('input[name="password"]').fill(os.environ["QA_STAFF_PASSWORD"])
-        staff.locator('form:has(input[name="password"]) input[name="password"]').press("Enter")
-        print("PASS: staff submitted the real Django admin login form.", flush=True)
+        change_path = f"/admin/content/videorequest/{request_id}/change/"
+        first = staff.goto(ADMIN + change_path, wait_until="domcontentloaded")
+        assert first.status == 200
+        login_location = urlsplit(staff.url)
+        assert (login_location.scheme, login_location.netloc, login_location.path) == ("http", "127.0.0.1:8100", "/admin/login/")
+        form = staff.locator('form:has(input[name="password"])')
+        token = form.locator('input[name="csrfmiddlewaretoken"]').get_attribute("value")
+        assert token
+        login = staff.request.post(staff.url, form={
+            "username": "qa-review", "password": os.environ["QA_STAFF_PASSWORD"],
+            "csrfmiddlewaretoken": token, "next": change_path,
+        }, headers={"Origin": ADMIN, "Referer": staff.url}, max_redirects=0)
+        path_kind = "request-admin" if urlsplit(login.headers.get("location", "")).path == change_path else "other"
+        cookie_ok = any(cookie["name"] == "sessionid" for cookie in staff.context.cookies(ADMIN))
+        print(f"Django staff login: HTTP {login.status}, redirect={path_kind}, session={cookie_ok}.", flush=True)
+        assert login.status in (302, 303) and cookie_ok
+        staff_page = staff.goto(ADMIN + change_path, wait_until="domcontentloaded")
+        in_editor = urlsplit(staff.url).path == change_path
+        print(f"Django staff request editor: HTTP {staff_page.status}, expected editor={in_editor}.", flush=True)
+        assert staff_page.status == 200 and in_editor
         link = staff.get_by_role("link", name="Watch before approving")
-        expect(link).to_be_visible()
-        preview = staff.request.get(ADMIN + link.get_attribute("href"), headers={"Range":"bytes=0-15"})
+        expect(link).to_be_visible(timeout=18000)
+        preview_url = urljoin(ADMIN + "/", link.get_attribute("href"))
+        assert urlsplit(preview_url).netloc == "127.0.0.1:8100"
+        preview = staff.request.get(preview_url, headers={"Range":"bytes=0-15"})
+        print(f"Django private preview: HTTP {preview.status}.", flush=True)
         assert preview.status == 206 and preview.body() == filename[:16]
         staff.locator('select[name="status"]').select_option("ready")
         staff.locator('button[name="_save"], input[name="_save"]').last.click()
         staff.wait_for_url(re.compile(r"/admin/content/videorequest/($|\?)"), timeout=18000)
+        print("PASS: staff reviewed private bytes and saved Ready through Django Admin.", flush=True)
         buyer.reload(wait_until="domcontentloaded")
         expect(buyer.get_by_role("heading", name="Your requested video is ready.")).to_be_visible()
         movie = buyer.locator("video")
