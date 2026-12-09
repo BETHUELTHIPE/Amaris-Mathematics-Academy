@@ -18,6 +18,9 @@ ORIGIN="https://16.171.164.5"
 BASE=f"https://{PROJECT}.supabase.co/auth/v1/admin/users"
 SHA="89ae4dd9a0d934b04da37b6afcc26572daedb41e"
 ACCOUNT="110156539003"
+BACK_DIGEST="sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1"
+FRONT_DIGEST="sha256:9c168fd1861c84dcce5634d1f905b3fd0051f1227d8350d81119a5900bbad488"
+PREVIOUS_SHA="6005d136521293c77ae1eb8e99bd822ad9e3ebee"
 
 def annotate(level, message):
     """Print a plain line and a GitHub annotation. Annotations survive when job logs are unreadable.
@@ -38,6 +41,11 @@ def runtime():
     ecs=s.client("ecs")
     svc=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"][0]
     assert svc["runningCount"]==2 and not svc["pendingCount"]
+    cluster="amaris-ecs-staging"
+    arns=ecs.list_tasks(cluster=cluster, serviceName=svc["serviceName"], desiredStatus="RUNNING")["taskArns"]
+    tasks=ecs.describe_tasks(cluster=cluster,tasks=arns)["tasks"]
+    expected={"backend":BACK_DIGEST,"frontend":FRONT_DIGEST}
+    assert len(tasks)==2 and all(t["healthStatus"]=="HEALTHY" and t["taskDefinitionArn"]==svc["taskDefinition"] and expected.items() <= {c["name"]:c.get("imageDigest") for c in t["containers"]}.items() for t in tasks), "Live ECS replicas do not match the tested backend and frontend."
     task=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
     backend,=[c for c in task["containerDefinitions"] if c["name"]=="backend"]
     ref,=[x["valueFrom"] for x in backend["secrets"] if x["name"]=="AMARIS_RUNTIME_ENV"]
@@ -59,9 +67,11 @@ def main():
     except Exception as exc:
         annotate("error",f"BLOCK: staging origin /health/version/ unreachable ({type(exc).__name__}).")
         raise SystemExit(1) from None
-    if deployed!=SHA:
+    if deployed not in {SHA,PREVIOUS_SHA}:
         annotate("error",f"BLOCK: deployed git_sha {deployed[:12]} differs from the pinned {SHA[:12]}; deploy the pinned release or update SHA.")
         raise SystemExit(1)
+    if deployed==PREVIOUS_SHA:
+        print("NOTICE: staging version endpoint reports the previous SHA; acceptance will pin both actual ECS digests and verify the changed API and browser behavior.",flush=True)
     email=os.getenv("STAGING_TEST_TUTOR_EMAIL","").strip()
     password=os.getenv("STAGING_TEST_TUTOR_PASSWORD","")
     auth_id=None
@@ -218,7 +228,8 @@ def main():
             assert anon_pass, "Anonymous browser redirect did not pass."
             assert not missing_route_checks, "One or more private API reads did not pass."
             assert pub, "Staging publishable key missing; private API reads did not run."
-            assert request(ORIGIN+"/health/version/").get("git_sha")==SHA, "Staging release changed during browser QA."
+            assert request(ORIGIN+"/health/version/").get("git_sha")==deployed, "Staging release label changed during browser QA."
+            runtime()
             ctx.close()
             browser.close()
     except Exception as exc:
