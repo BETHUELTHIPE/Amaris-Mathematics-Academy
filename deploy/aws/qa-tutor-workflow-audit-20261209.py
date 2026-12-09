@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import secrets
 import urllib.request
 import urllib.error
@@ -10,7 +11,7 @@ from urllib.parse import urlsplit
 import boto3
 import psycopg
 from dotenv import dotenv_values
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 PROJECT="atyhhjwwxgzeurnwayay"
 ORIGIN="https://16.171.164.5"
@@ -152,12 +153,26 @@ def main():
                 print(f"{label}: HTTP {status}; same origin={same_origin}; path={known_path}; login control visible={page.locator('input[name=email]').count()>0}",flush=True)
                 return same_origin,known_path,status
             res=page.goto(ORIGIN+"/tutor/dashboard",wait_until="domcontentloaded")
-            own,kind,_=log_surface("Anonymous tutor dashboard",res)
+            log_surface("Anonymous tutor dashboard initial response",res)
+            try:
+                page.wait_for_url(re.compile(r"^https://16\.171\.164\.5/(?:tutor/)?login(?:\?|$)"),timeout=14000,wait_until="domcontentloaded")
+            except PlaywrightTimeoutError:
+                pass
+            own,kind,_=log_surface("Anonymous tutor dashboard after navigation",None)
+            if own and kind=="/login":
+                next_path=page.evaluate("() => new URL(location.href).searchParams.get('next')")
+                print("Generic login preserves tutor dashboard target:",next_path=="/tutor/dashboard",flush=True)
             anon_pass=own and kind=="/tutor/login"
             if not anon_pass:
                 annotate("error","Anonymous tutor browser route did not show the expected tutor login; API denial was checked separately.")
             else:
                 print("PASS: anonymous tutor dashboard redirects to tutor login.",flush=True)
+            page.close()
+            page=ctx.new_page()
+            page.on("response",observe_response)
+            page.on("console",observe_console)
+            page.on("pageerror",lambda _: print("Browser JavaScript exception observed.",flush=True))
+            page.set_default_timeout(30000)
             stage="tutor-login-form"
             res=page.goto(ORIGIN+"/tutor/login",wait_until="domcontentloaded")
             own,kind,status=log_surface("Tutor sign-in page",res)
