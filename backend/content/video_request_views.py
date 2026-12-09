@@ -15,6 +15,7 @@ from .authentication import SupabaseStudentAuthentication
 from .models import TutorAvailabilitySlot, VideoRequest
 from .services.invoices import archive_invoice_pdf, student_invoice_key
 from .services.payments import PaymentSecurityError
+from .services.requested_video_media import requested_video_response
 from .services.video_requests import (
     VIDEO_REQUEST_PRICES,
     create_video_request_checkout,
@@ -91,6 +92,7 @@ def _status_payload(request: VideoRequest) -> dict:
     position = video_request_queue_position(request)
     eta_from, eta_to = video_request_eta(request)
     video = None
+    direct = request.video_provider in {VideoRequest.VideoProvider.DIRECT, VideoRequest.VideoProvider.S3}
     if (
         request.status == VideoRequest.Status.READY
         and request.gateway_verified_at
@@ -98,13 +100,13 @@ def _status_payload(request: VideoRequest) -> dict:
         and request.video_external_id
     ):
         video = {
-            "provider": request.video_provider,
+            "provider": VideoRequest.VideoProvider.DIRECT if direct else request.video_provider,
             "youtube_video_id": (
                 request.video_external_id if request.video_provider == VideoRequest.VideoProvider.YOUTUBE else ""
             ),
             "direct_download_url": (
                 f"/api/v1/student/video-requests/{request.reference}/video/"
-                if request.video_provider == VideoRequest.VideoProvider.DIRECT
+                if direct
                 else ""
             ),
         }
@@ -289,10 +291,14 @@ class VideoRequestVideoDownloadView(VideoRequestStudentAPIView):
             status=VideoRequest.Status.READY,
             gateway_verified_at__isnull=False,
             amount__gt=0,
-            video_provider=VideoRequest.VideoProvider.DIRECT,
+            video_provider__in=(VideoRequest.VideoProvider.DIRECT, VideoRequest.VideoProvider.S3),
         ).first()
         if item is None or not item.video_external_id:
             return Response({"detail": "Completed video not found."}, status=status.HTTP_404_NOT_FOUND)
+        if item.video_provider == VideoRequest.VideoProvider.S3:
+            if item.paid_at is None or not item.ticket_number:
+                return Response({"detail": "Completed video not found."}, status=status.HTTP_404_NOT_FOUND)
+            return requested_video_response(request._request, item.pk, item.video_external_id)
         try:
             video = storages["student_private"].open(item.video_external_id, "rb")
         except (OSError, ValueError):

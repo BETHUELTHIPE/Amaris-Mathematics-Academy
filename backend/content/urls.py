@@ -35,7 +35,14 @@ from .tutor_application_views import (
     TutorApplicationDocumentView,
     TutorApplicationView,
 )
-from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
+from .tutor_media_views import (
+    TutorRequestVideoFinishView,
+    TutorRequestVideoListView,
+    TutorRequestVideoStartView,
+    TutorVideoUploadFinishView,
+    TutorVideoUploadStartView,
+    TutorVideoUploadView,
+)
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .zoom_attendance_views import ZoomAttendanceWebhook
 from .tutor_personnel_views import TutorPersonnelListView, TutorContractAcceptView, TutorPersonnelDownloadView
@@ -109,6 +116,9 @@ urlpatterns = [
     path("webhooks/zoom/attendance/", ZoomAttendanceWebhook.as_view(), name="zoom-attendance-webhook"),
     path("tutor/bookings/<str:reference>/academic/", TutorAcademicBookingView.as_view(), name="tutor-academic-booking"),
     path("tutor/earnings/", TutorEarningsView.as_view(), name="tutor-earnings"),
+    path("tutor/requested-videos/", TutorRequestVideoListView.as_view(), name="tutor-requested-video-list"),
+    path("tutor/requested-videos/start/", TutorRequestVideoStartView.as_view(), name="tutor-requested-video-start"),
+    path("tutor/requested-videos/finish/", TutorRequestVideoFinishView.as_view(), name="tutor-requested-video-finish"),
     path("tutor/videos/", TutorVideoUploadView.as_view(), name="tutor-video-list"),
     path("tutor/videos/start/", TutorVideoUploadStartView.as_view(), name="tutor-video-start"),
     path("tutor/videos/finish/", TutorVideoUploadFinishView.as_view(), name="tutor-video-finish"),
