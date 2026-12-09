@@ -48,10 +48,31 @@ def test():
         headers = {**route.request.all_headers(), "host": url.netloc, "x-forwarded-host": url.netloc,
                    "x-forwarded-proto": "https", "x-forwarded-port": "443"}
         target = APP + url.path + ("?" + url.query if url.query else "")
-        result = route.fetch(url=target, headers=headers, max_redirects=0, timeout=20000)
+        is_checkout = url.path.rstrip("/") == "/api/video-requests/checkout" and route.request.method == "POST"
+        if is_checkout:
+            print("Candidate browser POST reached checkout proxy.", flush=True)
+        try:
+            result = route.fetch(url=target, headers=headers, max_redirects=0, timeout=20000)
+        except Exception as exc:
+            if is_checkout:
+                print(f"Checkout proxy transport error: {type(exc).__name__}", flush=True)
+            route.abort("failed")
+            return
         hop[0] += 1
-        if url.path == "/api/video-requests/checkout" and route.request.method == "POST":
+        if is_checkout:
             print(f"Candidate browser request checkout: HTTP {result.status}", flush=True)
+            if result.status >= 400:
+                try:
+                    detail = result.json().get("detail", "")
+                except Exception:
+                    detail = ""
+                category = {
+                    "Cross-site video requests are not allowed.": "origin",
+                    "Log in with a verified student account to request a video.": "auth",
+                    "Your student session has expired. Please log in again.": "session",
+                    "We could not create the video request. Check the form and files, then try again.": "validation",
+                }.get(detail, "other")
+                print(f"Checkout rejection category: {category}.", flush=True)
             if result.status == 201:
                 checkout_references.append(result.json()["request_reference"])
                 if len(checkout_references) == 1:
@@ -113,6 +134,9 @@ def test():
         browser = p.chromium.launch(env={k: os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL","TZ","TMPDIR") if k in os.environ})
         buyer = signin(browser, "OWNER")
         buyer.goto(ORIGIN + "/request-a-video", wait_until="domcontentloaded")
+        buyer.on("pageerror", lambda exc: print("Checkout browser script error observed.", flush=True))
+        buyer.on("requestfailed", lambda req: print("Checkout browser request failed.", flush=True)
+                 if urlsplit(req.url).path.rstrip("/") == "/api/video-requests/checkout" else None)
         form = buyer.locator('form:has(select[name="request_type"])')
         for name, value in (("programme","caps"), ("subject","mathematics"), ("level","Grade 12"),
                             ("topic","__custom__"), ("request_type","chapter_topic")):
@@ -123,11 +147,40 @@ def test():
             "name": "qa-support.pdf", "mimeType": "application/pdf",
             "buffer": b"%PDF-1.4\nsynthetic QA document\n%%EOF",
         })
+        form.evaluate("""form => {
+            window.qaVideoSubmitCount=0;
+            form.addEventListener("submit", () => window.qaVideoSubmitCount++, true);
+        }""")
+        def browser_state():
+            return form.evaluate("""form => ({
+                secure: window.isSecureContext, uuid: typeof crypto.randomUUID, digest: typeof crypto.subtle?.digest,
+                invalid: Array.from(form.querySelectorAll(":invalid"), el => el.name || el.tagName),
+                submissions: window.qaVideoSubmitCount,
+                alert: (() => {
+                    const note = form.querySelector('[role=alert]')?.textContent ?? "";
+                    if (!note) return "none";
+                    if (/failed to fetch|network/i.test(note)) return "transport";
+                    if (/crypto|digest|randomUUID/i.test(note)) return "crypto";
+                    if (/session|log in/i.test(note)) return "auth";
+                    if (/could not create|not allowed|choose/i.test(note)) return "validation";
+                    return "other";
+                })(),
+            })""")
+        print(f"Checkout form before first click: {browser_state()}", flush=True)
         submit = form.get_by_role("button", name="Review secure payment")
         submit.click()
-        expect(form.get_by_role("alert")).to_be_visible()
+        try:
+            expect(form.get_by_role("alert")).to_be_visible(timeout=25000)
+        except Exception:
+            print(f"Checkout after first click: {browser_state()}", flush=True)
+            raise
+        print(f"Checkout first attempt before retry: {browser_state()}", flush=True)
         submit.click()
-        expect(buyer.get_by_role("heading", name="Confirm your requested video")).to_be_visible()
+        try:
+            expect(buyer.get_by_role("heading", name="Confirm your requested video")).to_be_visible(timeout=25000)
+        except Exception:
+            print(f"Checkout after retry: {browser_state()}", flush=True)
+            raise
         hosted = buyer.locator('form:has(input[name="m_payment_id"])')
         action = urlsplit(hosted.get_attribute("action"))
         assert (action.scheme, action.netloc, action.path) == ("https","sandbox.payfast.co.za","/eng/process")

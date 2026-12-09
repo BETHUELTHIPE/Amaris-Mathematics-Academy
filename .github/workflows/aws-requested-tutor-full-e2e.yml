@@ -1,11 +1,11 @@
-name: Lost-response video checkout and private fulfilment browser acceptance
+name: Combined student checkout and private fulfilment with guarded diagnostics
 on:
   push:
-    branches: [qa/aws-student-video-retry-e2e-20261209]
+    branches: [qa/aws-student-video-combined-e2e-20261209]
 permissions: {}
 jobs:
   student:
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-student-video-retry-e2e-20261209'
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-student-video-combined-e2e-20261209'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 12
     environment: {name: staging, deployment: false}
@@ -19,12 +19,12 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 818a543eb48e2ec9b29ce5546acaf913e2f4fa4a
+          ref: a4dc1659e09e6fb8dd13ca7089f2ecc191416147
           path: frontend-release
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 273ec9a3ae1de7e5c8b8bcc56f88b39fb7e88108
+          ref: 49fee7c91b0aa3a972952a77256ac5418d6b8f0a
           path: backend-release
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
@@ -47,12 +47,12 @@ jobs:
         working-directory: frontend-release
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 818a543eb48e2ec9b29ce5546acaf913e2f4fa4a
-          docker build -f deploy/aws/frontend.Dockerfile --label 'org.opencontainers.image.revision=818a543eb48e2ec9b29ce5546acaf913e2f4fa4a' --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 -t amaris-student-e2e:fixed frontend
+          test "$(git rev-parse HEAD)" = a4dc1659e09e6fb8dd13ca7089f2ecc191416147
+          docker build -f deploy/aws/frontend.Dockerfile --label 'org.opencontainers.image.revision=a4dc1659e09e6fb8dd13ca7089f2ecc191416147' --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 -t amaris-student-e2e:fixed frontend
       - name: Prepare runtime read-only staging Auth configuration and enumerate exact student pages
         run: |
           set -euo pipefail
-          test "$(git -C frontend-release rev-parse HEAD)" = 818a543eb48e2ec9b29ce5546acaf913e2f4fa4a
+          test "$(git -C frontend-release rev-parse HEAD)" = a4dc1659e09e6fb8dd13ca7089f2ecc191416147
           git -C frontend-release ls-tree -r --name-only HEAD frontend/app/dashboard | awk '/\/page\.(tsx|ts|jsx|js)$/ {sub(/^frontend\/app/,""); sub(/\/page\.[^.]+$/,""); print}' | jq -Rn '[inputs]' > "$RUNNER_TEMP/student-routes.json"
           jq -e 'length>0' "$RUNNER_TEMP/student-routes.json"
           printf 'QA_STUDENT_ROUTES=%s\nQA_SHARED_ENV=%s\n' "$RUNNER_TEMP/student-routes.json" "$RUNNER_TEMP/student-auth.env" >> "$GITHUB_ENV"
@@ -95,9 +95,9 @@ jobs:
           timeout 20s ffmpeg -loglevel error -f lavfi -i color=c=blue:s=96x64:r=12 -t 2 -pix_fmt yuv420p -c:v libaom-av1 -cpu-used 8 -crf 40 -b:v 0 -movflags +faststart "$RUNNER_TEMP/qa-request-film.mp4"
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
           timeout 90s docker pull "$backend"
-          test "$(git -C backend-release rev-parse HEAD)" = 273ec9a3ae1de7e5c8b8bcc56f88b39fb7e88108
+          test "$(git -C backend-release rev-parse HEAD)" = 49fee7c91b0aa3a972952a77256ac5418d6b8f0a
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$backend")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
-          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$frontend")" = 818a543eb48e2ec9b29ce5546acaf913e2f4fa4a
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$frontend")" = a4dc1659e09e6fb8dd13ca7089f2ecc191416147
           docker network create student-e2e
           docker run -d --name student-e2e-db --network student-e2e -e POSTGRES_DB=student_e2e -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa postgres:17-alpine
           docker run -d --name student-e2e-kv --network student-e2e valkey/valkey:8-alpine
