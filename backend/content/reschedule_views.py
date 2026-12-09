@@ -16,7 +16,7 @@ from content.reschedule_tasks import notify_reschedule
 
 
 class RescheduleSerializer(serializers.Serializer):
-    slot_id = serializers.UUIDField()
+    slot_id = serializers.IntegerField(min_value=1)
     reason = serializers.CharField(max_length=500, allow_blank=True, required=False)
 
 
