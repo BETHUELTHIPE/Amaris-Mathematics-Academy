@@ -452,6 +452,8 @@ EMAIL_USE_SSL = env_bool("EMAIL_USE_SSL", False)
 EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT_SECONDS", "10"))
 TUTOR_BANK_FERNET_KEY = os.getenv("TUTOR_BANK_FERNET_KEY", "")
 TUTOR_MANUAL_EFT_RECORDING_ENABLED = env_bool("TUTOR_MANUAL_EFT_RECORDING_ENABLED", False)
+MEDIA_UPLOAD_NOTICES_ENABLED = env_bool("MEDIA_UPLOAD_NOTICES_ENABLED", False)
+MEDIA_REVIEW_NOTIFICATION_EMAIL = os.getenv("MEDIA_REVIEW_NOTIFICATION_EMAIL", "").strip()
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "Amaris Mathematics Academy <no-reply@example.invalid>")
 SERVER_EMAIL = os.getenv("SERVER_EMAIL", DEFAULT_FROM_EMAIL)
 
@@ -540,6 +542,14 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 300.0,
     },
 }
+
+
+if MEDIA_UPLOAD_NOTICES_ENABLED:
+    CELERY_BEAT_SCHEDULE["deliver-media-upload-notices"] = {
+        "task": "content.deliver_media_upload_notices",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    }
 
 
 # A lightweight, two-container external deployment intentionally processes only
