@@ -1,6 +1,7 @@
 """Private tutor video submissions. Django Admin controls publication."""
 
 import uuid
+from pathlib import PurePosixPath
 from urllib.error import URLError
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -12,8 +13,10 @@ from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 
+from .media_notification_models import MediaUploadNotice
 from .models import VideoAsset, VideoRequest
 from .services.course_media import MAX_BYTES, REQUEST_SCOPE, begin_video_upload, enabled_providers, verify_video_upload
+from .services.media_upload_notices import queue_media_upload_notices
 from .services.requested_video_media import check_requested_video_object
 from .tutor_views import TutorOnlyAPIView
 
@@ -105,14 +108,19 @@ class TutorVideoUploadFinishView(TutorMediaAPIView):
         except ValidationError as exc:
             return Response({"detail": exc.messages[0]}, status=status.HTTP_400_BAD_REQUEST)
         field = "aws_media_key" if provider == "s3" else "vimeo_video_id"
-        asset, created = VideoAsset.objects.get_or_create(
-            pk=submission,
-            defaults={"title": title, "provider": provider, "submitted_by": request.user, field: reference},
-        )
-        if asset.submitted_by_id != request.user.pk or asset.provider != provider:
-            return Response(
-                {"detail": "The upload does not match this submission."}, status=status.HTTP_400_BAD_REQUEST
+        with transaction.atomic():
+            asset, created = VideoAsset.objects.get_or_create(
+                pk=submission,
+                defaults={"title": title, "provider": provider, "submitted_by": request.user, field: reference},
             )
+            if asset.submitted_by_id != request.user.pk or asset.provider != provider:
+                return Response(
+                    {"detail": "The upload does not match this submission."}, status=status.HTTP_400_BAD_REQUEST
+                )
+            if created:
+                queue_media_upload_notices(
+                    kind=MediaUploadNotice.Kind.LESSON, record_id=asset.pk, upload_id=asset.pk, uploader=request.user
+                )
         return Response(
             TutorVideoSerializer(asset).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK
         )
@@ -230,4 +238,10 @@ class TutorRequestVideoFinishView(TutorMediaAPIView):
             item.status = VideoRequest.Status.REVIEW
             item.video_ready_at = None
             item.save(update_fields=("video_provider", "video_external_id", "status", "video_ready_at", "updated_at"))
+            queue_media_upload_notices(
+                kind=MediaUploadNotice.Kind.REQUESTED,
+                record_id=item.pk,
+                upload_id=uuid.UUID(PurePosixPath(key).stem),
+                uploader=request.user,
+            )
         return Response(TutorAssignedVideoRequestSerializer(item).data)
