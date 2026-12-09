@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { CurriculumFields } from "@/components/site/curriculum-fields";
 import { resolveCurriculumFields } from "@/lib/school-curriculum.mjs";
+import { createVideoCheckoutAttempts } from "@/lib/video-checkout-attempts.mjs";
 import { FileUp, LoaderCircle, ShieldCheck } from "lucide-react";
 import type { VideoRequestCheckoutSession } from "@/lib/student-api";
 import { PayFastHostedCheckout } from "@/components/site/payfast-hosted-checkout";
@@ -12,23 +13,25 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
   const [checkout, setCheckout] = useState<VideoRequestCheckoutSession | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [attempts] = useState(createVideoCheckoutAttempts);
+  const inFlight = useRef(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
     setSubmitting(true);
     setError("");
     setCheckout(null);
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    data.set("idempotency_key", `video-${crypto.randomUUID().replaceAll("-", "")}`);
-    const files = data.getAll("documents").filter((value) => value instanceof File && value.size > 0);
-    data.delete("documents");
-    for (const file of files) data.append("documents", file);
-
     try {
+      const data = new FormData(event.currentTarget);
+      const files = data.getAll("documents").filter((value) => value instanceof File && value.size > 0);
+      data.delete("documents");
+      for (const file of files) data.append("documents", file);
       const selection = resolveCurriculumFields(data);
       data.set("level", selection.level);
       data.set("topic", selection.topic);
+      data.set("idempotency_key", await attempts.keyFor(data, files));
       const response = await fetch("/api/video-requests/checkout", {
         method: "POST",
         body: data,
@@ -42,6 +45,7 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "We could not create the video request.");
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   }
