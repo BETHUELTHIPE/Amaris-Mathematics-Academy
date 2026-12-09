@@ -1,9 +1,10 @@
+import { TutorWorkspaceNav, TutorWorkspaceSkipLink } from "@/components/tutor/workspace-navigation";
 import { TutorSlotFields as SlotFields } from "@/components/tutor/slot-fields";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { BookOpen, CalendarDays, CheckCircle2, Clock3, LibraryBig, LogOut, Plus, ShieldCheck, Video } from "lucide-react";
+import { BookOpen, CalendarDays, CheckCircle2, Clock3, LogOut, Plus, ShieldCheck, Video } from "lucide-react";
 import { signOutAction } from "@/app/auth/actions";
 import { getStudentIdentity } from "@/lib/auth";
 import { Footer } from "@/components/site/footer";
@@ -109,9 +110,10 @@ export default async function TutorDashboardPage({
 
   return (
     <main className="min-h-screen bg-[#f5f7fb]">
+      <TutorWorkspaceSkipLink />
       <Header />
-      <section className="bg-[#07152d] text-white">
-        <div className="mx-auto max-w-7xl px-5 py-10 lg:px-8 lg:py-14">
+      <section id="tutor-workspace" tabIndex={-1} className="scroll-mt-24 bg-[#07152d] text-white">
+        <div className="mx-auto max-w-7xl px-5 py-7 sm:py-10 lg:px-8 lg:py-14">
           <p className="text-xs font-bold uppercase tracking-[.18em] text-[#ffcc66]">Private tutor workspace</p>
           <div className="mt-3 flex flex-wrap items-start justify-between gap-5">
             <div className="min-w-0 [overflow-wrap:anywhere]">
@@ -124,22 +126,21 @@ export default async function TutorDashboardPage({
               </button>
             </form>
           </div>
-          <div className="mt-8 grid gap-4 sm:grid-cols-3">
+          <div className="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-4">
             {[
               ["Published upcoming slots", String(dashboard.summary.upcoming_slots), CalendarDays],
               ["Confirmed classes", String(dashboard.summary.confirmed_classes), BookOpen],
               ["Lesson rate", `R${dashboard.rate_per_hour}/hour`, Clock3],
             ].map(([label, value, Icon]) => {
               const Graphic = Icon as typeof CalendarDays;
-              return <div key={String(label)} className="rounded-2xl border border-white/15 bg-white/10 p-5"><Graphic className="size-5 text-[#ffcc66]" /><p className="mt-4 text-2xl font-bold">{String(value)}</p><p className="mt-1 text-sm text-white/65">{String(label)}</p></div>;
+              return <div key={String(label)} className="min-w-0 rounded-2xl border border-white/15 bg-white/10 p-3 last:col-span-2 sm:p-5 sm:last:col-span-1"><Graphic className="size-5 text-[#ffcc66]" /><p className="mt-2 break-words text-xl font-bold sm:mt-4 sm:text-2xl">{String(value)}</p><p className="mt-1 text-sm text-white/65">{String(label)}</p></div>;
             })}
           </div>
         </div>
       </section>
 
       <div className="mx-auto max-w-7xl space-y-8 px-5 py-10 lg:px-8 lg:py-14">
-        <Link href="/tutor/dashboard/library" className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
-        <Link href="/tutor/dashboard/personnel" className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
+        <TutorWorkspaceNav current="dashboard" />
         <TutorDashboardTabs
           initialSection={notices.payments_page !== undefined ? "Earnings" : "Teaching"}
           teaching={<TutorTeachingDashboard activity={dashboard.teaching_activity} />}
