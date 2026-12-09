@@ -7,6 +7,7 @@ from celery import shared_task
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import caches
+from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.storage import storages
 from django.db import transaction
 from django.db.models import Q, QuerySet
@@ -453,7 +454,7 @@ def _ready_video_asset_available(item: VideoRequest) -> bool:
     try:
         # S3 storage .size() reads object metadata, not the full video.
         return storages["student_private"].size(item.video_external_id) > 0
-    except (OSError, ValueError, BotoCoreError, ClientError):
+    except (OSError, ValueError, BotoCoreError, ClientError, SuspiciousFileOperation):
         # Missing or temporarily unreadable: leave the notice pending for the
         # next scan, without blocking other students' readable videos.
         return False
