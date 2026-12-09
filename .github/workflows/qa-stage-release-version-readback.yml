@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           cluster=amaris-ecs-staging
-          aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless amaris-ecs-staging-singleton-jobs \
+          aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless amaris-staging-singleton-jobs \
             --query 'services[].{service:serviceName,task:taskDefinition,desired:desiredCount,running:runningCount,pending:pendingCount,target:loadBalancers[].targetGroupArn}' --output json > "$RUNNER_TEMP/amaris-services.json"
           test "$(jq -r 'length' "$RUNNER_TEMP/amaris-services.json")" = 2
           jq 'map(del(.target) | .task |= split("/")[-1])' "$RUNNER_TEMP/amaris-services.json"
@@ -39,7 +39,7 @@ jobs:
               read -r -a taskrefs <<< "$ids"
               aws ecs describe-tasks --cluster "$cluster" --tasks "${taskrefs[@]}" \
                 --query 'tasks[].{task:taskDefinitionArn,health:healthStatus,digests:containers[].{container:name,digest:imageDigest},override:overrides.containerOverrides[].{container:name,version:environment[?name==`RELEASE_GIT_SHA`].value}}' --output json |
-                jq 'map(.task |= split("/")[-1] | .override |= map(.version |= ((. // []) | map(if test("^[0-9a-f]{40}$") then . else "unexpected-value-omitted" end))))'
+                jq 'map(.task |= split("/")[-1] | .override |= ((. // []) | map(.version |= ((. // []) | map(if test("^[0-9a-f]{40}$") then . else "unexpected-value-omitted" end)))))'
             fi
           done < <(jq -r '.[] | [.service,.task] | @tsv' "$RUNNER_TEMP/amaris-services.json")
           while IFS= read -r tg; do
