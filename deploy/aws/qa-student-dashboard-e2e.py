@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError, expect, sync_playwright
 
 SITE="http://localhost:3101"
 ROUTES=("/dashboard","/dashboard/orders","/dashboard/notifications","/dashboard/library")
@@ -57,14 +57,24 @@ def overview(page):
 def orders(page, anon, other):
     go(page,"/dashboard/orders")
     paths=[]
+    click_failures=[]
     for title in (DATA["course"],DATA["topic"],DATA["video_topic"]):
         card=page.locator("article").filter(has=page.get_by_role("heading",name=title,exact=True))
         expect(card.get_by_role("link",name="View details")).to_be_visible()
         invoice=card.get_by_role("link",name="Download invoice",exact=True)
         addr=invoice.get_attribute("href")
-        with page.expect_download(timeout=18000) as response:
-            invoice.click()
-        assert response.value.path().read_bytes().startswith(b"%PDF-")
+        direct=page.request.get(SITE+addr,max_redirects=0)
+        pdf=direct.ok and direct.body().startswith(b"%PDF-")
+        print(f"Invoice endpoint {urlsplit(addr).path}: HTTP {direct.status}, PDF={pdf}",flush=True)
+        if not pdf:
+            click_failures.append(urlsplit(addr).path+" endpoint failed")
+            continue
+        try:
+            with page.expect_download(timeout=6500) as response:
+                invoice.click()
+            assert response.value.path().read_bytes().startswith(b"%PDF-")
+        except (AssertionError, TimeoutError):
+            click_failures.append(urlsplit(addr).path+" UI click did not download")
         paths.append(addr)
     for addr in paths:
         anonymous=anon.request.get(SITE+addr,max_redirects=0)
@@ -79,7 +89,11 @@ def orders(page, anon, other):
     expect(page.get_by_text("Submitted: qa-homework.txt",exact=True)).to_be_visible(timeout=25000)
     page.reload(wait_until="domcontentloaded")
     expect(page.get_by_text("Submitted: qa-homework.txt",exact=True)).to_be_visible()
-    print("PASS: Orders showed course, class and video purchases; three invoices downloaded as PDFs and rejected anonymous and other-student access; homework persisted.",flush=True)
+    print("PASS: Orders showed course, class and video purchases; homework persisted.",flush=True)
+    for problem in click_failures:
+        print("INVOICE FINDING: "+problem,flush=True)
+    assert not click_failures, "Invoice click or endpoint checks failed."
+    print("PASS: all three invoice buttons downloaded private PDFs and denied wrong users.",flush=True)
 
 
 def notifications(page):
@@ -112,14 +126,21 @@ def security(ctx, other, lesson_path):
     # A different real student must see neither the owner's purchases nor notification events.
     page=other.new_page()
     go(page,"/dashboard/orders")
-    expect(page.get_by_role("heading",name="No orders yet.",exact=True)).to_be_visible()
+    expect(page.get_by_role("heading",name=DATA["other_topic"],exact=True)).to_be_visible()
+    for heading in (DATA["course"],DATA["topic"],DATA["video_topic"]):
+        expect(page.get_by_role("heading",name=heading,exact=True)).to_have_count(0)
     go(page,"/dashboard/notifications")
-    expect(page.get_by_role("heading",name="You’re all caught up.",exact=True)).to_be_visible()
+    expect(page.get_by_role("heading",name="Video request queued",exact=True)).to_be_visible()
+    expect(page.get_by_text(re.compile(re.escape(DATA["other_topic"])))).to_be_visible()
+    expect(page.get_by_role("heading",name="Payment confirmation",exact=True)).to_have_count(0)
+    expect(page.get_by_role("heading",name="Live class confirmed",exact=True)).to_have_count(0)
+    expect(page.get_by_text(re.compile(re.escape(DATA["video_topic"])))).to_have_count(0)
     go(page,lesson_path)
     expect(page.get_by_role("heading",name=DATA["lesson"],exact=True)).to_have_count(0)
     assert "Differentiate x²." not in page.locator("main").inner_text()
     page.close()
     own=ctx.new_page()
+    own.set_viewport_size({"width":1440,"height":900})
     go(own,"/dashboard")
     own.get_by_role("navigation",name="Dashboard navigation").get_by_role("link",name="Profile & security").click()
     own.wait_for_url(re.compile("/forgot-password"))
