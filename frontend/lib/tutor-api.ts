@@ -171,6 +171,12 @@ export function getTutorDashboard(): Promise<TutorDashboard> {
   return tutorFetch<TutorDashboard>("/tutor/dashboard/");
 }
 
+export type TutorPaymentHistory = {
+  payments: { reference: string; amount: string; service: string; settled_at: string }[];
+  page: number;
+  total_pages: number;
+};
+
 export type TutorEarnings = {
   currency: "ZAR";
   categories: Record<"course" | "live_class" | "video", {
@@ -183,10 +189,12 @@ export type TutorEarnings = {
   classes_attended: number;
   bank_account_mask: string;
   recipient_verified: boolean;
+  payment_history?: TutorPaymentHistory;
 };
 
-export function getTutorEarnings(): Promise<TutorEarnings> {
-  return tutorFetch<TutorEarnings>("/tutor/earnings/");
+export function getTutorEarnings(paymentPage?: string): Promise<TutorEarnings> {
+  const query = paymentPage && /^[0-9]{1,6}$/.test(paymentPage) ? `?payments_page=${paymentPage}` : "";
+  return tutorFetch<TutorEarnings>(`/tutor/earnings/${query}`);
 }
 
 export type SlotInput = {

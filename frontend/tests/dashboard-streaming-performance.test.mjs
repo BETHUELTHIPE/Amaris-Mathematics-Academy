@@ -36,7 +36,7 @@ test("private orders and notifications stream only after verified identity", asy
 
 test("tutor timetable is not blocked on verified earnings read", async () => {
   const page = await read("../app/tutor/dashboard/page.tsx");
-  assert.match(page, /const pendingEarnings = getTutorEarnings\(\)\.catch\(/);
+  assert.match(page, /const pendingEarnings = getTutorEarnings\(notices\.payments_page\)\.catch\(/);
   assert.match(page, /dashboard = await getTutorDashboard\(\)/);
   assert.match(page, /<Suspense fallback=\{<TutorEarningsSkeleton \/>\}>/);
   assert.match(page, /<TutorEarningsDetails pending=\{pendingEarnings\} \/>/);
