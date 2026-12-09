@@ -151,6 +151,23 @@ def confirm_bad_row_guard():
     assert len(rows()) == 5, "One inconsistent unpaid READY row received a false ready email."
     print("PASS: notification worker skipped inconsistent unpaid READY record.")
 
+def verify_fast_fulfilment():
+    fixture = VideoRequestWorkflowTests()
+    fixture.student = VideoRequest.objects.get(student__email=VIDEO_EMAIL).student
+    checkout = fixture.create_checkout(key="qa-video-fast-fulfilment")
+    item = VideoRequest.objects.get(reference=checkout.request_reference)
+    process_video_request_notification(fixture.callback(item), gateway=VideoGateway())
+    item.refresh_from_db()
+    item.status = VideoRequest.Status.REVIEW
+    item.save(update_fields=["status"])
+    wait_total(6)
+    validate(f"Amaris video request payment confirmed — {item.ticket_number}", VIDEO_EMAIL, invoice=True,
+             excludes=("in the paid queue", "Queue position:"))
+    item.refresh_from_db()
+    assert item.confirmation_sent_at and item.invoice_number
+    print("PASS: payment/invoice email still sent once when fulfilment advanced before the first mail scan.")
+
+
 def beat():
     selected = {k: v for k, v in settings.CELERY_BEAT_SCHEDULE.items() if k in BATCH}
     assert set(selected) == BATCH
@@ -162,4 +179,4 @@ assert connection.settings_dict["HOST"] == "video-qa-db"
 assert connection.settings_dict["NAME"] == "qa"
 assert settings.EMAIL_HOST == "video-qa-mail"
 assert settings.DEFAULT_FROM_EMAIL.endswith("<admin@example.test>")
-{f.__name__: f for f in (stage_pending, settle, queue_then_record, recording_then_ready, verify_ready, confirm_bad_row_guard, beat)}[sys.argv[1]]()
+{f.__name__: f for f in (stage_pending, settle, queue_then_record, recording_then_ready, verify_ready, confirm_bad_row_guard, verify_fast_fulfilment, beat)}[sys.argv[1]]()
