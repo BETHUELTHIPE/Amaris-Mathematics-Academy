@@ -50,7 +50,9 @@ class VerifiedGateway:
         return self.accepted
 
 
-@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", TUTOR_MANUAL_EFT_RECORDING_ENABLED=True
+)
 class ProductionTutorFinanceTests(TestCase):
     def setUp(self):
         self.tutor = get_user_model().objects.create_user(
@@ -319,6 +321,7 @@ class ProductionTutorFinanceTests(TestCase):
             "last_four": "1234",
             "confirmed_at": timezone.localtime(timezone.now()).strftime("%Y-%m-%d %H:%M:%S.%f"),
             "bank_verified": "on",
+            "live_sale_verified": "on",
         }
         return payout, owner, form
 
@@ -352,6 +355,9 @@ class ProductionTutorFinanceTests(TestCase):
         self.client.force_login(staff)
         self.assertEqual(self.client.get(url, secure=True).status_code, 403)
         self.assertEqual(self.client.post(url, form, secure=True).status_code, 403)
+        with override_settings(TUTOR_MANUAL_EFT_RECORDING_ENABLED=False):
+            self.client.force_login(owner)
+            self.assertEqual(self.client.post(url, form, secure=True).status_code, 403)
         csrf_client = Client(enforce_csrf_checks=True)
         csrf_client.force_login(owner)
         self.assertEqual(csrf_client.post(url, form, secure=True).status_code, 403)
@@ -367,6 +373,7 @@ class ProductionTutorFinanceTests(TestCase):
             ({"amount": "149.99"}, "must match the full ZAR"),
             ({"last_four": "9999"}, "must match the tutor"),
             ({"bank_verified": ""}, "This field is required"),
+            ({"live_sale_verified": ""}, "This field is required"),
         ):
             with self.subTest(override=override):
                 response = self.client.post(url, {**form, **override}, secure=True)
