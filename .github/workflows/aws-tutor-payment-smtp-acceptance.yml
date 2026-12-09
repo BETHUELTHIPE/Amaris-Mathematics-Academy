@@ -2,7 +2,7 @@ name: Tutor payment email on the official Amaris letterhead
 on:
   push:
     branches: [qa/aws-tutor-payments-release-20261209]
-    paths: ['.github/workflows/aws-tutor-payment-smtp-acceptance.yml']
+    paths: ['.github/workflows/aws-tutor-payment-smtp-acceptance.yml', 'deploy/aws/qa-tutor-payment-smtp.py']
 permissions: {}
 jobs:
   letterhead:
