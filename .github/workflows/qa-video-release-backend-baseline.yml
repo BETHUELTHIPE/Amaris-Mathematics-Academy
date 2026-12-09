@@ -52,7 +52,7 @@ jobs:
           secret="$(openssl rand -hex 64)"
           echo "::add-mask::$secret"
           flags=(
-              --network release-qa -e SERVICE_ROLE=qa -e PYTHONPATH=/app
+              --network release-qa -e SERVICE_ROLE=web -e PYTHONPATH=/app
               -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,testserver -e DJANGO_SECRET_KEY="$secret"
               -e DATABASE_URL=postgresql://qa:qa@release-qa-db:5432/release_qa -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
               -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false
@@ -60,11 +60,12 @@ jobs:
               -e CELERY_RESULT_BACKEND=redis://release-qa-kv:6379/1
               -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend
           )
-          manage() { docker run --rm "${flags[@]}" "$exact" python manage.py "$@"; }
-          manage check
-          manage makemigrations --check --dry-run
-          manage migrate --noinput --verbosity 0
-          manage migrate --check
-          manage test content.test_announcement_media content.test_aws_staging_site_settings --noinput --verbosity 2
-          manage test content --noinput --verbosity 1
+          docker run --rm "${flags[@]}" "$exact" sh -ec '
+            python manage.py check
+            python manage.py makemigrations --check --dry-run
+            python manage.py migrate --noinput --verbosity 0
+            python manage.py migrate --check
+            python manage.py test content.test_announcement_media content.test_aws_staging_site_settings --noinput --verbosity 2
+            python manage.py test content --noinput --verbosity 1
+          '
           echo "PASS: immutable staging web baseline checks, migrations, announcement/settings tests and full content regression; no staging DB or service was edited."
