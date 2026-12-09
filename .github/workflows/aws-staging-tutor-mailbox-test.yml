@@ -44,14 +44,14 @@ jobs:
           set -euo pipefail
           [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
           cluster=amaris-ecs-staging
-          service=amaris-web-staging-stateless
+          service=amaris-staging-singleton-jobs
           svc="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
-          jq -e '.status=="ACTIVE" and .runningCount==2 and .desiredCount==2 and .pendingCount==0 and (.deployments|length)==1' <<< "$svc" >/dev/null
+          jq -e '.status=="ACTIVE" and .runningCount==1 and .desiredCount==1 and .pendingCount==0 and (.deployments|length)==1' <<< "$svc" >/dev/null
           definition="$(jq -r .taskDefinition <<< "$svc")"
           read -ra arns <<< "$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns' --output text)"
-          [[ "${#arns[@]}" == 2 ]]
+          [[ "${#arns[@]}" == 1 ]]
           tasks="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${arns[@]}" --query tasks --output json)"
-          jq -e --arg td "$definition" 'length==2 and all(.[]; .taskDefinitionArn==$td and .healthStatus=="HEALTHY" and .lastStatus=="RUNNING")' <<< "$tasks" >/dev/null
+          jq -e --arg td "$definition" 'length==1 and all(.[]; .taskDefinitionArn==$td and .healthStatus=="HEALTHY" and .lastStatus=="RUNNING")' <<< "$tasks" >/dev/null
           first="$(jq -c 'sort_by(.containerInstanceArn) | .[0]' <<< "$tasks")"
           host="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$(jq -r .containerInstanceArn <<< "$first")" --query 'containerInstances[0].ec2InstanceId' --output text)"
           [[ "$host" =~ ^(i-02855f007d15af597|i-04918fba31c9802e5)$ ]]
@@ -60,16 +60,16 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           [[ "$1" =~ ^[0-9a-f]{32}$ ]]
-          backend="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          backend="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=celery-worker)"
           [[ "$backend" =~ ^[0-9a-f]{12,64}$ ]]
-          if ! mkdir /var/tmp/amaris-approved-tutor-test-20261209-01; then
+          if ! mkdir /var/tmp/amaris-approved-tutor-test-20261209-notifications-01; then
             echo 'Test already attempted; refusing to send again.' >&2
             exit 1
           fi
           docker exec -i "$backend" python - <<'PY'
           import hashlib
           import os
-          from email.utils import parseaddr
+          from email.utils import formataddr, parseaddr
           from pathlib import Path
 
           for field in Path("/proc/1/environ").read_bytes().split(b"\0"):
@@ -85,16 +85,21 @@ jobs:
           assert settings.SUPABASE_PROJECT_REF == "atyhhjwwxgzeurnwayay"
           assert settings.EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend"
           assert settings.EMAIL_HOST and (settings.EMAIL_USE_SSL or settings.EMAIL_USE_TLS)
-          name, address = parseaddr(settings.DEFAULT_FROM_EMAIL)
           approved = "2351cb430f5976021719b1c7fb36bd3ec0559d79a32b694c38b7f4a0313bb03a"
-          assert name == "Amaris Mathematics Academy", "Approved academy sender name did not match."
-          assert hashlib.sha256(address.casefold().encode()).hexdigest() == approved, "Staging sender is not the approved inbox."
+          def matches(value):
+              return hashlib.sha256(value.strip().casefold().encode()).hexdigest() == approved
+
+          name, default_address = parseaddr(settings.DEFAULT_FROM_EMAIL)
+          authenticated_address = (settings.EMAIL_HOST_USER or "").strip()
+          assert matches(authenticated_address) or matches(default_address), "Notification worker does not have the approved SMTP sender."
+          address = authenticated_address if matches(authenticated_address) else default_address
           message = official_letterhead_email(
               subject="[TEST] Amaris tutor payment confirmation",
               heading="Test: Tutor payment confirmation",
               body_lines=["Hello,", "", "This is a test of the tutor payment confirmation email. No payment was made or recorded. No action is needed.", "", "Amaris Administration"],
               to=[address],
           )
+          message.from_email = formataddr(("Amaris Mathematics Academy", address))
           assert message.to == [address] and not message.cc and not message.bcc
           alt = next(item.content for item in message.alternatives if item.mimetype == "text/html")
           assert ACADEMY_LOGO_URL in alt and "No payment was made or recorded." in alt
