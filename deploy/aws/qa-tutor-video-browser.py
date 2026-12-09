@@ -40,10 +40,10 @@ def request(url, headers=None, method="GET", data=None):
 
 def runtime():
     s=boto3.Session(region_name="eu-north-1")
-    assert s.client("sts").get_caller_identity()["Account"]==ACCOUNT
+    assert s.client("sts").get_caller_identity()["Account"]==ACCOUNT, "unexpected AWS account"
     ecs=s.client("ecs")
     svc=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"][0]
-    assert svc["runningCount"]==2 and not svc["pendingCount"]
+    assert svc["runningCount"]==2 and not svc["pendingCount"], "staging ECS web replica counts differ"
     cluster="amaris-ecs-staging"
     arns=ecs.list_tasks(cluster=cluster, serviceName=svc["serviceName"], desiredStatus="RUNNING")["taskArns"]
     tasks=ecs.describe_tasks(cluster=cluster,tasks=arns)["tasks"]
@@ -59,9 +59,9 @@ def runtime():
     else:
         raise RuntimeError("Unsupported secret reference")
     config=dotenv_values(stream=io.StringIO(raw),interpolate=False)
-    assert config.get("SUPABASE_PROJECT_REF")==PROJECT
+    assert config.get("SUPABASE_PROJECT_REF")==PROJECT, "unexpected staging project reference"
     url=urlsplit(config["DATABASE_URL"])
-    assert url.hostname==f"db.{PROJECT}.supabase.co" or (url.hostname.endswith(".pooler.supabase.com") and url.username.endswith("."+PROJECT))
+    assert url.hostname==f"db.{PROJECT}.supabase.co" or (url.hostname.endswith(".pooler.supabase.com") and url.username.endswith("."+PROJECT)), "unexpected staging database hostname"
     return config
 
 
@@ -145,8 +145,9 @@ def main():
     stage="exact stage and storage preflight"
     try:
         config=runtime()
-        assert clip.is_file()
-        assert s3.get_bucket_versioning(Bucket=bucket,ExpectedBucketOwner=ACCOUNT)["Status"]=="Enabled"
+        stage="check generated MP4 and stage bucket versioning"
+        assert clip.is_file(), "generated MP4 is missing"
+        assert s3.get_bucket_versioning(Bucket=bucket,ExpectedBucketOwner=ACCOUNT)["Status"]=="Enabled", "staging bucket versioning is not enabled"
         title="qa-browser-video-"+uuid.uuid4().hex
         email=title+"@example.test"
         password=secrets.token_urlsafe(36)
@@ -226,7 +227,8 @@ def main():
         runtime()
         print("PASS: real mobile-width Chromium signed in as an approved disposable tutor, uploaded to private AWS S3 through the dashboard browser, finalized in Django, saw Awaiting review after reload, and verified exact unpublished database and S3 bytes.",flush=True)
     except Exception as exc:
-        print(f"BLOCK: {stage} ({type(exc).__name__}); details suppressed to protect credentials and signed URLs.",flush=True)
+        safe = f": {exc}" if type(exc) is AssertionError and str(exc) else ""
+        print(f"BLOCK: {stage} ({type(exc).__name__}{safe}); diagnostics omit credentials and signed URLs.",flush=True)
         raise SystemExit(1) from None
 
 if __name__=="__main__":
