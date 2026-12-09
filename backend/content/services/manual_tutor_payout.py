@@ -3,6 +3,7 @@
 import re
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -42,9 +43,13 @@ def _source_delivered(earning):
 
 
 @transaction.atomic
-def record_settled_eft(*, payout_id, actor, reference, amount, last_four, confirmed_at, bank_verified):
+def record_settled_eft(*, payout_id, actor, reference, amount, last_four, confirmed_at, bank_verified, live_sale_verified):
     if not (actor.is_active and actor.is_staff and actor.is_superuser):
         raise PermissionDenied
+    if not getattr(settings, "TUTOR_MANUAL_EFT_RECORDING_ENABLED", False):
+        raise PermissionDenied
+    if live_sale_verified is not True:
+        raise ValidationError("Confirm that the original student payment was a real settled payment, not a test.")
     if bank_verified is not True:
         raise ValidationError("Confirm that you checked the bank's settled transfer and the tutor's beneficiary.")
     normalized = reference.strip().upper()
