@@ -7,7 +7,8 @@ from decimal import Decimal
 from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
 from django.core import mail
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -32,6 +33,7 @@ from content.tutor_finance_models import (
     TutorContract,
     TutorCourseAssignment,
     TutorEarning,
+    TutorPaymentProfile,
     TutorPayout,
 )
 from content.tutor_finance_tasks import (
@@ -294,3 +296,107 @@ class ProductionTutorFinanceTests(TestCase):
         self.assertEqual(TutorPayout.objects.get().state, TutorPayout.State.AWAITING_PROVIDER)
         self.assertEqual(email_tutor_payout_receipt.run(), 0)
         self.assertEqual(len(mail.outbox), 0)
+
+    def manual_eft_fixture(self):
+        self.checkout()
+        earning = TutorEarning.objects.get()
+        # The payout worker must still independently verify delivery and the hold.
+        TutorEarning.objects.filter(pk=earning.pk).update(payment_verified_at=timezone.now() - timedelta(days=8))
+        self.assertEqual(refresh_eligible_earnings(), 1)
+        payout = TutorPayout.objects.get(earning_id=earning.pk)
+        encrypted = Fernet(Fernet.generate_key()).encrypt(b"1000001234").decode()
+        TutorPaymentProfile.objects.create(
+            tutor=self.tutor,
+            account_holder="Synthetic tutor",
+            bank_name="Fixture bank",
+            encrypted_account_number=encrypted,
+            account_last_four="1234",
+        )
+        owner = get_user_model().objects.create_superuser(username="qa-eft-owner")
+        form = {
+            "reference": "bank-EFT-12345",
+            "amount": "150.00",
+            "last_four": "1234",
+            "confirmed_at": timezone.localtime(timezone.now()).strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "bank_verified": "on",
+        }
+        return payout, owner, form
+
+    def test_superuser_records_verified_manual_eft_and_work_sends_one_receipt(self):
+        payout, owner, form = self.manual_eft_fixture()
+        url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
+        self.client.force_login(owner)
+        self.assertContains(self.client.get(url, secure=True), "This form only records")
+        self.assertEqual(email_tutor_payout_receipt.run(), 0)
+        self.assertEqual(self.client.post(url, form, secure=True).status_code, 302)
+        payout.refresh_from_db()
+        self.assertEqual(payout.recorded_by_id, owner.pk)
+        self.assertIsNotNone(payout.recorded_at)
+        self.assertEqual(payout.provider_name, TutorPayout.MANUAL_PROVIDER)
+        self.assertEqual(payout.provider_reference, "BANK-EFT-12345")
+        self.assertEqual(payout.state, TutorPayout.State.PAID)
+        self.assertEqual(payout.earning.state, TutorEarning.State.PAID)
+        self.assertEqual(self.client.post(url, form, secure=True).status_code, 200)
+        self.assertEqual(email_tutor_payout_receipt.run(), 1)
+        self.assertEqual(email_tutor_payout_receipt.run(), 0)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.tutor.email])
+        self.assertIn("Amaris recorded your EFT", mail.outbox[0].body)
+        self.assertNotIn(self.student.email, mail.outbox[0].body)
+        self.assertNotIn("1000001234", mail.outbox[0].body)
+
+    def test_record_manual_eft_rejects_staff_and_csrf_failure(self):
+        payout, owner, form = self.manual_eft_fixture()
+        url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
+        staff = get_user_model().objects.create_user(username="qa-eft-staff", is_staff=True)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(url, secure=True).status_code, 403)
+        self.assertEqual(self.client.post(url, form, secure=True).status_code, 403)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(owner)
+        self.assertEqual(csrf_client.post(url, form, secure=True).status_code, 403)
+        payout.refresh_from_db()
+        self.assertEqual(payout.state, TutorPayout.State.AWAITING_PROVIDER)
+        self.assertEqual(email_tutor_payout_receipt.run(), 0)
+
+    def test_manual_eft_rejects_wrong_amount_or_account_and_refunded_source(self):
+        payout, owner, form = self.manual_eft_fixture()
+        url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
+        self.client.force_login(owner)
+        for override, phrase in (
+            ({"amount": "149.99"}, "must match the full ZAR"),
+            ({"last_four": "9999"}, "must match the tutor"),
+            ({"bank_verified": ""}, "This field is required"),
+        ):
+            with self.subTest(override=override):
+                response = self.client.post(url, {**form, **override}, secure=True)
+                self.assertContains(response, phrase)
+        Payment.objects.filter(reference=payout.earning.source_reference).update(status=Payment.Status.REFUNDED)
+        self.assertContains(
+            self.client.post(url, form, secure=True), "underlying student payment or service is no longer eligible"
+        )
+        payout.refresh_from_db()
+        self.assertEqual(payout.state, TutorPayout.State.AWAITING_PROVIDER)
+        self.assertIsNone(payout.recorded_by)
+
+    def test_manual_eft_refuses_to_reuse_transfer_reference_for_another_earning(self):
+        payout, owner, form = self.manual_eft_fixture()
+        self.client.force_login(owner)
+        first_url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
+        self.assertEqual(self.client.post(first_url, form, secure=True).status_code, 302)
+        earning = payout.earning
+        source = Payment.objects.get(reference=earning.source_reference)
+        source.pk = None
+        source.reference = "PF-FIXTURE-SECOND"
+        source.provider_reference = "PF-PROVIDER-FIXTURE-SECOND"
+        source.idempotency_key = "another-manual-test-earning"
+        source.save(force_insert=True)
+        earning.pk = None
+        earning.source_reference = source.reference
+        earning.state = TutorEarning.State.READY
+        earning.save(force_insert=True)
+        second = TutorPayout.objects.create(earning=earning)
+        second_url = reverse("admin:content_tutorpayout_record_eft", args=(second.pk,))
+        self.assertContains(self.client.post(second_url, form, secure=True), "already been recorded")
+        second.refresh_from_db()
+        self.assertEqual(second.state, TutorPayout.State.AWAITING_PROVIDER)
