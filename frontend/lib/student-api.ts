@@ -305,12 +305,16 @@ export async function getStudentVideoRequest(reference: string): Promise<Student
   );
 }
 
+// Django negotiates JSON errors before returning the PDF FileResponse. Keep
+// Accept broad on attachment requests so a protected PDF can reach the browser.
+const invoiceAccept = "*/*";
+
 export async function downloadStudentVideoRequestInvoice(reference: string): Promise<Response> {
   const token = await accessToken();
   return fetch(
     `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: invoiceAccept, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },
@@ -334,7 +338,7 @@ export async function downloadStudentLiveClassInvoice(reference: string): Promis
   return fetch(
     `${cmsBaseUrl()}/student/live-classes/bookings/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: invoiceAccept, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },
@@ -346,7 +350,7 @@ export async function downloadStudentCourseInvoice(reference: string): Promise<R
   return fetch(
     `${cmsBaseUrl()}/student/orders/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: invoiceAccept, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },
