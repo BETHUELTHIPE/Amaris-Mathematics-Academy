@@ -39,6 +39,21 @@ class MarketingMediaTests(TestCase):
             self.client.get(reverse("admin:content_announcementmedia_changelist"), secure=True).status_code, 200
         )
 
+    def test_announcement_add_and_change_render_the_inline_for_superuser(self):
+        urls = (
+            reverse("admin:content_announcement_add"),
+            reverse("admin:content_announcement_change", args=(self.announcement.pk,)),
+        )
+        self.client.force_login(self.admin)
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertContains(self.client.get(url, secure=True), 'name="media-TOTAL_FORMS"')
+
+        self.client.force_login(self.staff)
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url, secure=True).status_code, 403)
+
     def test_reject_disguised_executable_pdf(self):
         obj = AnnouncementMedia(announcement=self.announcement, kind="pdf", title="Fake PDF")
         obj.file = SimpleUploadedFile("unsafe.pdf", b"<script>alert('x')</script>")
