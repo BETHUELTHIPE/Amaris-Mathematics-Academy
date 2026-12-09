@@ -1,0 +1,184 @@
+"""Browser application candidate with isolated ledger and one guarded real test object."""
+import hashlib
+import json
+import os
+import re
+import sys
+import uuid
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import boto3
+from botocore.exceptions import ClientError
+from playwright.sync_api import expect, sync_playwright
+
+
+ACCOUNT = "110156539003"
+REGION = "eu-north-1"
+BUCKET = f"amaris-mathematics-academy-media-stage-{ACCOUNT}-{REGION}"
+S3_HOST = f"{BUCKET}.s3.{REGION}.amazonaws.com"
+ORIGIN = "https://16.171.164.5"
+APP = "http://127.0.0.1:3101"
+ADMIN = "http://127.0.0.1:8100"
+TEMP = Path(os.environ["RUNNER_TEMP"])
+FIXTURE = TEMP / "qa-request-film.mp4"
+JOURNAL = TEMP / "qa-request-film.json"
+
+s3 = boto3.client("s3", region_name=REGION)
+
+def assert_account():
+    assert boto3.client("sts", region_name=REGION).get_caller_identity()["Account"] == ACCOUNT
+
+def test():
+    assert_account()
+    assert s3.get_bucket_versioning(Bucket=BUCKET, ExpectedBucketOwner=ACCOUNT).get("Status") == "Enabled"
+    payload = json.loads(Path(os.environ["QA_DATA_FILE"]).read_text())
+    request_id = uuid.UUID(payload["request_id"])
+    reference = payload["reference"]
+    filename = FIXTURE.read_bytes()
+    approved = {}
+    hop = [0]
+
+    def forward(route):
+        """Keep the exact CORS origin while sending ALL academy HTTP to isolated loopback."""
+        url = urlsplit(route.request.url)
+        assert url.scheme == "https" and url.netloc == urlsplit(ORIGIN).netloc
+        headers = {**route.request.headers, "host": url.netloc, "x-forwarded-host": url.netloc}
+        target = APP + url.path + ("?" + url.query if url.query else "")
+        result = route.fetch(url=target, headers=headers, max_redirects=0, timeout=20000)
+        hop[0] += 1
+        if url.path == "/api/tutor-videos" and route.request.method == "POST":
+            action = route.request.post_data_json.get("action")
+            print(f"Candidate {action}: HTTP {result.status}", flush=True)
+            if action == "request-start":
+                assert result.status == 201
+                presigned = urlsplit(result.json()["url"])
+                key = unquote(presigned.path.lstrip("/"))
+                assert presigned.scheme == "https" and presigned.netloc == S3_HOST
+                assert re.fullmatch(rf"academy-media/videos/requests/{request_id.hex}/[a-f0-9]{{32}}\.mp4", key)
+                assert not JOURNAL.exists() and not approved
+                try:
+                    s3.head_object(Bucket=BUCKET, Key=key, ExpectedBucketOwner=ACCOUNT)
+                except ClientError as exc:
+                    assert exc.response["Error"]["Code"] in {"404", "NotFound", "NoSuchKey"}
+                else:
+                    raise AssertionError("The generated QA key was not empty")
+                record = {"key": key, "id": str(request_id), "sha256": hashlib.sha256(filename).hexdigest()}
+                staging = JOURNAL.with_suffix(".partial")
+                staging.write_text(json.dumps(record))
+                staging.replace(JOURNAL)
+                approved["key"] = key
+            if action == "request-finish":
+                assert result.status == 200 and result.json()["status"] == "review"
+        route.fulfill(response=result)
+
+    def protect_upload(route):
+        url = urlsplit(route.request.url)
+        if route.request.method == "PUT" and (url.netloc != S3_HOST or unquote(url.path.lstrip("/")) != approved.get("key")):
+            route.abort()
+        else:
+            route.continue_()
+
+    def ctx(browser):
+        context = browser.new_context(viewport={"width":390,"height":844}, service_workers="block")
+        context.route("**/*", protect_upload)
+        context.route(ORIGIN + "/**", forward)
+        context.set_default_timeout(18000)
+        return context
+
+    def signin(browser, role, *, is_tutor=False):
+        context = ctx(browser)
+        page = context.new_page()
+        page.goto(ORIGIN + ("/tutor/login" if is_tutor else "/login?next=%2Fdashboard"), wait_until="domcontentloaded")
+        page.locator('input[name="email"]').fill(os.environ[f"{role}_QA_EMAIL"])
+        page.locator('input[name="password"]').fill(os.environ[f"{role}_QA_PASSWORD"])
+        page.get_by_role("button", name="Sign in to tutor dashboard" if is_tutor else "Log in securely").click()
+        page.wait_for_url(ORIGIN + ("/tutor/dashboard" if is_tutor else "/dashboard"), timeout=25000)
+        return page
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(env={k: os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL","TZ","TMPDIR") if k in os.environ})
+        tutor = signin(browser, "TUTOR", is_tutor=True)
+        table = tutor.locator("#requested-student-videos")
+        upload = table.get_by_label(re.compile("Private MP4 for Synthetic tutor-requested lesson"))
+        upload.set_input_files(str(FIXTURE))
+        table.get_by_role("button", name="Submit requested video for review").click()
+        expect(table.get_by_text(re.compile("Video sent to Amaris for review"))).to_be_visible(timeout=25000)
+        assert hop[0] and approved.get("key")
+        tutor.reload(wait_until="domcontentloaded")
+        expect(table.get_by_text(re.compile("Quality review"))).to_be_visible()
+        expect(table.get_by_role("button", name="Submit requested video for review")).to_have_count(0)
+        print("PASS: assigned tutor uploaded real private S3 MP4 and saw persisted review.", flush=True)
+        buyer = signin(browser, "OWNER")
+        details = f"/request-a-video/confirmation?reference={reference}"
+        playback = f"/request-a-video/video?reference={reference}"
+        buyer.goto(ORIGIN + details, wait_until="domcontentloaded")
+        expect(buyer.locator("video")).to_have_count(0)
+        staff = browser.new_context().new_page()
+        staff.goto(ADMIN + f"/admin/content/videorequest/{request_id}/change/", wait_until="domcontentloaded")
+        staff.locator('input[name="username"]').fill("qa-review")
+        staff.locator('input[name="password"]').fill(os.environ["QA_STAFF_PASSWORD"])
+        staff.locator('input[type="submit"]').click()
+        link = staff.get_by_role("link", name="Watch before approving")
+        expect(link).to_be_visible()
+        preview = staff.request.get(ADMIN + link.get_attribute("href"), headers={"Range":"bytes=0-15"})
+        assert preview.status == 206 and preview.body() == filename[:16]
+        staff.locator('select[name="status"]').select_option("ready")
+        staff.locator('input[name="_save"]').last.click()
+        staff.wait_for_url(re.compile(r"/admin/content/videorequest/($|\?)"), timeout=18000)
+        buyer.reload(wait_until="domcontentloaded")
+        expect(buyer.get_by_role("heading", name="Your requested video is ready.")).to_be_visible()
+        movie = buyer.locator("video")
+        movie.evaluate("(v) => {v.muted=true; return Promise.race([v.play(), new Promise((_, reject) => setTimeout(()=>reject(Error('expired')),12000))])}")
+        buyer.wait_for_function("document.querySelector('video').currentTime > 0.25", timeout=12000)
+        exact = buyer.evaluate("""async path => {const r=await fetch(path); const bytes=await r.arrayBuffer();
+            const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b=>b.toString(16).padStart(2,"0")).join("");
+            return [r.status,hash];}""", playback)
+        assert exact == [200,hashlib.sha256(filename).hexdigest()]
+        other = signin(browser, "OTHER")
+        result = other.evaluate("async path => (await fetch(path)).status", playback)
+        assert result == 404
+        outsider = ctx(browser).new_page()
+        outsider.goto(ORIGIN + "/login", wait_until="domcontentloaded")
+        denied = outsider.evaluate("async path => (await fetch(path, {redirect:'manual'})).type", playback)
+        assert denied == "opaqueredirect"
+        print("PASS: forced staff review, actual owner-only inline playback, exact bytes and denied other/anonymous.", flush=True)
+        browser.close()
+
+def cleanup():
+    if not JOURNAL.exists():
+        print("No private QA S3 object was authorized.", flush=True)
+        return
+    assert_account()
+    data = json.loads(JOURNAL.read_text())
+    uid = uuid.UUID(data["id"])
+    assert re.fullmatch(rf"academy-media/videos/requests/{uid.hex}/[a-f0-9]{{32}}\.mp4", data["key"])
+    args = {"Bucket":BUCKET,"Key":data["key"],"ExpectedBucketOwner":ACCOUNT}
+    try:
+        head = s3.head_object(**args)
+    except ClientError as exc:
+        assert exc.response["Error"]["Code"] in {"404","NotFound","NoSuchKey"}
+    else:
+        version = head["VersionId"]
+        assert version and version != "null"
+        obj = s3.get_object(**args, VersionId=version, IfMatch=head["ETag"])
+        assert hashlib.sha256(obj["Body"].read()).hexdigest() == data["sha256"]
+        s3.delete_object(**args, VersionId=version)
+        try:
+            s3.head_object(**args, VersionId=version)
+        except ClientError as exc:
+            assert exc.response["Error"]["Code"] in {"404","NotFound","NoSuchVersion"}
+        else:
+            raise AssertionError("QA object version not removed.")
+    print("PASS: only the exact disposable S3 version was removed.", flush=True)
+    JOURNAL.unlink()
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1]
+    stage = "isolated candidate requested video" if mode == "test" else "fixture cleanup"
+    try:
+        {"test":test,"cleanup":cleanup}[mode]()
+    except Exception as exc:
+        print(f"BLOCK: {stage}: {type(exc).__name__}; private URLs and credentials are not logged.", flush=True)
+        raise SystemExit(1) from None
