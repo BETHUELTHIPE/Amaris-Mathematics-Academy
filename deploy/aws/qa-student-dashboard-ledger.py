@@ -55,7 +55,7 @@ def seed():
           programme=slot.programme,subject=slot.subject,level=slot.level,topic="Synthetic student live class",
           status="confirmed",paid_at=now,gateway_verified_at=now,amount=Decimal("250"),provider_reference="QA-CLASS-PROVIDER",
           confirmation_sent_at=now,reminder_sent_at=now,invoice_number="QA-CLASS-INVOICE")
-    TutorAcademicRecord.objects.create(booking=booking,homework="assigned")
+    TutorAcademicRecord.objects.create(booking=booking,recorded_by=tutor,homework="assigned")
     video=VideoRequest.objects.create(student=fixture.student,reference="QA-STUDENT-VIDEO",idempotency_key="qa-student-video",
           programme="caps",subject="mathematics",level="Grade 12",topic="Synthetic queued trigonometry video",
           request_type="chapter_topic",status="queued",amount=Decimal("450"),paid_at=now,gateway_verified_at=now,
