@@ -64,7 +64,7 @@ elif action == "cleanup":
         item.video_external_id = ""
         item.save(update_fields=("status", "video_external_id", "updated_at"))
         for doc in docs:
-            assert doc.storage_path.startswith("video-requests/"), "Unexpected document storage namespace"
+            assert doc.storage_path.startswith(f"{item.student.supabase_user_id}/video-requests/{item.pk}/documents/"), "Unexpected document storage namespace"
             storage.delete(doc.storage_path)
             assert not storage.exists(doc.storage_path)
             doc.delete()
