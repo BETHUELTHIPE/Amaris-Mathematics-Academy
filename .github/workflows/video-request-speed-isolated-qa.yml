@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 6df6d5138f7d48007c06ecf6efc1f6caacbd0256
+          ref: 88decf99f78b698ecf824bffad122ba085743a6e
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: candidate
-          ref: 6df6d5138f7d48007c06ecf6efc1f6caacbd0256
+          ref: 88decf99f78b698ecf824bffad122ba085743a6e
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
