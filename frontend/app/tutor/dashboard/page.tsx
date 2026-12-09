@@ -9,8 +9,9 @@ import { getStudentIdentity } from "@/lib/auth";
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
 import { createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction, saveTutorAcademicAction } from "@/app/tutor/actions";
-import { getTutorDashboard, getTutorEarnings, getTutorVideoLibrary, TutorApiError, type TutorEarnings } from "@/lib/tutor-api";
+import { getAssignedTutorVideos, getTutorDashboard, getTutorEarnings, getTutorVideoLibrary, TutorApiError, type TutorEarnings } from "@/lib/tutor-api";
 import { TutorLessonVideos } from "@/components/tutor/lesson-videos";
+import { TutorRequestedVideos } from "@/components/tutor/requested-videos";
 import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
 import { TutorHistoryPanel } from "@/components/tutor/history-panel";
 import { TutorTeachingDashboard } from "@/components/tutor/teaching-dashboard";
@@ -45,14 +46,20 @@ async function TutorEarningsDetails({ pending }: { pending: Promise<TutorEarning
 }
 
 async function TutorVideoDetails() {
-  const library = await getTutorVideoLibrary().catch(() => null);
-  if (!library) {
-    return <section className="rounded-[2rem] border border-[#dce4ef] bg-white p-5 sm:p-9">
+  const [library, assigned] = await Promise.all([
+    getTutorVideoLibrary().catch(() => null),
+    getAssignedTutorVideos().catch(() => null),
+  ]);
+  return <>
+    {library ? <TutorLessonVideos library={library} /> : <section className="rounded-[2rem] border border-[#dce4ef] bg-white p-5 sm:p-9">
       <h2 className="text-2xl font-semibold">Lesson videos</h2>
       <p role="status" className="mt-2 text-sm text-[#53647b]">Lesson videos are temporarily unavailable.</p>
-    </section>;
-  }
-  return <TutorLessonVideos library={library} />;
+    </section>}
+    {assigned ? <TutorRequestedVideos library={assigned} /> : <section className="rounded-[2rem] border border-[#dce4ef] bg-white p-5 sm:p-9">
+      <h2 className="text-2xl font-semibold">Requested student videos</h2>
+      <p role="status" className="mt-2 text-sm text-[#53647b]">Assigned requests are temporarily unavailable.</p>
+    </section>}
+  </>;
 }
 
 export default async function TutorDashboardPage({
