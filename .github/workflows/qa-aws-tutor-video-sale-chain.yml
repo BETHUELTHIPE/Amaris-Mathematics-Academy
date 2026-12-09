@@ -1,0 +1,87 @@
+name: QA | real tutor upload to protected paid course
+
+on:
+  push:
+    branches: [qa/aws-tutor-video-fulfilment-20261209]
+    paths: [.github/workflows/qa-aws-tutor-video-sale-chain.yml, deploy/aws/qa-tutor-course-sale-on-host.sh]
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-video-fulfilment-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Prepare browser and generate a real private MP4 test fixture
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/qa-venv"
+          "$RUNNER_TEMP/qa-venv/bin/pip" install -q boto3 python-dotenv 'psycopg[binary]' playwright
+          "$RUNNER_TEMP/qa-venv/bin/playwright" install chromium
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          ffmpeg -v error -f lavfi -i color=blue:s=32x32:r=2:d=1 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$RUNNER_TEMP/qa-video.mp4"
+      - name: Sign in and submit the private upload through the actual browser
+        env:
+          SUPABASE_AUTH_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: "$RUNNER_TEMP/qa-venv/bin/python -u deploy/aws/qa-tutor-video-browser.py"
+      - name: Publish the same clip via Django Admin and verify a protected course sale
+        run: |
+          set -euo pipefail
+          journal="$RUNNER_TEMP/tutor-video-cleanup.json"
+          [[ -f "$journal" ]]
+          submission="$(jq -er .submission "$journal")"
+          clip_key="$(jq -er .s3_key "$journal")"
+          digest="$(jq -er .sha "$journal")"
+          title="$(jq -er .title "$journal")"
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          live="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.runningCount==2 and .pendingCount==0 and (.deployments|length)==1' <<<"$live" >/dev/null
+          tasks="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns' --output text)"
+          list="$(aws ecs describe-tasks --cluster "$cluster" --tasks $tasks --query 'tasks' --output json)"
+          backend='sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1'
+          frontend='sha256:9c168fd1861c84dcce5634d1f905b3fd0051f1227d8350d81119a5900bbad488'
+          jq -e --arg bd "$backend" --arg fd "$frontend" 'length==2 and all(.[]; .lastStatus=="RUNNING" and .healthStatus=="HEALTHY" and any(.containers[]; .name=="backend" and .imageDigest==$bd) and any(.containers[]; .name=="frontend" and .imageDigest==$fd))' <<<"$list" >/dev/null
+          task="$(jq -er '.[0].taskArn' <<<"$list")"
+          host="$(jq -er '.[0].containerInstanceArn' <<<"$list")"
+          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          [[ "$instance" == i-02855f007d15af597 || "$instance" == i-04918fba31c9802e5 ]]
+          bash deploy/aws/ecs/run-on-host.sh "$instance" deploy/aws/qa-tutor-course-sale-on-host.sh "${task##*/}" "$submission" "$clip_key" "$digest" "$title"
+      - name: Remove only the exact disposable fixtures
+        if: always()
+        env:
+          SUPABASE_AUTH_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          if [[ -f "$RUNNER_TEMP/tutor-video-cleanup.json" ]]; then
+            "$RUNNER_TEMP/qa-venv/bin/python" -u deploy/aws/qa-tutor-video-browser.py cleanup
+          fi
