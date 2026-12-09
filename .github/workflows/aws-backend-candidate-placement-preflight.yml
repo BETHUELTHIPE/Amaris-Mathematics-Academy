@@ -1,0 +1,53 @@
+name: AWS staging candidate placement preflight (read-only)
+on:
+  push:
+    branches: [qa/backend-readiness-20261208]
+    paths: [.github/workflows/aws-backend-candidate-placement-preflight.yml]
+permissions: {}
+jobs:
+  observe:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/backend-readiness-20261208'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify service health, deployed image identity, and placement capacity without writes
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          jobs=amaris-staging-singleton-jobs
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          curl -fsS --max-time 15 https://16.171.164.5/health/version/ | jq '{git_sha,status}'
+          curl -fsS --max-time 15 https://16.171.164.5/health/dependencies/ | jq -e '.status=="ok"'
+          aws ecs describe-services --cluster "$cluster" --services "$web" "$jobs" \
+            --query 'services[].{name:serviceName,count:runningCount,desired:desiredCount,pending:pendingCount,task:taskDefinition,deployments:deployments[].{status:status,state:rolloutState},controller:deploymentController.type,config:deploymentConfiguration,placement:placementConstraints,network:networkConfiguration}' --output json
+          read -ra hosts <<< "$(aws ecs list-container-instances --cluster "$cluster" --status ACTIVE --query 'containerInstanceArns[]' --output text)"
+          aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}" \
+            --query "containerInstances[].{connected:agentConnected,running:runningTasksCount,remaining:remainingResources[?name=='CPU'||name=='MEMORY'].{name:name,value:integerValue},registered:registeredResources[?name=='CPU'||name=='MEMORY'].{name:name,value:integerValue}}" --output json
+          for service in "$web" "$jobs"; do
+            revision="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].taskDefinition' --output text)"
+            aws ecs describe-task-definition --task-definition "$revision" \
+              --query 'taskDefinition.{network:networkMode,cpu:cpu,memory:memory,ports:containerDefinitions[].portMappings,containers:containerDefinitions[].{name:name,image:image,cpu:cpu,memory:memory,memoryReservation:memoryReservation}}' --output json
+          done
