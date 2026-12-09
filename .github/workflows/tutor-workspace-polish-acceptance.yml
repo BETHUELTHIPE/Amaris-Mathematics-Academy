@@ -105,7 +105,7 @@ jobs:
                           expect(plot.locator(".recharts-surface")).to_be_visible(timeout=30000)
                           panel.get_by_text("View data",exact=True).press("Enter")
                           expect(panel.get_by_role("table")).to_be_visible()
-                          page.evaluate("() => {" + axe + "\\n}")
+                          page.evaluate("() => {" + axe + "\n}")
                           violations=page.evaluate("""async () => (await window.axe.run(document, {runOnly: {type:"rule",values:["aria-hidden-focus"]}})).violations.map(rule => rule.id)""")
                           assert not violations, violations
                       if route:
