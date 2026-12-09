@@ -1,12 +1,22 @@
 """Superuser-only financial controls. Raw account numbers are write-only and encrypted."""
 
 import re
+from decimal import Decimal
 
 from cryptography.fernet import Fernet
 from django import forms
 from django.conf import settings
-from django.contrib import admin
-from django.core.exceptions import ValidationError
+from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django.shortcuts import get_object_or_404, redirect
+from django.template.response import TemplateResponse
+from django.urls import path, reverse
+from django.utils.html import format_html
+from django.utils.decorators import method_decorator
+from django.views.decorators.debug import sensitive_post_parameters
+
+from .services.manual_tutor_payout import record_settled_eft
 
 from .tutor_finance_models import (
     TutorContract,
@@ -157,9 +167,28 @@ class TutorEarningAdmin(FinanceSuperuserAdmin):
         return False
 
 
+class SettledTutorEFTForm(forms.Form):
+    reference = forms.RegexField(
+        regex=r"^[A-Za-z0-9][A-Za-z0-9._/-]{5,63}$",
+        label="Unique bank transfer reference",
+        help_text="Use the actual bank receipt reference, not the student's booking or payment reference.",
+    )
+    amount = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"), label="Settled amount (ZAR)")
+    last_four = forms.RegexField(regex=r"^[0-9]{4}$", label="Beneficiary account ending", max_length=4)
+    confirmed_at = forms.DateTimeField(label="Bank settlement date and time (South Africa)")
+    live_sale_verified = forms.BooleanField(
+        label="I checked the original student payment in the provider dashboard and it is not a test transaction."
+    )
+    bank_verified = forms.BooleanField(
+        label="I checked the bank receipt, verified the beneficiary, and confirmed that the EFT settled."
+    )
+
+
 @admin.register(TutorPayout)
 class TutorPayoutAdmin(FinanceSuperuserAdmin):
-    list_display = ("earning", "state", "provider_name", "provider_reference", "confirmed_at", "receipt_emailed_at")
+    list_display = (
+        "earning", "payout_status", "provider_name", "provider_reference", "confirmed_at", "receipt_emailed_at", "record_eft_link",
+    )
     list_filter = ("state",)
     readonly_fields = [field.name for field in TutorPayout._meta.fields]
 
@@ -168,3 +197,58 @@ class TutorPayoutAdmin(FinanceSuperuserAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+    def get_urls(self):
+        return [
+            path(
+                "<int:object_id>/record-eft/",
+                self.admin_site.admin_view(self.record_eft_view),
+                name="content_tutorpayout_record_eft",
+            )
+        ] + super().get_urls()
+
+    @admin.display(description="Status", ordering="state")
+    def payout_status(self, payout):
+        if payout.state == TutorPayout.State.AWAITING_PROVIDER:
+            return "Awaiting manual EFT"
+        return payout.get_state_display()
+
+    @admin.display(description="Manual bank confirmation")
+    def record_eft_link(self, payout):
+        if not getattr(settings, "TUTOR_MANUAL_EFT_RECORDING_ENABLED", False):
+            return "Disabled"
+        if payout.state != TutorPayout.State.AWAITING_PROVIDER or payout.earning.state != TutorEarning.State.READY:
+            return "—"
+        return format_html(
+            '<a href="{}">Record settled EFT</a>',
+            reverse("admin:content_tutorpayout_record_eft", args=[payout.pk]),
+        )
+
+    @method_decorator(sensitive_post_parameters("reference", "last_four"))
+    def record_eft_view(self, request, object_id):
+        if not self.has_view_permission(request) or not getattr(settings, "TUTOR_MANUAL_EFT_RECORDING_ENABLED", False):
+            raise PermissionDenied
+        payout = get_object_or_404(self.get_queryset(request).select_related("earning", "earning__tutor"), pk=object_id)
+        form = SettledTutorEFTForm(request.POST if request.method == "POST" else None)
+        if request.method == "POST" and form.is_valid():
+            with transaction.atomic():
+                try:
+                    payout = record_settled_eft(payout_id=payout.pk, actor=request.user, **form.cleaned_data)
+                except ValidationError as error:
+                    form.add_error(None, error)
+                else:
+                    self.log_change(request, payout, "Recorded an externally settled manual bank transfer.")
+                    self.message_user(request, "Settled EFT recorded. The tutor confirmation is queued.", messages.SUCCESS)
+                    return redirect("admin:content_tutorpayout_change", payout.pk)
+        return TemplateResponse(
+            request,
+            "admin/content/tutorpayout/record_eft.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "Record a settled tutor EFT",
+                "opts": self.model._meta,
+                "original": payout,
+                "payout": payout,
+                "form": form,
+            },
+        )

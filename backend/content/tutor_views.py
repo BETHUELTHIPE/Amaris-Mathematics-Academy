@@ -297,6 +297,19 @@ class TutorEarningsCategorySerializer(serializers.Serializer):
     earned = serializers.DecimalField(max_digits=12, decimal_places=2)
 
 
+class TutorConfirmedPaymentSerializer(serializers.Serializer):
+    reference = serializers.CharField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service = serializers.CharField()
+    settled_at = serializers.DateTimeField()
+
+
+class TutorPaymentHistorySerializer(serializers.Serializer):
+    payments = TutorConfirmedPaymentSerializer(many=True)
+    page = serializers.IntegerField()
+    total_pages = serializers.IntegerField()
+
+
 class TutorEarningsResponseSerializer(serializers.Serializer):
     currency = serializers.CharField()
     categories = serializers.DictField(child=TutorEarningsCategorySerializer())
@@ -307,6 +320,7 @@ class TutorEarningsResponseSerializer(serializers.Serializer):
     classes_attended = serializers.IntegerField()
     bank_account_mask = serializers.CharField()
     recipient_verified = serializers.BooleanField()
+    payment_history = TutorPaymentHistorySerializer()
 
 
 class TutorEarningsView(TutorOnlyAPIView):
@@ -320,7 +334,7 @@ class TutorEarningsView(TutorOnlyAPIView):
 
     @extend_schema(responses={200: TutorEarningsResponseSerializer})
     def get(self, request):
-        from content.services.tutor_finance import tutor_dashboard_stats
+        from content.services.tutor_finance import confirmed_tutor_payments, tutor_dashboard_stats
         from content.tutor_finance_models import TutorPaymentProfile
 
         stats = tutor_dashboard_stats(request.user)
@@ -338,6 +352,7 @@ class TutorEarningsView(TutorOnlyAPIView):
                     ("****" + profile.account_last_four) if profile and profile.account_last_four else ""
                 ),
                 "recipient_verified": bool(profile and profile.is_active and profile.recipient_verified_at),
+                "payment_history": confirmed_tutor_payments(request.user, request.query_params.get("payments_page")),
             }
         )
 

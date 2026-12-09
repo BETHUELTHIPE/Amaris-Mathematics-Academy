@@ -7,7 +7,8 @@ from decimal import Decimal
 from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
 from django.core import mail
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -32,6 +33,7 @@ from content.tutor_finance_models import (
     TutorContract,
     TutorCourseAssignment,
     TutorEarning,
+    TutorPaymentProfile,
     TutorPayout,
 )
 from content.tutor_finance_tasks import (
@@ -48,7 +50,9 @@ class VerifiedGateway:
         return self.accepted
 
 
-@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", TUTOR_MANUAL_EFT_RECORDING_ENABLED=True
+)
 class ProductionTutorFinanceTests(TestCase):
     def setUp(self):
         self.tutor = get_user_model().objects.create_user(
@@ -294,3 +298,167 @@ class ProductionTutorFinanceTests(TestCase):
         self.assertEqual(TutorPayout.objects.get().state, TutorPayout.State.AWAITING_PROVIDER)
         self.assertEqual(email_tutor_payout_receipt.run(), 0)
         self.assertEqual(len(mail.outbox), 0)
+
+    def manual_eft_fixture(self):
+        self.checkout()
+        earning = TutorEarning.objects.get()
+        # The payout worker must still independently verify delivery and the hold.
+        TutorEarning.objects.filter(pk=earning.pk).update(payment_verified_at=timezone.now() - timedelta(days=8))
+        self.assertEqual(refresh_eligible_earnings(), 1)
+        payout = TutorPayout.objects.get(earning_id=earning.pk)
+        encrypted = Fernet(Fernet.generate_key()).encrypt(b"1000001234").decode()
+        TutorPaymentProfile.objects.create(
+            tutor=self.tutor,
+            account_holder="Synthetic tutor",
+            bank_name="Fixture bank",
+            encrypted_account_number=encrypted,
+            account_last_four="1234",
+        )
+        owner = get_user_model().objects.create_superuser(username="qa-eft-owner")
+        form = {
+            "reference": "bank-EFT-12345",
+            "amount": "150.00",
+            "last_four": "1234",
+            "confirmed_at": timezone.localtime(timezone.now()).strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "bank_verified": "on",
+            "live_sale_verified": "on",
+        }
+        return payout, owner, form
+
+    def test_superuser_records_verified_manual_eft_and_work_sends_one_receipt(self):
+        payout, owner, form = self.manual_eft_fixture()
+        url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
+        self.client.force_login(owner)
+        self.assertContains(self.client.get(url, secure=True), "This form only records")
+        earnings_url = "/api/v1/tutor/earnings/"
+        tutor_api = APIClient()
+        tutor_api.force_authenticate(user=self.tutor)
+        self.assertEqual(tutor_api.get(earnings_url, secure=True).json()["payment_history"]["payments"], [])
+        self.assertEqual(email_tutor_payout_receipt.run(), 0)
+        self.assertEqual(self.client.post(url, form, secure=True).status_code, 302)
+        payout.refresh_from_db()
+        self.assertEqual(payout.recorded_by_id, owner.pk)
+        self.assertIsNotNone(payout.recorded_at)
+        self.assertEqual(payout.provider_name, TutorPayout.MANUAL_PROVIDER)
+        self.assertEqual(payout.provider_reference, "BANK-EFT-12345")
+        self.assertEqual(payout.state, TutorPayout.State.PAID)
+        self.assertEqual(payout.earning.state, TutorEarning.State.PAID)
+        dashboard = tutor_api.get(earnings_url, secure=True)
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(dashboard["Cache-Control"], "private, no-store")
+        self.assertIn("Authorization", dashboard["Vary"])
+        history = dashboard.json()["payment_history"]
+        self.assertEqual(history["page"], 1)
+        self.assertEqual(history["total_pages"], 1)
+        self.assertEqual(
+            history["payments"],
+            [{
+                "reference": "BANK-EFT-12345",
+                "amount": "150.00",
+                "service": payout.earning.get_service_display(),
+                "settled_at": payout.confirmed_at.isoformat(),
+            }],
+        )
+        self.assertNotIn(self.student.email.encode(), dashboard.content)
+        self.assertNotIn(b"1000001234", dashboard.content)
+        another = get_user_model().objects.create_user(username="another-private-payment-tutor")
+        tutor_api.force_authenticate(user=another)
+        other_dashboard = tutor_api.get(earnings_url + "?payments_page=1", secure=True)
+        self.assertNotIn(b"BANK-EFT-12345", other_dashboard.content)
+        self.assertEqual(other_dashboard.json()["payment_history"]["payments"], [])
+        self.assertEqual(self.client.post(url, form, secure=True).status_code, 200)
+        self.assertEqual(email_tutor_payout_receipt.run(), 1)
+        self.assertEqual(email_tutor_payout_receipt.run(), 0)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.tutor.email])
+        self.assertIn("Amaris recorded your EFT", mail.outbox[0].body)
+        self.assertNotIn(self.student.email, mail.outbox[0].body)
+        self.assertNotIn("1000001234", mail.outbox[0].body)
+
+    def test_record_manual_eft_rejects_staff_and_csrf_failure(self):
+        payout, owner, form = self.manual_eft_fixture()
+        url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
+        staff = get_user_model().objects.create_user(username="qa-eft-staff", is_staff=True)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(url, secure=True).status_code, 403)
+        self.assertEqual(self.client.post(url, form, secure=True).status_code, 403)
+        with override_settings(TUTOR_MANUAL_EFT_RECORDING_ENABLED=False):
+            self.client.force_login(owner)
+            self.assertEqual(self.client.post(url, form, secure=True).status_code, 403)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(owner)
+        self.assertEqual(csrf_client.post(url, form, secure=True).status_code, 403)
+        payout.refresh_from_db()
+        self.assertEqual(payout.state, TutorPayout.State.AWAITING_PROVIDER)
+        self.assertEqual(email_tutor_payout_receipt.run(), 0)
+
+    def test_manual_eft_rejects_wrong_amount_or_account_and_refunded_source(self):
+        payout, owner, form = self.manual_eft_fixture()
+        url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
+        self.client.force_login(owner)
+        for override, phrase in (
+            ({"amount": "149.99"}, "must match the full ZAR"),
+            ({"last_four": "9999"}, "must match the tutor"),
+            ({"bank_verified": ""}, "This field is required"),
+            ({"live_sale_verified": ""}, "This field is required"),
+        ):
+            with self.subTest(override=override):
+                response = self.client.post(url, {**form, **override}, secure=True)
+                self.assertContains(response, phrase)
+        Payment.objects.filter(reference=payout.earning.source_reference).update(status=Payment.Status.REFUNDED)
+        self.assertContains(
+            self.client.post(url, form, secure=True), "underlying student payment or service is no longer eligible"
+        )
+        payout.refresh_from_db()
+        self.assertEqual(payout.state, TutorPayout.State.AWAITING_PROVIDER)
+        self.assertIsNone(payout.recorded_by)
+
+    def test_manual_eft_refuses_to_reuse_transfer_reference_for_another_earning(self):
+        payout, owner, form = self.manual_eft_fixture()
+        self.client.force_login(owner)
+        first_url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
+        self.assertEqual(self.client.post(first_url, form, secure=True).status_code, 302)
+        earning = payout.earning
+        source = Payment.objects.get(reference=earning.source_reference)
+        source.pk = None
+        source.reference = "PF-FIXTURE-SECOND"
+        source.provider_reference = "PF-PROVIDER-FIXTURE-SECOND"
+        source.save(force_insert=True)
+        earning.pk = None
+        earning.source_reference = source.reference
+        earning.state = TutorEarning.State.READY
+        earning.save(force_insert=True)
+        second = TutorPayout.objects.create(earning=earning)
+        second_url = reverse("admin:content_tutorpayout_record_eft", args=(second.pk,))
+        self.assertContains(self.client.post(second_url, form, secure=True), "already been recorded")
+        second.refresh_from_db()
+        self.assertEqual(second.state, TutorPayout.State.AWAITING_PROVIDER)
+
+    def test_confirmed_tutor_payments_pagination_omits_other_incomplete_and_unaudited_rows(self):
+        payout, owner, _form = self.manual_eft_fixture()
+        now = timezone.now()
+        for index in range(15):
+            earning = payout.earning
+            earning.pk = None
+            earning.source_reference = f"PRIVATE-HISTORY-FIXTURE-{index:03}"
+            earning.state = TutorEarning.State.PAID
+            earning.save(force_insert=True)
+            TutorPayout.objects.create(
+                earning=earning,
+                state=TutorPayout.State.PAID if index != 13 else TutorPayout.State.PROCESSING,
+                provider_name=TutorPayout.MANUAL_PROVIDER,
+                provider_reference=f"PRIVATE-EFT-{index:03}",
+                confirmed_at=now - timedelta(minutes=index),
+                recorded_at=now if index != 14 else None,
+                recorded_by=owner if index != 14 else None,
+            )
+        client = APIClient()
+        client.force_authenticate(user=self.tutor)
+        path = "/api/v1/tutor/earnings/"
+        first = client.get(path, secure=True).json()["payment_history"]
+        second = client.get(path + "?payments_page=2", secure=True).json()["payment_history"]
+        self.assertEqual(first["total_pages"], 2)
+        self.assertEqual(len(first["payments"]), 12)
+        self.assertEqual(first["payments"][0]["reference"], "PRIVATE-EFT-000")
+        self.assertEqual(second["page"], 2)
+        self.assertEqual([row["reference"] for row in second["payments"]], ["PRIVATE-EFT-012"])

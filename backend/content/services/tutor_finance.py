@@ -3,6 +3,7 @@
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
@@ -250,4 +251,37 @@ def tutor_dashboard_stats(tutor):
             "state",
             "payment_verified_at",
         )[:15],
+    }
+
+
+def confirmed_tutor_payments(tutor, requested_page):
+    """Only the signed-in tutor's bank payments recorded as settled by Amaris."""
+    rows = (
+        TutorPayout.objects.filter(
+            earning__tutor=tutor,
+            earning__state=TutorEarning.State.PAID,
+            earning__currency="ZAR",
+            provider_name=TutorPayout.MANUAL_PROVIDER,
+            state=TutorPayout.State.PAID,
+            confirmed_at__isnull=False,
+            recorded_by__isnull=False,
+            recorded_at__isnull=False,
+        )
+        .exclude(provider_reference="")
+        .select_related("earning")
+        .order_by("-confirmed_at", "-pk")
+    )
+    page = Paginator(rows, 12).get_page(requested_page)
+    return {
+        "payments": [
+            {
+                "reference": row.provider_reference,
+                "amount": f"{row.earning.tutor_amount:.2f}",
+                "service": row.earning.get_service_display(),
+                "settled_at": row.confirmed_at.isoformat(),
+            }
+            for row in page
+        ],
+        "page": page.number,
+        "total_pages": page.paginator.num_pages,
     }
