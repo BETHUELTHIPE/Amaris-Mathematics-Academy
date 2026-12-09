@@ -35,6 +35,9 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --quiet -r e2e/requirements.txt
+          tmp="$(mktemp -d)"
+          npm install --prefix "$tmp" --ignore-scripts --no-fund --no-audit --no-package-lock axe-core@4.10.3
+          export QA_AXE_JS="$tmp/node_modules/axe-core/axe.min.js"
           export CHROME="$(command -v google-chrome || command -v chromium)"
           trap '[[ -z "${pid:-}" ]] || kill "$pid" 2>/dev/null || true; rm -f lib/qa-tutor-polish-fixture.ts; git restore app/tutor/dashboard' EXIT
           cat > lib/qa-tutor-polish-fixture.ts <<'TSX'
@@ -45,7 +48,9 @@ jobs:
           export async function getStudentIdentity() { return { id:"synthetic", email:"fixture@example.test", emailVerified:true }; }
           export async function getTutorDashboard() {
             return { tutor:{name:"Test Tutor"}, summary:{upcoming_slots:0,confirmed_classes:0},
-              rate_per_hour:250, slots:[], bookings:[], teaching_activity:undefined, academic_activity:undefined, analytics:undefined };
+              rate_per_hour:250, slots:[], bookings:[], academic_activity:undefined, analytics:undefined,
+              teaching_activity:{start:'2026-11-01',as_of:'2026-12-09',sessions:1,active_students:1,hours:2,
+               weekly:[{week:'2026-11-01',sessions:1,hours:2}],topics:[],students:[],student_rows:0} };
           }
           export async function getTutorEarnings() { return null; }
           export async function getTutorVideoLibrary() { return {videos:[], providers:{s3:true,vimeo:false}}; }
@@ -69,10 +74,12 @@ jobs:
           done
           python - <<'PY'
           import os
+          from pathlib import Path
           from playwright.sync_api import expect, sync_playwright
 
           base="http://127.0.0.1:3000/tutor/dashboard"
           routes={"":"Tutor dashboard","/library":"Library","/personnel":"Employment and personnel forms"}
+          axe=Path(os.environ["QA_AXE_JS"]).read_text()
           headings={"":"Your teaching slots","/library":"Library","/personnel":"Employment and personnel forms"}
           with sync_playwright() as p:
               browser=p.chromium.launch(executable_path=os.environ["CHROME"],args=["--no-sandbox"])
@@ -89,6 +96,18 @@ jobs:
                       skip.focus()
                       page.keyboard.press("Enter")
                       expect(page.locator("#tutor-workspace")).to_be_focused()
+                      if not route:
+                          panel=page.get_by_role("article").filter(has=page.get_by_role("heading",name="Sessions per week",exact=True))
+                          plot=panel.locator("[aria-hidden=true]").first
+                          if width == 320:
+                              expect(plot.locator(".recharts-surface")).to_have_count(0)
+                          plot.scroll_into_view_if_needed()
+                          expect(plot.locator(".recharts-surface")).to_be_visible(timeout=30000)
+                          panel.get_by_text("View data",exact=True).press("Enter")
+                          expect(panel.get_by_role("table")).to_be_visible()
+                          page.evaluate("() => {" + axe + "\\n}")
+                          violations=page.evaluate("""async () => (await window.axe.run(document, {runOnly: {type:"rule",values:["aria-hidden-focus"]}})).violations.map(rule => rule.id)""")
+                          assert not violations, violations
                       if route:
                           navigation.get_by_role("link",name="Tutor dashboard",exact=False).focus()
                           page.keyboard.press("Enter")
