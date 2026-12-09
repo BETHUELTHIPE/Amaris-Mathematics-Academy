@@ -176,6 +176,9 @@ class SettledTutorEFTForm(forms.Form):
     amount = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"), label="Settled amount (ZAR)")
     last_four = forms.RegexField(regex=r"^[0-9]{4}$", label="Beneficiary account ending", max_length=4)
     confirmed_at = forms.DateTimeField(label="Bank settlement date and time (South Africa)")
+    live_sale_verified = forms.BooleanField(
+        label="I checked the original student payment in the provider dashboard and it is not a test transaction."
+    )
     bank_verified = forms.BooleanField(
         label="I checked the bank receipt, verified the beneficiary, and confirmed that the EFT settled."
     )
@@ -212,6 +215,8 @@ class TutorPayoutAdmin(FinanceSuperuserAdmin):
 
     @admin.display(description="Manual bank confirmation")
     def record_eft_link(self, payout):
+        if not getattr(settings, "TUTOR_MANUAL_EFT_RECORDING_ENABLED", False):
+            return "Disabled"
         if payout.state != TutorPayout.State.AWAITING_PROVIDER or payout.earning.state != TutorEarning.State.READY:
             return "—"
         return format_html(
@@ -221,7 +226,7 @@ class TutorPayoutAdmin(FinanceSuperuserAdmin):
 
     @method_decorator(sensitive_post_parameters("reference", "last_four"))
     def record_eft_view(self, request, object_id):
-        if not self.has_view_permission(request):
+        if not self.has_view_permission(request) or not getattr(settings, "TUTOR_MANUAL_EFT_RECORDING_ENABLED", False):
             raise PermissionDenied
         payout = get_object_or_404(self.get_queryset(request).select_related("earning", "earning__tutor"), pk=object_id)
         form = SettledTutorEFTForm(request.POST if request.method == "POST" else None)
