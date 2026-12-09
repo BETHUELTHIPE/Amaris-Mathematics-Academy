@@ -1,0 +1,61 @@
+name: Audit all signed-in tutor dashboard pages on AWS staging
+on:
+  push:
+    branches: [qa/aws-tutor-payments-release-20261209]
+    paths: ['.github/workflows/aws-staging-tutor-dashboard-audit.yml']
+permissions: {}
+jobs:
+  browser:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ee6c3781e6f3ff7c18f37168db07cbd2964c52fa
+          path: deployed-frontend
+          persist-credentials: false
+          sparse-checkout: frontend/app/tutor/dashboard
+      - name: Inventory the deployed pages and prepare pinned accessibility tooling
+        run: |
+          set -euo pipefail
+          git -C deployed-frontend ls-tree -r --name-only HEAD frontend/app/tutor/dashboard | awk '/\/page\.(tsx|ts|jsx|js)$/ { sub(/^frontend\/app/,""); sub(/\/page\.[^.]+$/,""); print; }' > "$RUNNER_TEMP/routes-list.txt"
+          jq -Rn '[inputs | select(length>0)]' < "$RUNNER_TEMP/routes-list.txt" > "$RUNNER_TEMP/routes.json"
+          jq -e 'length>0' "$RUNNER_TEMP/routes.json"
+          tmp="$(mktemp -d)"
+          npm install --prefix "$tmp" --ignore-scripts --no-fund --no-audit --no-package-lock axe-core@4.10.3
+          printf 'QA_TUTOR_ROUTES=%s\nQA_AXE_JS=%s\n' "$RUNNER_TEMP/routes.json" "$tmp/node_modules/axe-core/axe.min.js" >> "$GITHUB_ENV"
+      - name: Audit the tutor dashboard, Library and personnel while signed in
+        env:
+          STAGING_TEST_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+          STAGING_TEST_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+          SUPABASE_AUTH_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet 'playwright==1.57.0' 'psycopg[binary]>=3.2,<4' 'python-dotenv>=1,<2'
+          python3 -m playwright install --with-deps chromium
+          python3 -u deploy/aws/qa-tutor-full-dashboard.py
