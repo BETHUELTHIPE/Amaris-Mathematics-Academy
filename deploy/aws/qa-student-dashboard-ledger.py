@@ -15,6 +15,7 @@ from django.utils import timezone
 from content.library_models import LibraryResource
 from content.models import CourseModule, Enrollment, Lesson, LiveClassBooking, Payment, TutorAvailabilitySlot, VideoRequest
 from content.services.payments import create_checkout, process_payfast_notification
+from content.services.invoices import archive_invoice_pdf
 from content.test_payments import MockPayFastGateway, PayFastPaymentAuthorityTests
 from content.tutor_academic_models import TutorAcademicRecord
 
@@ -55,11 +56,13 @@ def seed():
           programme=slot.programme,subject=slot.subject,level=slot.level,topic="Synthetic student live class",
           status="confirmed",paid_at=now,gateway_verified_at=now,amount=Decimal("250"),provider_reference="QA-CLASS-PROVIDER",
           confirmation_sent_at=now,reminder_sent_at=now,invoice_number="QA-CLASS-INVOICE")
+    assert archive_invoice_pdf(booking).startswith(b"%PDF-")
     TutorAcademicRecord.objects.create(booking=booking,recorded_by=tutor,homework="assigned")
     video=VideoRequest.objects.create(student=fixture.student,reference="QA-STUDENT-VIDEO",idempotency_key="qa-student-video",
           programme="caps",subject="mathematics",level="Grade 12",topic="Synthetic queued trigonometry video",
           request_type="chapter_topic",status="queued",amount=Decimal("450"),paid_at=now,gateway_verified_at=now,
           queue_entered_at=now,confirmation_sent_at=now,ticket_number="QA-VIDEO-TICKET",invoice_number="QA-VIDEO-INVOICE")
+    assert archive_invoice_pdf(video).startswith(b"%PDF-")
     private=VideoRequest.objects.create(student=fixture.other_student,reference="QA-OTHER-VIDEO",idempotency_key="qa-other-video",
           programme="caps",subject="mathematics",level="Grade 12",topic="Synthetic other student's private request",
           request_type="chapter_topic",status="queued",amount=Decimal("450"),paid_at=now,gateway_verified_at=now,
