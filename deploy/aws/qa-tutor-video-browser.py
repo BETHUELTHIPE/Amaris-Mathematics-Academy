@@ -38,17 +38,22 @@ def request(url, headers=None, method="GET", data=None):
         raw=reply.read()
         return json.loads(raw) if raw else None
 
-def runtime():
+def runtime(require_stable=True):
     s=boto3.Session(region_name="eu-north-1")
     assert s.client("sts").get_caller_identity()["Account"]==ACCOUNT, "unexpected AWS account"
     ecs=s.client("ecs")
     svc=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"][0]
-    assert svc["runningCount"]==2 and not svc["pendingCount"], "staging ECS web replica counts differ"
+    if require_stable:
+        assert svc["runningCount"]==2 and not svc["pendingCount"], "staging ECS web replica counts differ"
     cluster="amaris-ecs-staging"
     arns=ecs.list_tasks(cluster=cluster, serviceName=svc["serviceName"], desiredStatus="RUNNING")["taskArns"]
-    tasks=ecs.describe_tasks(cluster=cluster,tasks=arns)["tasks"]
+    tasks=ecs.describe_tasks(cluster=cluster,tasks=arns)["tasks"] if arns and require_stable else []
     expected={"backend":BACK_DIGEST,"frontend":FRONT_DIGEST}
-    assert len(tasks)==2 and all(t["healthStatus"]=="HEALTHY" and t["taskDefinitionArn"]==svc["taskDefinition"] and expected.items() <= {c["name"]:c.get("imageDigest") for c in t["containers"]}.items() for t in tasks), "Live ECS replicas do not match the tested backend and frontend."
+    if require_stable:
+        assert len(tasks)==2 and all(t["healthStatus"]=="HEALTHY" and t["taskDefinitionArn"]==svc["taskDefinition"] and expected.items() <= {c["name"]:c.get("imageDigest") for c in t["containers"]}.items() for t in tasks), "Live ECS replicas do not match the tested backend and frontend."
+        group,=[lb["targetGroupArn"] for lb in svc["loadBalancers"]]
+        targets=s.client("elbv2").describe_target_health(TargetGroupArn=group)["TargetHealthDescriptions"]
+        assert sum(row["TargetHealth"]["State"]=="healthy" for row in targets)==2, "ALB does not have two healthy web targets"
     task=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
     backend,=[c for c in task["containerDefinitions"] if c["name"]=="backend"]
     ref,=[x["valueFrom"] for x in backend["secrets"] if x["name"]=="AMARIS_RUNTIME_ENV"]
@@ -90,7 +95,7 @@ def cleanup():
     ledger=json.loads(journal.read_text())
     title=ledger["title"]
     assert re.fullmatch("qa-browser-video-[a-f0-9]{32}",title)
-    config=runtime()
+    config=runtime(require_stable=False)
     errors=[]
     key=ledger.get("s3_key")
     if key:
