@@ -1,0 +1,139 @@
+name: Outstanding student draft tests on disposable PostgreSQL
+
+on:
+  push:
+    branches: [qa/aws-student-subscriptions-reschedule-20261209]
+    paths: [.github/workflows/aws-dec09-outstanding-student-candidate-tests.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  subscription:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_ci
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 167eca64b7cf0b8b7d6a43ea763561ceaec53312
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Run payment, subscription and private reports tests only
+        run: |
+          python -m pip install --quiet -r requirements-dev.txt
+          python manage.py makemigrations --check --dry-run
+          python manage.py test content.test_subscriptions content.test_subscription_reports --verbosity 2 --noinput
+  rescheduling:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_ci
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 96b3cfe6adccd750ab06fc57b0792e9e4c17e075
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Reproduce the real slot ID mismatch with the original draft
+        run: |
+          python -m pip install --quiet -r requirements-dev.txt
+          python manage.py migrate --noinput
+          python manage.py shell <<'PY'
+          import uuid
+          from datetime import timedelta
+          from django.contrib.auth import get_user_model
+          from django.test.utils import setup_test_environment
+          from django.urls import reverse
+          from django.utils import timezone
+          from rest_framework.test import APIClient
+          from content.authentication import SupabaseStudentPrincipal
+          from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+          from content.services.live_classes import create_live_class_checkout
+          setup_test_environment()
+          tutor = get_user_model().objects.create_user(username="isolated-tutor", email="tutor@example.test")
+          learner = StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email="learner@example.test", first_name="Test", last_name="Learner")
+          def make_slot(days):
+              start = (timezone.now() + timedelta(days=days)).replace(microsecond=0)
+              return TutorAvailabilitySlot.objects.create(tutor=tutor, programme="caps", subject="mathematics",
+                  level="Grade 12", starts_at=start, ends_at=start + timedelta(hours=1), is_active=True,
+                  zoom_join_url="https://zoom.example.test/j/123456789")
+          old, new = make_slot(3), make_slot(4)
+          checkout = create_live_class_checkout(student=learner, slot=old, topic="Synthetic Algebra", idempotency_key="isolated-reschedule-001")
+          booking = LiveClassBooking.objects.get(reference=checkout.booking_reference)
+          booking.status = LiveClassBooking.Status.CONFIRMED
+          booking.paid_at = timezone.now()
+          booking.save(update_fields=["status", "paid_at"])
+          client = APIClient()
+          options = client.get(reverse("live-class-slots"), secure=True)
+          assert options.status_code == 200, f"Public availability HTTP {options.status_code}"
+          availability = options.json()
+          available_ids = [item["id"] for item in availability]
+          assert new.pk in available_ids and isinstance(new.pk, int), "Public API did not furnish numeric candidate ID"
+          owner = SupabaseStudentPrincipal(student=learner, supabase_user_id=str(learner.supabase_user_id), email=learner.email)
+          client.force_authenticate(owner)
+          moved = client.post(reverse("student-reschedule", kwargs={"reference": booking.reference}),
+                              {"slot_id": new.pk, "reason": "Synthetic test"}, format="json", secure=True)
+          booking.refresh_from_db()
+          if moved.status_code != 200:
+              assert booking.slot_id == old.pk, "A rejected request nevertheless changed the booking"
+              field_errors = moved.json().get("slot_id", []) if moved.status_code == 400 else []
+              assert field_errors and "UUID" in str(field_errors[0]), f"Unexpected draft result HTTP {moved.status_code}"
+              raise RuntimeError("BLOCKED: genuine numeric availability ID is rejected as not a UUID by the draft endpoint.")
+          raise RuntimeError("Expected rejection absent on pinned draft; investigate before claiming verification.")
+          PY
