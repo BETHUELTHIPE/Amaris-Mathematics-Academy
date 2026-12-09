@@ -7,6 +7,7 @@ from celery import shared_task
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import caches
+from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.storage import storages
 from django.db import transaction
 from django.db.models import Q, QuerySet
@@ -438,14 +439,28 @@ def _send_video_request_message(
 )
 def deliver_video_request_notifications(_self) -> int:
     delivered = 0
+    checked_ready_assets: set[UUID] = set()
     for _ in range(100):
-        if not _deliver_one_video_request_notification():
+        if not _deliver_one_video_request_notification(checked_ready_assets):
             break
         delivered += 1
     return delivered
 
 
-def _deliver_one_video_request_notification() -> bool:
+def _ready_video_asset_available(item: VideoRequest) -> bool:
+    """Check object metadata through the same private storage backend as playback."""
+    if item.video_provider != VideoRequest.VideoProvider.DIRECT:
+        return True
+    try:
+        # S3 storage .size() reads object metadata, not the full video.
+        return storages["student_private"].size(item.video_external_id) > 0
+    except (OSError, ValueError, BotoCoreError, ClientError, SuspiciousFileOperation):
+        # Missing or temporarily unreadable: leave the notice pending for the
+        # next scan, without blocking other students' readable videos.
+        return False
+
+
+def _deliver_one_video_request_notification(checked_ready_assets: set[UUID]) -> bool:
     with transaction.atomic():
         paid_requests = (
             VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
@@ -486,12 +501,17 @@ def _deliver_one_video_request_notification() -> bool:
             )
             event = "recording"
         if item is None:
-            item = (
+            ready_candidates = (
                 paid_requests.filter(status=VideoRequest.Status.READY, ready_notification_sent_at__isnull=True)
                 .exclude(video_external_id="")
+                .exclude(pk__in=checked_ready_assets)
                 .order_by("video_ready_at", "updated_at")
-                .first()
             )
+            for candidate in ready_candidates.iterator(chunk_size=10):
+                checked_ready_assets.add(candidate.pk)
+                if _ready_video_asset_available(candidate):
+                    item = candidate
+                    break
             event = "ready"
         if item is None:
             return False
