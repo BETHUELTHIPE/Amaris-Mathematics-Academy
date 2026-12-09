@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           QA_ACTOR=owner python3 -u deploy/aws/qa-student-dashboard-auth.py create
           QA_ACTOR=other python3 -u deploy/aws/qa-student-dashboard-auth.py create
-      - name: Test the immutable release images in the browser with isolated PostgreSQL
+      - name: Check exact release privacy, MP4 bytes and inline playback separately
         run: |
           set -euo pipefail
           timeout 120s python3 -m playwright install --with-deps chromium
