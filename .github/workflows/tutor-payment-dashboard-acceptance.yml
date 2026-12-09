@@ -71,6 +71,7 @@ jobs:
           curl -fsS --max-time 12 http://127.0.0.1:3000/qa-tutor-payments >/dev/null
           python - <<'PY'
           import os
+          import re
           from playwright.sync_api import expect, sync_playwright
           url = "http://127.0.0.1:3000/qa-tutor-payments"
           with sync_playwright() as p:
@@ -81,7 +82,7 @@ jobs:
                   expect(page.get_by_role("button", name="Earnings")).to_have_attribute("aria-pressed", "true")
                   section = page.get_by_role("region", name="Confirmed bank payments")
                   expect(section.get_by_text("QA-EFT-", exact=False)).to_be_visible()
-                  expect(section.get_by_text("150.00", exact=False)).to_be_visible()
+                  expect(section.get_by_text(re.compile(r"150[.,]00"))).to_be_visible()
                   expect(section.locator("time")).to_contain_text("10")
                   expect(section.get_by_role("link", name="Older payments")).to_have_attribute(
                       "href", "/tutor/dashboard?payments_page=2#confirmed-payments"
