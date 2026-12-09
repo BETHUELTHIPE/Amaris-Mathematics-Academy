@@ -1,0 +1,52 @@
+name: QA | read-only staging web replica check
+
+on:
+  push:
+    branches: [qa/aws-tutor-video-fulfilment-20261209]
+    paths: [.github/workflows/qa-aws-tutor-video-stage-health.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-staging-video-replica-health
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-video-fulfilment-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read ECS counts and statuses without creating or editing resources
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].{status:status,desired:desiredCount,running:runningCount,pending:pendingCount,deployments:deployments[].{status:status,rolloutState:rolloutState,pending:pendingCount,running:runningCount},events:events[:4].message}' --output json
+          tasks="$(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless --desired-status RUNNING --query taskArns --output text)"
+          if [[ -n "$tasks" && "$tasks" != None ]]; then
+            aws ecs describe-tasks --cluster amaris-ecs-staging --tasks $tasks --query 'tasks[].{status:lastStatus,desired:desiredStatus,health:healthStatus,containers:containers[].{name:name,status:lastStatus,health:healthStatus,digest:imageDigest}}' --output json
+          fi
