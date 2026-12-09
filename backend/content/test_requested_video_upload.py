@@ -2,6 +2,7 @@ import uuid
 from io import BytesIO
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.cache import cache
@@ -52,6 +53,10 @@ class StorageStub:
 class RequestedVideoUploadTests(TestCase):
     def setUp(self):
         cache.clear()
+        self.enterContext(override_settings(STORAGES={
+            **settings.STORAGES,
+            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+        }))
         user_model = get_user_model()
         self.tutor = user_model.objects.create_user(username="assigned", email="assigned@example.test")
         self.other_tutor = user_model.objects.create_user(username="other", email="other@example.test")
