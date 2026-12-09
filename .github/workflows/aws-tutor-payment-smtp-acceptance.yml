@@ -1,0 +1,90 @@
+name: Tutor payment email on the official Amaris letterhead
+on:
+  push:
+    branches: [qa/aws-tutor-payments-release-20261209]
+    paths: ['.github/workflows/aws-tutor-payment-smtp-acceptance.yml']
+permissions: {}
+jobs:
+  letterhead:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Receive one real SMTP message in a private synthetic inbox
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          exact="$registry/amaris-staging-frontend@sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1"
+          cleanup() {
+            rc=$?
+            if (( rc != 0 )); then
+              docker logs --tail 40 payout-letterhead-beat || true
+              docker logs --tail 45 payout-letterhead-worker || true
+            fi
+            docker rm -f payout-letterhead-{worker,beat,db,kv,mail} >/dev/null 2>&1 || true
+            docker network rm payout-letterhead >/dev/null 2>&1 || true
+            docker logout "$registry" >/dev/null 2>&1 || true
+            return "$rc"
+          }
+          trap cleanup EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker pull "$exact"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$exact")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          docker pull postgres:17-alpine
+          docker pull valkey/valkey:8-alpine
+          docker pull axllent/mailpit:v1.27.4
+          docker network create --internal payout-letterhead
+          docker run -d --name payout-letterhead-db --network payout-letterhead -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa -e POSTGRES_DB=qa postgres:17-alpine
+          docker run -d --name payout-letterhead-kv --network payout-letterhead valkey/valkey:8-alpine
+          docker run -d --name payout-letterhead-mail --network payout-letterhead axllent/mailpit:v1.27.4
+          for attempt in {1..30}; do
+            if docker exec payout-letterhead-db pg_isready -U qa -d qa && docker exec payout-letterhead-kv valkey-cli ping | grep -qx PONG; then break; fi
+            [[ "$attempt" -lt 30 ]]
+            sleep 2
+          done
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          options=(
+            --network payout-letterhead
+            -e SERVICE_ROLE=qa -e PYTHONPATH=/app -e DJANGO_DEBUG=false
+            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1 -e DJANGO_SECRET_KEY="$secret"
+            -e DATABASE_URL=postgres://qa:qa@payout-letterhead-db:5432/qa -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
+            -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false
+            -e REDIS_URL=redis://payout-letterhead-kv:6379/0 -e CELERY_BROKER_URL=redis://payout-letterhead-kv:6379/0
+            -e CELERY_RESULT_BACKEND=redis://payout-letterhead-kv:6379/1
+            -e EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend -e EMAIL_HOST=payout-letterhead-mail
+            -e EMAIL_PORT=1025 -e EMAIL_USE_TLS=false -e EMAIL_USE_SSL=false
+            -e 'DEFAULT_FROM_EMAIL=Amaris Administration <admin@example.test>'
+            -e TUTOR_MANUAL_EFT_RECORDING_ENABLED=true -e PUBLIC_SITE_URL=https://academy.example.test
+            -v "$GITHUB_WORKSPACE/deploy/aws/qa-tutor-payment-smtp.py:/tmp/qa-tutor-payment-smtp.py:ro"
+          )
+          docker run --rm "${options[@]}" -e CELERY_BROKER_URL=memory:// -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend "$exact" \
+            sh -ec 'python manage.py migrate --noinput --verbosity 0; python manage.py collectstatic --noinput --verbosity 0; python /tmp/qa-tutor-payment-smtp.py seed'
+          docker run -d --name payout-letterhead-worker "${options[@]}" "$exact" celery -A amaris_cms worker -Q notifications --pool=solo --loglevel=INFO
+          docker run -d --name payout-letterhead-beat "${options[@]}" "$exact" python /tmp/qa-tutor-payment-smtp.py beat
+          docker run --rm "${options[@]}" "$exact" python /tmp/qa-tutor-payment-smtp.py verify
+          docker logs payout-letterhead-beat 2>&1 | grep -c 'Sending due task email-tutor-payout-receipts' | awk '$1 < 2 {exit 1}'
