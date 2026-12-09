@@ -1,0 +1,100 @@
+name: Isolated student video request performance checks
+on:
+  push:
+    branches: [fix/video-request-speed-isolated-qa-20261209]
+    paths:
+      - .github/workflows/video-request-speed-isolated-qa.yml
+      - scripts/qa/video-request-speed-mobile.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-valkey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_ci
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/2
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/3
+      REDIS_URL: redis://127.0.0.1:6379/0
+      PAYFAST_MODE: sandbox
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+        with:
+          ref: 6df6d5138f7d48007c06ecf6efc1f6caacbd0256
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install locked Django test dependencies
+        run: python -m pip install --quiet -r requirements-dev.txt
+      - name: Verify isolated PostgreSQL and Valkey, then run student video regressions
+        run: |
+          python manage.py shell -c 'from django.db import connection; from django.core.cache import cache; from redis import Redis; assert connection.vendor=="postgresql"; cache.set("qa-video-speed", "ready", 60); assert cache.get("qa-video-speed")=="ready"; assert Redis.from_url("redis://127.0.0.1:6379/0").exists(cache.make_key("qa-video-speed")); print("Isolated PostgreSQL and Valkey available")'
+          python manage.py check
+          python manage.py test content.test_video_requests -v 2 --noinput
+  mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+        with:
+          path: baseline
+          ref: ee6c3781e6f3ff7c18f37168db07cbd2964c52fa
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+        with:
+          path: candidate
+          ref: 6df6d5138f7d48007c06ecf6efc1f6caacbd0256
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare exact frontend baseline and candidate package checks
+        working-directory: baseline/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          cp ../../qa/scripts/qa/video-request-speed-mobile.mjs isolated-speed-check.mjs
+          node --test ../../candidate/frontend/tests/video-request-package-cache.test.mjs
+      - name: Compare the request page at a 390px mobile viewport using a mock local catalogue
+        working-directory: baseline/frontend
+        run: |
+          export BROWSER_EXECUTABLE="$(command -v google-chrome || command -v chromium)"
+          test -x "$BROWSER_EXECUTABLE"
+          node isolated-speed-check.mjs
+      - name: Preserve local benchmark server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-video-speed-evidence
+          path: mobile-*.log
+          if-no-files-found: ignore
+          retention-days: 7
