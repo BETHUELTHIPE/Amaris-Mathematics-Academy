@@ -125,7 +125,7 @@ def main():
             print("Protected staging publishable key unavailable for direct preflight; testing browser only.",flush=True)
         stage="browser-launch"
         with sync_playwright() as p:
-            browser=p.chromium.launch(headless=True)
+            browser=p.chromium.launch(headless=True,env={key:os.environ[key] for key in ("PATH","HOME","LANG","LC_ALL","TZ","TMPDIR") if key in os.environ})
             ctx=browser.new_context(viewport={"width":390,"height":844},timezone_id="Africa/Johannesburg",locale="en-ZA",reduced_motion="reduce")
             page=ctx.new_page()
             def observe_response(response):
@@ -144,10 +144,24 @@ def main():
             page.on("pageerror",lambda _: print("Browser JavaScript exception observed.",flush=True))
             page.set_default_timeout(30000)
             stage="anonymous-dashboard-guard"
-            page.goto(ORIGIN+"/tutor/dashboard",wait_until="domcontentloaded")
-            assert "/tutor/login" in page.url,"Anonymous dashboard not protected"
+            def log_surface(label, response):
+                parsed=urlsplit(page.url)
+                same_origin=parsed.scheme=="https" and parsed.netloc==urlsplit(ORIGIN).netloc
+                known_path=parsed.path if parsed.path in ("/","/login","/tutor/login","/tutor/dashboard","/tutor/verify-email","/not-found") else "other"
+                status=response.status if response else "none"
+                print(f"{label}: HTTP {status}; same origin={same_origin}; path={known_path}; login control visible={page.locator('input[name=email]').count()>0}",flush=True)
+                return same_origin,known_path,status
+            res=page.goto(ORIGIN+"/tutor/dashboard",wait_until="domcontentloaded")
+            own,kind,_=log_surface("Anonymous tutor dashboard",res)
+            anon_pass=own and kind=="/tutor/login"
+            if not anon_pass:
+                annotate("error","Anonymous tutor browser route did not show the expected tutor login; API denial was checked separately.")
+            else:
+                print("PASS: anonymous tutor dashboard redirects to tutor login.",flush=True)
             stage="tutor-login-form"
-            page.goto(ORIGIN+"/tutor/login",wait_until="domcontentloaded")
+            res=page.goto(ORIGIN+"/tutor/login",wait_until="domcontentloaded")
+            own,kind,status=log_surface("Tutor sign-in page",res)
+            assert own and kind=="/tutor/login" and status==200, "Tutor login route did not return successful same-origin HTML."
             page.locator('input[name="email"]').fill(email)
             page.locator('input[name="password"]').fill(password)
             stage="tutor-login-submission"
@@ -182,6 +196,7 @@ def main():
             print("PASS: tutor session persists after reload.",flush=True)
             annotate("notice","PASS: every tutor dashboard browser stage completed (login, responsive sections 320-1920px, session persistence).")
             stage="private-api-coverage-and-version-recheck"
+            assert anon_pass, "Anonymous browser redirect did not pass."
             assert not missing_route_checks, "One or more private API reads did not pass."
             assert pub, "Staging publishable key missing; private API reads did not run."
             assert request(ORIGIN+"/health/version/").get("git_sha")==SHA, "Staging release changed during browser QA."
