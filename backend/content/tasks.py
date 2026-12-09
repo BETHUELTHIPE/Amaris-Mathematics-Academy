@@ -447,12 +447,12 @@ def deliver_video_request_notifications(_self) -> int:
 
 
 def _ready_video_asset_available(item: VideoRequest) -> bool:
-    """Use the same private storage backend as the student's direct playback."""
+    """Check object metadata through the same private storage backend as playback."""
     if item.video_provider != VideoRequest.VideoProvider.DIRECT:
         return True
     try:
-        with storages["student_private"].open(item.video_external_id, "rb") as video:
-            return bool(video.read(1))
+        # S3 storage .size() reads object metadata, not the full video.
+        return storages["student_private"].size(item.video_external_id) > 0
     except (OSError, ValueError, BotoCoreError, ClientError):
         # Missing or temporarily unreadable: leave the notice pending for the
         # next scan, without blocking other students' readable videos.
