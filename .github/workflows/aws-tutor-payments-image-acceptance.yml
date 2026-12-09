@@ -59,4 +59,4 @@ jobs:
             -e REDIS_URL=redis://payout-qa-kv:6379/0 -e CELERY_BROKER_URL=redis://payout-qa-kv:6379/0 \
             -e CELERY_RESULT_BACKEND=redis://payout-qa-kv:6379/1 -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
             -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false \
-            "$image" sh -ec 'python manage.py migrate content 0031 --noinput; python manage.py migrate --noinput; python manage.py makemigrations --check --dry-run; python manage.py test content.test_tutor_finance --noinput --verbosity 2'
+            "$image" sh -ec 'python manage.py migrate content 0031 --noinput; python manage.py migrate --noinput; python manage.py makemigrations --check --dry-run; python manage.py collectstatic --noinput --verbosity 0; python manage.py test content.test_tutor_finance --noinput --verbosity 2'
