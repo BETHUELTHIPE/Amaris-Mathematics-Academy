@@ -9,8 +9,12 @@ env:
   PYTHON_VERSION: "3.13.15"
 jobs:
   isolated-staff:
-    name: Staff HTTP journeys on isolated PostgreSQL and Redis
+    name: Staff HTTP journeys (${{ matrix.variant }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [deployed-source, inline-fix]
     services:
       postgres:
         image: postgres:17-alpine
@@ -66,6 +70,19 @@ jobs:
             backend/requirements-dev.txt
       - name: Install Python dependencies
         run: python -m pip install --upgrade pip && pip install -r requirements-dev.txt
+      - name: Apply candidate change only to disposable checkout
+        if: matrix.variant == 'inline-fix'
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("content/admin.py")
+          s = p.read_text()
+          marker = "class SuperuserMarketingAdmin:"
+          before, after = s.split(marker, 1)
+          line = "    def has_add_permission(self, request):"
+          assert line in after
+          p.write_text(before + marker + after.replace(line, "    def has_add_permission(self, request, obj=None):", 1))
+          PY
       - name: Check deployment settings and PostgreSQL migrations
         run: |
           set -euo pipefail
@@ -87,7 +104,7 @@ jobs:
           from django.contrib.auth import get_user_model
           from django.contrib.auth.models import Group
           from django.urls import reverse
-          from content.models import Page, SiteSettings
+          from content.models import Announcement, Page, SiteSettings
 
           users = {}
           for name in ("superuser", "publisher", "billing", "student"):
@@ -101,12 +118,22 @@ jobs:
                   user.groups.add(Group.objects.get(name=group))
           page = Page.objects.create(title="Disposable QA page", slug="disposable-qa-page")
           SiteSettings.objects.create(site_name="Isolated QA")
+          announcement = Announcement.objects.create(title="Disposable announcement", message="Synthetic")
+          from django.test import Client
+          probe = Client(HTTP_HOST="localhost")
+          probe.force_login(get_user_model().objects.get(username="qa-superuser"))
+          try:
+              response = probe.get(reverse("admin:content_announcement_add"), secure=True)
+              assert response.status_code == 200
+          except TypeError as error:
+              assert "SuperuserMarketingAdmin.has_add_permission" in str(error)
+              print(f"FAIL: exact staging permission signature rejects Django inline arguments ({type(error).__name__}).")
           paths = {}
           for model in admin.site._registry:
               key = f"{model._meta.app_label}_{model._meta.model_name}"
               paths[key] = reverse(f"admin:{key}_changelist")
           Path(os.environ["RUNNER_TEMP"], "admin-fixtures.json").write_text(
-              json.dumps({"passwords": users, "paths": paths, "page": page.pk})
+              json.dumps({"passwords": users, "paths": paths, "page": page.pk, "announcement": announcement.pk})
           )
           PY
           python -m uvicorn amaris_cms.asgi:application --host 127.0.0.1 --port 8443 \
@@ -190,11 +217,14 @@ jobs:
               print(f"Admin list {key}: HTTP {code}")
           assert count >= 35 and not failures, failures
           print(f"PASS: superuser opened {count} registered Django admin model list pages.")
+          form_failures = []
           for route in ("/admin/auth/user/add/", "/admin/content/page/add/", "/admin/content/announcement/add/",
-                        "/admin/content/course/add/", "/admin/content/sitesettings/"):
+                        "/admin/content/course/add/", "/admin/content/sitesettings/",
+                        f"/admin/content/announcement/{data[\'announcement\']}/change/"):
               status, _, _ = owner(route)
-              assert status == 200, f"{route}: {status}"
-          print("PASS: user, site settings, CMS page, announcement and course screens.")
+              print(f"{'PASS' if status == 200 else 'FAIL'} admin form {route}: HTTP {status}")
+              if status != 200:
+                  form_failures.append(f"{route}: {status}")
 
           pub = login("publisher")
           bill = login("billing")
@@ -223,8 +253,10 @@ jobs:
           code, _, _ = owner("/admin/logout/", {"csrfmiddlewaretoken": token(html)})
           assert code in (200, 302) and owner("/admin/")[0] == 302
           print("PASS: admin password-change form and CSRF-protected sign-out.")
+          assert not form_failures, form_failures
           PY
       - name: Exercise authorized staff actions, contact validation and notification behavior
+        if: always()
         run: >-
           python manage.py test
           content.test_staff_admin_operations content.test_contact_validation
