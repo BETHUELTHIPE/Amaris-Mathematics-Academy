@@ -220,7 +220,7 @@ jobs:
           form_failures = []
           for route in ("/admin/auth/user/add/", "/admin/content/page/add/", "/admin/content/announcement/add/",
                         "/admin/content/course/add/", "/admin/content/sitesettings/",
-                        f"/admin/content/announcement/{data[\'announcement\']}/change/"):
+                        f"/admin/content/announcement/{data['announcement']}/change/"):
               status, _, _ = owner(route)
               print(f"{'PASS' if status == 200 else 'FAIL'} admin form {route}: HTTP {status}")
               if status != 200:
