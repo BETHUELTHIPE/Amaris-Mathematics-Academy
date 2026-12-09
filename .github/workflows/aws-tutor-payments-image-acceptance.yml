@@ -1,0 +1,62 @@
+name: Check the immutable backend with an isolated tutor EFT ledger
+on:
+  push:
+    branches: [qa/aws-tutor-payments-release-20261209]
+    paths: ['.github/workflows/aws-tutor-payments-image-acceptance.yml']
+permissions: {}
+jobs:
+  backend:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Rehearse the additive migration and test a synthetic settlement in the exact scanned backend
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          image="$registry/amaris-staging-frontend@sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1"
+          trap 'docker rm -f payout-qa-db payout-qa-kv >/dev/null 2>&1 || true; docker network rm payout-qa >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker pull "$image"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          docker pull postgres:17-alpine
+          docker pull valkey/valkey:8-alpine
+          docker network create --internal payout-qa
+          docker run -d --name payout-qa-db --network payout-qa -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa -e POSTGRES_DB=qa postgres:17-alpine
+          docker run -d --name payout-qa-kv --network payout-qa valkey/valkey:8-alpine
+          for attempt in {1..30}; do
+            if docker exec payout-qa-db pg_isready -U qa -d qa && docker exec payout-qa-kv valkey-cli ping | grep -qx PONG; then break; fi
+            [[ "$attempt" -lt 30 ]]
+            sleep 2
+          done
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          docker run --rm --network payout-qa \
+            -e SERVICE_ROLE=qa -e DJANGO_DEBUG=false -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1 \
+            -e DJANGO_SECRET_KEY="$secret" -e DATABASE_URL=postgres://qa:qa@payout-qa-db:5432/qa \
+            -e REDIS_URL=redis://payout-qa-kv:6379/0 -e CELERY_BROKER_URL=redis://payout-qa-kv:6379/0 \
+            -e CELERY_RESULT_BACKEND=redis://payout-qa-kv:6379/1 -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
+            -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false \
+            "$image" sh -ec 'python manage.py migrate content 0031 --noinput; python manage.py migrate --noinput; python manage.py makemigrations --check --dry-run; python manage.py test content.test_tutor_finance --noinput --verbosity 2'
