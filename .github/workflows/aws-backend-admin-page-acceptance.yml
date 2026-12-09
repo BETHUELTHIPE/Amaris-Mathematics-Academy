@@ -1,0 +1,231 @@
+name: Django admin and backend page acceptance
+on:
+  push:
+    branches: [qa/backend-readiness-20261208]
+    paths: [.github/workflows/aws-backend-admin-page-acceptance.yml]
+permissions:
+  contents: read
+env:
+  PYTHON_VERSION: "3.13.15"
+jobs:
+  isolated-staff:
+    name: Staff HTTP journeys on isolated PostgreSQL and Redis
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: amaris_ci
+          POSTGRES_USER: amaris_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U amaris_ci -d amaris_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DATABASE_URL: postgresql://amaris_ci@127.0.0.1:5432/amaris_ci
+      DATABASE_SSL_REQUIRED: "false"
+      # The runner uses isolated PostgreSQL; live Supabase is checked separately.
+      SUPABASE_DATABASE_REQUIRED: "false"
+      # Django TestCase deliberately keeps transactions open; production remains 30s by default.
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: "0"
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6005d136521293c77ae1eb8e99bd822ad9e3ebee
+          persist-credentials: false
+      - name: Generate an ephemeral Django secret
+        shell: bash
+        run: |
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          printf 'DJANGO_SECRET_KEY=%s\n' "$secret" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements-dev.txt
+      - name: Check deployment settings and PostgreSQL migrations
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          python manage.py check --deploy --fail-level ERROR
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py collectstatic --noinput
+      - name: Walk real Django admin sessions and publish synthetic content over HTTPS
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext 'subjectAltName=DNS:localhost' -keyout "$RUNNER_TEMP/admin.key" -out "$RUNNER_TEMP/admin.crt" >/dev/null 2>&1
+          umask 077
+          python manage.py shell -i python <<'PY'
+          import json, os, secrets
+          from pathlib import Path
+          from django.contrib import admin
+          from django.contrib.auth import get_user_model
+          from django.contrib.auth.models import Group
+          from django.urls import reverse
+          from content.models import Page, SiteSettings
+
+          users = {}
+          for name in ("superuser", "publisher", "billing", "student"):
+              password = secrets.token_hex(24)
+              users[name] = password
+              user = get_user_model().objects.create_user(
+                  username=f"qa-{name}", password=password, is_staff=name!="student", is_superuser=name=="superuser"
+              )
+              if name in ("publisher", "billing"):
+                  group = "Academy Content Publishers" if name=="publisher" else "Academy Booking and Billing Reviewers"
+                  user.groups.add(Group.objects.get(name=group))
+          page = Page.objects.create(title="Disposable QA page", slug="disposable-qa-page")
+          SiteSettings.objects.create(site_name="Isolated QA")
+          paths = {}
+          for model in admin.site._registry:
+              key = f"{model._meta.app_label}_{model._meta.model_name}"
+              paths[key] = reverse(f"admin:{key}_changelist")
+          Path(os.environ["RUNNER_TEMP"], "admin-fixtures.json").write_text(
+              json.dumps({"passwords": users, "paths": paths, "page": page.pk})
+          )
+          PY
+          python -m uvicorn amaris_cms.asgi:application --host 127.0.0.1 --port 8443 \
+            --ssl-keyfile "$RUNNER_TEMP/admin.key" --ssl-certfile "$RUNNER_TEMP/admin.crt" \
+            >"$RUNNER_TEMP/admin-http.log" 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true; rm -f "$RUNNER_TEMP/admin-fixtures.json"' EXIT
+          deadline=${SECONDS}
+          until curl -fsS --cacert "$RUNNER_TEMP/admin.crt" https://localhost:8443/health/ready/ >/dev/null 2>&1; do
+            kill -0 "$app_pid"
+            (( SECONDS - deadline < 25 ))
+            sleep 1
+          done
+          python - <<'PY'
+          import http.cookiejar
+          import json
+          import os
+          import re
+          import ssl
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode, urlsplit
+          from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, HTTPRedirectHandler, Request
+
+          base = "https://localhost:8443"
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          data = json.loads((tmp / "admin-fixtures.json").read_text())
+          tls = ssl.create_default_context(cafile=str(tmp / "admin.crt"))
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          def session():
+              cookies = http.cookiejar.CookieJar()
+              opener = build_opener(HTTPSHandler(context=tls), HTTPCookieProcessor(cookies), NoRedirect())
+              def call(path, fields=None):
+                  headers = {"Referer": base + path}
+                  body = urlencode(fields).encode() if fields is not None else None
+                  request = Request(base + path, data=body, headers=headers)
+                  try:
+                      response = opener.open(request, timeout=15)
+                  except HTTPError as error:
+                      response = error
+                  with response:
+                      return response.status, response.headers.get("Location", ""), response.read()
+              return call
+
+          def token(body):
+              found = re.search(rb'name="csrfmiddlewaretoken" value="([^"]+)"', body)
+              assert found is not None, "No CSRF form token in Django response"
+              return found[1].decode()
+
+          def login(name, accepted=True):
+              client = session()
+              code, _, page = client("/admin/login/?next=/admin/")
+              assert code == 200, f"{name} login form HTTP {code}"
+              result, redirect, _ = client("/admin/login/?next=/admin/", {
+                  "username": f"qa-{name}", "password": data["passwords"][name],
+                  "csrfmiddlewaretoken": token(page), "next": "/admin/",
+              })
+              assert result == (302 if accepted else 200), f"{name} login HTTP {result}"
+              code, _, _ = client("/admin/")
+              assert code == (200 if accepted else 302), f"{name} admin index HTTP {code}"
+              return client
+
+          visitor = session()
+          code, location, _ = visitor("/admin/")
+          assert code == 302 and urlsplit(location).path == "/admin/login/"
+          login("student", accepted=False)
+          print("PASS: anonymous and student users cannot enter Django Admin.")
+          owner = login("superuser")
+          count = 0
+          failures = []
+          for key, route in sorted(data["paths"].items()):
+              code, _, body = owner(route)
+              if code != 200 or b'id="content"' not in body:
+                  failures.append(f"{key}: {code}")
+              else:
+                  count += 1
+              print(f"Admin list {key}: HTTP {code}")
+          assert count >= 35 and not failures, failures
+          print(f"PASS: superuser opened {count} registered Django admin model list pages.")
+          for route in ("/admin/auth/user/add/", "/admin/content/page/add/", "/admin/content/announcement/add/",
+                        "/admin/content/course/add/", "/admin/content/sitesettings/"):
+              status, _, _ = owner(route)
+              assert status == 200, f"{route}: {status}"
+          print("PASS: user, site settings, CMS page, announcement and course screens.")
+
+          pub = login("publisher")
+          bill = login("billing")
+          pages = data["paths"]["content_page"]
+          invoice = data["paths"]["content_invoice"]
+          bookings = data["paths"]["content_liveclassbooking"]
+          assert pub(invoice)[0] == 403 and pub(bookings)[0] == 403
+          assert bill(invoice)[0] == 200 and bill(bookings)[0] == 200 and bill(pages)[0] == 403
+          print("PASS: publisher and billing reviewer role boundaries through actual sessions.")
+
+          detail = "/api/v1/pages/disposable-qa-page/"
+          assert visitor(detail)[0] == 404
+          for action, expected in (("publish_selected", 200), ("unpublish_selected", 404)):
+              code, _, markup = pub(pages)
+              assert code == 200
+              code, _, _ = pub(pages, {"csrfmiddlewaretoken": token(markup), "action": action, "index": "0",
+                  "_selected_action": data["page"]})
+              assert code == 302, f"{action} HTTP {code}"
+              status, _, payload = visitor(detail)
+              assert status == expected, f"{action} public API HTTP {status}"
+              if status == 200:
+                  assert json.loads(payload)["slug"] == "disposable-qa-page"
+          print("PASS: staff publish and unpublish changed the public API without leaking draft content.")
+          code, _, html = owner("/admin/password_change/")
+          assert code == 200
+          code, _, _ = owner("/admin/logout/", {"csrfmiddlewaretoken": token(html)})
+          assert code in (200, 302) and owner("/admin/")[0] == 302
+          print("PASS: admin password-change form and CSRF-protected sign-out.")
+          PY
+      - name: Exercise authorized staff actions, contact validation and notification behavior
+        run: >-
+          python manage.py test
+          content.test_staff_admin_operations content.test_contact_validation
+          content.test_enquiry_autoreply content.test_announcement_media --verbosity 2
