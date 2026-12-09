@@ -41,7 +41,7 @@ jobs:
         ports: ['6379:6379']
         options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: 6df6d5138f7d48007c06ecf6efc1f6caacbd0256
           persist-credentials: false
@@ -61,16 +61,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: qa
           persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: baseline
           ref: ee6c3781e6f3ff7c18f37168db07cbd2964c52fa
           persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: candidate
           ref: 6df6d5138f7d48007c06ecf6efc1f6caacbd0256
