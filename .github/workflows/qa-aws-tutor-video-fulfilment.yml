@@ -1,0 +1,302 @@
+name: QA | exact AWS staging tutor video upload and paid course playback
+
+on:
+  push:
+    branches: [qa/aws-tutor-video-fulfilment-20261209]
+    paths: [.github/workflows/qa-aws-tutor-video-fulfilment.yml]
+
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-video-fulfilment-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Upload one test clip through the tutor API and verify both buyer routes
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          expected='sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1'
+          state="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.runningCount==2 and .pendingCount==0 and (.deployments|length)==1' <<<"$state" >/dev/null
+
+          task="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
+          row="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task" --query 'tasks[0]' --output json)"
+          jq -e --arg digest "$expected" '.lastStatus=="RUNNING" and .healthStatus=="HEALTHY" and any(.containers[]; .name=="backend" and .imageDigest==$digest)' <<<"$row" >/dev/null
+          host="$(jq -er .containerInstanceArn <<<"$row")"
+          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          [[ "$instance" == i-02855f007d15af597 || "$instance" == i-04918fba31c9802e5 ]]
+          fixture="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          media="$RUNNER_TEMP/qa-video.mp4"
+          ffmpeg -v error -f lavfi -i color=blue:s=32x32:r=2:d=1 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$media"
+          sha="$(sha256sum "$media" | cut -d' ' -f1)"
+          printf 'TUTOR_VIDEO_FIXTURE=%s\nTUTOR_VIDEO_SHA=%s\n' "$fixture" "$sha" >> "$GITHUB_ENV"
+          hex="$(od -An -v -tx1 "$media" | tr -d ' \n')"
+          cat > "$RUNNER_TEMP/tutor-learning.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{32}$ && "$3" =~ ^[a-f0-9]{100,16000}$ ]]
+          container="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$container" python - "$2" "$3" <<'PY'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import sys
+          import time
+          import traceback
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          from datetime import timedelta
+          from decimal import Decimal
+          from pathlib import Path
+          from uuid import UUID, uuid4
+          from urllib.error import HTTPError
+          from urllib.parse import unquote, urlsplit, urlunsplit
+          from urllib.request import Request, urlopen
+
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if entry:
+                  name, _, value = os.fsdecode(entry).partition("=")
+                  os.environ[name] = value
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.core import mail
+          from django.test import override_settings
+          from django.contrib.auth import get_user_model
+          from django.core.files.storage import storages
+          from django.core.files.uploadedfile import SimpleUploadedFile
+          from django.db import connection, transaction
+          from django.utils import timezone
+          from rest_framework.test import APIRequestFactory, force_authenticate
+          from content.authentication import SupabaseStudentPrincipal
+          from content.homework_views import StudentHomeworkView, TutorHomeworkDownloadView
+          from content.models import Course, CourseCategory, CourseModule, Enrollment, Lesson, Payment, StudentRecord, VideoAsset, VideoRequest
+          from content.student_views import StudentLessonView
+          from content.video_request_views import VideoRequestVideoDownloadView
+          from content.services.homework_storage import read_verified, replicate_one
+          from content.tutor_academic_models import TutorAcademicRecord
+          from content.services.course_media import PREFIX, s3_client
+          from content.tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
+          from content.services.tutor_personnel import agreement_version, deliver_one
+          from content.tutor_personnel_models import TutorPersonnelRecord as Personnel
+          from content.tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
+          from content.library_models import LibraryResource
+          from content.library_views import TutorLibraryDownloadView, TutorLibraryView
+          from content.tutor_views import TutorAcademicBookingView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+          from content.services.tutor_finance import record_live_class_sale
+          from content.tutor_finance_models import TutorContract, TutorEarning
+          from content.zoom_attendance_views import ZoomAttendanceWebhook
+
+          project = "atyhhjwwxgzeurnwayay"
+          db = urlsplit(settings.DATABASES["default"]["HOST"] if "://" in settings.DATABASES["default"]["HOST"] else "//" + settings.DATABASES["default"]["HOST"])
+          user = settings.DATABASES["default"]["USER"]
+          assert getattr(settings, "SUPABASE_PROJECT_REF", None) == project and connection.vendor == "postgresql"
+          assert db.hostname == f"db.{project}.supabase.co" or (db.hostname.endswith(".pooler.supabase.com") and user.endswith("." + project))
+          assert settings.ACADEMY_MEDIA_REGION == "eu-north-1"
+          name = f"qa-tutor-extra-{uuid4().hex}"
+          factory = APIRequestFactory()
+          stage = "disposable staging actors"
+          personnel_artifacts = []
+          video_key = None
+          video_version = None
+          try:
+              with transaction.atomic():
+                  with connection.cursor() as cursor:
+                      cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '120s'")
+                  tutor = get_user_model().objects.create_user(username=name, email=f"{name}@example.test")
+                  other = get_user_model().objects.create_user(username=name + "-other", email=f"{name}-other@example.test")
+                  student = StudentRecord.objects.create(
+                      supabase_user_id=uuid4(), email=f"{name}-student@example.test", first_name="Synthetic", last_name="Student"
+                  )
+                  stage = "private S3 tutor video upload and ownership"
+                  bucket = settings.ACADEMY_MEDIA_BUCKET
+                  assert bucket == "amaris-mathematics-academy-media-stage-110156539003-eu-north-1"
+                  video = bytes.fromhex(sys.argv[2])
+                  begin = factory.post("/tutor/videos/start/", {
+                      "provider": "s3", "filename": "qa-fixture.mp4", "size": len(video), "title": name,
+                  }, format="json", secure=True)
+                  force_authenticate(begin, user=tutor)
+                  with patch("content.services.course_media.uuid", SimpleNamespace(uuid4=lambda: UUID(sys.argv[1]))):
+                      opened = TutorVideoUploadStartView.as_view()(begin)
+                  assert opened.status_code == 201
+                  signed_upload = opened.data["url"]
+                  endpoint = urlsplit(signed_upload)
+                  assert endpoint.scheme == "https" and endpoint.hostname == f"{bucket}.s3.{settings.ACADEMY_MEDIA_REGION}.amazonaws.com"
+                  object_key = unquote(endpoint.path.removeprefix("/"))
+                  assert object_key == f"{PREFIX}videos/{sys.argv[1]}.mp4"
+                  with urlopen(Request(signed_upload, method="PUT", data=video, headers=opened.data["headers"]), timeout=15) as result:
+                      assert result.status in (200, 204)
+                      video_key = object_key
+                      video_version = result.headers.get("x-amz-version-id")
+                  details = {"provider": "s3", "submission": str(opened.data["submission"]), "ticket": opened.data["ticket"]}
+                  for actor, expected_status in ((other, 400), (tutor, 201), (tutor, 200)):
+                      finish = factory.post("/tutor/videos/finish/", details, format="json", secure=True)
+                      force_authenticate(finish, user=actor)
+                      outcome = TutorVideoUploadFinishView.as_view()(finish)
+                      assert outcome.status_code == expected_status
+                      if expected_status in (200, 201):
+                          assert outcome.data["ready"] is False and "no-store" in outcome["Cache-Control"]
+                  listing = factory.get("/tutor/videos/", secure=True)
+                  force_authenticate(listing, user=other)
+                  assert TutorVideoUploadView.as_view()(listing).data["videos"] == []
+                  try:
+                      with urlopen(urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path, "", "")), timeout=15):
+                          raise AssertionError("Unsigned video access was allowed")
+                  except HTTPError as unsigned_error:
+                      assert unsigned_error.code in (400, 401, 403, 404)
+                  print("PASS: S3 accepted a private tutor upload; only its owner finalized it, and the asset stayed unpublished.", flush=True)
+
+                  stage = "paid course lesson with the exact tutor-uploaded video"
+                  enrolled = student
+                  unpaid = StudentRecord.objects.create(
+                      email=f"{name}-unpaid@example.test", supabase_user_id=uuid4(),
+                      first_name="Synthetic", last_name="Unpaid",
+                  )
+                  category = CourseCategory.objects.create(slug=name, name="Temporary acceptance category")
+                  course = Course.objects.create(
+                      category=category, slug=name, title="Temporary acceptance course",
+                      status=Course.Status.PUBLISHED, is_published=True, price=Decimal("450"),
+                  )
+                  module = CourseModule.objects.create(course=course, title="Acceptance", order=1, is_published=True)
+                  asset = VideoAsset.objects.get(pk=opened.data["submission"], submitted_by=tutor)
+                  assert not asset.is_published and asset.aws_media_key == object_key
+                  lesson = Lesson.objects.create(
+                      title="Acceptance lesson", slug="verification", module=module,
+                      video=asset, is_published=True, is_free_preview=False,
+                  )
+                  enrollment = Enrollment.objects.create(student=enrolled, course=course, status=Enrollment.Status.ACTIVE)
+                  Enrollment.objects.create(student=unpaid, course=course, status=Enrollment.Status.ACTIVE)
+                  Payment.objects.create(
+                      reference=f"{name}-test-course", student=enrolled, course=course, enrollment=enrollment,
+                      provider=Payment.Provider.PAYFAST, status=Payment.Status.PAID, amount=Decimal("450"),
+                      paid_at=timezone.now(), gateway_verified_at=timezone.now(), verification_source="qa_fixture",
+                  )
+
+                  def student_request(view, customer, accept="application/json", **kwargs):
+                      request = factory.get("/private-video-verification", secure=True, HTTP_ACCEPT=accept)
+                      if customer:
+                          force_authenticate(request, user=SupabaseStudentPrincipal(
+                              student=customer, supabase_user_id=str(customer.supabase_user_id), email=customer.email,
+                          ))
+                      return view.as_view()(request, **kwargs)
+
+                  def course_lesson(customer):
+                      return student_request(StudentLessonView, customer, course_slug=course.slug, lesson_slug=lesson.slug)
+
+                  hidden = course_lesson(enrolled)
+                  assert hidden.status_code == 200 and hidden.data["lesson"]["video"] is None
+                  asset.is_published = True
+                  asset.publish_at = timezone.now()
+                  asset.save(update_fields=["is_published", "publish_at"])
+                  assert course_lesson(None).status_code in (401, 403)
+                  assert course_lesson(unpaid).status_code == 404
+                  authorized = course_lesson(enrolled)
+                  assert authorized.status_code == 200
+                  signed_playback = authorized.data["lesson"]["video"]["playback_url"]
+                  playback = urlsplit(signed_playback)
+                  from urllib.parse import parse_qs
+                  assert playback.scheme == "https" and playback.hostname == endpoint.hostname
+                  assert unquote(playback.path.removeprefix("/")) == object_key
+                  assert parse_qs(playback.query)["X-Amz-Expires"] == ["600"]
+                  with urlopen(signed_playback, timeout=12) as download:
+                      assert download.headers.get_content_type() == "video/mp4"
+                      assert download.read(len(video)+1) == video
+                  with urlopen(Request(signed_playback, headers={"Range": "bytes=0-15"}), timeout=12) as seek:
+                      assert seek.status == 206 and seek.read(17) == video[:16]
+                  print("PASS: the same tutor upload remained hidden until review publication; an enrolled student with a verified-payment fixture received exact private S3 MP4 bytes and a 206 seek. An active enrollment without payment and an anonymous session were denied.", flush=True)
+
+                  stage = "paid requested-video route with the course S3 object"
+                  item = VideoRequest.objects.create(
+                      reference=f"{name}-request", idempotency_key=f"{name}-request", student=enrolled,
+                      assigned_tutor=tutor, programme="caps", subject="mathematics", level="Grade 12",
+                      topic="Acceptance", request_type=VideoRequest.RequestType.CHAPTER_TOPIC, amount=Decimal("450"),
+                      status=VideoRequest.Status.READY, paid_at=timezone.now(), gateway_verified_at=timezone.now(),
+                      video_provider=VideoRequest.VideoProvider.DIRECT, video_external_id=object_key,
+                      video_ready_at=timezone.now(),
+                  )
+                  assert not any(
+                      field.related_model is VideoAsset
+                      for field in VideoRequest._meta.get_fields() if getattr(field, "is_relation", False)
+                  )
+                  raw = student_request(VideoRequestVideoDownloadView, enrolled, "video/mp4", reference=item.reference)
+                  assert raw.status_code == 406
+                  print("FAIL (confirmed baseline defect): paid requested-video endpoint rejects the frontend Accept: video/mp4 with HTTP 406.", flush=True)
+                  actual = student_request(VideoRequestVideoDownloadView, enrolled, "*/*", reference=item.reference)
+                  assert actual.status_code == 404
+                  print("BLOCK (confirmed baseline gap): the paid DIRECT request does not retrieve the tutor-uploaded S3 course asset even with Accept: */*; it uses separate student-private storage and has no VideoAsset relation.", flush=True)
+                  transaction.set_rollback(True)
+              assert not get_user_model().objects.filter(username=name).exists()
+          except Exception as error:
+              point = traceback.extract_tb(error.__traceback__)[-1]
+              sqlstate = getattr(getattr(error, "__cause__", None), "sqlstate", None)
+              code = sqlstate if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum() else "none"
+              print(f"BLOCK: {stage} ({type(error).__name__}, {Path(point.filename).name}:{point.lineno}, SQLSTATE {code}).", file=sys.stderr, flush=True)
+              raise SystemExit(1) from None
+          print("PASS: fixture database rows rolled back.", flush=True)
+          PY
+          SH
+          bash deploy/aws/ecs/run-on-host.sh "$instance" "$RUNNER_TEMP/tutor-learning.sh" "${task##*/}" "$fixture" "$hex"
+      - name: Remove only the generated test clip version
+        if: always() && env.TUTOR_VIDEO_FIXTURE != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          owner=110156539003
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$owner" ]]
+          [[ "$TUTOR_VIDEO_FIXTURE" =~ ^[a-f0-9]{32}$ ]]
+          base=(--bucket "amaris-mathematics-academy-media-stage-${owner}-eu-north-1" --key "academy-media/videos/${TUTOR_VIDEO_FIXTURE}.mp4" --expected-bucket-owner "$owner")
+          tmp="$(mktemp)"
+          log="$(mktemp)"
+          trap 'rm -f -- "$tmp" "$log"' EXIT
+          if ! metadata="$(aws s3api head-object "${base[@]}" 2>"$log")"; then
+            grep -Eq '404|Not Found|NoSuchKey' "$log"
+            echo 'PASS: no QA object was created.'
+            exit 0
+          fi
+          version="$(jq -er .VersionId <<<"$metadata")"
+          etag="$(jq -er .ETag <<<"$metadata")"
+          jq -e '.ContentLength > 100 and .ContentType == "video/mp4" and .ServerSideEncryption == "AES256"' <<<"$metadata" >/dev/null
+          aws s3api get-object "${base[@]}" --version-id "$version" --if-match "$etag" "$tmp" >/dev/null
+          test "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$TUTOR_VIDEO_SHA"
+          aws s3api delete-object "${base[@]}" --version-id "$version" >/dev/null
+          if aws s3api head-object "${base[@]}" --version-id "$version" >"$log" 2>&1; then exit 1; fi
+          grep -Eq '404|Not Found|NoSuchVersion' "$log"
+          echo 'PASS: the exact QA video version was removed without changing the application task role.'
