@@ -39,6 +39,9 @@ jobs:
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
           docker pull "$exact"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$exact")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          # The runtime image intentionally excludes test-only PDF tooling and frontend source.
+          python3 -m pip install --disable-pip-version-check --no-deps --target "$RUNNER_TEMP/amaris-test-only" pypdf==6.10.0
+          test "$(git hash-object frontend/lib/cms.ts)" = 876706b9ea94750e5466991405864615fb108793
           docker pull postgres:17-alpine
           docker pull valkey/valkey:8-alpine
           docker network create --internal release-qa
@@ -52,7 +55,9 @@ jobs:
           secret="$(openssl rand -hex 64)"
           echo "::add-mask::$secret"
           flags=(
-              --network release-qa -e SERVICE_ROLE=web -e PYTHONPATH=/app
+              --network release-qa -e SERVICE_ROLE=web -e PYTHONPATH=/app:/testdeps
+              -v "$RUNNER_TEMP/amaris-test-only:/testdeps:ro"
+              -v "$GITHUB_WORKSPACE/frontend/lib/cms.ts:/frontend/lib/cms.ts:ro"
               -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,testserver -e DJANGO_SECRET_KEY="$secret"
               -e DATABASE_URL=postgresql://qa:qa@release-qa-db:5432/release_qa -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
               -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false
