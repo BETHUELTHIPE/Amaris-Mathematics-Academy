@@ -72,7 +72,9 @@ function phoneHref(phone: string): string {
 export const getManagedBrand = cache(async (): Promise<AcademyBrand> => {
   const settings = (await getManagedBootstrap())?.settings;
   if (!settings) return academyBrand;
-  const addressQuery = encodeURIComponent(settings.address);
+  const phone = settings.phone.trim();
+  const email = settings.email.trim();
+  const address = settings.address.trim();
   let website = settings.website_url;
   try {
     website = new URL(settings.website_url).hostname;
@@ -82,17 +84,17 @@ export const getManagedBrand = cache(async (): Promise<AcademyBrand> => {
   return {
     name: settings.site_name,
     shortName: settings.short_name,
-    managingDirector: settings.managing_director,
-    phoneDisplay: settings.phone,
-    phoneHref: phoneHref(settings.phone),
+    managingDirector: settings.managing_director.trim() || academyBrand.managingDirector,
+    phoneDisplay: phone || academyBrand.phoneDisplay,
+    phoneHref: phone ? phoneHref(phone) : academyBrand.phoneHref,
     whatsappDisplay: academyBrand.whatsappDisplay,
     whatsappHref: academyBrand.whatsappHref,
-    email: settings.email,
-    emailHref: `mailto:${settings.email}`,
-    address: settings.address,
-    addressShort: settings.address,
-    addressHref: `https://maps.google.com/?q=${addressQuery}`,
-    hours: settings.business_hours,
+    email: email || academyBrand.email,
+    emailHref: email ? `mailto:${email}` : academyBrand.emailHref,
+    address: address || academyBrand.address,
+    addressShort: address || academyBrand.addressShort,
+    addressHref: address ? `https://maps.google.com/?q=${encodeURIComponent(address)}` : academyBrand.addressHref,
+    hours: settings.business_hours.trim() || academyBrand.hours,
     website,
     websiteHref: settings.website_url,
     logoPath: settings.logo_url || academyBrand.logoPath,
