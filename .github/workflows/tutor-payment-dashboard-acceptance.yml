@@ -88,7 +88,7 @@ jobs:
               for width in (320, 390, 834, 1440):
                   page = browser.new_page(viewport={"width": width, "height": 900}, locale="en-ZA")
                   page.goto(url)
-                  page.wait_for_function("document.body.dataset.qaHydrated === 'true'", timeout=30000)
+                  expect(page.locator("body")).to_have_attribute("data-qa-hydrated", "true", timeout=30000)
                   expect(page.get_by_role("button", name="Earnings")).to_have_attribute("aria-pressed", "true")
                   section = page.get_by_role("region", name="Confirmed bank payments")
                   expect(section.get_by_text("QA-EFT-", exact=False)).to_be_visible()
