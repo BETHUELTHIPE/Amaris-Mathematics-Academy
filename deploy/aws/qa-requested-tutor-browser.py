@@ -74,7 +74,20 @@ def test():
                 }.get(detail, "other")
                 print(f"Checkout rejection category: {category}.", flush=True)
             if result.status == 201:
-                checkout_references.append(result.json()["request_reference"])
+                reply = result.json()
+                fields = reply.get("fields", {})
+                required = ("merchant_id", "merchant_key", "m_payment_id", "item_name", "amount", "signature", "return_url", "cancel_url", "notify_url")
+                required_ok = all(isinstance(fields.get(key), str) and bool(fields[key].strip()) for key in required)
+                schemes_ok = all(urlsplit(fields.get(key, "")).scheme == "https" and urlsplit(fields.get(key, "")).hostname == "video-checkout-qa.example.test"
+                                 for key in ("return_url", "cancel_url", "notify_url"))
+                host_ok = reply.get("gateway_url") == "https://sandbox.payfast.co.za/eng/process"
+                signature_ok = bool(re.fullmatch(r"[a-f0-9]{32}", fields.get("signature", ""), flags=re.I))
+                print(f"Checkout payload gates: required={required_ok}, QA HTTPS URLs={schemes_ok}, sandbox={host_ok}, signature shape={signature_ok}.", flush=True)
+                assert required_ok and schemes_ok and host_ok and signature_ok
+                checkout_references.append(reply["request_reference"])
+                if len(checkout_references) == 2:
+                    assert checkout_references[0] == checkout_references[1]
+                    print("PASS: loss after Django saved checkout retried the identical reference.", flush=True)
                 if len(checkout_references) == 1:
                     # Lose the first response only after Django has persisted checkout.
                     route.abort("failed")
@@ -106,7 +119,9 @@ def test():
 
     def protect_upload(route):
         url = urlsplit(route.request.url)
-        if route.request.method == "PUT" and (url.netloc != S3_HOST or unquote(url.path.lstrip("/")) != approved.get("key")):
+        if url.hostname and (url.hostname == "payfast.co.za" or url.hostname.endswith(".payfast.co.za")):
+            route.abort()
+        elif route.request.method == "PUT" and (url.netloc != S3_HOST or unquote(url.path.lstrip("/")) != approved.get("key")):
             route.abort()
         else:
             route.continue_()
@@ -196,7 +211,6 @@ def test():
         assert re.fullmatch(r"[A-Za-z0-9_-]{1,120}", reference)
         assert hosted.locator('input[name="amount"]').get_attribute("value") == "450.00"
         assert checkout_references == [reference, reference]
-        print("PASS: loss after Django saved checkout retried the identical reference.", flush=True)
         print("PASS: student sent a real frontend request with a private attachment; sandbox checkout staged at R450.", flush=True)
         # Do not navigate to the provider; exercise the app's verified-callback handler
         # using the labelled synthetic adapter against the isolated request only.

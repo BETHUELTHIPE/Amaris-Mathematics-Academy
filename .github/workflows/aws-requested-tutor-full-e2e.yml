@@ -114,6 +114,12 @@ jobs:
             -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,student-e2e-api -e PUBLIC_SITE_URL=https://16.171.164.5 \
             -e DATABASE_URL=postgres://qa:qa@student-e2e-db:5432/student_e2e -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
             -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false \
+            -e PUBLIC_API_URL=https://video-checkout-qa.example.test -e PAYFAST_MODE=sandbox -e PAYFAST_ENV=sandbox \
+            -e PAYFAST_MERCHANT_ID=42424242 -e PAYFAST_MERCHANT_KEY=synthetic-checkout-fixture \
+            -e PAYFAST_PASSPHRASE=synthetic-qa-signing-fixture \
+            -e PAYFAST_VIDEO_REQUEST_RETURN_URL=https://video-checkout-qa.example.test/request-a-video/confirmation \
+            -e PAYFAST_VIDEO_REQUEST_CANCEL_URL=https://video-checkout-qa.example.test/payments/cancelled \
+            -e PAYFAST_NOTIFY_URL=https://video-checkout-qa.example.test/api/v1/payfast/itn/ \
             -e REDIS_URL=redis://student-e2e-kv:6379/0 -e CELERY_BROKER_URL=redis://student-e2e-kv:6379/0 -e CELERY_RESULT_BACKEND=redis://student-e2e-kv:6379/1 \
             -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend \
             -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION=eu-north-1 \
