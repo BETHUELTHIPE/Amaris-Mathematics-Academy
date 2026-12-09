@@ -1,13 +1,13 @@
-name: Genuine staging PayFast and private student acceptance
+name: Verify one genuine PayFast Sandbox settlement on AWS staging
 on:
   push:
-    branches: [ops/aws-student-e2e-20261203]
+    branches: [qa/aws-payfast-sandbox-settlement-20261209]
     paths: [.github/workflows/aws-student-full-live.yml]
 permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 21
+    timeout-minutes: 14
     environment:
       name: staging
       deployment: false
@@ -37,27 +37,14 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Check available test-only Paystack prerequisites
-        env:
-          PAYSTACK_TEST_WEBHOOK_SECRET: ${{ secrets.PAYSTACK_TEST_WEBHOOK_SECRET || secrets.PAYSTACK_WEBHOOK_SECRET }}
-        run: |
-          if [[ ${PAYSTACK_TEST_WEBHOOK_SECRET:-} == whsec_* ]]; then
-            echo 'Protected Paystack test webhook signing secret is present'
-          else
-            echo 'Protected Paystack test webhook signing secret is missing or invalid'
-          fi
-          if aws ssm get-parameter --name /amaris/aws-staging/paystack/test-webhook-signing-secret --with-decryption --output json 2>/dev/null |
-            python -c 'import json,sys; assert json.load(sys.stdin)["Parameter"]["Value"].startswith("whsec_")' 2>/dev/null; then
-            echo 'A valid-format Paystack test webhook signing secret is staged in AWS'
-          else
-            echo 'A valid-format Paystack test webhook signing secret could not be read from AWS'
-          fi
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Confirm the real PayFast sandbox charge and test private student access
+      - name: Confirm Sandbox wallet, genuine ITN, staging ledger, enrollment and private invoice
         run: |
           set -euo pipefail
           python -m pip install --quiet 'playwright==1.60.0'
+          python -m py_compile scripts/release/aws-live-student-acceptance.py
+          bash -n scripts/release/aws-live-student-fixture.sh
           export CHROME="$(command -v google-chrome || command -v chromium)"
           python -u scripts/release/aws-live-student-acceptance.py
