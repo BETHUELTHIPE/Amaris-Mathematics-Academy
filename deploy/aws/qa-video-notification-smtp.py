@@ -188,6 +188,27 @@ def verify_fast_fulfilment():
     print("PASS: payment/invoice email still sent once when fulfilment advanced before the first mail scan.")
 
 
+def mark_missing_asset():
+    item = VideoRequest.objects.get(student__email=VIDEO_EMAIL)
+    item.status = VideoRequest.Status.READY
+    item.video_ready_at = timezone.now()
+    item.video_provider = VideoRequest.VideoProvider.DIRECT
+    item.video_external_id = "never-uploaded/probe-test.mp4"
+    item.full_clean()
+    item.save()
+    assert not storages["student_private"].exists(item.video_external_id)
+    qa = VideoRequestWorkflowTests()
+    download = reverse("video-request-video", args=[item.reference])
+    assert qa.authenticated_client(item.student).get(download, secure=True).status_code == 404
+    print("PASS: model accepts a nonempty direct object key but owner playback independently returns 404.")
+
+def verify_missing_asset():
+    wait_total(3)
+    item = VideoRequest.objects.get(student__email=VIDEO_EMAIL)
+    validate("Your Amaris video is ready", VIDEO_EMAIL, excludes=("never-uploaded",))
+    assert item.ready_notification_sent_at
+    print("DEFECT REPRODUCED: ready SMTP email was accepted for a direct object known absent in storage.")
+
 def beat():
     selected = {k: v for k, v in settings.CELERY_BEAT_SCHEDULE.items() if k in BATCH}
     assert set(selected) == BATCH
@@ -199,4 +220,4 @@ assert connection.settings_dict["HOST"] == "video-qa-db"
 assert connection.settings_dict["NAME"] == "qa"
 assert settings.EMAIL_HOST == "video-qa-mail"
 assert settings.DEFAULT_FROM_EMAIL.endswith("<admin@example.test>")
-{f.__name__: f for f in (stage_pending, settle, queue_then_record, recording_then_ready, verify_ready, confirm_bad_row_guard, verify_fast_fulfilment, beat)}[sys.argv[1]]()
+{f.__name__: f for f in (stage_pending, settle, queue_then_record, recording_then_ready, verify_ready, confirm_bad_row_guard, verify_fast_fulfilment, mark_missing_asset, verify_missing_asset, beat)}[sys.argv[1]]()
