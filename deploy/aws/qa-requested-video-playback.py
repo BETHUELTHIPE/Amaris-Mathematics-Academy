@@ -32,7 +32,8 @@ with sync_playwright() as p:
     assert response.headers.get("content-type") == "video/mp4"
     assert response.headers.get("cache-control") == "private, no-store"
     assert sha256(response.body()).hexdigest() == data["video_sha256"]
-    movie.evaluate("(video) => {video.muted = true; return video.play()}")
+    print("PASS: candidate proxy returned the exact authenticated MP4 bytes.", flush=True)
+    movie.evaluate("(video) => {video.muted=true; return Promise.race([video.play(),new Promise((_, reject)=>setTimeout(()=>reject(Error(\"Playback timeout\")),12000))])}")
     page.wait_for_function("document.querySelector('video').currentTime > 0.25", timeout=15000)
     assert visitor.request.get(full, max_redirects=0).status == 307
     assert other.request.get(full, max_redirects=0).status in (403, 404)
