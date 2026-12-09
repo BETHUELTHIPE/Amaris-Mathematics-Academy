@@ -6,8 +6,9 @@ from django.contrib import admin, messages
 from django.core.cache import caches
 from django.db import transaction
 from django.db.models import Q
+from django.http import Http404
 from django.template.response import TemplateResponse
-from django.urls import path
+from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
 from kombu.exceptions import OperationalError
@@ -46,6 +47,7 @@ from .models import (
 from .services import paystack
 from .services.live_classes import process_paystack_live_class_payment
 from .services.payments import PaymentSecurityError
+from .services.requested_video_media import check_requested_video_object, requested_video_response
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
 from .tasks import upload_private_youtube_copy
 
@@ -895,8 +897,31 @@ class VideoRequestDocumentAdmin(TimeStampedAdmin):
         return False
 
 
+class VideoRequestAdminForm(forms.ModelForm):
+    class Meta:
+        model = VideoRequest
+        fields = "__all__"
+
+    def clean(self):
+        data = super().clean()
+        provider = data.get("video_provider", self.instance.video_provider)
+        if provider == VideoRequest.VideoProvider.S3:
+            if self.instance.video_provider != provider:
+                raise forms.ValidationError("Private AWS videos must be submitted by the assigned tutor.")
+            if data.get("status") == VideoRequest.Status.READY:
+                if self.instance.status not in {VideoRequest.Status.REVIEW, VideoRequest.Status.READY}:
+                    raise forms.ValidationError("The tutor must submit the video for review before release.")
+                if self.instance.paid_at is None or self.instance.amount <= 0:
+                    raise forms.ValidationError("A verified positive payment is required before release.")
+                if data.get("assigned_tutor") != self.instance.assigned_tutor:
+                    raise forms.ValidationError("Save any tutor reassignment separately from video approval.")
+                check_requested_video_object(self.instance.pk, self.instance.video_external_id)
+        return data
+
+
 @admin.register(VideoRequest)
 class VideoRequestAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
+    form = VideoRequestAdminForm
     list_display = (
         "ticket_number",
         "student",
@@ -944,6 +969,7 @@ class VideoRequestAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
         "ticket_number",
         "invoice_number",
         "archived_invoice",
+        "preview_uploaded_video",
         "confirmation_sent_at",
         "position_one_sent_at",
         "recording_sent_at",
@@ -979,6 +1005,7 @@ class VideoRequestAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
                     "video_provider",
                     "video_external_id",
                     "video_ready_at",
+                    "preview_uploaded_video",
                 )
             },
         ),
@@ -1018,6 +1045,42 @@ class VideoRequestAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
         ),
     )
     inlines = (VideoRequestDocumentInline,)
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj and obj.video_provider == VideoRequest.VideoProvider.S3:
+            return (*fields, "video_provider", "video_external_id", "video_ready_at")
+        return fields
+
+    @admin.display(description="Private tutor video")
+    def preview_uploaded_video(self, obj):
+        if obj and obj.video_provider == VideoRequest.VideoProvider.S3:
+            url = reverse("admin:content_videorequest_review_video", args=(obj.pk,))
+            return format_html('<a href="{}" target="_blank" rel="noopener">Watch before approving</a>', url)
+        return "No private AWS tutor upload"
+
+    def get_urls(self):
+        return [
+            path(
+                "<uuid:object_id>/review-video/",
+                self.admin_site.admin_view(self.review_video),
+                name="content_videorequest_review_video",
+            )
+        ] + super().get_urls()
+
+    def review_video(self, request, object_id):
+        item = self.get_queryset(request).filter(
+            pk=object_id,
+            status__in=(VideoRequest.Status.REVIEW, VideoRequest.Status.READY),
+            video_provider=VideoRequest.VideoProvider.S3,
+            gateway_verified_at__isnull=False,
+            paid_at__isnull=False,
+            amount__gt=0,
+        ).first()
+        if item is None or not item.ticket_number or not self.has_change_permission(request, item):
+            raise Http404("Private video unavailable.")
+        return requested_video_response(request, item.pk, item.video_external_id)
+
 
     def save_model(self, request, obj, form, change):
         if obj.status == VideoRequest.Status.READY and obj.video_ready_at is None:

@@ -5,14 +5,16 @@ from urllib.error import URLError
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers, status
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 
-from .models import VideoAsset
-from .services.course_media import MAX_BYTES, begin_video_upload, enabled_providers, verify_video_upload
+from .models import VideoAsset, VideoRequest
+from .services.course_media import MAX_BYTES, REQUEST_SCOPE, begin_video_upload, enabled_providers, verify_video_upload
+from .services.requested_video_media import check_requested_video_object
 from .tutor_views import TutorOnlyAPIView
 
 
@@ -114,3 +116,118 @@ class TutorVideoUploadFinishView(TutorMediaAPIView):
         return Response(
             TutorVideoSerializer(asset).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK
         )
+
+
+UPLOAD_STATES = (
+    VideoRequest.Status.TUTOR_ASSIGNED,
+    VideoRequest.Status.RECORDING,
+    VideoRequest.Status.PROCESSING,
+)
+REQUEST_UPLOAD_HINT = "No verified paid request is assigned to this tutor."
+
+
+def _assigned_requests(user):
+    return VideoRequest.objects.filter(
+        assigned_tutor=user,
+        gateway_verified_at__isnull=False,
+        paid_at__isnull=False,
+        amount__gt=0,
+        ticket_number__isnull=False,
+        status__in=(*UPLOAD_STATES, VideoRequest.Status.REVIEW, VideoRequest.Status.READY),
+    ).exclude(ticket_number="")
+
+
+class TutorAssignedVideoRequestSerializer(serializers.ModelSerializer):
+    can_upload = serializers.SerializerMethodField()
+    status_label = serializers.CharField(source="get_status_display")
+    programme = serializers.CharField(source="get_programme_display")
+    subject = serializers.CharField(source="get_subject_display")
+
+    class Meta:
+        model = VideoRequest
+        fields = ("id", "topic", "programme", "subject", "level", "status", "status_label", "can_upload")
+
+    def get_can_upload(self, item):
+        return item.status in UPLOAD_STATES
+
+
+class TutorRequestVideoListView(TutorMediaAPIView):
+    @extend_schema(responses=inline_serializer(
+        name="TutorRequestedVideoList",
+        fields={
+            "s3_enabled": serializers.BooleanField(),
+            "requests": TutorAssignedVideoRequestSerializer(many=True),
+        },
+    ))
+    def get(self, request):
+        items = _assigned_requests(request.user).order_by("-updated_at", "-id")[:25]
+        return Response({
+            "s3_enabled": enabled_providers()["s3"],
+            "requests": TutorAssignedVideoRequestSerializer(items, many=True).data,
+        })
+
+
+class RequestedVideoStartSerializer(serializers.Serializer):
+    request_id = serializers.UUIDField()
+    filename = serializers.CharField(max_length=255)
+    size = serializers.IntegerField(min_value=16, max_value=MAX_BYTES)
+
+
+class RequestedVideoFinishSerializer(serializers.Serializer):
+    request_id = serializers.UUIDField()
+    ticket = serializers.CharField(max_length=1800)
+
+
+class TutorRequestVideoStartView(TutorMediaAPIView):
+    throttle_classes = (UploadStartThrottle,)
+
+    @extend_schema(request=RequestedVideoStartSerializer, responses=serializers.DictField)
+    def post(self, request):
+        serializer = RequestedVideoStartSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        args = serializer.validated_data
+        item = _assigned_requests(request.user).filter(pk=args["request_id"], status__in=UPLOAD_STATES).first()
+        if item is None:
+            return Response({"detail": REQUEST_UPLOAD_HINT}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            payload = begin_video_upload(
+                user_id=request.user.pk, asset_id=item.pk, scope=REQUEST_SCOPE, provider="s3",
+                filename=args["filename"], size=args["size"], title=item.topic,
+            )
+        except ValidationError as exc:
+            return Response({"detail": exc.messages[0]}, status=status.HTTP_400_BAD_REQUEST)
+        except (BotoCoreError, ClientError, URLError, TimeoutError, ValueError):
+            return Response({"detail": "Private S3 is temporarily unavailable."}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+
+class TutorRequestVideoFinishView(TutorMediaAPIView):
+    @extend_schema(request=RequestedVideoFinishSerializer, responses=TutorAssignedVideoRequestSerializer)
+    def post(self, request):
+        serializer = RequestedVideoFinishSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        args = serializer.validated_data
+        items = _assigned_requests(request.user).filter(pk=args["request_id"])
+        if not items.exists():
+            return Response({"detail": REQUEST_UPLOAD_HINT}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            key = verify_video_upload(
+                args["ticket"], user_id=request.user.pk, asset_id=args["request_id"], provider="s3", scope=REQUEST_SCOPE
+            )
+            check_requested_video_object(args["request_id"], key)
+        except ValidationError as exc:
+            return Response({"detail": exc.messages[0]}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            item = items.select_for_update().first()
+            if item is None:
+                return Response({"detail": REQUEST_UPLOAD_HINT}, status=status.HTTP_404_NOT_FOUND)
+            if item.status not in UPLOAD_STATES:
+                if item.video_provider == VideoRequest.VideoProvider.S3 and item.video_external_id == key:
+                    return Response(TutorAssignedVideoRequestSerializer(item).data)
+                return Response({"detail": "The request already has a submission in review."}, status=status.HTTP_409_CONFLICT)
+            item.video_provider = VideoRequest.VideoProvider.S3
+            item.video_external_id = key
+            item.status = VideoRequest.Status.REVIEW
+            item.video_ready_at = None
+            item.save(update_fields=("video_provider", "video_external_id", "status", "video_ready_at", "updated_at"))
+        return Response(TutorAssignedVideoRequestSerializer(item).data)

@@ -35,6 +35,8 @@ VIMEO_FORMATS = {
     ".ts",
 }
 MAX_BYTES = 4 * 1024**3
+REQUEST_SCOPE = "requested-video"
+REQUEST_VIDEO_PREFIX = PREFIX + "videos/requests/"
 VIDEO_URI = re.compile(r"/videos/([1-9][0-9]{0,18})", re.ASCII)
 
 
@@ -147,17 +149,31 @@ def _begin_vimeo(title, size):
     return {"url": link}, match.group(1)
 
 
+def valid_requested_video_key(request_id, key):
+    return bool(re.fullmatch(
+        re.escape(REQUEST_VIDEO_PREFIX + uuid.UUID(str(request_id)).hex + "/") + r"[a-f0-9]{32}\.mp4",
+        key,
+    ))
+
+
 def begin_video_upload(*, user_id, asset_id, provider, filename, size, title, scope="admin"):
     if not enabled_providers().get(provider):
         raise ValidationError("This upload provider is unavailable.")
     if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_BYTES:
         raise ValidationError("Select a non-empty video file up to 4 GiB.")
     suffix = PurePath(filename).suffix.lower()
+    if scope == REQUEST_SCOPE and (provider != "s3" or suffix != ".mp4" or size < 16):
+        raise ValidationError("Select a private MP4 file for this request.")
     if provider == "s3":
         if suffix not in S3_FORMATS:
             raise ValidationError("Select an MP4, M4V or WebM file for S3 playback.")
         mime = S3_FORMATS[suffix]
-        reference = f"{PREFIX}videos/{uuid.uuid4().hex}{suffix}"
+        folder = (
+            f"{REQUEST_VIDEO_PREFIX}{uuid.UUID(str(asset_id)).hex}/"
+            if scope == REQUEST_SCOPE
+            else f"{PREFIX}videos/"
+        )
+        reference = f"{folder}{uuid.uuid4().hex}{suffix}"
         url = s3_client().generate_presigned_url(
             "put_object",
             Params={
@@ -215,6 +231,8 @@ def verify_video_upload(ticket, *, user_id, asset_id, provider, scope="admin"):
             "This upload does not belong to the selected asset and destination."
         )
     reference = claims["ref"]
+    if scope == REQUEST_SCOPE and (provider != "s3" or not valid_requested_video_key(asset_id, reference)):
+        raise ValidationError("This file does not belong to the requested video.")
     try:
         if provider == "s3":
             obj = s3_client().head_object(

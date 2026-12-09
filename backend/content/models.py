@@ -8,7 +8,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
-from .services.course_media import course_files
+from .services.course_media import course_files, valid_requested_video_key
 
 
 class TimeStampedModel(models.Model):
@@ -709,6 +709,7 @@ class VideoRequest(TimeStampedModel):
     class VideoProvider(models.TextChoices):
         YOUTUBE = "youtube", "YouTube unlisted"
         DIRECT = "direct", "Private direct video"
+        S3 = "private_s3", "Private AWS S3 tutor upload"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     reference = models.CharField(max_length=100, unique=True)
@@ -785,6 +786,8 @@ class VideoRequest(TimeStampedModel):
             raise ValidationError("Only server-verified paid requests may enter fulfilment.")
         if self.status == self.Status.READY and not self.video_external_id:
             raise ValidationError("A ready video request must have a private video reference.")
+        if self.video_provider == self.VideoProvider.S3 and not valid_requested_video_key(self.pk, self.video_external_id):
+            raise ValidationError("A private AWS upload must belong to this exact request.")
         if self.video_provider == self.VideoProvider.YOUTUBE and self.video_external_id:
             parsed = urlparse(self.video_external_id)
             if parsed.scheme or parsed.netloc:
