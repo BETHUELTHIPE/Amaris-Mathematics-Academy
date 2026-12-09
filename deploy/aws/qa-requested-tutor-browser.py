@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import traceback
 import uuid
@@ -33,9 +34,8 @@ def assert_account():
 def test():
     assert_account()
     assert s3.get_bucket_versioning(Bucket=BUCKET, ExpectedBucketOwner=ACCOUNT).get("Status") == "Enabled"
-    payload = json.loads(Path(os.environ["QA_DATA_FILE"]).read_text())
-    request_id = uuid.UUID(payload["request_id"])
-    reference = payload["reference"]
+    assert json.loads(Path(os.environ["QA_DATA_FILE"]).read_text()) == {"actors_seeded": True}
+    request_id = None
     filename = FIXTURE.read_bytes()
     approved = {}
     hop = [0]
@@ -44,10 +44,13 @@ def test():
         """Keep the exact CORS origin while sending ALL academy HTTP to isolated loopback."""
         url = urlsplit(route.request.url)
         assert url.scheme == "https" and url.netloc == urlsplit(ORIGIN).netloc
-        headers = {**route.request.headers, "host": url.netloc, "x-forwarded-host": url.netloc}
+        headers = {**route.request.all_headers(), "host": url.netloc, "x-forwarded-host": url.netloc,
+                   "x-forwarded-proto": "https", "x-forwarded-port": "443"}
         target = APP + url.path + ("?" + url.query if url.query else "")
         result = route.fetch(url=target, headers=headers, max_redirects=0, timeout=20000)
         hop[0] += 1
+        if url.path == "/api/video-requests/checkout" and route.request.method == "POST":
+            print(f"Candidate browser request checkout: HTTP {result.status}", flush=True)
         if url.path == "/api/tutor-videos" and route.request.method == "POST":
             action = route.request.post_data_json.get("action")
             print(f"Candidate {action}: HTTP {result.status}", flush=True)
@@ -101,6 +104,38 @@ def test():
 
     with sync_playwright() as p:
         browser = p.chromium.launch(env={k: os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL","TZ","TMPDIR") if k in os.environ})
+        buyer = signin(browser, "OWNER")
+        buyer.goto(ORIGIN + "/request-a-video", wait_until="domcontentloaded")
+        form = buyer.locator('form:has(select[name="request_type"])')
+        for name, value in (("programme","caps"), ("subject","mathematics"), ("level","Grade 12"),
+                            ("topic","__custom__"), ("request_type","chapter_topic")):
+            form.locator(f'select[name="{name}"]').select_option(value)
+        form.locator('input[name="customTopic"]').fill("Synthetic tutor-requested lesson")
+        form.locator('textarea[name="instructions"]').fill("Synthetic test material only.")
+        form.locator('input[name="documents"]').set_input_files({
+            "name": "qa-support.pdf", "mimeType": "application/pdf",
+            "buffer": b"%PDF-1.4\nsynthetic QA document\n%%EOF",
+        })
+        form.get_by_role("button", name="Review secure payment").click()
+        expect(buyer.get_by_role("heading", name="Confirm your requested video")).to_be_visible()
+        hosted = buyer.locator('form:has(input[name="m_payment_id"])')
+        action = urlsplit(hosted.get_attribute("action"))
+        assert (action.scheme, action.netloc, action.path) == ("https","sandbox.payfast.co.za","/eng/process")
+        reference = hosted.locator('input[name="m_payment_id"]').get_attribute("value")
+        assert re.fullmatch(r"[A-Za-z0-9_-]{1,120}", reference)
+        assert hosted.locator('input[name="amount"]').get_attribute("value") == "450.00"
+        print("PASS: student sent a real frontend request with a private attachment; sandbox checkout staged at R450.", flush=True)
+        # Do not navigate to the provider; exercise the app's verified-callback handler
+        # using the labelled synthetic adapter against the isolated request only.
+        synthetic = subprocess.run([
+            "docker", "exec", "-e", "QA_MODE=assign", "-e", "QA_REFERENCE", "-e", "OWNER_QA_ID", "-e",
+            "TUTOR_QA_EMAIL", "student-e2e-api", "python", "manage.py", "shell", "-c",
+            'exec(open("/tmp/qa-requested-tutor-seed.py").read())',
+        ], env={**os.environ, "QA_REFERENCE": reference}, capture_output=True, text=True, timeout=30, check=True)
+        payload = json.loads(next(line.removeprefix("QA_DATA ") for line in synthetic.stdout.splitlines() if line.startswith("QA_DATA ")))
+        assert payload["reference"] == reference
+        request_id = uuid.UUID(payload["request_id"])
+        print("PASS: isolated ledger verified pending state, stored file metadata, then processed a synthetic PayFast callback.", flush=True)
         tutor = signin(browser, "TUTOR", is_tutor=True)
         table = tutor.locator("#requested-student-videos")
         upload = table.get_by_label(re.compile("Private MP4 for Synthetic tutor-requested lesson"))
@@ -112,7 +147,6 @@ def test():
         expect(table.get_by_text(re.compile("Quality review"))).to_be_visible()
         expect(table.get_by_role("button", name="Submit requested video for review")).to_have_count(0)
         print("PASS: assigned tutor uploaded real private S3 MP4 and saw persisted review.", flush=True)
-        buyer = signin(browser, "OWNER")
         details = f"/request-a-video/confirmation?reference={reference}"
         playback = f"/request-a-video/video?reference={reference}"
         buyer.goto(ORIGIN + details, wait_until="domcontentloaded")
@@ -121,13 +155,14 @@ def test():
         staff.goto(ADMIN + f"/admin/content/videorequest/{request_id}/change/", wait_until="domcontentloaded")
         staff.locator('input[name="username"]').fill("qa-review")
         staff.locator('input[name="password"]').fill(os.environ["QA_STAFF_PASSWORD"])
-        staff.locator('input[type="submit"]').click()
+        staff.locator('form:has(input[name="password"]) input[name="password"]').press("Enter")
+        print("PASS: staff submitted the real Django admin login form.", flush=True)
         link = staff.get_by_role("link", name="Watch before approving")
         expect(link).to_be_visible()
         preview = staff.request.get(ADMIN + link.get_attribute("href"), headers={"Range":"bytes=0-15"})
         assert preview.status == 206 and preview.body() == filename[:16]
         staff.locator('select[name="status"]').select_option("ready")
-        staff.locator('input[name="_save"]').last.click()
+        staff.locator('button[name="_save"], input[name="_save"]').last.click()
         staff.wait_for_url(re.compile(r"/admin/content/videorequest/($|\?)"), timeout=18000)
         buyer.reload(wait_until="domcontentloaded")
         expect(buyer.get_by_role("heading", name="Your requested video is ready.")).to_be_visible()

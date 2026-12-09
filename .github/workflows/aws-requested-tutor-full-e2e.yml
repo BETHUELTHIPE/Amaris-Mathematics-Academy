@@ -125,7 +125,7 @@ jobs:
             "$backend" gunicorn amaris_cms.asgi:application --config /app/gunicorn.conf.py
           docker exec student-e2e-api python manage.py migrate --noinput --verbosity 0
           docker exec -e QA_STAFF_PASSWORD -e TUTOR_QA_EMAIL -e OWNER_QA_EMAIL -e OWNER_QA_ID -e OTHER_QA_EMAIL -e OTHER_QA_ID student-e2e-api python manage.py shell -c 'exec(open("/tmp/qa-requested-tutor-seed.py").read())' | awk '/^QA_DATA / {sub(/^QA_DATA /,""); print}' > "$QA_DATA_FILE"
-          jq -e '.request_id and .reference' "$QA_DATA_FILE" >/dev/null
+          jq -e '.actors_seeded' "$QA_DATA_FILE" >/dev/null
           docker run -d --name student-e2e-front --network student-e2e -p 127.0.0.1:3101:3000 \
             --env-file "$QA_SHARED_ENV" -e CMS_API_URL=http://student-e2e-api:8000/api/v1 -e SITE_URL=https://16.171.164.5 "$frontend"
           for port_path in "8100/health/ready/" "3101/login"; do
@@ -135,7 +135,7 @@ jobs:
               sleep 2
             done
           done
-          timeout 190s python3 -u deploy/aws/qa-requested-tutor-browser.py test
+          timeout 240s python3 -u deploy/aws/qa-requested-tutor-browser.py test
       - name: Remove only the journaled and hash-matched staging S3 object
         if: always() && env.QA_SHARED_ENV != ''
         run: timeout 45s python3 -u deploy/aws/qa-requested-tutor-browser.py cleanup
