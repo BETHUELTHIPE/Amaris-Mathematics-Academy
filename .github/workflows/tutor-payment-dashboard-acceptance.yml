@@ -1,0 +1,102 @@
+name: Tutor payment history dashboard acceptance
+on:
+  push:
+    branches: [fix/aws-tutor-dashboard-payment-history-20261209]
+permissions: {contents: read}
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Install the locked frontend and verify all source contracts
+        run: |
+          set -euo pipefail
+          npm run install:ci
+          npm run typecheck
+          npm test
+      - name: Render the exact earnings components in Chromium with synthetic settled data
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet -r e2e/requirements.txt
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          mkdir -p app/qa-tutor-payments
+          cat > app/qa-tutor-payments/page.tsx <<'TSX'
+          import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
+          import { TutorDashboardTabs } from "@/components/tutor/dashboard-tabs";
+          import type { TutorEarnings } from "@/lib/tutor-api";
+
+          export default async function QATutorPayments({searchParams}: {
+            searchParams: Promise<{mode?: string}>;
+          }) {
+            const { mode } = await searchParams;
+            const category = { count: 0, students: 0, gross: "0.00", earned: "0.00" };
+            const earnings: TutorEarnings = {
+              currency: "ZAR", categories: { course: category, live_class: category, video: category },
+              unique_students: 1, total: "150.00", paid_out: "150.00", outstanding: "0.00",
+              classes_attended: 0, bank_account_mask: "****1234", recipient_verified: false,
+              payment_history: mode === "unavailable" ? undefined : {
+                payments: mode === "empty" ? [] : [{
+                  reference: "QA-EFT-01234567890123456789012345678901234567890123456789012345",
+                  amount: "150.00", service: "Online class", settled_at: "2026-12-09T22:30:00Z",
+                }],
+                page: 1, total_pages: mode === "empty" ? 1 : 2,
+              },
+            };
+            return <main className="mx-auto max-w-5xl p-4"><TutorDashboardTabs
+              initialSection="Earnings" teaching={<p>Teaching fixture</p>} performance={<p>Performance fixture</p>}
+              earnings={<TutorEarningsPanel earnings={earnings} />}
+            /></main>;
+          }
+          TSX
+          npm run dev:ci >"$RUNNER_TEMP/payments-ui.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -f app/qa-tutor-payments/page.tsx' EXIT
+          for attempt in {1..45}; do
+            if curl -fsS --max-time 6 http://127.0.0.1:3000/qa-tutor-payments >/dev/null 2>&1; then break; fi
+            kill -0 "$pid"
+            sleep 2
+          done
+          curl -fsS --max-time 12 http://127.0.0.1:3000/qa-tutor-payments >/dev/null
+          python - <<'PY'
+          import os
+          from playwright.sync_api import expect, sync_playwright
+          url = "http://127.0.0.1:3000/qa-tutor-payments"
+          with sync_playwright() as p:
+              browser = p.chromium.launch(executable_path=os.environ["CHROME"], args=["--no-sandbox"])
+              for width in (320, 390, 834, 1440):
+                  page = browser.new_page(viewport={"width": width, "height": 900}, locale="en-ZA")
+                  page.goto(url)
+                  expect(page.get_by_role("button", name="Earnings")).to_have_attribute("aria-pressed", "true")
+                  section = page.get_by_role("region", name="Confirmed bank payments")
+                  expect(section.get_by_text("QA-EFT-", exact=False)).to_be_visible()
+                  expect(section.get_by_text("150.00", exact=False)).to_be_visible()
+                  expect(section.locator("time")).to_contain_text("10")
+                  expect(section.get_by_role("link", name="Older payments")).to_have_attribute(
+                      "href", "/tutor/dashboard?payments_page=2#confirmed-payments"
+                  )
+                  assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                  page.get_by_role("button", name="Teaching").click()
+                  expect(section).to_have_count(0)
+                  page.get_by_role("button", name="Earnings").press("Enter")
+                  expect(section).to_be_visible()
+                  print(f"PASS: {width}px amount, Johannesburg settlement date, private bank reference, pagination and keyboard section.")
+                  page.close()
+              page = browser.new_page()
+              page.goto(url + "?mode=empty")
+              expect(page.get_by_text("No confirmed bank payments yet.")).to_be_visible()
+              page.goto(url + "?mode=unavailable")
+              expect(page.get_by_text("Payment history is currently unavailable.")).to_be_visible()
+              print("PASS: old or unavailable API data is distinguished from zero settled transfers.")
+          PY
