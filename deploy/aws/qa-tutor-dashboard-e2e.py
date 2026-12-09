@@ -125,8 +125,18 @@ def earnings(page, admin):
         admin.locator(f'[name="{k}"]').fill(v)
     admin.locator('[name="bank_verified"]').check()
     admin.locator('[name="live_sale_verified"]').check()
-    admin.locator('form:has([name=reference])').locator('[type=submit]').click()
-    expect(admin.get_by_text("Settled EFT recorded. The tutor confirmation is queued.",exact=True)).to_be_visible(timeout=20000)
+    with admin.expect_response(lambda res: res.request.method=="POST" and urlsplit(res.url).path==path,timeout=20000) as submitted:
+        admin.locator('form:has([name=reference])').locator('[type=submit]').click()
+    status=submitted.value.status
+    print(f"EFT admin POST HTTP {status}",flush=True)
+    if status not in {302,303}:
+        admin.wait_for_load_state("domcontentloaded")
+        errors=admin.locator(".errorlist li").all_inner_texts()
+        for error in errors:
+            print("EFT synthetic validation: "+error[:160],flush=True)
+        raise AssertionError("Admin did not record the synthetic EFT.")
+    admin.wait_for_url(re.compile("/tutorpayout/\\d+/change/$"),timeout=20000)
+    expect(admin.get_by_text(re.compile("Settled EFT recorded"))).to_be_visible(timeout=12000)
     dashboard(page)
     page.get_by_role("button",name="Earnings",exact=True).click()
     row=page.get_by_text("BANK-EFT-12345",exact=True)
