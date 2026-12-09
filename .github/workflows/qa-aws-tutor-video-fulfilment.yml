@@ -7,7 +7,7 @@ on:
 
 permissions: {}
 concurrency:
-  group: amaris-stockholm-staging-release
+  group: amaris-staging-tutor-video-api-probe
   cancel-in-progress: false
 
 jobs:
@@ -68,7 +68,7 @@ jobs:
           cat > "$RUNNER_TEMP/tutor-learning.sh" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
-          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{32}$ && "$3" =~ ^[a-f0-9]{100,16000}$ ]]
+          [[ "$1" =~ ^[a-f0-9]{32}$ && "$2" =~ ^[a-f0-9]{32}$ && "$3" =~ ^[a-f0-9]+$ && "${#3}" -ge 100 && "${#3}" -le 16000 ]]
           container="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
           [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
           docker exec -i "$container" python - "$2" "$3" <<'PY'
@@ -138,7 +138,7 @@ jobs:
           video_key = None
           video_version = None
           try:
-              with transaction.atomic():
+              with override_settings(CACHES={**settings.CACHES, "public_content": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "video-acceptance-only"}}), transaction.atomic():
                   with connection.cursor() as cursor:
                       cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '120s'")
                   tutor = get_user_model().objects.create_user(username=name, email=f"{name}@example.test")
