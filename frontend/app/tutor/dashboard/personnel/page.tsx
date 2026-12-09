@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { TutorWorkspaceNav, TutorWorkspaceSkipLink } from "@/components/tutor/workspace-navigation";
 import { redirect } from "next/navigation";
 import { getStudentIdentity } from "@/lib/auth";
 import { tutorFetch } from "@/lib/tutor-api";
@@ -17,9 +17,8 @@ export default async function PersonnelPage({searchParams}:{searchParams:Promise
   const params=await searchParams;
   let rows:Record[]|null=null;
   try { rows=await tutorFetch<Record[]>("/tutor/personnel/"); } catch { /* fail closed */ }
-  return <main className="min-h-screen bg-[#f5f7fb]"><Header/><section className="mx-auto max-w-5xl space-y-6 px-5 py-10">
-    <Link href="/tutor/dashboard" className="font-semibold underline">Back to tutor dashboard</Link><h1 className="text-3xl font-semibold text-[#07152d]">Employment and personnel forms</h1>
-    <p>Private employment agreements, leave requests and resignation notices. Submitted records do not automatically cancel lessons or change your tutor status.</p>
+  return <main className="min-h-screen bg-[#f5f7fb]"><TutorWorkspaceSkipLink /><Header/><section id="tutor-workspace" tabIndex={-1} className="scroll-mt-24 bg-[#07152d] px-5 py-8 text-white sm:py-10"><div className="mx-auto max-w-6xl"><p className="text-xs font-bold uppercase tracking-[.18em] text-[#ffcc66]">Private tutor workspace</p><h1 className="mt-3 text-3xl font-semibold sm:text-4xl">Employment and personnel forms</h1><p className="mt-3 max-w-2xl text-sm leading-7 text-white/75">Private employment agreements, leave requests and resignation notices. Submitted records do not automatically cancel lessons or change your tutor status.</p></div></section><section className="mx-auto max-w-6xl space-y-6 px-5 py-7 sm:py-10"><TutorWorkspaceNav current="personnel" />
+
     {params.result && <p role="status">{params.result==="saved"?"Form saved. Archive and administrator email are processed separately.":"Unable to submit the form. Check the details and try again."}</p>}
     {rows===null ? <p role="alert">Personnel forms unavailable or tutor approval required.</p> : <>
       <h2 className="text-2xl font-semibold">Your agreements and submitted forms</h2>
