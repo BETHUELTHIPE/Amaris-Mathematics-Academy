@@ -1,14 +1,15 @@
-name: Verify video notification payment guard in isolated SMTP
+name: Verify direct-video object readiness before scheduled SMTP
 on:
   push:
-    branches: [fix/aws-video-notification-payment-guard-20261209]
+    branches: [fix/aws-video-direct-ready-storage-guard-20261209]
     paths:
       - .github/workflows/qa-video-notification-smtp.yml
       - deploy/aws/qa-video-notification-smtp.py
+      - deploy/aws/qa_video_storage_settings.py
       - backend/content/tasks.py
       - backend/content/student_views.py
 concurrency:
-  group: qa-video-notification-payment-guard
+  group: qa-video-direct-ready-storage-guard
   cancel-in-progress: true
 permissions:
   contents: read
@@ -69,7 +70,7 @@ jobs:
           secret="$(openssl rand -hex 64)"
           echo "::add-mask::$secret"
           options=(
-            --network video-qa -e SERVICE_ROLE=qa -e PYTHONPATH=/app -e DJANGO_DEBUG=false
+            --network video-qa -e SERVICE_ROLE=qa -e PYTHONPATH=/tmp:/app -e DJANGO_DEBUG=false -e DJANGO_SETTINGS_MODULE=qa_video_storage_settings
             -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,testserver -e DJANGO_SECRET_KEY="$secret"
             -e DATABASE_URL=postgresql://qa:qa@video-qa-db:5432/qa -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
             -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false
@@ -83,6 +84,7 @@ jobs:
             -v "$GITHUB_WORKSPACE/backend/content/tasks.py:/app/content/tasks.py:ro"
             -v "$GITHUB_WORKSPACE/backend/content/student_views.py:/app/content/student_views.py:ro"
             -v "$GITHUB_WORKSPACE/deploy/aws/qa-video-notification-smtp.py:/tmp/qa-video-notification-smtp.py:ro"
+            -v "$GITHUB_WORKSPACE/deploy/aws/qa_video_storage_settings.py:/tmp/qa_video_storage_settings.py:ro"
           )
           qa() { docker run --rm "${options[@]}" "$exact" python /tmp/qa-video-notification-smtp.py "$1"; }
           docker run --rm "${options[@]}" "$exact" python manage.py migrate --noinput --verbosity 0
@@ -93,8 +95,7 @@ jobs:
           docker logs video-qa-worker 2>&1 | grep -E 'deliver_video_request_notifications\[.*succeeded.*: 0'
           docker logs video-qa-worker 2>&1 | grep -E 'deliver_transactional_email\[.*succeeded.*: 0'
           qa settle
-          qa queue_then_record
-          qa recording_then_ready
-          qa verify_ready
-          qa confirm_bad_row_guard
-          qa verify_fast_fulfilment
+          qa seed_missing_and_healthy
+          qa verify_missing_and_inject_timeout
+          qa verify_timeout_and_restore
+          qa verify_storage_recovery
