@@ -281,9 +281,59 @@ def test():
         preview = staff.request.get(preview_url, headers={"Range":"bytes=0-15"})
         print(f"Django private preview: HTTP {preview.status}.", flush=True)
         assert preview.status == 206 and preview.body() == filename[:16]
-        staff.locator('select[name="status"]').select_option("ready")
-        staff.locator('button[name="_save"], input[name="_save"]').last.click()
-        staff.wait_for_url(re.compile(r"/admin/content/videorequest/($|\?)"), timeout=18000)
+        whole_preview = staff.request.get(preview_url)
+        assert whole_preview.status == 200 and hashlib.sha256(whole_preview.body()).digest() == hashlib.sha256(filename).digest()
+        unauth_preview = browser.new_context().request.get(preview_url, max_redirects=0)
+        assert unauth_preview.status in (302, 401, 403, 404)
+        print("PASS: authenticated staff preview matched every byte; signed-out preview was denied.", flush=True)
+
+        status_control = staff.locator('select[name="status"]')
+        status_control.select_option("ready")
+        expect(status_control).to_have_value("ready")
+        save = staff.locator('button[name="_save"], input[name="_save"]').last
+        details = save.evaluate("""button => {
+            const form = button.form;
+            return { hasForm: !!form, buttonName: button.name === "_save",
+                expectedMethod: form?.method === "post", invalidCount: form?.querySelectorAll(":invalid").length,
+                assigned: !!form?.querySelector('[name="assigned_tutor"]')?.value,
+                ready: form?.querySelector('[name="status"]')?.value === "ready"};
+        }""")
+        print(f"Django Save controls: {details}.", flush=True)
+        with staff.expect_response(
+            lambda response: response.request.method == "POST" and urlsplit(response.url).path == change_path,
+            timeout=19000,
+        ) as saved:
+            save.click()
+        saved = saved.value
+        save_target = urlsplit(saved.headers.get("location", "")).path
+        target = "editor" if save_target == change_path else (
+            "list" if save_target == "/admin/content/videorequest/" else "other"
+        )
+        errors = []
+        if saved.status == 200:
+            try:
+                html = saved.text()
+                patterns = {
+                    "assigned_tutor": r"Save any tutor reassignment separately|Select a valid choice",
+                    "payment": r"A verified positive payment is required|Only server-verified paid requests",
+                    "unverified_s3": r"Private S3 could not verify|does not belong to this request|not a verified private MP4",
+                    "transition": r"submit the video for review before release",
+                    "inline": r"ManagementForm data is missing|TOTAL_FORMS.*missing",
+                    "required": r"This field is required",
+                }
+                errors = [name for name, pattern in patterns.items() if re.search(pattern, html, re.I)]
+            except Exception:
+                errors = ["unreadable"]
+        print(f"Django Save POST: HTTP {saved.status}, redirect={target}, allowlisted errors={errors}.", flush=True)
+        ready = subprocess.run([
+            "docker", "exec", "-e", "QA_MODE=ready", "-e", "QA_REFERENCE", "-e", "QA_REVIEW_KEY",
+            "-e", "OWNER_QA_ID", "-e", "TUTOR_QA_EMAIL",
+            "student-e2e-api", "python", "manage.py", "shell", "-c",
+            'exec(open("/tmp/qa-requested-tutor-seed.py").read())',
+        ], env={**os.environ, "QA_REFERENCE": reference, "QA_REVIEW_KEY": approved["key"]},
+           capture_output=True, text=True, timeout=30)
+        print(f"Django post-Save ledger Ready={ready.returncode == 0 and 'QA_READY_OK' in ready.stdout}.", flush=True)
+        assert ready.returncode == 0 and "QA_READY_OK" in ready.stdout
         print("PASS: staff reviewed private bytes and saved Ready through Django Admin.", flush=True)
         buyer.reload(wait_until="domcontentloaded")
         expect(buyer.get_by_role("heading", name="Your requested video is ready.")).to_be_visible()
