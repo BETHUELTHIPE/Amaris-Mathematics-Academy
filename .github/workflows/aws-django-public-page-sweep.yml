@@ -1,0 +1,79 @@
+name: AWS staging Django public and signed-out page sweep
+on:
+  push:
+    branches: [qa/backend-readiness-20261208]
+    paths: [.github/workflows/aws-django-public-page-sweep.yml]
+permissions: {}
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Run safe GET checks over the live TLS endpoint
+        run: |
+          python3 - <<'PY'
+          import json
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlsplit
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+          site = "https://16.171.164.5"
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          opener = build_opener(NoRedirect())
+
+          def get(path):
+              req = Request(site + path, headers={"Accept":"application/json, text/html;q=0.8"})
+              try:
+                  res = opener.open(req, timeout=12)
+              except HTTPError as exc:
+                  res = exc
+              with res:
+                  return res.status, res.headers, res.read(1024 * 1024)
+
+          code, _, body = get("/health/version/")
+          assert code == 200 and json.loads(body)["git_sha"] == "6005d136521293c77ae1eb8e99bd822ad9e3ebee", "Staging release changed; do not mix evidence."
+          print("PASS: exact staging Django revision verified.", flush=True)
+          failed = []
+          public = (
+              "bootstrap", "navigation", "pages", "course-categories", "courses", "pricing-plans",
+              "testimonials", "faqs", "announcements", "live-classes/slots", "video-requests/packages",
+          )
+          private = (
+              "student/courses", "student/orders", "student/notifications", "student/library", "student/progress",
+              "student/video-requests", "student/resume/disposable-missing", "student/lessons/disposable-missing/lesson",
+              "student/payments/DISPOSABLE-MISSING", "student/orders/DISPOSABLE-MISSING/invoice",
+              "student/live-classes/bookings/DISPOSABLE-MISSING", "student/live-classes/bookings/DISPOSABLE-MISSING/homework",
+              "tutor/dashboard", "tutor/earnings", "tutor/videos", "tutor/library", "tutor/personnel",
+          )
+          html = ("/admin/login/", "/errors/400/", "/errors/403/", "/errors/404/", "/errors/429/", "/errors/500/")
+          for path, wanted, content in (
+              *((f"/api/v1/{name}/", {200}, "json") for name in public),
+              *((f"/api/v1/{name}/", {401,403}, "json") for name in private),
+              *((path, {int(path.strip("/").split("/")[-1])} if path.startswith("/errors/") else {200}, "html") for path in html),
+              ("/health/live/", {200}, "json"), ("/health/ready/", {200}, "json"), ("/health/dependencies/", {200}, "json"),
+              ("/admin/", {302}, "redirect"), ("/api/v1/settings/", {200}, "json"),
+          ):
+              try:
+                  status, headers, body = get(path)
+                  good = status in wanted
+                  if content == "json":
+                      good = good and isinstance(json.loads(body), (dict, list))
+                  elif content == "html":
+                      good = good and "text/html" in headers.get("Content-Type", "")
+                  elif content == "redirect":
+                      good = good and urlsplit(headers.get("Location", "")).path == "/admin/login/"
+                  if path == "/health/dependencies/" and good:
+                      good = json.loads(body).get("status") == "ok"
+                  print(f"{'PASS' if good else 'FAIL'} {path}: HTTP {status}", flush=True)
+                  if not good:
+                      failed.append(path)
+              except (URLError, ValueError, TimeoutError) as error:
+                  print(f"FAIL {path}: {type(error).__name__}", flush=True)
+                  failed.append(path)
+          print(f"Completed {len(public)} public API, {len(private)} private signed-out and {len(html)} HTML checks plus health, settings and admin redirects.", flush=True)
+          if failed:
+              raise SystemExit("Failed checks: " + ", ".join(failed))
+          PY
