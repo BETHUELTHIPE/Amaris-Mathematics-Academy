@@ -181,35 +181,56 @@ def main():
             expected_hostname=f"{bucket}.s3.eu-north-1.amazonaws.com"
             approved={}
             failure=[]
-            def capture(response):
-                if response.request.method!="POST" or urlsplit(response.url).path!="/api/tutor-videos":
-                    return
-                if response.request.post_data_json.get("action")!="start" or response.status not in (200,201):
-                    return
-                try:
-                    data=response.json()
-                    endpoint=urlsplit(data["url"])
-                    key=unquote(endpoint.path.lstrip("/"))
-                    assert endpoint.scheme=="https" and endpoint.hostname==expected_hostname
-                    assert re.fullmatch(r"academy-media/videos/[a-f0-9-]{32,36}\.mp4",key)
-                    try:
-                        s3.head_object(Bucket=bucket,Key=key,ExpectedBucketOwner=ACCOUNT)
-                    except ClientError as exc:
-                        assert exc.response["Error"]["Code"] in ("404","NotFound","NoSuchKey")
-                    else:
-                        raise AssertionError("Generated object key was not empty")
-                    ledger.update(s3_key=key,submission=str(uuid.UUID(str(data["submission"]))))
-                    record(ledger)
-                    approved["key"]=key
-                except Exception as exc:
-                    failure.append(type(exc).__name__)
-            def deny_untracked(route):
-                if route.request.method=="PUT" and unquote(urlsplit(route.request.url).path.lstrip("/"))!=approved.get("key"):
-                    route.abort()
-                else:
+            def gated_start(route):
+                method=route.request.method
+                if method!="POST":
                     route.continue_()
-            page.on("response",capture)
-            page.route("https://"+expected_hostname+"/**",deny_untracked)
+                    return
+                action=route.request.post_data_json.get("action")
+                upstream=route.fetch(max_redirects=0,timeout=20_000)
+                print(f"Dashboard video API {action}: HTTP {upstream.status}",flush=True)
+                if action=="start" and upstream.status in (200,201):
+                    try:
+                        data=upstream.json()
+                        endpoint=urlsplit(data["url"])
+                        key=unquote(endpoint.path.lstrip("/"))
+                        assert endpoint.scheme=="https" and endpoint.hostname==expected_hostname
+                        assert re.fullmatch(r"academy-media/videos/[a-f0-9-]{32,36}\.mp4",key)
+                        try:
+                            s3.head_object(Bucket=bucket,Key=key,ExpectedBucketOwner=ACCOUNT)
+                        except ClientError as exc:
+                            assert exc.response["Error"]["Code"] in ("404","NotFound","NoSuchKey")
+                        else:
+                            raise AssertionError("Generated object key was not empty")
+                        ledger.update(s3_key=key,submission=str(uuid.UUID(str(data["submission"]))))
+                        record(ledger)
+                        approved["key"]=key
+                        print("Browser ticket verified and exact S3 cleanup key journaled.",flush=True)
+                    except Exception as exc:
+                        print("Start safety gate failed ("+type(exc).__name__+").",flush=True)
+                        failure.append(type(exc).__name__)
+                        route.abort()
+                        return
+                route.fulfill(response=upstream)
+            def deny_untracked(route):
+                url=urlsplit(route.request.url)
+                if route.request.method=="PUT":
+                    if url.hostname!=expected_hostname or unquote(url.path.lstrip("/"))!=approved.get("key"):
+                        print("Blocked untracked browser PUT.",flush=True)
+                        route.abort()
+                        return
+                    print("Browser issued PUT for exact journaled private fixture.",flush=True)
+                route.continue_()
+            def s3_response(response):
+                if urlsplit(response.url).hostname==expected_hostname and response.request.method in ("PUT","OPTIONS"):
+                    print(f"S3 browser {response.request.method}: HTTP {response.status}",flush=True)
+            def failed(req):
+                if urlsplit(req.url).hostname==expected_hostname and req.method in ("PUT","OPTIONS"):
+                    print(f"S3 browser {req.method} had a network failure (no response).",flush=True)
+            page.on("response",s3_response)
+            page.on("requestfailed",failed)
+            page.route("**/*",deny_untracked)
+            page.route(ORIGIN+"/api/tutor-videos",gated_start)
             page.on("console",lambda msg: print("Browser reported a CORS error.",flush=True) if msg.type=="error" and "cors" in msg.text.lower() else None)
             form=page.locator("#lesson-videos")
             form.get_by_label("Lesson title").fill(title)
@@ -217,7 +238,12 @@ def main():
             form.get_by_label("Video file").set_input_files(clip)
             stage="browser XHR CORS upload and Django finalize"
             form.get_by_role("button",name="Upload for review").click()
-            form.get_by_text("Lesson video submitted for review.",exact=True).wait_for()
+            page.wait_for_function("""() => !!document.querySelector("#lesson-videos [role=alert]") || [...document.querySelectorAll("#lesson-videos [role=status]")].some(node => node.textContent.includes("Lesson video submitted for review."))""")
+            alert=form.get_by_role("alert")
+            if alert.count():
+                shown=alert.text_content().strip()
+                known={"Submit the upload from the Amaris tutor dashboard.","AWS S3 rejected the upload. Try again.","The connection to AWS S3 was interrupted.","The upload provider is temporarily unavailable.","The video could not be submitted.","Too many upload attempts. Please wait and try again."}
+                assert False, shown if shown in known else "Dashboard returned an upload error"
             assert approved.get("key") and not failure
             form.get_by_text("Awaiting review",exact=True).wait_for()
             page.reload(wait_until="domcontentloaded")
