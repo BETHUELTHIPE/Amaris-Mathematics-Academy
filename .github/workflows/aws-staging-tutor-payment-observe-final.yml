@@ -1,0 +1,85 @@
+name: Read-only tutor payment rollout reconciliation
+on:
+  push:
+    branches: [qa/aws-tutor-payments-release-20261209]
+    paths: ['.github/workflows/aws-staging-tutor-payment-observe-final.yml']
+permissions: {}
+jobs:
+  observe:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ab4fd2a131fe8174ec119956d3e6b856328a398d
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Compare the running images, actual application version and listener traffic
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          jobs=amaris-staging-singleton-jobs
+          services="$(aws ecs describe-services --cluster "$cluster" --services "$web" "$jobs" --query services --output json)"
+          jq '[.[] | {serviceName, runningCount, desiredCount, pendingCount, taskDefinition: (.taskDefinition|split("/")[-1]), deployments: [.deployments[] | {status, rolloutState}], distinctInstance: (.placementConstraints == [{type:"distinctInstance"}])}]' <<< "$services"
+          aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 4 --query 'serviceDeployments[].{status:status,createdAt:createdAt}' --output json
+          rules="$(jq -c --arg svc "$web" '.[]|select(.serviceName==$svc)|.loadBalancers[0]' <<< "$services")"
+          for kind in productionListenerRule testListenerRule; do
+            rule="$(jq -r --arg kind "$kind" '.advancedConfiguration[$kind]' <<< "$rules")"
+            group="$(aws elbv2 describe-rules --rule-arns "$rule" --query 'Rules[0].Actions[0]' --output json | jq -r 'if .ForwardConfig then .ForwardConfig.TargetGroups[]|select(.Weight>0)|.TargetGroupArn else .TargetGroupArn end')"
+            count="$(aws elbv2 describe-target-health --target-group-arn "$group" --query 'length(TargetHealthDescriptions[?TargetHealth.State==`healthy`])' --output json)"
+            echo "$kind healthy targets: $count"
+          done
+          cat > "$RUNNER_TEMP/local-backend-version.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cid="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]]
+          docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$cid"
+          docker exec "$cid" python - <<'PY'
+          import json
+          from urllib.request import Request, urlopen
+          req = Request("http://127.0.0.1:8000/health/version/", headers={"Host":"16.171.164.5", "X-Forwarded-Proto":"https"})
+          try:
+              with urlopen(req, timeout=8) as response:
+                  print("Local backend version:", json.load(response)["git_sha"])
+          except Exception as exc:
+              print("Local version probe failed:", type(exc).__name__)
+          PY
+          SH
+          for service in "$web" "$jobs"; do
+            read -ra arns <<< "$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns' --output text)"
+            details="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${arns[@]}" --query tasks --output json)"
+            jq '[.[]|{healthStatus,taskDefinition:(.taskDefinitionArn|split("/")[-1]),containers:[.containers[]|{name,imageDigest,healthStatus,lastStatus}]}]' <<< "$details"
+            if [[ "$service" == "$web" ]]; then
+              while IFS= read -r entry; do
+                host="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$(jq -r .containerInstanceArn <<< "$entry")" --query 'containerInstances[0].ec2InstanceId' --output text)"
+                [[ "$host" =~ ^(i-02855f007d15af597|i-04918fba31c9802e5)$ ]]
+                bash deploy/aws/ecs/run-on-host.sh "$host" "$RUNNER_TEMP/local-backend-version.sh" "$(jq -r '.taskArn|split("/")[-1]' <<< "$entry")"
+              done < <(jq -c '.[]' <<< "$details")
+            fi
+          done
+          curl -fsS --max-time 15 'https://16.171.164.5/health/version/' | jq '{git_sha,status}'
