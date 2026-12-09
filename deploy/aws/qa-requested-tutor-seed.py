@@ -30,6 +30,16 @@ if mode == "actors":
             email=os.environ[f"{person}_QA_EMAIL"], first_name="Fixture", last_name="Student",
         )
     print("QA_DATA " + json.dumps({"actors_seeded": True}))
+elif mode == "review":
+    assert VideoRequest.objects.count() == 1
+    item = VideoRequest.objects.get(reference=os.environ["QA_REFERENCE"])
+    assert str(item.student.supabase_user_id) == os.environ["OWNER_QA_ID"]
+    assert item.assigned_tutor.email == os.environ["TUTOR_QA_EMAIL"]
+    assert item.status == VideoRequest.Status.REVIEW and item.video_provider == VideoRequest.VideoProvider.S3
+    assert item.paid_at and item.gateway_verified_at and item.ticket_number
+    assert item.video_external_id == os.environ["QA_REVIEW_KEY"]
+    assert re.fullmatch(rf"academy-media/videos/requests/{item.pk.hex}/[a-f0-9]{{32}}\.mp4", item.video_external_id)
+    print("QA_REVIEW_OK")
 else:
     assert mode == "assign"
     reference = os.environ["QA_REFERENCE"]

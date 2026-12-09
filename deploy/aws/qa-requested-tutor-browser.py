@@ -233,7 +233,15 @@ def test():
         tutor.reload(wait_until="domcontentloaded")
         expect(table.get_by_text(re.compile("Quality review"))).to_be_visible()
         expect(table.get_by_role("button", name="Submit requested video for review")).to_have_count(0)
-        print("PASS: assigned tutor uploaded real private S3 MP4 and saw persisted review.", flush=True)
+        record = subprocess.run([
+            "docker", "exec", "-e", "QA_MODE=review", "-e", "QA_REFERENCE", "-e", "QA_REVIEW_KEY",
+            "-e", "OWNER_QA_ID", "-e", "TUTOR_QA_EMAIL",
+            "student-e2e-api", "python", "manage.py", "shell", "-c",
+            'exec(open("/tmp/qa-requested-tutor-seed.py").read())',
+        ], env={**os.environ, "QA_REFERENCE": reference, "QA_REVIEW_KEY": approved["key"]},
+           capture_output=True, text=True, timeout=30, check=True)
+        assert "QA_REVIEW_OK" in record.stdout
+        print("PASS: assigned tutor uploaded real private S3 MP4; the same paid request and exact journaled key persisted in review.", flush=True)
         details = f"/request-a-video/confirmation?reference={reference}"
         playback = f"/request-a-video/video?reference={reference}"
         buyer.goto(ORIGIN + details, wait_until="domcontentloaded")
@@ -259,8 +267,15 @@ def test():
         in_editor = urlsplit(staff.url).path == change_path
         print(f"Django staff request editor: HTTP {staff_page.status}, expected editor={in_editor}.", flush=True)
         assert staff_page.status == 200 and in_editor
-        link = staff.get_by_role("link", name="Watch before approving")
-        expect(link).to_be_visible(timeout=18000)
+        link = staff.locator('a[href$="/review-video/"]')
+        tab = staff.locator("a,button").filter(has_text=re.compile(r"^\s*Tutor fulfilment\s*$"))
+        print(f"Django editor markup: fulfilment tab={tab.count()}, private link attached={link.count()}, visible on entry={link.first.is_visible()}.", flush=True)
+        expect(tab.first).to_be_visible(timeout=18000)
+        tab.first.click()
+        expect(link.first).to_have_text("Watch before approving")
+        expect(link.first).to_be_visible(timeout=18000)
+        assert link.count() == 1
+        print("PASS: private preview is visible in the actual Tutor fulfilment tab.", flush=True)
         preview_url = urljoin(ADMIN + "/", link.get_attribute("href"))
         assert urlsplit(preview_url).netloc == "127.0.0.1:8100"
         preview = staff.request.get(preview_url, headers={"Range":"bytes=0-15"})
