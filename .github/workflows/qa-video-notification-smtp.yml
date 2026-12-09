@@ -1,10 +1,11 @@
-name: Course and requested-video notification acceptance in isolated SMTP
+name: Verify video notification payment guard in isolated SMTP
 on:
   push:
-    branches: [qa/aws-video-notifications-e2e-20261209]
+    branches: [fix/aws-video-notification-payment-guard-20261209]
     paths:
       - .github/workflows/qa-video-notification-smtp.yml
       - deploy/aws/qa-video-notification-smtp.py
+      - backend/content/tasks.py
 permissions:
   contents: read
 jobs:
@@ -26,7 +27,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: "110156539003"
           mask-aws-account-id: true
-      - name: Exercise exact staging backend with a real worker and isolated SMTP
+      - name: Exercise staging image with candidate notification task, real worker and isolated SMTP
         shell: bash
         run: |
           set -euo pipefail
@@ -75,6 +76,7 @@ jobs:
             -e 'DEFAULT_FROM_EMAIL=Amaris Administration <admin@example.test>'
             -e PUBLIC_SITE_URL=https://academy.example.test
             -v video-qa-media:/app/media
+            -v "$GITHUB_WORKSPACE/backend/content/tasks.py:/app/content/tasks.py:ro"
             -v "$GITHUB_WORKSPACE/deploy/aws/qa-video-notification-smtp.py:/tmp/qa-video-notification-smtp.py:ro"
           )
           qa() { docker run --rm "${options[@]}" "$exact" python /tmp/qa-video-notification-smtp.py "$1"; }
