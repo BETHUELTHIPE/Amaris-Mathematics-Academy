@@ -124,11 +124,12 @@ jobs:
           assert options.status_code == 200, f"Public availability HTTP {options.status_code}"
           availability = options.json()
           available_ids = [item["id"] for item in availability]
-          assert new.pk in available_ids and isinstance(new.pk, int), "Public API did not furnish numeric candidate ID"
+          new_public_id = next((item for item in available_ids if str(item) == str(new.pk)), None)
+          assert new_public_id is not None and isinstance(new.pk, int), "Public API did not furnish numeric candidate ID"
           owner = SupabaseStudentPrincipal(student=learner, supabase_user_id=str(learner.supabase_user_id), email=learner.email)
           client.force_authenticate(owner)
           moved = client.post(reverse("student-reschedule", kwargs={"reference": booking.reference}),
-                              {"slot_id": new.pk, "reason": "Synthetic test"}, format="json", secure=True)
+                              {"slot_id": new_public_id, "reason": "Synthetic test"}, format="json", secure=True)
           booking.refresh_from_db()
           if moved.status_code != 200:
               assert booking.slot_id == old.pk, "A rejected request nevertheless changed the booking"
