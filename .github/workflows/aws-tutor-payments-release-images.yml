@@ -19,12 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - component: backend
-            ref: 89ae4dd9a0d934b04da37b6afcc26572daedb41e
-            dockerfile: backend/Dockerfile
-            context: backend
           - component: frontend
-            ref: 7eeed2743c4b772eedb067069f931c0d18db9d0b
+            ref: ee6c3781e6f3ff7c18f37168db07cbd2964c52fa
             dockerfile: deploy/aws/frontend.Dockerfile
             context: frontend
     env:
