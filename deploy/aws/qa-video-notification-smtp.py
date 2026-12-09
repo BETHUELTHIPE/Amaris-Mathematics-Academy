@@ -16,6 +16,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.storage import storages
 from django.db import connection
+from django.urls import reverse
 from django.utils import timezone
 from content.models import Enrollment, Payment, SiteSettings, VideoRequest
 from content.payment_models import NotificationOutbox
@@ -136,8 +137,23 @@ def verify_ready():
     validate("Your Amaris video is ready", VIDEO_EMAIL, excludes=("qa-private", "no-email-object-key.mp4"))
     video = VideoRequest.objects.get(student__email=VIDEO_EMAIL)
     assert video.ready_notification_sent_at
-    assert VideoRequest.objects.filter(gateway_verified_at__isnull=True, ready_notification_sent_at__isnull=True).count() == 1
-    print("PASS: ready notice reached the requester without exposing the private object key.")
+    innocent = VideoRequest.objects.get(gateway_verified_at__isnull=True, ready_notification_sent_at__isnull=True)
+    qa = VideoRequestWorkflowTests()
+    owner = qa.authenticated_client(video.student)
+    other = qa.authenticated_client(innocent.student)
+    course_student = qa.authenticated_client(Payment.objects.get().student)
+    notifications_url = reverse("student-notifications")
+    response = owner.get(notifications_url, secure=True)
+    assert response.status_code == 200 and len(response.data) == 4
+    assert all(row["delivery_status"] == "Sent" and row["href"].endswith(video.reference) for row in response.data)
+    assert other.get(notifications_url, secure=True).data == []
+    course_feed = course_student.get(notifications_url, secure=True).data
+    assert len(course_feed) == 1 and course_feed[0]["category"] == "payment" and course_feed[0]["delivery_status"] == "Sent"
+    status_url = reverse("video-request-status", args=[video.reference])
+    detail = owner.get(status_url, secure=True)
+    assert detail.data["invoice_ready"] is True and detail.data["video"]["direct_download_url"]
+    assert other.get(status_url, secure=True).status_code == 404
+    print("PASS: private dashboard events match SMTP delivery and link to only the owner's ready video record.")
     time.sleep(34)
     assert len(rows()) == 5, "Scheduled scan sent duplicate messages"
     print("PASS: next Beat scan sent no duplicate messages.")
@@ -165,6 +181,10 @@ def verify_fast_fulfilment():
              excludes=("in the paid queue", "Queue position:"))
     item.refresh_from_db()
     assert item.confirmation_sent_at and item.invoice_number
+    status_url = reverse("video-request-status", args=[item.reference])
+    assert fixture.authenticated_client().get(status_url, secure=True).data["invoice_ready"] is True
+    time.sleep(33)
+    assert len(rows()) == 6, "A repeated scan sent another fast-fulfilment invoice."
     print("PASS: payment/invoice email still sent once when fulfilment advanced before the first mail scan.")
 
 
