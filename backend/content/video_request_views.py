@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, TypedDict
+
 from django.core.files.storage import storages
+from django.db.models import Count, OuterRef, Subquery, Value
+from django.db.models.functions import Coalesce
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
@@ -12,16 +16,23 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
-from .models import TutorAvailabilitySlot, VideoRequest
+from .models import TutorAvailabilitySlot, VideoRequest, VideoRequestDocument
 from .services.invoices import archive_invoice_pdf, student_invoice_key
 from .services.payments import PaymentSecurityError
 from .services.requested_video_media import requested_video_response
 from .services.video_requests import (
     VIDEO_REQUEST_PRICES,
     create_video_request_checkout,
-    video_request_eta,
+    video_request_eta_for_position,
     video_request_queue_position,
 )
+
+if TYPE_CHECKING:
+    from django_stubs_ext import WithAnnotations
+
+
+class VideoRequestStatusAnnotations(TypedDict):
+    status_document_count: int
 
 
 class VideoRequestCheckoutSerializer(serializers.Serializer):
@@ -88,9 +99,22 @@ class VideoRequestPackageResponseSerializer(serializers.Serializer):
     currency = serializers.CharField()
 
 
-def _status_payload(request: VideoRequest) -> dict:
+def _video_requests_for_status():
+    documents = (
+        VideoRequestDocument.objects.filter(request_id=OuterRef("pk"))
+        .order_by()
+        .values("request_id")
+        .annotate(total=Count("pk"))
+        .values("total")
+    )
+    return VideoRequest.objects.select_related("assigned_tutor").annotate(
+        status_document_count=Coalesce(Subquery(documents), Value(0))
+    )
+
+
+def _status_payload(request: WithAnnotations[VideoRequest, VideoRequestStatusAnnotations]) -> dict:
     position = video_request_queue_position(request)
-    eta_from, eta_to = video_request_eta(request)
+    eta_from, eta_to = video_request_eta_for_position(position)
     video = None
     direct = request.video_provider in {VideoRequest.VideoProvider.DIRECT, VideoRequest.VideoProvider.S3}
     if (
@@ -131,7 +155,7 @@ def _status_payload(request: VideoRequest) -> dict:
         "estimated_ready_to": eta_to,
         "invoice_number": request.invoice_number,
         "invoice_ready": bool(request.invoice_number and request.confirmation_sent_at),
-        "document_count": request.documents.count(),
+        "document_count": request.status_document_count,
         "video": video,
     }
 
@@ -212,11 +236,7 @@ class VideoRequestCheckoutView(VideoRequestStudentAPIView):
 class VideoRequestListView(VideoRequestStudentAPIView):
     @extend_schema(responses={200: VideoRequestStatusSerializer(many=True)})
     def get(self, request):
-        requests = (
-            VideoRequest.objects.filter(student=self.student)
-            .select_related("assigned_tutor")
-            .prefetch_related("documents")[:100]
-        )
+        requests = _video_requests_for_status().filter(student=self.student)[:100]
         return Response([_status_payload(item) for item in requests])
 
 
@@ -229,11 +249,7 @@ class VideoRequestStatusView(VideoRequestStudentAPIView):
     )
     def get(self, request, reference: str):
         try:
-            item = (
-                VideoRequest.objects.select_related("assigned_tutor")
-                .prefetch_related("documents")
-                .get(reference=reference, student=self.student)
-            )
+            item = _video_requests_for_status().get(reference=reference, student=self.student)
         except VideoRequest.DoesNotExist:
             return Response({"detail": "Video request not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(_status_payload(item))
