@@ -382,23 +382,22 @@ def video_request_queue_position(request: VideoRequest) -> int | None:
     if request.status not in ACTIVE_QUEUE_STATUSES or request.queue_entered_at is None:
         return None
     active = VideoRequest.objects.filter(status__in=ACTIVE_QUEUE_STATUSES).exclude(pk=request.pk)
-    in_progress = active.exclude(status=VideoRequest.Status.QUEUED).count()
-    waiting = active.filter(status=VideoRequest.Status.QUEUED)
     if request.priority_paid_at:
-        ahead = waiting.filter(
-            priority_paid_at__isnull=False,
-            priority_paid_at__lt=request.priority_paid_at,
-        ).count()
+        ahead = Q(priority_paid_at__isnull=False, priority_paid_at__lt=request.priority_paid_at)
     else:
-        ahead = waiting.filter(
-            Q(priority_paid_at__isnull=False)
-            | Q(priority_paid_at__isnull=True, queue_entered_at__lt=request.queue_entered_at)
-        ).count()
-    return in_progress + ahead + 1
+        ahead = Q(priority_paid_at__isnull=False) | Q(
+            priority_paid_at__isnull=True, queue_entered_at__lt=request.queue_entered_at
+        )
+    in_progress = ~Q(status=VideoRequest.Status.QUEUED)
+    queued_ahead = Q(status=VideoRequest.Status.QUEUED) & ahead
+    return active.filter(in_progress | queued_ahead).count() + 1
 
 
 def video_request_eta(request: VideoRequest) -> tuple[str | None, str | None]:
-    position = video_request_queue_position(request)
+    return video_request_eta_for_position(video_request_queue_position(request))
+
+
+def video_request_eta_for_position(position: int | None) -> tuple[str | None, str | None]:
     if position is None:
         return None, None
     capacity = max(1, int(os.getenv("VIDEO_REQUEST_DAILY_CAPACITY", "2")))

@@ -202,6 +202,46 @@ class VideoRequestWorkflowTests(TestCase):
         self.assertNotIn("student", own.data)
         self.assertEqual(other.status_code, 404)
 
+    def test_status_reads_bound_queries_and_preserve_queue_order_and_privacy(self):
+        now = timezone.now()
+
+        def queued(number, *, student=None, status=VideoRequest.Status.QUEUED, priority=False):
+            document = SimpleUploadedFile(
+                "worksheet.pdf", b"%PDF-1.4\nsynthetic\n%%EOF", content_type="application/pdf"
+            )
+            checkout = self.create_checkout(student=student, key=f"video-perf-{number:02}", documents=[document])
+            item = VideoRequest.objects.get(reference=checkout.request_reference)
+            VideoRequest.objects.filter(pk=item.pk).update(
+                status=status,
+                queue_entered_at=now + timedelta(seconds=number),
+                priority_paid_at=now + timedelta(seconds=number) if priority else None,
+            )
+            return item.reference
+
+        priority = queued(1, priority=True)
+        fifo = queued(2)
+        later = queued(3)
+        other = queued(4, student=self.other_student, status=VideoRequest.Status.RECORDING)
+        queued(5, student=self.other_student, status=VideoRequest.Status.CANCELLED)
+        client = self.authenticated_client()
+        with self.assertNumQueries(4):
+            response = client.get(reverse("video-request-list"), secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        rows = {row["request_reference"]: row for row in response.data}
+        self.assertEqual(set(rows), {priority, fifo, later})
+        self.assertNotIn(other, rows)
+        for reference, position in ((priority, 2), (fifo, 3), (later, 4)):
+            self.assertEqual(rows[reference]["queue_position"], position)
+            self.assertEqual(rows[reference]["requests_ahead"], position - 1)
+            self.assertEqual(rows[reference]["document_count"], 1)
+            self.assertIsNotNone(rows[reference]["estimated_ready_to"])
+
+        with self.assertNumQueries(2):
+            detail = client.get(reverse("video-request-status", args=[fifo]), secure=True)
+        self.assertEqual(detail.data, rows[fifo])
+        self.assertEqual(client.get(reverse("video-request-status", args=[other]), secure=True).status_code, 404)
+
     def test_ready_video_is_released_only_to_owner_without_raw_url(self):
         request = VideoRequest.objects.get(reference=self.create_checkout().request_reference)
         self.pay(request)
