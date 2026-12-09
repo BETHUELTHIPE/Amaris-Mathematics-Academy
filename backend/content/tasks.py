@@ -447,20 +447,28 @@ def deliver_video_request_notifications(_self) -> int:
 
 def _deliver_one_video_request_notification() -> bool:
     with transaction.atomic():
-        item = (
+        paid_requests = (
             VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
             .select_related("student", "assigned_tutor")
-            .filter(status=VideoRequest.Status.QUEUED, confirmation_sent_at__isnull=True)
+            .filter(
+                paid_at__isnull=False,
+                gateway_verified_at__isnull=False,
+                amount__gt=0,
+                ticket_number__isnull=False,
+            )
+            .exclude(ticket_number="")
+        )
+        item = (
+            paid_requests.filter(status=VideoRequest.Status.QUEUED, confirmation_sent_at__isnull=True)
             .order_by("queue_entered_at")
             .first()
         )
         event = "confirmation"
         if item is None:
             for candidate in (
-                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
-                .select_related("student", "assigned_tutor")
-                .filter(status=VideoRequest.Status.QUEUED, position_one_sent_at__isnull=True)
-                .order_by("queue_entered_at")[:25]
+                paid_requests.filter(status=VideoRequest.Status.QUEUED, position_one_sent_at__isnull=True).order_by(
+                    "queue_entered_at"
+                )[:25]
             ):
                 if video_request_queue_position(candidate) == 1:
                     item = candidate
@@ -468,18 +476,15 @@ def _deliver_one_video_request_notification() -> bool:
                     break
         if item is None:
             item = (
-                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
-                .select_related("student", "assigned_tutor")
-                .filter(status=VideoRequest.Status.RECORDING, recording_sent_at__isnull=True)
+                paid_requests.filter(status=VideoRequest.Status.RECORDING, recording_sent_at__isnull=True)
                 .order_by("updated_at")
                 .first()
             )
             event = "recording"
         if item is None:
             item = (
-                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
-                .select_related("student", "assigned_tutor")
-                .filter(status=VideoRequest.Status.READY, ready_notification_sent_at__isnull=True)
+                paid_requests.filter(status=VideoRequest.Status.READY, ready_notification_sent_at__isnull=True)
+                .exclude(video_external_id="")
                 .order_by("video_ready_at", "updated_at")
                 .first()
             )
