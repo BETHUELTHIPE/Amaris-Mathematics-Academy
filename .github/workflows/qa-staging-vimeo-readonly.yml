@@ -1,0 +1,58 @@
+name: QA | read-only staging Vimeo capability
+
+on:
+  push:
+    branches: [qa/aws-tutor-video-fulfilment-20261209]
+    paths: [.github/workflows/qa-staging-vimeo-readonly.yml, deploy/aws/qa-staging-vimeo-readonly.sh]
+
+permissions: {}
+concurrency:
+  group: amaris-staging-video-vimeo-readonly
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-video-fulfilment-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read only existing stage Vimeo folder through the pinned Django runtime
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          tasks="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns' --output text)"
+          list="$(aws ecs describe-tasks --cluster "$cluster" --tasks $tasks --query 'tasks' --output json)"
+          expected='sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1'
+          jq -e --arg digest "$expected" 'length==2 and all(.[]; .lastStatus=="RUNNING" and .healthStatus=="HEALTHY" and any(.containers[]; .name=="backend" and .imageDigest==$digest))' <<<"$list" >/dev/null
+          task="$(jq -er '.[0].taskArn' <<<"$list")"
+          host="$(jq -er '.[0].containerInstanceArn' <<<"$list")"
+          instance="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$host" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          [[ "$instance" == i-02855f007d15af597 || "$instance" == i-04918fba31c9802e5 ]]
+          bash deploy/aws/ecs/run-on-host.sh "$instance" deploy/aws/qa-staging-vimeo-readonly.sh "${task##*/}"
