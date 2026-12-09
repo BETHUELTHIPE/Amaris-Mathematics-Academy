@@ -1,0 +1,50 @@
+name: Read back staging artifact identity and version metadata
+on:
+  push:
+    branches: [qa/aws-video-release-readiness-20261209]
+    paths: ['.github/workflows/qa-stage-release-version-readback.yml']
+permissions: {contents: read}
+jobs:
+  readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ""
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read approved staging services without outputting environment secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless amaris-ecs-staging-singleton-jobs \
+            --query 'services[].{service:serviceName,task:taskDefinition,desired:desiredCount,running:runningCount,pending:pendingCount,target:loadBalancers[].targetGroupArn}' --output json > "$RUNNER_TEMP/amaris-services.json"
+          test "$(jq -r 'length' "$RUNNER_TEMP/amaris-services.json")" = 2
+          jq 'map(del(.target) | .task |= split("/")[-1])' "$RUNNER_TEMP/amaris-services.json"
+          while IFS=$'\t' read -r service task; do
+            aws ecs describe-task-definition --task-definition "$task" \
+              --query 'taskDefinition.containerDefinitions[].{container:name,declared:environment[?name==`RELEASE_GIT_SHA`].value,version_secret_collision:length(secrets[?name==`RELEASE_GIT_SHA`] || `[]`),environment_files:length(environmentFiles || `[]`)}' --output json |
+              jq --arg service "$service" '{service:$service, declaredVersionMetadata:map(.declared |= map(if test("^[0-9a-f]{40}$") then . else "unexpected-value-omitted" end))}'
+            ids="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[]' --output text)"
+            if [[ -n "$ids" && "$ids" != None ]]; then
+              # ECS returns an authorized allowlist of image identities and only the Git revision override, never other env variables.
+              read -r -a taskrefs <<< "$ids"
+              aws ecs describe-tasks --cluster "$cluster" --tasks "${taskrefs[@]}" \
+                --query 'tasks[].{task:taskDefinitionArn,health:healthStatus,digests:containers[].{container:name,digest:imageDigest},override:overrides.containerOverrides[].{container:name,version:environment[?name==`RELEASE_GIT_SHA`].value}}' --output json |
+                jq 'map(.task |= split("/")[-1] | .override |= map(.version |= ((. // []) | map(if test("^[0-9a-f]{40}$") then . else "unexpected-value-omitted" end))))'
+            fi
+          done < <(jq -r '.[] | [.service,.task] | @tsv' "$RUNNER_TEMP/amaris-services.json")
+          while IFS= read -r tg; do
+            [ -n "$tg" ] || continue
+            aws elbv2 describe-target-health --target-group-arn "$tg" --query 'TargetHealthDescriptions[].TargetHealth.State' --output json
+          done < <(jq -r '.[].target[]?' "$RUNNER_TEMP/amaris-services.json")
+          # The staging IP has no public-trusted hostname certificate; this GET checks metadata, not TLS readiness.
+          curl -kfsS --max-time 12 https://16.171.164.5/health/version/ | jq -e '{published: .git_sha} | select(.published|test("^[0-9a-f]{40}$"))'
