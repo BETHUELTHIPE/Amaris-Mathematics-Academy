@@ -70,7 +70,7 @@ jobs:
           echo "::add-mask::$secret"
           options=(
             --network video-qa -e SERVICE_ROLE=qa -e PYTHONPATH=/app -e DJANGO_DEBUG=false
-            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1 -e DJANGO_SECRET_KEY="$secret"
+            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,testserver -e DJANGO_SECRET_KEY="$secret"
             -e DATABASE_URL=postgresql://qa:qa@video-qa-db:5432/qa -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
             -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false
             -e REDIS_URL=redis://video-qa-kv:6379/0 -e CELERY_BROKER_URL=redis://video-qa-kv:6379/0
