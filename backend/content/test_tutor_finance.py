@@ -330,6 +330,10 @@ class ProductionTutorFinanceTests(TestCase):
         url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
         self.client.force_login(owner)
         self.assertContains(self.client.get(url, secure=True), "This form only records")
+        earnings_url = "/api/v1/tutor/earnings/"
+        tutor_api = APIClient()
+        tutor_api.force_authenticate(user=self.tutor)
+        self.assertEqual(tutor_api.get(earnings_url, secure=True).json()["payment_history"]["payments"], [])
         self.assertEqual(email_tutor_payout_receipt.run(), 0)
         self.assertEqual(self.client.post(url, form, secure=True).status_code, 302)
         payout.refresh_from_db()
@@ -339,6 +343,29 @@ class ProductionTutorFinanceTests(TestCase):
         self.assertEqual(payout.provider_reference, "BANK-EFT-12345")
         self.assertEqual(payout.state, TutorPayout.State.PAID)
         self.assertEqual(payout.earning.state, TutorEarning.State.PAID)
+        dashboard = tutor_api.get(earnings_url, secure=True)
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(dashboard["Cache-Control"], "private, no-store")
+        self.assertIn("Authorization", dashboard["Vary"])
+        history = dashboard.json()["payment_history"]
+        self.assertEqual(history["page"], 1)
+        self.assertEqual(history["total_pages"], 1)
+        self.assertEqual(
+            history["payments"],
+            [{
+                "reference": "BANK-EFT-12345",
+                "amount": "150.00",
+                "service": payout.earning.get_service_display(),
+                "settled_at": payout.confirmed_at.isoformat(),
+            }],
+        )
+        self.assertNotIn(self.student.email.encode(), dashboard.content)
+        self.assertNotIn(b"1000001234", dashboard.content)
+        another = get_user_model().objects.create_user(username="another-private-payment-tutor")
+        tutor_api.force_authenticate(user=another)
+        other_dashboard = tutor_api.get(earnings_url + "?payments_page=1", secure=True)
+        self.assertNotIn(b"BANK-EFT-12345", other_dashboard.content)
+        self.assertEqual(other_dashboard.json()["payment_history"]["payments"], [])
         self.assertEqual(self.client.post(url, form, secure=True).status_code, 200)
         self.assertEqual(email_tutor_payout_receipt.run(), 1)
         self.assertEqual(email_tutor_payout_receipt.run(), 0)
@@ -406,3 +433,32 @@ class ProductionTutorFinanceTests(TestCase):
         self.assertContains(self.client.post(second_url, form, secure=True), "already been recorded")
         second.refresh_from_db()
         self.assertEqual(second.state, TutorPayout.State.AWAITING_PROVIDER)
+
+    def test_confirmed_tutor_payments_pagination_omits_other_incomplete_and_unaudited_rows(self):
+        payout, owner, _form = self.manual_eft_fixture()
+        now = timezone.now()
+        for index in range(15):
+            earning = payout.earning
+            earning.pk = None
+            earning.source_reference = f"PRIVATE-HISTORY-FIXTURE-{index:03}"
+            earning.state = TutorEarning.State.PAID
+            earning.save(force_insert=True)
+            TutorPayout.objects.create(
+                earning=earning,
+                state=TutorPayout.State.PAID if index != 13 else TutorPayout.State.PROCESSING,
+                provider_name=TutorPayout.MANUAL_PROVIDER,
+                provider_reference=f"PRIVATE-EFT-{index:03}",
+                confirmed_at=now - timedelta(minutes=index),
+                recorded_at=now if index != 14 else None,
+                recorded_by=owner if index != 14 else None,
+            )
+        client = APIClient()
+        client.force_authenticate(user=self.tutor)
+        path = "/api/v1/tutor/earnings/"
+        first = client.get(path, secure=True).json()["payment_history"]
+        second = client.get(path + "?payments_page=2", secure=True).json()["payment_history"]
+        self.assertEqual(first["total_pages"], 2)
+        self.assertEqual(len(first["payments"]), 12)
+        self.assertEqual(first["payments"][0]["reference"], "PRIVATE-EFT-000")
+        self.assertEqual(second["page"], 2)
+        self.assertEqual([row["reference"] for row in second["payments"]], ["PRIVATE-EFT-012"])
