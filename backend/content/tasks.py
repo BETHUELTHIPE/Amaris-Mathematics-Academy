@@ -18,7 +18,7 @@ from content.payment_models import Invoice, NotificationOutbox
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
 from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
-from content.services.video_requests import video_request_eta, video_request_queue_position
+from content.services.video_requests import ACTIVE_QUEUE_STATUSES, video_request_eta, video_request_queue_position
 
 # Celery autodiscovery imports content.tasks; register the finance jobs.
 from . import tutor_finance_tasks  # noqa: F401
@@ -459,7 +459,11 @@ def _deliver_one_video_request_notification() -> bool:
             .exclude(ticket_number="")
         )
         item = (
-            paid_requests.filter(status=VideoRequest.Status.QUEUED, confirmation_sent_at__isnull=True)
+            paid_requests.filter(
+                status__in=(*ACTIVE_QUEUE_STATUSES, VideoRequest.Status.READY),
+                queue_entered_at__isnull=False,
+                confirmation_sent_at__isnull=True,
+            )
             .order_by("queue_entered_at")
             .first()
         )
@@ -493,21 +497,33 @@ def _deliver_one_video_request_notification() -> bool:
             return False
 
         if event == "confirmation":
-            position = video_request_queue_position(item)
-            eta_from, eta_to = video_request_eta(item)
+            still_queued = item.status == VideoRequest.Status.QUEUED
+            body_lines = [
+                f"Ticket: {item.ticket_number}",
+                f"Package: {item.get_request_type_display()}",
+                f"Topic: {item.topic}",
+            ]
+            if still_queued:
+                position = video_request_queue_position(item)
+                eta_from, eta_to = video_request_eta(item)
+                body_lines.extend(
+                    [
+                        f"Queue position: {position}",
+                        f"Estimated ready window: {eta_from} to {eta_to}",
+                        "The estimate is a planning range, not a delivery guarantee.",
+                    ]
+                )
+            payment_update = "paid and queued" if still_queued else "payment confirmed"
+            heading = (
+                "Your requested video is in the paid queue"
+                if still_queued
+                else "Your video request payment is confirmed"
+            )
             _send_video_request_message(
                 item,
-                subject=f"Amaris video request paid and queued — {item.ticket_number}",
-                heading="Your requested video is in the paid queue",
-                body_lines=[
-                    f"Ticket: {item.ticket_number}",
-                    f"Package: {item.get_request_type_display()}",
-                    f"Topic: {item.topic}",
-                    f"Queue position: {position}",
-                    f"Estimated ready window: {eta_from} to {eta_to}",
-                    "The estimate is a planning range, not a delivery guarantee.",
-                    "Track progress securely from your Amaris dashboard.",
-                ],
+                subject=f"Amaris video request {payment_update} — {item.ticket_number}",
+                heading=heading,
+                body_lines=[*body_lines, "Track progress securely from your Amaris dashboard."],
                 attach_invoice=True,
             )
             item.confirmation_sent_at = timezone.now()
