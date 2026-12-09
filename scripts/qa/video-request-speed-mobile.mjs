@@ -82,13 +82,22 @@ try {
         }));
       };
       upstream = 0;
+      // Real simultaneous SSR requests through the full frontend, not a fetch stub.
+      const burstStart = performance.now();
+      await Promise.all(Array.from({length:8}, async () => {
+        const response = await fetch(base + "/request-a-video", {signal:AbortSignal.timeout(45_000)});
+        assert.equal(response.status,200);
+        assert.match(await response.text(), /chapter_topic/);
+      }));
+      const coldBurstElapsedMs = Math.round(performance.now()-burstStart);
+      const coldBurstHits = upstream;
       const cold = await go();
-      const coldHits=upstream;
+      const coldHits=upstream-coldBurstHits;
       const warm = [];
       for (let i=0;i<7;i++) warm.push(await go());
       const warmHits=upstream-coldHits;
       const ordered=warm.map(x=>x.ttfb).sort((a,b)=>a-b);
-      console.log(JSON.stringify({name,coldHits,warmHits,coldTtfbMs:Math.round(cold.ttfb),warmTtfbMedianMs:Math.round(ordered[3]), viewport:cold.viewport,content:cold.content, packages:cold.packages}));
+      console.log(JSON.stringify({name,coldBurstRequests:8,coldBurstHits,coldBurstElapsedMs,coldHits,warmHits,coldTtfbMs:Math.round(cold.ttfb),warmTtfbMedianMs:Math.round(ordered[3]), viewport:cold.viewport,content:cold.content, packages:cold.packages}));
       await page.close();
     } finally {
       try { process.kill(-child.pid,"SIGTERM"); } catch {}
