@@ -1,14 +1,14 @@
-name: Verify video notification payment guard in isolated SMTP
+name: Reproduce missing direct object ready-notification gap
 on:
   push:
-    branches: [fix/aws-video-notification-payment-guard-20261209]
+    branches: [qa/aws-video-missing-asset-20261209]
     paths:
       - .github/workflows/qa-video-notification-smtp.yml
       - deploy/aws/qa-video-notification-smtp.py
       - backend/content/tasks.py
       - backend/content/student_views.py
 concurrency:
-  group: qa-video-notification-payment-guard
+  group: qa-video-missing-asset
   cancel-in-progress: true
 permissions:
   contents: read
@@ -93,8 +93,5 @@ jobs:
           docker logs video-qa-worker 2>&1 | grep -E 'deliver_video_request_notifications\[.*succeeded.*: 0'
           docker logs video-qa-worker 2>&1 | grep -E 'deliver_transactional_email\[.*succeeded.*: 0'
           qa settle
-          qa queue_then_record
-          qa recording_then_ready
-          qa verify_ready
-          qa confirm_bad_row_guard
-          qa verify_fast_fulfilment
+          qa mark_missing_asset
+          qa verify_missing_asset
