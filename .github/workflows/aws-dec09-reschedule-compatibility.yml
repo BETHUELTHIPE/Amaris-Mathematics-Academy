@@ -1,4 +1,4 @@
-Authenticated reschedule compatibility on disposable PostgreSQL
+name: Authenticated reschedule compatibility on disposable PostgreSQL
 
 on:
   push:
