@@ -1,0 +1,103 @@
+name: Retest the updated Tutor frontend against AWS staging without switching traffic
+on:
+  push:
+    branches: [qa/aws-tutor-payments-release-20261209]
+    paths: ['.github/workflows/aws-staging-tutor-mobile-retest.yml', 'deploy/aws/qa_tutor_mobile_pair.py']
+permissions: {}
+jobs:
+  compare:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 29
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      CANDIDATE_SHA: d4196034d82c4641dc010493593f2d8ce0c5869c
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d4196034d82c4641dc010493593f2d8ce0c5869c
+          path: candidate
+          persist-credentials: false
+      - name: Build the exact updated ARM64 frontend
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-tutor-mobile:candidate --label "org.opencontainers.image.revision=$CANDIDATE_SHA" --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 frontend
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-tutor-mobile:candidate)" = arm64
+      - name: Scan the exact updated image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-tutor-mobile:candidate
+          format: table
+          exit-code: '1'
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Compare both isolated frontends against the same live staging APIs
+        env:
+          STAGING_TEST_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+          STAGING_TEST_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ "$STAGING_TEST_TUTOR_EMAIL" != "" && "$STAGING_TEST_TUTOR_PASSWORD" != "" ]]
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2' 'playwright==1.57.0' 'psycopg[binary]>=3.2,<4' 'python-dotenv>=1,<2'
+          python3 -m playwright install --with-deps chromium
+          tmp="$(mktemp -d)"
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          trap 'docker rm -f tutor-mobile-old tutor-mobile-new >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          npm install --prefix "$tmp" --ignore-scripts --no-fund --no-audit --no-package-lock axe-core@4.10.3
+          export QA_AXE_JS="$tmp/node_modules/axe-core/axe.min.js"
+          export QA_STAGING_ENV="$tmp/staging-front.env"
+          python3 - <<'PY'
+          import os
+          import re
+          import runpy
+          from pathlib import Path
+          result=runpy.run_path("deploy/aws/qa-tutor-payments-staging-browser.py")
+          raw=result["runtime"]()
+          key=raw.get("SUPABASE_PUBLISHABLE_KEY") or raw.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") or raw.get("SUPABASE_ANON_KEY")
+          assert key and re.fullmatch(r"[A-Za-z0-9._-]{20,1000}",key), "Staging publishable key unavailable."
+          print("::add-mask::"+key)
+          path=Path(os.environ["QA_STAGING_ENV"])
+          path.touch(mode=0o600,exist_ok=False)
+          path.write_text("SUPABASE_URL=https://atyhhjwwxgzeurnwayay.supabase.co\nSUPABASE_PUBLISHABLE_KEY="+key+
+                          "\nCMS_API_URL=https://16.171.164.5/api/v1\n")
+          PY
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          baseline="$registry/amaris-staging-frontend@sha256:9c168fd1861c84dcce5634d1f905b3fd0051f1227d8350d81119a5900bbad488"
+          docker pull "$baseline"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$baseline")" = ee6c3781e6f3ff7c18f37168db07cbd2964c52fa
+          docker run -d --name tutor-mobile-old -p 127.0.0.1:3101:3000 --env-file "$QA_STAGING_ENV" -e SITE_URL=http://localhost:3101 "$baseline"
+          docker run -d --name tutor-mobile-new -p 127.0.0.1:3102:3000 --env-file "$QA_STAGING_ENV" -e SITE_URL=http://localhost:3102 amaris-tutor-mobile:candidate
+          for port in 3101 3102; do
+            for attempt in {1..30}; do
+              if curl -fsS --max-time 5 "http://localhost:$port/tutor/login" >/dev/null; then break; fi
+              [[ "$attempt" -lt 30 ]]
+              sleep 2
+            done
+          done
+          # Keep AWS credentials out of the browser process. Only the test tutor credentials are used there.
+          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN python3 -u deploy/aws/qa_tutor_mobile_pair.py
