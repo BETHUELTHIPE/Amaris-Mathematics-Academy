@@ -6,6 +6,7 @@ on:
       - .github/workflows/qa-video-notification-smtp.yml
       - deploy/aws/qa-video-notification-smtp.py
       - backend/content/tasks.py
+      - backend/content/student_views.py
 concurrency:
   group: qa-video-notification-payment-guard
   cancel-in-progress: true
@@ -80,6 +81,7 @@ jobs:
             -e PUBLIC_SITE_URL=https://academy.example.test
             -v video-qa-media:/app/media
             -v "$GITHUB_WORKSPACE/backend/content/tasks.py:/app/content/tasks.py:ro"
+            -v "$GITHUB_WORKSPACE/backend/content/student_views.py:/app/content/student_views.py:ro"
             -v "$GITHUB_WORKSPACE/deploy/aws/qa-video-notification-smtp.py:/tmp/qa-video-notification-smtp.py:ro"
           )
           qa() { docker run --rm "${options[@]}" "$exact" python /tmp/qa-video-notification-smtp.py "$1"; }
