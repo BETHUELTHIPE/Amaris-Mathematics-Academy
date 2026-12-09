@@ -25,7 +25,8 @@ jobs:
           opener = build_opener(NoRedirect())
 
           def get(path):
-              req = Request(site + path, headers={"Accept":"application/json, text/html;q=0.8"})
+              accept = "*/*" if path in ("/api/docs/", "/api/schema/") else "application/json, text/html;q=0.8"
+              req = Request(site + path, headers={"Accept":accept})
               try:
                   res = opener.open(req, timeout=12)
               except HTTPError as exc:
@@ -55,12 +56,16 @@ jobs:
               *((path, {int(path.strip("/").split("/")[-1])} if path.startswith("/errors/") else {200}, "html") for path in html),
               ("/health/live/", {200}, "json"), ("/health/ready/", {200}, "json"), ("/health/dependencies/", {200}, "json"),
               ("/admin/", {302}, "redirect"), ("/api/v1/settings/", {200}, "json"),
+              ("/api/docs/", {200}, "html"), ("/api/schema/", {200}, "schema"),
+              ("/api/v1/", {200}, "json"),
           ):
               try:
                   status, headers, body = get(path)
                   good = status in wanted
                   if content == "json":
                       good = good and isinstance(json.loads(body), (dict, list))
+                  elif content == "schema":
+                      good = good and (b"openapi:" in body[:250] or b'"openapi"' in body[:250])
                   elif content == "html":
                       good = good and "text/html" in headers.get("Content-Type", "")
                   elif content == "redirect":
