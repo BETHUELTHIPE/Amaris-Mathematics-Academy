@@ -6,6 +6,9 @@ on:
       - .github/workflows/qa-video-notification-smtp.yml
       - deploy/aws/qa-video-notification-smtp.py
       - backend/content/tasks.py
+concurrency:
+  group: qa-video-notification-payment-guard
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -92,3 +95,4 @@ jobs:
           qa recording_then_ready
           qa verify_ready
           qa confirm_bad_row_guard
+          qa verify_fast_fulfilment
