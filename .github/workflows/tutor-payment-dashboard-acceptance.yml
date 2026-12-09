@@ -32,10 +32,19 @@ jobs:
           python -m pip install --quiet -r e2e/requirements.txt
           export CHROME="$(command -v google-chrome || command -v chromium)"
           mkdir -p app/qa-tutor-payments
+          cat > app/qa-tutor-payments/client-ready.tsx <<'TSX'
+          "use client";
+          import { useEffect } from "react";
+          export default function ClientReady() {
+            useEffect(() => { document.body.dataset.qaHydrated = "true"; }, []);
+            return null;
+          }
+          TSX
           cat > app/qa-tutor-payments/page.tsx <<'TSX'
           import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
           import { TutorDashboardTabs } from "@/components/tutor/dashboard-tabs";
           import type { TutorEarnings } from "@/lib/tutor-api";
+          import ClientReady from "./client-ready";
 
           export default async function QATutorPayments({searchParams}: {
             searchParams: Promise<{mode?: string}>;
@@ -54,7 +63,7 @@ jobs:
                 page: 1, total_pages: mode === "empty" ? 1 : 2,
               },
             };
-            return <main className="mx-auto max-w-5xl p-4"><TutorDashboardTabs
+            return <main className="mx-auto max-w-5xl p-4"><ClientReady /><TutorDashboardTabs
               initialSection="Earnings" teaching={<p>Teaching fixture</p>} performance={<p>Performance fixture</p>}
               earnings={<TutorEarningsPanel earnings={earnings} />}
             /></main>;
@@ -62,7 +71,7 @@ jobs:
           TSX
           npm run dev:ci >"$RUNNER_TEMP/payments-ui.log" 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true; rm -f app/qa-tutor-payments/page.tsx' EXIT
+          trap 'kill "$pid" 2>/dev/null || true; rm -f app/qa-tutor-payments/page.tsx app/qa-tutor-payments/client-ready.tsx' EXIT
           for attempt in {1..45}; do
             if curl -fsS --max-time 6 http://127.0.0.1:3000/qa-tutor-payments >/dev/null 2>&1; then break; fi
             kill -0 "$pid"
@@ -79,6 +88,7 @@ jobs:
               for width in (320, 390, 834, 1440):
                   page = browser.new_page(viewport={"width": width, "height": 900}, locale="en-ZA")
                   page.goto(url)
+                  page.wait_for_function("document.body.dataset.qaHydrated === 'true'", timeout=30000)
                   expect(page.get_by_role("button", name="Earnings")).to_have_attribute("aria-pressed", "true")
                   section = page.get_by_role("region", name="Confirmed bank payments")
                   expect(section.get_by_text("QA-EFT-", exact=False)).to_be_visible()
