@@ -389,7 +389,6 @@ class ProductionTutorFinanceTests(TestCase):
         source.pk = None
         source.reference = "PF-FIXTURE-SECOND"
         source.provider_reference = "PF-PROVIDER-FIXTURE-SECOND"
-        source.idempotency_key = "another-manual-test-earning"
         source.save(force_insert=True)
         earning.pk = None
         earning.source_reference = source.reference
