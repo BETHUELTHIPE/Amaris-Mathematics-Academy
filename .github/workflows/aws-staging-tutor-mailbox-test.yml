@@ -1,0 +1,111 @@
+name: Send the approved one-time labelled tutor SMTP test
+on:
+  push:
+    branches: [qa/aws-tutor-payments-release-20261209]
+    paths: ['.github/workflows/aws-staging-tutor-mailbox-test.yml']
+permissions: {}
+concurrency:
+  group: amaris-stockholm-staging-release
+  cancel-in-progress: false
+jobs:
+  once:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209' && github.run_attempt == 1 && github.event.created == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ab4fd2a131fe8174ec119956d3e6b856328a398d
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Send one approved no-payment letterhead test through the staging SMTP account
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          svc="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0]' --output json)"
+          jq -e '.status=="ACTIVE" and .runningCount==2 and .desiredCount==2 and .pendingCount==0 and (.deployments|length)==1' <<< "$svc" >/dev/null
+          definition="$(jq -r .taskDefinition <<< "$svc")"
+          read -ra arns <<< "$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns' --output text)"
+          [[ "${#arns[@]}" == 2 ]]
+          tasks="$(aws ecs describe-tasks --cluster "$cluster" --tasks "${arns[@]}" --query tasks --output json)"
+          jq -e --arg td "$definition" 'length==2 and all(.[]; .taskDefinitionArn==$td and .healthStatus=="HEALTHY" and .lastStatus=="RUNNING")' <<< "$tasks" >/dev/null
+          first="$(jq -c 'sort_by(.containerInstanceArn) | .[0]' <<< "$tasks")"
+          host="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$(jq -r .containerInstanceArn <<< "$first")" --query 'containerInstances[0].ec2InstanceId' --output text)"
+          [[ "$host" =~ ^(i-02855f007d15af597|i-04918fba31c9802e5)$ ]]
+          task="$(jq -r '.taskArn|split("/")[-1]' <<< "$first")"
+          cat > "$RUNNER_TEMP/send-one-approved-test.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$1" =~ ^[0-9a-f]{32}$ ]]
+          backend="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
+          [[ "$backend" =~ ^[0-9a-f]{12,64}$ ]]
+          if ! mkdir /var/tmp/amaris-approved-tutor-test-20261209-01; then
+            echo 'Test already attempted; refusing to send again.' >&2
+            exit 1
+          fi
+          docker exec -i "$backend" python - <<'PY'
+          import hashlib
+          import os
+          from email.utils import parseaddr
+          from pathlib import Path
+
+          for field in Path("/proc/1/environ").read_bytes().split(b"\0"):
+              if b"=" in field:
+                  key, value = field.split(b"=", 1)
+                  os.environ[os.fsdecode(key)] = os.fsdecode(value)
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          import django
+          django.setup()
+          from django.conf import settings
+          from content.services.official_letterhead import ACADEMY_LOGO_URL, official_letterhead_email
+
+          assert settings.SUPABASE_PROJECT_REF == "atyhhjwwxgzeurnwayay"
+          assert settings.EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend"
+          assert settings.EMAIL_HOST and (settings.EMAIL_USE_SSL or settings.EMAIL_USE_TLS)
+          name, address = parseaddr(settings.DEFAULT_FROM_EMAIL)
+          approved = "2351cb430f5976021719b1c7fb36bd3ec0559d79a32b694c38b7f4a0313bb03a"
+          assert name == "Amaris Mathematics Academy", "Approved academy sender name did not match."
+          assert hashlib.sha256(address.casefold().encode()).hexdigest() == approved, "Staging sender is not the approved inbox."
+          message = official_letterhead_email(
+              subject="[TEST] Amaris tutor payment confirmation",
+              heading="Test: Tutor payment confirmation",
+              body_lines=["Hello,", "", "This is a test of the tutor payment confirmation email. No payment was made or recorded. No action is needed.", "", "Amaris Administration"],
+              to=[address],
+          )
+          assert message.to == [address] and not message.cc and not message.bcc
+          alt = next(item.content for item in message.alternatives if item.mimetype == "text/html")
+          assert ACADEMY_LOGO_URL in alt and "No payment was made or recorded." in alt
+          message.extra_headers["Message-ID"] = "<amaris-tutor-letterhead-test-20261209-01@amaris-staging.invalid>"
+          try:
+              accepted = message.send(fail_silently=False)
+          except Exception as exc:
+              raise RuntimeError(f"SMTP result uncertain or refused: {type(exc).__name__}. Do not retry automatically.") from None
+          assert accepted == 1, "SMTP did not confirm one message."
+          print("PASS: Amaris SMTP accepted exactly one approved letterhead test; no payment or ledger change.")
+          PY
+          SH
+          bash -n "$RUNNER_TEMP/send-one-approved-test.sh"
+          bash deploy/aws/ecs/run-on-host.sh "$host" "$RUNNER_TEMP/send-one-approved-test.sh" "$task"
