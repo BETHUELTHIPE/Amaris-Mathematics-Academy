@@ -39,6 +39,7 @@ def test():
     filename = FIXTURE.read_bytes()
     approved = {}
     hop = [0]
+    checkout_references = []
 
     def forward(route):
         """Keep the exact CORS origin while sending ALL academy HTTP to isolated loopback."""
@@ -51,6 +52,12 @@ def test():
         hop[0] += 1
         if url.path == "/api/video-requests/checkout" and route.request.method == "POST":
             print(f"Candidate browser request checkout: HTTP {result.status}", flush=True)
+            if result.status == 201:
+                checkout_references.append(result.json()["request_reference"])
+                if len(checkout_references) == 1:
+                    # Lose the first response only after Django has persisted checkout.
+                    route.abort("failed")
+                    return
         if url.path == "/api/tutor-videos" and route.request.method == "POST":
             action = route.request.post_data_json.get("action")
             print(f"Candidate {action}: HTTP {result.status}", flush=True)
@@ -116,7 +123,10 @@ def test():
             "name": "qa-support.pdf", "mimeType": "application/pdf",
             "buffer": b"%PDF-1.4\nsynthetic QA document\n%%EOF",
         })
-        form.get_by_role("button", name="Review secure payment").click()
+        submit = form.get_by_role("button", name="Review secure payment")
+        submit.click()
+        expect(form.get_by_role("alert")).to_be_visible()
+        submit.click()
         expect(buyer.get_by_role("heading", name="Confirm your requested video")).to_be_visible()
         hosted = buyer.locator('form:has(input[name="m_payment_id"])')
         action = urlsplit(hosted.get_attribute("action"))
@@ -124,6 +134,8 @@ def test():
         reference = hosted.locator('input[name="m_payment_id"]').get_attribute("value")
         assert re.fullmatch(r"[A-Za-z0-9_-]{1,120}", reference)
         assert hosted.locator('input[name="amount"]').get_attribute("value") == "450.00"
+        assert checkout_references == [reference, reference]
+        print("PASS: loss after Django saved checkout retried the identical reference.", flush=True)
         print("PASS: student sent a real frontend request with a private attachment; sandbox checkout staged at R450.", flush=True)
         # Do not navigate to the provider; exercise the app's verified-callback handler
         # using the labelled synthetic adapter against the isolated request only.
