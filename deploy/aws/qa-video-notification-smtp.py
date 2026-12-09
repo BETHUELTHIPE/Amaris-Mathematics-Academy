@@ -188,6 +188,80 @@ def verify_fast_fulfilment():
     print("PASS: payment/invoice email still sent once when fulfilment advanced before the first mail scan.")
 
 
+def _make_ready(item, key):
+    item.status = VideoRequest.Status.READY
+    item.video_ready_at = timezone.now()
+    item.video_provider = VideoRequest.VideoProvider.DIRECT
+    item.video_external_id = key
+    item.full_clean()
+    item.save()
+
+
+def seed_missing_and_healthy():
+    from django.core.files.base import ContentFile
+    from qa_video_storage_settings import RECOVERABLE
+
+    target = VideoRequest.objects.get(student__email=VIDEO_EMAIL)
+    other = VideoRequest.objects.get(gateway_verified_at__isnull=True)
+    dto = VideoRequestWorkflowTests().callback(other)
+    process_video_request_notification(dto, gateway=VideoGateway())
+    other.refresh_from_db()
+    _make_ready(target, RECOVERABLE)
+    _make_ready(other, "qa-ready/healthy.mp4")
+    assert not storages["student_private"].exists(target.video_external_id)
+    storages["student_private"].save(other.video_external_id, ContentFile(b"Healthy isolated asset"))
+    qa = VideoRequestWorkflowTests()
+    download = reverse("video-request-video", args=[target.reference])
+    assert qa.authenticated_client(target.student).get(download, secure=True).status_code == 404
+    print("PASS: accepted paid READY metadata for missing direct object, but actual Django playback endpoint returned 404.")
+
+
+def verify_missing_and_inject_timeout():
+    from django.core.files.base import ContentFile
+    from qa_video_storage_settings import FAILURE, RECOVERABLE
+
+    wait_total(4)
+    target = VideoRequest.objects.get(student__email=VIDEO_EMAIL)
+    other = VideoRequest.objects.exclude(pk=target.pk).get()
+    title = f"Your Amaris video is ready — {other.ticket_number}"
+    validate(title, other.student.email, excludes=(other.video_external_id,))
+    assert other.ready_notification_sent_at and target.ready_notification_sent_at is None
+    print("PASS: no false alert for the missing object; another student's valid ready alert was not blocked.")
+    FAILURE.touch()
+    assert storages["student_private"].save(RECOVERABLE, ContentFile(b"Restored isolated asset")) == RECOVERABLE
+
+
+def verify_timeout_and_restore():
+    from qa_video_storage_settings import FAILURE
+
+    time.sleep(35)
+    target = VideoRequest.objects.get(student__email=VIDEO_EMAIL)
+    assert FAILURE.exists()
+    try:
+        storages["student_private"].size(target.video_external_id)
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("Expected the isolated provider's configured timeout.")
+    assert len(rows()) == 4 and target.ready_notification_sent_at is None
+    print("PASS: transient metadata failure left ready email pending instead of reporting readiness.")
+    FAILURE.unlink()
+
+
+def verify_storage_recovery():
+    wait_total(5)
+    target = VideoRequest.objects.get(student__email=VIDEO_EMAIL)
+    validate(f"Your Amaris video is ready — {target.ticket_number}", VIDEO_EMAIL, excludes=(target.video_external_id,))
+    assert target.ready_notification_sent_at
+    qa = VideoRequestWorkflowTests()
+    download = reverse("video-request-video", args=[target.reference])
+    response = qa.authenticated_client(target.student).get(download, secure=True)
+    assert response.status_code == 200 and b"".join(response.streaming_content) == b"Restored isolated asset"
+    time.sleep(34)
+    assert len(rows()) == 5
+    print("PASS: restored object streamed to the owner and triggered exactly one branded ready email.")
+
+
 def beat():
     selected = {k: v for k, v in settings.CELERY_BEAT_SCHEDULE.items() if k in BATCH}
     assert set(selected) == BATCH
@@ -199,4 +273,4 @@ assert connection.settings_dict["HOST"] == "video-qa-db"
 assert connection.settings_dict["NAME"] == "qa"
 assert settings.EMAIL_HOST == "video-qa-mail"
 assert settings.DEFAULT_FROM_EMAIL.endswith("<admin@example.test>")
-{f.__name__: f for f in (stage_pending, settle, queue_then_record, recording_then_ready, verify_ready, confirm_bad_row_guard, verify_fast_fulfilment, beat)}[sys.argv[1]]()
+{f.__name__: f for f in (stage_pending, settle, queue_then_record, recording_then_ready, verify_ready, confirm_bad_row_guard, verify_fast_fulfilment, seed_missing_and_healthy, verify_missing_and_inject_timeout, verify_timeout_and_restore, verify_storage_recovery, beat)}[sys.argv[1]]()
