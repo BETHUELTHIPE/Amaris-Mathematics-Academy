@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import traceback
 import uuid
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -90,10 +91,12 @@ def test():
         context = ctx(browser)
         page = context.new_page()
         page.goto(ORIGIN + ("/tutor/login" if is_tutor else "/login?next=%2Fdashboard"), wait_until="domcontentloaded")
-        page.locator('input[name="email"]').fill(os.environ[f"{role}_QA_EMAIL"])
-        page.locator('input[name="password"]').fill(os.environ[f"{role}_QA_PASSWORD"])
-        page.get_by_role("button", name="Sign in to tutor dashboard" if is_tutor else "Log in securely").click()
+        form = page.locator('form:has(input[name="password"])')
+        form.locator('input[name="email"]').fill(os.environ[f"{role}_QA_EMAIL"])
+        form.locator('input[name="password"]').fill(os.environ[f"{role}_QA_PASSWORD"])
+        form.get_by_role("button", name="Sign in to tutor dashboard" if is_tutor else "Log in securely").click()
         page.wait_for_url(ORIGIN + ("/tutor/dashboard" if is_tutor else "/dashboard"), timeout=25000)
+        print(f"PASS: browser signed in as {role.lower()} fixture.", flush=True)
         return page
 
     with sync_playwright() as p:
@@ -180,5 +183,7 @@ if __name__ == "__main__":
     try:
         {"test":test,"cleanup":cleanup}[mode]()
     except Exception as exc:
-        print(f"BLOCK: {stage}: {type(exc).__name__}; private URLs and credentials are not logged.", flush=True)
+        frames = [f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(exc.__traceback__)
+                  if frame.filename.endswith("qa-requested-tutor-browser.py")]
+        print(f"BLOCK: {stage}: {type(exc).__name__} at {', '.join(frames)}; private URLs and credentials are not logged.", flush=True)
         raise SystemExit(1) from None
