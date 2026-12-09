@@ -326,7 +326,8 @@ export async function streamStudentRequestedVideo(reference: string): Promise<Re
   return fetch(
     `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
     {
-      headers: { Accept: "video/mp4", Authorization: `Bearer ${token}` },
+      // DRF negotiates the request before Django can return its authenticated video FileResponse.
+      headers: { Accept: "*/*", Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(30_000),
     },
