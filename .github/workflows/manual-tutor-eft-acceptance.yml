@@ -1,0 +1,26 @@
+name: Manual tutor EFT acceptance (isolated; no transfers)
+on:
+  push:
+    branches: [fix/aws-staging-superuser-manual-tutor-eft-20261209]
+permissions: {contents: read}
+jobs:
+  django:
+    name: Isolated manual EFT security and ledger acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: 'false'
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_ci
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+    services:
+      postgres:
+      
