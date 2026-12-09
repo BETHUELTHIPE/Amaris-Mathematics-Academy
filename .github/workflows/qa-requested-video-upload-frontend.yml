@@ -1,0 +1,18 @@
+name: Isolated tutor requested-video frontend
+on:
+  push:
+    branches: [fix/aws-tutor-request-upload-frontend-20261209]
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/fix/aws-tutor-request-upload-frontend-20261209'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: node --test tests/tutor-requested-video.test.mjs
+        working-directory: frontend
+      - run: docker build -f deploy/aws/frontend.Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=https://example.test -t amaris-requested-video-qa frontend

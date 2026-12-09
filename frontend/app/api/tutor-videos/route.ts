@@ -36,8 +36,14 @@ export async function POST(request: Request) {
     }
     const body = JSON.parse(raw + decoder.decode()) as Record<string, unknown> | null;
     const action = body?.action;
-    if (!body || (action !== "start" && action !== "finish")) {
+    if (!body || (action !== "start" && action !== "finish" && action !== "request-start" && action !== "request-finish")) {
       return result({ detail: "Choose a valid upload action." }, 400);
+    }
+    if (action === "request-start" || action === "request-finish") {
+      const start = action === "request-start";
+      const payload = start ? { request_id: body.request_id, filename: body.filename, size: body.size }
+        : { request_id: body.request_id, ticket: body.ticket };
+      return result(await tutorFetch(`/tutor/requested-videos/${start ? "start" : "finish"}/`, "POST", payload), start ? 201 : 200);
     }
     const payload = action === "start" ? {
       provider: body.provider, filename: body.filename, size: body.size, title: body.title,

@@ -321,13 +321,16 @@ export async function downloadStudentVideoRequestInvoice(reference: string): Pro
   );
 }
 
-export async function streamStudentRequestedVideo(reference: string): Promise<Response> {
+export async function streamStudentRequestedVideo(reference: string, range?: string): Promise<Response> {
   const token = await accessToken();
   return fetch(
     `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
     {
       // DRF negotiates the request before Django can return its authenticated video FileResponse.
-      headers: { Accept: "*/*", Authorization: `Bearer ${token}` },
+      headers: {
+        Accept: "*/*", Authorization: `Bearer ${token}`, "Accept-Encoding": "identity", ...(range ? { Range: range } : {}),
+      },
+      redirect: "error",
       cache: "no-store",
       signal: AbortSignal.timeout(30_000),
     },

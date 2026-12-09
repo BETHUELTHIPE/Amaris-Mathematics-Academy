@@ -226,3 +226,20 @@ export function getTutorVideoLibrary(): Promise<TutorVideoLibrary> {
 export function saveTutorAcademicRecord(reference: string, record: TutorAcademicRecord): Promise<TutorAcademicRecord> {
   return tutorFetch<TutorAcademicRecord>(`/tutor/bookings/${encodeURIComponent(reference)}/academic/`, "PATCH", record);
 }
+
+
+export type AssignedTutorVideo = {
+  id: string;
+  topic: string;
+  subject: string;
+  programme: string;
+  level: string;
+  status: string;
+  status_label: string;
+  can_upload: boolean;
+};
+export type AssignedTutorVideoLibrary = { s3_enabled: boolean; requests: AssignedTutorVideo[] };
+
+export function getAssignedTutorVideos(): Promise<AssignedTutorVideoLibrary> {
+  return tutorFetch<AssignedTutorVideoLibrary>("/tutor/requested-videos/");
+}
