@@ -1,3 +1,4 @@
+import uuid
 from io import BytesIO
 from unittest.mock import patch
 
@@ -58,8 +59,8 @@ class RequestedVideoUploadTests(TestCase):
         group, _ = Group.objects.get_or_create(name="Tutors")
         for tutor in (self.tutor, self.other_tutor):
             tutor.groups.add(group)
-        self.student = StudentRecord.objects.create(email="buyer@example.test")
-        self.other_student = StudentRecord.objects.create(email="notbuyer@example.test")
+        self.student = StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email="buyer@example.test")
+        self.other_student = StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email="notbuyer@example.test")
         self.item = self.make_request("paid")
         self.unpaid = self.make_request("unpaid", paid=False)
         self.s3 = StorageStub()
