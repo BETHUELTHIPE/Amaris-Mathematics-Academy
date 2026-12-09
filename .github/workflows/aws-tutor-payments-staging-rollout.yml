@@ -19,7 +19,7 @@ jobs:
       AWS_PAGER: ''
       AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
       EXPECTED_TUTOR_FRONTEND_DIGEST: sha256:9c168fd1861c84dcce5634d1f905b3fd0051f1227d8350d81119a5900bbad488
-      ISOLATED_SHA: 984ccc9561358d5c8fb42574e996dad8781212f9
+      ISOLATED_SHA: 4ede708c3c7a9b342a7eb59fb47313674242a4a1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -46,7 +46,7 @@ jobs:
               info="$(gh api "$api/runs/$run")"
               jq -e --arg sha "$sha" --arg file ".github/workflows/$file" '.head_sha == $sha and .path == $file and .event == "push"' <<< "$info" >/dev/null
               if [[ "$(jq -r .status <<< "$info")" == completed ]]; then
-                jq -e '.conclusion == "success"' <<< "$info" >/dev/null
+                jq -e '.conclusion == "success"' <<< "$info" >/dev/null || { echo "Release gate failed: $file run $run" >&2; return 1; }
                 return
               fi
               sleep 10
@@ -57,7 +57,7 @@ jobs:
           check_run 48302597070 89ae4dd9a0d934b04da37b6afcc26572daedb41e manual-tutor-eft-acceptance.yml
           check_run 48314295465 ee6c3781e6f3ff7c18f37168db07cbd2964c52fa tutor-payment-dashboard-acceptance.yml
           check_run 48314324872 6f900465ab0762d234b7cc185aac7f95c0d41e31 aws-tutor-payments-release-images.yml
-          check_run 48314715000 "$ISOLATED_SHA" aws-tutor-payments-image-acceptance.yml
+          check_run 48314954350 "$ISOLATED_SHA" aws-tutor-payments-image-acceptance.yml
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
         if: env.AWS_DEPLOYMENT_ROLE != ''
         with:
