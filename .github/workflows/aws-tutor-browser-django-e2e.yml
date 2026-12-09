@@ -1,0 +1,113 @@
+name: E2E tutor pages with real browser, Django and isolated PostgreSQL
+on:
+  push:
+    branches: [qa/aws-tutor-payments-release-20261209]
+    paths: ['.github/workflows/aws-tutor-browser-django-e2e.yml', 'deploy/aws/qa-tutor-dashboard-e2e.py', 'deploy/aws/qa-tutor-e2e-ledger.py']
+permissions: {}
+jobs:
+  tutor:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      FRONT_SHA: d4196034d82c4641dc010493593f2d8ce0c5869c
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d4196034d82c4641dc010493593f2d8ce0c5869c
+          path: frontend-release
+          persist-credentials: false
+      - name: Build the exact frontend source with the release Dockerfile
+        working-directory: frontend-release
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FRONT_SHA"
+          docker build -f deploy/aws/frontend.Dockerfile --label "org.opencontainers.image.revision=$FRONT_SHA" --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 -t amaris-tutor-e2e:front frontend
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Execute real signed-in forms and inspect PostgreSQL results using disposable storage
+        env:
+          STAGING_TEST_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+          STAGING_TEST_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$STAGING_TEST_TUTOR_EMAIL" && test -n "$STAGING_TEST_TUTOR_PASSWORD"
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2' 'playwright==1.57.0' 'psycopg[binary]>=3.2,<4' 'python-dotenv>=1,<2'
+          python3 -m playwright install --with-deps chromium
+          tmp="$(mktemp -d)"
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          backend="$registry/amaris-staging-frontend@sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1"
+          trap 'docker rm -f tutor-e2e-{api,db,kv,front} >/dev/null 2>&1 || true; docker network rm tutor-e2e >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          export QA_SHARED_ENV="$tmp/auth.env"
+          export QA_DATA_FILE="$tmp/qa.json"
+          python3 - <<'PY'
+          import os, re, runpy
+          from pathlib import Path
+          cfg=runpy.run_path("deploy/aws/qa-tutor-payments-staging-browser.py")["runtime"]()
+          key=cfg.get("SUPABASE_PUBLISHABLE_KEY") or cfg.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") or cfg.get("SUPABASE_ANON_KEY")
+          assert key and re.fullmatch(r"[A-Za-z0-9._-]{20,1000}",key), "Staging publishable key unavailable"
+          print("::add-mask::"+key)
+          f=Path(os.environ["QA_SHARED_ENV"])
+          f.touch(mode=0o600,exist_ok=False)
+          f.write_text("SUPABASE_URL=https://atyhhjwwxgzeurnwayay.supabase.co\nSUPABASE_PUBLISHABLE_KEY="+key+"\n")
+          PY
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker pull "$backend"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$backend")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          docker network create tutor-e2e
+          docker run -d --name tutor-e2e-db --network tutor-e2e -e POSTGRES_DB=tutor_e2e -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa postgres:17-alpine
+          docker run -d --name tutor-e2e-kv --network tutor-e2e valkey/valkey:8-alpine
+          for attempt in {1..30}; do
+            if docker exec tutor-e2e-db pg_isready -U qa -d tutor_e2e && docker exec tutor-e2e-kv valkey-cli ping | grep -qx PONG; then break; fi
+            [[ "$attempt" -lt 30 ]]
+            sleep 2
+          done
+          export QA_TUTOR_EMAIL="$STAGING_TEST_TUTOR_EMAIL"
+          export QA_ADMIN_PASSWORD="$(openssl rand -hex 30)"
+          django_secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$QA_ADMIN_PASSWORD"
+          echo "::add-mask::$django_secret"
+          docker run -d --name tutor-e2e-api --network tutor-e2e -p 127.0.0.1:8100:8000 \
+            --env-file "$QA_SHARED_ENV" -e DJANGO_SECRET_KEY="$django_secret" -e DJANGO_DEBUG=true \
+            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,tutor-e2e-api -e PUBLIC_SITE_URL=http://localhost:3101 \
+            -e DATABASE_URL=postgres://qa:qa@tutor-e2e-db:5432/tutor_e2e -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
+            -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false \
+            -e REDIS_URL=redis://tutor-e2e-kv:6379/0 -e CELERY_BROKER_URL=redis://tutor-e2e-kv:6379/0 -e CELERY_RESULT_BACKEND=redis://tutor-e2e-kv:6379/1 \
+            -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend -e TUTOR_MANUAL_EFT_RECORDING_ENABLED=true \
+            -v "$GITHUB_WORKSPACE/deploy/aws/qa-tutor-e2e-ledger.py:/tmp/qa-tutor-e2e-ledger.py:ro" \
+            "$backend" gunicorn amaris_cms.asgi:application --config /app/gunicorn.conf.py
+          docker exec tutor-e2e-api python manage.py migrate --noinput --verbosity 0
+          docker exec -e QA_LEDGER_MODE=seed -e QA_TUTOR_EMAIL -e QA_ADMIN_PASSWORD tutor-e2e-api python manage.py shell -c 'exec(open("/tmp/qa-tutor-e2e-ledger.py").read())' | awk '/^QA_DATA / {sub(/^QA_DATA /,""); print}' > "$QA_DATA_FILE"
+          jq -e '.payout and .start and .leave' "$QA_DATA_FILE" >/dev/null
+          docker run -d --name tutor-e2e-front --network tutor-e2e -p 127.0.0.1:3101:3000 \
+            --env-file "$QA_SHARED_ENV" -e CMS_API_URL=http://tutor-e2e-api:8000/api/v1 -e SITE_URL=http://localhost:3101 amaris-tutor-e2e:front
+          for port_path in "8100/health/ready/" "3101/tutor/login"; do
+            for attempt in {1..30}; do
+              if curl -fsS --max-time 4 "http://localhost:$port_path" >/dev/null; then break; fi
+              [[ "$attempt" -lt 30 ]]
+              sleep 2
+            done
+          done
+          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN python3 -u deploy/aws/qa-tutor-dashboard-e2e.py
+          docker exec -e QA_LEDGER_MODE=verify tutor-e2e-api python manage.py shell -c 'exec(open("/tmp/qa-tutor-e2e-ledger.py").read())'
