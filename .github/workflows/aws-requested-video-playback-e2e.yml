@@ -2,13 +2,13 @@ name: Verify paid requested-video playback and access in browser
 on:
   push:
     branches: [qa/aws-tutor-payments-release-20261209]
-    paths: ['.github/workflows/aws-requested-video-playback-e2e.yml', 'deploy/aws/qa-requested-video-playback.py', 'deploy/aws/qa-requested-video-ledger.py','deploy/aws/qa-student-dashboard-auth.py','deploy/aws/qa_student_dashboard_settings.py']
+    paths: ['.github/workflows/aws-requested-video-playback-e2e.yml', 'deploy/aws/qa-requested-video-ledger.py','deploy/aws/qa-student-dashboard-auth.py','deploy/aws/qa_student_dashboard_settings.py']
 permissions: {}
 jobs:
   student:
     if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-payments-release-20261209'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 27
+    timeout-minutes: 10
     environment: {name: staging, deployment: false}
     permissions: {contents: read, id-token: write}
     env:
@@ -76,7 +76,7 @@ jobs:
       - name: Test the immutable release images in the browser with isolated PostgreSQL
         run: |
           set -euo pipefail
-          python3 -m playwright install --with-deps chromium
+          timeout 120s python3 -m playwright install --with-deps chromium
           tmp="$(mktemp -d)"
           registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
           ecr="$registry/amaris-staging-frontend"
@@ -85,9 +85,9 @@ jobs:
           trap 'docker rm -f student-e2e-{api,db,kv,front} >/dev/null 2>&1 || true; docker network rm student-e2e >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true; rm -rf "$tmp" "$QA_SHARED_ENV"' EXIT
           export QA_DATA_FILE="$tmp/qa.json"
           command -v ffmpeg >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y ffmpeg; }
-          ffmpeg -loglevel error -f lavfi -i color=c=blue:s=96x64:r=12 -t 2 -pix_fmt yuv420p -c:v libx264 -movflags +faststart "$tmp/qa-sample.mp4"
+          timeout 20s ffmpeg -loglevel error -f lavfi -i color=c=blue:s=96x64:r=12 -t 2 -pix_fmt yuv420p -c:v libx264 -movflags +faststart "$tmp/qa-sample.mp4"
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
-          docker pull "$backend"
+          timeout 90s docker pull "$backend"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$backend")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$frontend")" = 9fe83dc65d51aa9d39e66c10e0af06e586a74e17
           docker network create student-e2e
@@ -148,7 +148,7 @@ jobs:
           print(f"Django video content negotiation: explicit MP4 {results[0]}; wildcard {results[1]}")
           assert results==[(406,False),(200,True)]
           PY
-          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN python3 -u deploy/aws/qa-requested-video-playback.py
+          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN timeout 135s python3 -u deploy/aws/qa-requested-video-playback.py
       - name: Remove both exact temporary Auth identities
         if: always() && (env.OWNER_QA_ID != '' || env.OTHER_QA_ID != '')
         env:
