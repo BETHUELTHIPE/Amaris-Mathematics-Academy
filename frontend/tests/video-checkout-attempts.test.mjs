@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { File } from "node:buffer";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import { createVideoCheckoutAttempts } from "../lib/video-checkout-attempts.mjs";
 
 function details(topic = "Algebra") {
@@ -47,4 +48,11 @@ test("oversized or too many attachments are rejected before any file is read", a
   const blocked = { size: 11 * 1024 * 1024, arrayBuffer: () => assert.fail("must not read rejected file") };
   await assert.rejects(checkout.keyFor(details(), [blocked]), /25 MB/);
   await assert.rejects(checkout.keyFor(details(), Array(6).fill(upload("x"))), /up to five/);
+});
+
+test("checkout controls wait for client hydration before accepting input", async () => {
+  const file = await readFile(new URL("../components/site/video-request-form.tsx", import.meta.url), "utf8");
+  assert.match(file, /const serverSnapshot = \(\) => false/);
+  assert.match(file, /<fieldset disabled=\{!hydrated \|\| submitting\}/);
+  assert.match(file, /if \(!hydrated \|\| inFlight\.current\) return/);
 });
