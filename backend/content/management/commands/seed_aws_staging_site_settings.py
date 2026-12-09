@@ -69,7 +69,7 @@ class Command(BaseCommand):
         try:
             SiteSettings(**defaults).clean_fields()
         except ValidationError:
-            raise CommandError("The verified public brand values did not pass the site settings model validation.") from None
+            raise CommandError("The verified public brand values did not pass model validation.") from None
         _, created = records.get_or_create(pk=1, defaults=defaults)
         if created:
             self.stdout.write(self.style.SUCCESS("Created the AWS staging site settings singleton."))
