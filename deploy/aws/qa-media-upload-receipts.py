@@ -102,7 +102,9 @@ def submit_course(tutor):
     return record_id
 
 def submit_request(tutor):
-    student = StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email=STUDENT, first_name="Private")
+    student, _ = StudentRecord.objects.get_or_create(
+        email=STUDENT, defaults={"supabase_user_id": uuid.uuid4(), "first_name": "Private"}
+    )
     paid = timezone.now()
     unique = uuid.uuid4().hex
     item = VideoRequest.objects.create(
@@ -132,6 +134,9 @@ def seed_off():
     with connection.cursor() as cursor:
         cursor.execute("SELECT relrowsecurity FROM pg_class WHERE oid = %s::regclass", [Notice._meta.db_table])
         assert cursor.fetchone() == (True,)
+        for role in ("anon", "authenticated"):
+            cursor.execute("SELECT has_table_privilege(%s, %s, 'SELECT')", [role, Notice._meta.db_table])
+            assert cursor.fetchone() == (False,)
     print("PASS: option defaults off, both successful uploads remained private and sent nothing; outbox has PostgreSQL RLS.")
 
 def seed_on():
