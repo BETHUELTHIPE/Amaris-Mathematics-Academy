@@ -271,7 +271,7 @@ class StudentNotificationsView(StudentAPIView):
                 )
 
         video_events = (
-            ("confirmation_sent_at", "Video request queued", "Your paid video request is in the tutor queue."),
+            ("confirmation_sent_at", "Video request queued", "Your paid video request entered the tutor queue."),
             ("position_one_sent_at", "Your video request is next", "Your request has reached the front of the queue."),
             ("recording_sent_at", "Video recording started", "A tutor has started preparing your explanation."),
             (
