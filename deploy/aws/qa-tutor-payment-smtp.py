@@ -48,7 +48,7 @@ def seed():
     assert not payout.receipt_emailed_at and payout.state == TutorPayout.State.AWAITING_PROVIDER
     assert not messages()
     url = reverse("admin:content_tutorpayout_record_eft", args=(payout.pk,))
-    client = Client(enforce_csrf_checks=True)
+    client = Client(enforce_csrf_checks=True, HTTP_HOST="localhost")
     client.force_login(owner)
     assert client.get(url, secure=True).status_code == 200
     form["csrfmiddlewaretoken"] = client.cookies[settings.CSRF_COOKIE_NAME].value
