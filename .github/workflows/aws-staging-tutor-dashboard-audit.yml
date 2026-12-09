@@ -2,7 +2,7 @@ name: Audit all signed-in tutor dashboard pages on AWS staging
 on:
   push:
     branches: [qa/aws-tutor-payments-release-20261209]
-    paths: ['.github/workflows/aws-staging-tutor-dashboard-audit.yml']
+    paths: ['.github/workflows/aws-staging-tutor-dashboard-audit.yml', 'deploy/aws/qa-tutor-full-dashboard.py', 'deploy/aws/qa_tutor_surfaces.py']
 permissions: {}
 jobs:
   browser:
