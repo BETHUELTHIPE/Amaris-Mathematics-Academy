@@ -16,6 +16,7 @@ import hashlib
 import os
 import sys
 import traceback
+from decimal import Decimal
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
@@ -37,7 +38,8 @@ from django.test import Client, override_settings
 from django.urls import reverse
 from rest_framework.test import APIRequestFactory, force_authenticate
 from content.authentication import SupabaseStudentPrincipal
-from content.models import Course, CourseCategory, CourseModule, Enrollment, Invoice, Lesson, NotificationOutbox, Payment, StudentRecord, VideoAsset
+from content.models import Course, CourseCategory, CourseModule, Enrollment, Lesson, Payment, StudentRecord, VideoAsset
+from content.payment_models import Invoice, NotificationOutbox
 from content.services.payments import _payfast_mode, create_checkout, process_payfast_notification
 from content.student_views import StudentLessonView
 
@@ -62,7 +64,7 @@ try:
         asset=VideoAsset.objects.select_related("submitted_by").get(pk=submission, title=title, aws_media_key=object_key)
         assert not asset.is_published and asset.submitted_by.username==title
         category=CourseCategory.objects.create(slug=name, name="Temporary QA category")
-        course=Course.objects.create(category=category, slug=name, title="Temporary QA paid course", status=Course.Status.PUBLISHED, is_published=True, price="450.00")
+        course=Course.objects.create(category=category, slug=name, title="Temporary QA paid course", status=Course.Status.PUBLISHED, is_published=True, price=Decimal("450.00"))
         module=CourseModule.objects.create(course=course, title="QA Module", order=1, is_published=True)
         lesson=Lesson.objects.create(title="Protected QA lesson", slug="qa-video", module=module, video=asset, is_published=True, is_free_preview=False)
         paid,unpaid=[StudentRecord.objects.create(email=f"{name}-{tag}@example.test", supabase_user_id=uuid4(), first_name="QA", last_name=tag) for tag in ("buyer","unpaid")]
