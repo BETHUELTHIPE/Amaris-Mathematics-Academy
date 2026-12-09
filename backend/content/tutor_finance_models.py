@@ -123,6 +123,8 @@ class TutorEarning(TimeStampedModel):
 
 
 class TutorPayout(TimeStampedModel):
+    MANUAL_PROVIDER = "Amaris manual EFT"
+
     class State(models.TextChoices):
         AWAITING_PROVIDER = "awaiting_provider", "Awaiting payout integration"
         PROCESSING = "processing", "Processing"
@@ -136,7 +138,20 @@ class TutorPayout(TimeStampedModel):
     bank_last_four = models.CharField(max_length=4, blank=True)
     confirmed_at = models.DateTimeField(blank=True, null=True)
     receipt_emailed_at = models.DateTimeField(blank=True, null=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+", blank=True, null=True
+    )
+    recorded_at = models.DateTimeField(blank=True, null=True)
     failure_code = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("provider_reference",),
+                condition=models.Q(provider_name="Amaris manual EFT") & ~models.Q(provider_reference=""),
+                name="tutor_manual_eft_reference_unique",
+            )
+        ]
 
     def __str__(self):
         return f"{self.earning.source_reference}: {self.state}"
