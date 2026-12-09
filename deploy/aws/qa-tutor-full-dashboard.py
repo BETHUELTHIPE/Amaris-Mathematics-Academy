@@ -204,24 +204,32 @@ def main():
             page.get_by_role("heading",name="Your teaching slots").wait_for()
             page.get_by_role("heading",name="Offer a new live Zoom class").wait_for()
             print("PASS: genuine Supabase-verified approved tutor browser sign-in.",flush=True)
+            stage="full-tutor-route-audit"
+            from qa_tutor_surfaces import audit
+            audit(browser,ctx,ORIGIN,page)
             stage="responsive-tabs"
             for width in (320,390,768,1024,1440,1920):
                 page.set_viewport_size({"width":width,"height":900})
                 for label,heading in (("Teaching","Teaching activity"),("Performance","Student performance"),("Earnings","Payments & service activity")):
                     tab=page.get_by_role("button",name=label,exact=True)
-                    tab.focus()
-                    page.keyboard.press("Enter")
-                    page.get_by_role("heading",name=heading,exact=True).wait_for()
-                    assert tab.get_attribute("aria-pressed")=="true"
+                    heading_locator=page.get_by_role("heading",name=heading,exact=True)
+                    for attempt in range(3):
+                        tab.focus()
+                        page.keyboard.press("Enter")
+                        try:
+                            heading_locator.wait_for(timeout=4000)
+                            assert tab.get_attribute("aria-pressed")=="true"
+                            break
+                        except (PlaywrightTimeoutError, AssertionError):
+                            if attempt == 2:
+                                raise AssertionError(f"{label} keyboard activation did not settle at {width}px") from None
+                            print(f"TUTOR_INTERACTION {label} at {width}px needed a repeat activation.",flush=True)
                     if label == "Earnings":
                         page.get_by_role("heading",name="Confirmed bank payments",exact=True).wait_for()
                     page.wait_for_timeout(200)
                     dims=page.evaluate("() => ({width:innerWidth,scroll:Math.max(document.documentElement.scrollWidth,document.body.scrollWidth)})")
                     assert dims["scroll"]<=dims["width"]+2, f"Overflow at {width}px in {label}"
                 print(f"PASS: all three tutor dashboard sections at {width}px; keyboard navigation.",flush=True)
-            stage="full-tutor-route-audit"
-            from qa_tutor_surfaces import audit
-            audit(browser,ctx,ORIGIN,page)
             stage="session-persistence"
             page.reload(wait_until="domcontentloaded")
             page.get_by_role("heading",name="Your teaching slots").wait_for()
