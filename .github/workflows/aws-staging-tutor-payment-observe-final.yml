@@ -59,7 +59,7 @@ jobs:
           cid="$(docker ps -q --filter "label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/$1" --filter label=com.amazonaws.ecs.container-name=backend)"
           [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]]
           docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$cid"
-          docker exec "$cid" python - <<'PY'
+          docker exec -i "$cid" python - <<'PY'
           import json
           from urllib.request import Request, urlopen
           req = Request("http://127.0.0.1:8000/health/version/", headers={"Host":"16.171.164.5", "X-Forwarded-Proto":"https"})
@@ -82,4 +82,4 @@ jobs:
               done < <(jq -c '.[]' <<< "$details")
             fi
           done
-          curl -fsS --max-time 15 'https://16.171.164.5/health/version/' | jq '{git_sha,status}'
+          curl -fsS --max-time 15 "https://16.171.164.5/health/version/?verify=$GITHUB_RUN_ID" | jq '{git_sha,status}'
