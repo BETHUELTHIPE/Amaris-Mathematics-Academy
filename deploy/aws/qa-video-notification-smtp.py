@@ -1,4 +1,6 @@
 """Verify course and requested-video mail using isolated Postgres, Valkey and SMTP."""
+from email import policy
+from email.parser import BytesParser
 import json
 import os
 import sys
@@ -58,12 +60,14 @@ def validate(prefix, recipient, invoice=False, excludes=()):
     for expected in ("Amaris Mathematics Academy", "Amaris QA address"):
         assert expected in html and expected in plain, expected
     assert all(v not in html and v not in plain for v in excludes)
-    attachments = msg.get("Attachments") or []
-    assert len(attachments) == int(invoice), (prefix, attachments)
+    raw = api(f"message/{matched[0]['ID']}/raw", False)
+    mime = BytesParser(policy=policy.default).parsebytes(raw)
+    attachments = list(mime.iter_attachments())
+    assert len(attachments) == int(invoice), (prefix, len(attachments))
     if invoice:
         att = attachments[0]
-        assert att["FileName"].endswith(".pdf") and att["ContentType"] == "application/pdf"
-        assert api(f"message/{matched[0]['ID']}/part/{att['PartID']}", False).startswith(b"%PDF-")
+        assert att.get_filename().endswith(".pdf") and att.get_content_type() == "application/pdf"
+        assert att.get_payload(decode=True).startswith(b"%PDF-")
 
 def stage_pending():
     assert not Payment.objects.exists() and not VideoRequest.objects.exists() and not rows()
