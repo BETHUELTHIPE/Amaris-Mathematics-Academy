@@ -62,13 +62,16 @@ def seed():
 def beat():
     task = settings.CELERY_BEAT_SCHEDULE["email-tutor-payout-receipts"]
     assert task["options"]["queue"] == "notifications" and task["schedule"] == 60.0
-    app.conf.beat_schedule = {"email-tutor-payout-receipts": task}
     app.Beat(schedule="/tmp/synthetic-payout-beat", loglevel="INFO").run()
+
+
+def payout_messages():
+    return [row for row in messages() if row.get('Subject') == SUBJECT]
 
 
 def verify():
     for _ in range(40):
-        rows = messages()
+        rows = payout_messages()
         if rows:
             break
         time.sleep(3)
@@ -95,7 +98,7 @@ def verify():
     assert payout.receipt_emailed_at, "Worker never marked receipt accepted."
     print("PASS: real SMTP inbox captured one tutor-only confirmation in branded HTML and plain text.")
     time.sleep(65)
-    assert len(messages()) == 1, "A subsequent Beat scan sent a duplicate receipt."
+    assert len(payout_messages()) == 1, "A subsequent Beat scan sent a duplicate receipt."
     print("PASS: a second scheduled run did not send another email.")
 
 
