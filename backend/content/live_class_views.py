@@ -4,6 +4,7 @@ from django.core.files.storage import storages
 from django.db.models import Q
 from django.http import FileResponse
 from django.utils import timezone
+from django.utils.cache import patch_vary_headers
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status
@@ -47,7 +48,8 @@ class LiveClassSlotResponseSerializer(serializers.Serializer):
 
 
 class LiveClassSlotView(APIView):
-    authentication_classes = ()
+    # Guests remain public; signed-in students are throttled by their identity.
+    authentication_classes = (SupabaseStudentAuthentication,)
     permission_classes = (AllowAny,)
 
     @extend_schema(
@@ -108,7 +110,11 @@ class LiveClassSlotView(APIView):
             for slot in queryset
             if slot.duration_hours
         ]
-        return Response(payload)
+        response = Response(payload)
+        patch_vary_headers(response, ("Authorization",))
+        if request.user.is_authenticated:
+            response["Cache-Control"] = "private, no-store"
+        return response
 
 
 class LiveClassCheckoutRequestSerializer(serializers.Serializer):
