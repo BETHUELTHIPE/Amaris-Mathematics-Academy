@@ -8,9 +8,11 @@ export async function refreshSupabaseSession(request: NextRequest) {
   const correlationReference = createCorrelationReference();
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-amaris-correlation-id", correlationReference);
-  const isStudentDashboard = request.nextUrl.pathname === "/dashboard" || request.nextUrl.pathname.startsWith("/dashboard/");
+  const isPrivateDashboard = ["/dashboard", "/tutor/dashboard"].some(
+    path => request.nextUrl.pathname === path || request.nextUrl.pathname.startsWith(path + "/"),
+  );
   const protectDashboardResponse = (response: NextResponse) => {
-    if (isStudentDashboard) response.headers.set("Cache-Control", "private, no-store");
+    if (isPrivateDashboard) response.headers.set("Cache-Control", "private, no-store");
     return response;
   };
   const createResponse = () => {

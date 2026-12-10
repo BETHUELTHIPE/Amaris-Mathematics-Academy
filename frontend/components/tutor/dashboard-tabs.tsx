@@ -1,25 +1,21 @@
-"use client";
+import Link from "next/link";
 
-import { useState, type ReactNode } from "react";
+const sections = [["teaching", "Teaching"], ["performance", "Performance"], ["earnings", "Earnings"]] as const;
+export type TutorSection = typeof sections[number][0];
 
-const sections = ["Teaching", "Performance", "Earnings"] as const;
-type Section = typeof sections[number];
+export function tutorSection(section?: string, paymentsPage?: string): TutorSection {
+  if (section === "teaching" || section === "performance" || section === "earnings") return section;
+  return paymentsPage !== undefined ? "earnings" : "teaching";
+}
 
-export function TutorDashboardTabs({ teaching, performance, earnings, initialSection = "Teaching" }: {
-  teaching: ReactNode; performance: ReactNode; earnings: ReactNode; initialSection?: Section;
-}) {
-  const [active, setActive] = useState<Section>(initialSection);
-  const panels = { Teaching: teaching, Performance: performance, Earnings: earnings };
-  return <div className="min-w-0 space-y-4">
-    <nav aria-label="Tutor dashboard sections" className="grid grid-cols-3 gap-1 rounded-2xl border border-[#dce4ef] bg-white p-1 sm:gap-2 sm:p-2">
-      {sections.map(section => <button
-        key={section}
-        type="button"
-        aria-pressed={active === section}
-        onClick={() => setActive(section)}
-        className={`min-h-11 min-w-0 rounded-xl px-1 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd] sm:px-4 sm:text-sm ${active === section ? "bg-[#0b2a5b] text-white" : "text-[#263852] hover:bg-[#edf3ff]"}`}
-      >{section}</button>)}
-    </nav>
-    {panels[active]}
-  </div>;
+export function TutorDashboardTabs({ active }: { active: TutorSection }) {
+  return <nav aria-label="Tutor dashboard sections" className="grid grid-cols-3 gap-1 rounded-2xl border border-[#dce4ef] bg-white p-1 sm:gap-2 sm:p-2">
+    {sections.map(([section, title]) => <Link
+      key={section}
+      href={`/tutor/dashboard?section=${section}#dashboard-section`}
+      prefetch={false}
+      aria-current={active === section ? "page" : undefined}
+      className={`flex min-h-11 min-w-0 items-center justify-center rounded-xl px-1 text-center text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd] sm:px-4 sm:text-sm ${active === section ? "bg-[#0b2a5b] text-white" : "text-[#263852] hover:bg-[#edf3ff]"}`}
+    >{title}</Link>)}
+  </nav>;
 }
