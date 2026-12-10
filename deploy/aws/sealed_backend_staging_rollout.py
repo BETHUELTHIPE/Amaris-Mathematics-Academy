@@ -145,7 +145,9 @@ def abandon_web(baseline):
         ecs.stop_service_deployment(serviceDeploymentArn=item["serviceDeploymentArn"], stopType="ROLLBACK")
         print("Requested native staging rollback without altering alarm configuration.", flush=True)
     elif not item and any(d["status"] == "SUCCESSFUL" for d in ongoing):
-        print("New web release committed; preserved healthy web instead of overlapping a second rollout.", flush=True)
+        if not healthy(WEB, 2, WEB_BASE):
+            ecs.update_service(cluster=CLUSTER, service=WEB, taskDefinition=WEB_BASE)
+            print("Requested an exact baseline blue-green return after the new web failed public smoke.", flush=True)
 
 
 def verify_artifact():
@@ -186,8 +188,8 @@ def deploy():
              all(free >= 1 and cpu >= total_cpu and mem >= total_mem for free, cpu, mem in resource_headroom()),
              150, "No placement capacity after approved pause")
         need(healthy(WEB, 2, WEB_BASE), "Old web replicas are not both healthy before rollout")
-        current = ecs.update_service(cluster=CLUSTER, service=WEB, taskDefinition=new_w)["service"]
         started_web = True
+        ecs.update_service(cluster=CLUSTER, service=WEB, taskDefinition=new_w)
         print(f"Started native blue-green staging rollout to {new_w.rsplit('/', 1)[-1]}.", flush=True)
         def web_ready():
             added = [x for x in services_deployments() if x["serviceDeploymentArn"] not in baseline]
@@ -195,8 +197,8 @@ def deploy():
                 raise RuntimeError("Native staging deployment ended without promoting the candidate")
             return bool(added and added[0]["status"] == "SUCCESSFUL" and healthy(WEB,2,new_w,("backend",)))
         wait(web_ready, 780, "Timed out waiting for native blue-green deployment to finish")
-        web_done = True
         public_smoke()
+        web_done = True
         print("PASS: both active staging backend replicas use the exact sealed digest; public readiness passed.", flush=True)
         restore_jobs(new_j)
         wait(lambda: healthy(JOBS,1,new_j,("celery-worker","celery-beat")),225,"New staging jobs did not become healthy")
@@ -209,6 +211,7 @@ def deploy():
             if started_web and not web_done:
                 try:
                     abandon_web(baseline)
+                    wait(lambda: healthy(WEB,2,WEB_BASE),480,"Original two web replicas not yet stable after rollback")
                 except Exception as exc:
                     print("Rollback request requires readback:", type(exc).__name__, flush=True)
             restore_jobs(j["taskDefinition"])
