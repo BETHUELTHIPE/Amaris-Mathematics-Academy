@@ -1,5 +1,6 @@
 import "server-only";
 import { cache } from "react";
+import { fetchDjango } from "@/lib/request-correlation";
 
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
@@ -133,7 +134,7 @@ export async function tutorFetch<T>(
   const base = normalizeCmsApiBaseUrl(configured);
   let response: Response;
   try {
-    response = await fetch(`${base}${path}`, {
+    response = await fetchDjango(`${base}${path}`, {
       method,
       headers: {
         Accept: "application/json",
