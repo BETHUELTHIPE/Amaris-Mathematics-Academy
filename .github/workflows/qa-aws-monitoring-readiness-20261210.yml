@@ -39,6 +39,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --quiet 'boto3>=1.43.119,<2'
           python -u - <<'PY'
+          import json
           from collections import Counter
           from datetime import datetime, timedelta, timezone
           import boto3
@@ -125,6 +126,75 @@ jobs:
           except ClientError as exc:
               print("SNS observation blocked:",exc.response["Error"]["Code"])
 
+          day = now-timedelta(days=1)
+          try:
+              # Count only this application's staging alarms, never log HistoryData or message text.
+              action_rows=set()
+              target_rows=0
+              for page in cw.get_paginator("describe_alarm_history").paginate(HistoryItemType="Action",
+                      StartDate=day,EndDate=now,PaginationConfig={"MaxItems":5000}):
+                  for entry in page.get("AlarmHistoryItems",[]):
+                      if entry.get("AlarmName") in known:
+                          action_rows.add((entry["AlarmName"],entry["Timestamp"]))
+                          if topic in entry.get("HistoryData",""):
+                              target_rows+=1
+              print("CloudWatch staging alarm actions 24h (scan capped 5000):",len(action_rows),"routes-to-topic=",target_rows)
+          except ClientError as exc:
+              print("CloudWatch alarm action history blocked:",exc.response["Error"]["Code"])
+
+          function_name="amaris-file-storage-alerts"
+          try:
+              for metric in ("Invocations","Errors","Throttles"):
+                  reply=cw.get_metric_statistics(Namespace="AWS/Lambda",MetricName=metric,
+                      Dimensions=[{"Name":"FunctionName","Value":function_name}],StartTime=day,EndTime=now,Period=3600,Statistics=["Sum"])
+                  print("File alert Lambda 24h:",metric,sum(p["Sum"] for p in reply.get("Datapoints",[])))
+              public = session.client("lambda").get_policy(FunctionName=function_name)
+              statements = json.loads(public["Policy"]).get("Statement",[])
+              trigger_types=Counter()
+              buckets=set()
+              for statement in statements:
+                  principal=statement.get("Principal",{})
+                  if not isinstance(principal,dict):
+                      continue
+                  value=principal.get("Service",[])
+                  services=[value] if isinstance(value,str) else value
+                  for name in services:
+                      if name in ("s3.amazonaws.com","events.amazonaws.com","sns.amazonaws.com","logs.amazonaws.com","sqs.amazonaws.com"):
+                          trigger_types[name]+=1
+                  if "s3.amazonaws.com" in services:
+                      for choices in statement.get("Condition",{}).values():
+                          arn=next((v for k,v in choices.items() if k.lower()=="aws:sourcearn"),None)
+                          if isinstance(arn,str) and arn.startswith("arn:aws:s3:::amaris-") and "*" not in arn:
+                              buckets.add(arn.removeprefix("arn:aws:s3:::"))
+              print("File alert Lambda resource-policy trigger types:", dict(trigger_types))
+              destinations=Counter()
+              for bucket in sorted(buckets):
+                  try:
+                      config=session.client("s3").get_bucket_notification_configuration(Bucket=bucket)
+                      for item in config.get("LambdaFunctionConfigurations",[]):
+                          if item["LambdaFunctionArn"].split(":function:",1)[-1].split(":")[0]==function_name:
+                              for event in item.get("Events",[]):
+                                  destinations[event]+=1
+                  except ClientError as exc:
+                      print("Whitelisted bucket event metadata unavailable:",exc.response["Error"]["Code"])
+              print("Configured S3 file alert events across readable Amaris buckets:",len(buckets),dict(destinations))
+              publications=set()
+              observed=0
+              for page in logs.get_paginator("filter_log_events").paginate(logGroupName="/aws/lambda/"+function_name,
+                      startTime=int(day.timestamp()*1000),endTime=int(now.timestamp()*1000),
+                      filterPattern='"sns_accepted"',PaginationConfig={"MaxItems":5000}):
+                  for row in page.get("events",[]):
+                      observed+=1
+                      try:
+                          msg=json.loads(row["message"])
+                      except (ValueError,TypeError):
+                          continue
+                      if msg.get("status")=="sns_accepted" and msg.get("sns_message_id"):
+                          publications.add(msg["sns_message_id"])
+              print("File alert Lambda 24h app log counts (cap 5000): matched=",observed,"distinctSNS=",len(publications))
+          except ClientError as exc:
+              print("File alert source observation blocked:",exc.response["Error"]["Code"])
+
           names = ("amaris-web-staging","amaris-celery-staging","amaris-beat-staging")
           for name in names:
               try:
@@ -148,5 +218,21 @@ jobs:
                         if "/" in r["logStreamName"] and r["logStreamName"].split("/")[1] in ("celery-worker","celery-beat")
                         and (r.get("lastEventTimestamp") or 0) >= int((now-timedelta(minutes=90)).timestamp()*1000))
           print("CloudWatch recent Celery streams by role:",sorted(roles.items()))
+          try:
+              patterns={"celery-worker":'"succeeded in"',"celery-beat":'"Sending due task"'}
+              for role,pattern in patterns.items():
+                  selected=[v["logStreamName"] for v in reply["logStreams"]
+                            if "/"+role+"/" in v["logStreamName"]
+                            and (v.get("lastEventTimestamp") or 0) >= int((now-timedelta(minutes=90)).timestamp()*1000)]
+                  count=0
+                  if selected:
+                      for page in logs.get_paginator("filter_log_events").paginate(
+                              logGroupName="/amaris/mathematics-academy/staging",logStreamNames=selected,
+                              startTime=int((now-timedelta(minutes=90)).timestamp()*1000),endTime=int(now.timestamp()*1000),
+                              filterPattern=pattern,PaginationConfig={"MaxItems":100}):
+                          count+=len(page.get("events",[]))
+                  print("Recent Celery activity log marker count (90m, capped 100):",role,count)
+          except ClientError as exc:
+              print("Celery activity marker observation blocked:",exc.response["Error"]["Code"])
           print("Inventory complete. No alarm fired, no email sent, no deployment attempted.")
           PY
