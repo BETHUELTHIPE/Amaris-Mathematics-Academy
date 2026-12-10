@@ -1,6 +1,7 @@
 import { cache } from "react";
 import { academyBrand, type AcademyBrand } from "@/lib/brand";
 import { courses, type Course } from "@/lib/courses";
+import { currentRequestId } from "@/lib/request-correlation";
 import { fetchPublishedCms } from "@/lib/published-cms-cache";
 import { prepareAnnouncements } from "@/lib/announcements";
 
@@ -48,7 +49,7 @@ type CmsBootstrap = {
 const cmsBaseUrl = process.env.CMS_API_URL?.replace(/\/$/, "");
 
 async function cmsFetch<T>(path: string): Promise<T | null | undefined> {
-  return cmsBaseUrl ? fetchPublishedCms<T>(cmsBaseUrl, path) : null;
+  return cmsBaseUrl ? fetchPublishedCms<T>(cmsBaseUrl, path, await currentRequestId()) : null;
 }
 
 const getManagedBootstrap = cache(async (): Promise<CmsBootstrap | null> =>
