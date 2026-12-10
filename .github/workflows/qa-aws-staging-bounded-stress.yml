@@ -1,0 +1,149 @@
+name: Bounded Amaris AWS staging HTTP stress test
+on:
+  push:
+    branches: [qa/aws-staging-bounded-stress-20261210]
+    paths: [.github/workflows/qa-aws-staging-bounded-stress.yml]
+permissions:
+  contents: read
+concurrency:
+  group: amaris-staging-load-test
+  cancel-in-progress: false
+jobs:
+  stress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Probe staging, escalate read-only traffic and check recovery
+        shell: bash
+        run: |
+          python3 -u - <<'PY'
+          import csv, http.client, json, math, ssl, time
+          from concurrent.futures import ThreadPoolExecutor
+          from urllib.parse import urlsplit
+          
+          # This test deliberately sends no cookies, credentials, POSTs or redirects.
+          # The known staging IP serves a non-public certificate. Do not use this client for authenticated requests.
+          HOST="16.171.164.5"
+          CTX=ssl._create_unverified_context()
+          FRONT=["/","/about","/courses","/courses?search=algebra","/courses/university-calculus-foundations","/pricing","/contact","/how-it-works","/announcements","/book-online-live-class","/request-video","/ai-guide","/student/dashboard","/dashboard","/tutor/dashboard","/tutor/login","/tutor/apply","/login","/register","/forgot-password","/privacy","/terms","/admin/login/"]
+          API=["/api/v1/bootstrap/","/api/v1/settings/","/api/v1/courses/","/api/v1/course-categories/","/api/v1/announcements/","/api/v1/faqs/","/api/v1/pricing-plans/","/api/v1/live-classes/slots/","/api/v1/video-requests/packages/"]
+          PROTECTED=["/api/v1/student/courses/","/api/v1/student/orders/","/api/v1/student/notifications/","/api/v1/student/library/","/api/v1/student/video-requests/","/api/v1/tutor/dashboard/","/api/v1/tutor/earnings/","/api/v1/tutor/library/","/api/v1/tutor/personnel/","/api/v1/tutor/videos/"]
+          HEALTH=["/health/live/","/health/ready/"]
+          rows=[]
+          
+          def go(path):
+              assert path.startswith("/") and not path.startswith("//")
+              con=http.client.HTTPSConnection(HOST,timeout=5,context=CTX)
+              start=time.monotonic()
+              try:
+                  con.request("GET",path,headers={"User-Agent":"Amaris-Owner-Staging-Load/1.0","Accept-Encoding":"gzip","Connection":"close"})
+                  r=con.getresponse()
+                  body=r.read(2097153)
+                  location=r.getheader("Location","")
+                  dest=urlsplit(location)
+                  if dest.netloc and dest.hostname!=HOST:
+                      return (-2,round((time.monotonic()-start)*1000,1),len(body))
+                  return (r.status,round((time.monotonic()-start)*1000,1),len(body))
+              except (OSError,http.client.HTTPException) as exc:
+                  return (0,round((time.monotonic()-start)*1000,1),0)
+              finally:
+                  con.close()
+          
+          def run(path,group,stage):
+              code,ms,size=go(path)
+              ok=(code in {401,403}) if group=="protected" else (code==200 and size>0) if group in {"api","health"} else code in {200,301,302,303,307,308}
+              return [stage,group,path,code,ms,size,ok]
+          
+          def pct(data,q):
+              if not data: return None
+              vals=sorted(x[4] for x in data)
+              return vals[math.ceil(len(vals)*q)-1]
+          
+          def summarize(data):
+              codes={}
+              for x in data:
+                  codes[str(x[3])]=codes.get(str(x[3]),0)+1
+              return {"n":len(data),"failed":sum(not x[6] for x in data),"p50_ms":pct(data,.5),"p95_ms":pct(data,.95),"p99_ms":pct(data,.99),"codes":codes}
+          
+          def save(report):
+              with open("amaris-stress-results.csv","w",newline="") as f:
+                  w=csv.writer(f);w.writerow(["stage","group","route","status","ms","bytes","expected"]);w.writerows(rows)
+              with open("amaris-stress-summary.json","w") as f: json.dump(report,f,indent=2)
+          
+          report={"host":HOST,"stages":[]}
+          for p in HEALTH:
+              rows.append(run(p,"health","before"))
+          print("HEALTH_BEFORE",rows,flush=True)
+          if not all(x[6] for x in rows):
+              save(report)
+              raise SystemExit("Safety gate: staging health is not green. No load sent.")
+          
+          cases=[(p,g) for g,paths in (("page",FRONT),("api",API),("protected",PROTECTED)) for p in paths]
+          inventory=[]
+          for p,g in cases:
+              item=run(p,g,"inventory")
+              rows.append(item); inventory.append(item)
+              time.sleep(.08)
+          print("INVENTORY",json.dumps([[x[1],x[2],x[3]] for x in inventory]),flush=True)
+          report["inventory"]=[[x[1],x[2],x[3]] for x in inventory]
+          if any(x[1]=="protected" and 200<=x[3]<300 for x in inventory):
+              save(report)
+              raise SystemExit("Safety gate: protected route accepted an anonymous request. No load sent.")
+          pool=[(x[2],x[1]) for x in inventory if x[6]]
+          if len(pool)<12 or any(x[3] in {0,429,502,503,504} for x in inventory):
+              save(report)
+              raise SystemExit("Safety gate: baseline was unstable or scope unavailable. No load sent.")
+          
+          # Pace batches at no more than a 20/s ceiling, with gate checks between batches.
+          # Original repo's named profiles can begin at 2,500 users; deliberately do not run them on shared staging.
+          index=0; stop=False
+          for workers,duration in [(4,12),(12,18),(24,24)]:
+              data=[];start=time.monotonic();inflight=0
+              watch=[]
+              with ThreadPoolExecutor(max_workers=workers) as ex:
+                  while time.monotonic()-start<duration:
+                      tick=time.monotonic()
+                      batch=[pool[(index+i)%len(pool)] for i in range(workers)]
+                      index+=workers
+                      group=list(ex.map(lambda case:run(*case,str(workers)),batch))
+                      rows+=group;data+=group
+                      if any(x[1]=="protected" and 200<=x[3]<300 for x in group):
+                          stop=True;why="unexpected protected success";break
+                      watch+=group
+                      if sum(x[3]==0 or x[3]==429 or 500<=x[3]<600 for x in watch[-max(workers,20):])>=3:
+                          stop=True;why="three server/transport failures or rate limits in the recent sample";break
+                      if len(data)>=32 and pct(data,.95)>2500:
+                          stop=True;why="response p95 exceeded 2.5 seconds";break
+                      time.sleep(max(0,max(1.0,workers/20)-(time.monotonic()-tick)))
+              elapsed=time.monotonic()-start
+              entry={"worker_ceiling":workers,"elapsed_s":round(elapsed,2),"rps":round(len(data)/elapsed,2),**summarize(data)}
+              report["stages"].append(entry)
+              print("STAGE",json.dumps(entry),flush=True)
+              if stop:
+                  report["stop"]=why; print("SAFETY_STOP",why,flush=True); break
+          
+          for delay in (0,12):
+              time.sleep(delay)
+              recovery=[run(p,"health","after-"+str(delay)) for p in HEALTH]
+              rows+=recovery
+              report["recovery_"+str(delay)]=recovery
+              print("HEALTH_AFTER",recovery,flush=True)
+          
+          data=[x for x in rows if x[0].isdigit()]
+          report["per_route"]={p:summarize([x for x in data if x[2]==p]) for p,g in pool}
+          for p, stats in report["per_route"].items(): print("ROUTE",p,json.dumps(stats),flush=True)
+          save(report)
+          gate=not stop and all(x["failed"]/max(1,x["n"])<=.01 and x["p95_ms"]<=1000 and x["p99_ms"]<=2000 for x in report["stages"])
+          print("HTTP_LOAD_GATE", "pass" if gate else "fail",flush=True)
+          if not gate or not all(x[6] for x in report["recovery_12"]):
+              raise SystemExit(1)
+          PY
+      - name: Save latency evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aws-staging-stress-evidence
+          path: |
+            amaris-stress-results.csv
+            amaris-stress-summary.json
+          retention-days: 30
