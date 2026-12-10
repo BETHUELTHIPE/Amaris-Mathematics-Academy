@@ -6,8 +6,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Count, Prefetch, Q
 from django.http import Http404, HttpResponseNotAllowed, HttpResponseRedirect
 from django.utils import timezone
-from django.utils.decorators import method_decorator
-from django.views.decorators.cache import cache_page, never_cache
+from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
@@ -30,6 +29,7 @@ from .models import (
     SiteSettings,
     Testimonial,
 )
+from .public_cache import public_cache
 from .serializers import (
     AmarisAssistantRequestSerializer,
     AmarisAssistantResponseSerializer,
@@ -48,10 +48,6 @@ from .serializers import (
     TestimonialSerializer,
 )
 from .services.assistant import answer_published_website_question, answer_website_question
-
-
-def public_cache(seconds: int):
-    return method_decorator(cache_page(seconds, cache="public_content", key_prefix="public-api-v1"), name="dispatch")
 
 
 def live_filter(now=None):
