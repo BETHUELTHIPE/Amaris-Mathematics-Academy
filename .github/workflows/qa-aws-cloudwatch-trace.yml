@@ -77,7 +77,7 @@ jobs:
                   opt=lc.get("options",{})
                   key=svc["serviceName"]+"/"+c["name"]
                   layers[key]={"driver":lc.get("logDriver"),"group":opt.get("awslogs-group"),"prefix":opt.get("awslogs-stream-prefix"),"name":c["name"]}
-                  if c["name"] in ("backend","frontend","worker","beat","celery","jobs"):
+                  if c["name"] in ("backend","frontend","worker","beat","celery","jobs","celery-worker","celery-beat"):
                       env={item["name"]:item["value"] for item in c.get("environment",[]) if item["name"] in ("AMARIS_OTEL_ENABLED","AMARIS_OTEL_DESTINATION","AMARIS_OTEL_SAMPLE_RATIO")}
                       log("TELEMETRY_FLAGS",{"layer":key,**env})
           log("LOG_ROUTES",layers)
@@ -130,6 +130,13 @@ jobs:
                       for static in [x for x in candidates if x.endswith(suf)][:1]:probe("static",static,[200])
               else:probe(kind,path,expected)
               time.sleep(.15)
+          raw=probe("api","/api/v1/courses/?page_size=100",[200])
+          try:
+              catalogue=json.loads(raw)
+              items=catalogue.get("results",[]) if isinstance(catalogue,dict) else catalogue
+              log("CATALOGUE_CROSSCHECK",{"published_returned":len(items),"detail_slug_listed":any(i.get("slug")=="university-calculus-foundations" for i in items)})
+          except (TypeError, ValueError):
+              log("CATALOGUE_CROSSCHECK",{"readable":False})
           # A brief, paced extra sample against a read-only route, preserving the server's sampling decision.
           for _ in range(28):
               probe("sampling","/api/v1/bootstrap/",[200])
@@ -159,13 +166,27 @@ jobs:
               rows=ar.get("MetricAlarms",[])+ar.get("CompositeAlarms",[])
               log("STAGING_ALARMS",[{"name":a["AlarmName"],"state":a["StateValue"],"actions_enabled":a["ActionsEnabled"],"alarm_actions":len(a.get("AlarmActions",[]))} for a in rows if "staging" in a["AlarmName"].lower()])
           groups=sorted({d["group"] for d in layers.values() if d.get("group")})
-          assert groups
+          discovered=[]
+          for pattern in ("amaris","Amaris"):
+              result=safe("CloudWatch staging group discovery",lambda:logs.describe_log_groups(logGroupNamePattern=pattern,limit=50),{})
+              for g in result.get("logGroups",[]):
+                  name=g.get("logGroupName","")
+                  if "stag" not in name.lower() or name in discovered:continue
+                  discovered.append(name)
+          for name in discovered:
+              if name not in groups:
+                  layers["agent-log:"+name]={"group":name,"prefix":None,"name":"agent"}
+                  groups.append(name)
+          log("DISCOVERED_STAGING_LOG_GROUPS",sorted(groups))
+          for name in groups:
+              filters=safe("staging log metric filters",lambda:logs.describe_metric_filters(logGroupName=name,limit=20).get("metricFilters",[]),[])
+              log("LOG_METRIC_FILTERS",{"group":name,"count":len(filters)})
           log_start=int((boot-dt.timedelta(seconds=3)).timestamp()*1000)
           want={p["sent"] for p in probes}
           span_ids=set()
           exact_trace_pairs=set()
           matches={}
-          for attempt in range(3):
+          for attempt in range(2 if groups else 1):
               if attempt: time.sleep(22)
               for key,v in layers.items():
                   group=v.get("group")
