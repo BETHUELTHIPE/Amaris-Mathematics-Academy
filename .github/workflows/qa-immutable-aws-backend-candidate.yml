@@ -1,0 +1,168 @@
+name: QA immutable AWS backend candidate
+on:
+  push:
+    branches: [qa/aws-backend-release-candidate-20261210]
+    paths: ['backend/**', '.github/workflows/qa-immutable-aws-backend-candidate.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    name: PostgreSQL and Valkey source tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: qa_amaris
+          POSTGRES_DB: qa_amaris
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qa_amaris -d qa_amaris"
+          --health-interval 5s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 4s --health-retries 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: 'false'
+      DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1,testserver'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      DATABASE_URL: 'postgresql://qa_amaris@127.0.0.1:5432/qa_amaris'
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      DJANGO_CACHE_URL: 'redis://127.0.0.1:6379/0'
+      DJANGO_PUBLIC_CACHE_URL: 'redis://127.0.0.1:6379/1'
+      CELERY_BROKER_URL: 'redis://127.0.0.1:6379/2'
+      CELERY_RESULT_BACKEND: 'redis://127.0.0.1:6379/3'
+      EMAIL_BACKEND: 'django.core.mail.backends.locmem.EmailBackend'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Run migration invariants and full source suite
+        run: |
+          set -euo pipefail
+          export DJANGO_SECRET_KEY="$(openssl rand -hex 48)"
+          python -m pip install -r requirements-dev.txt
+          python manage.py check --deploy --fail-level ERROR
+          python manage.py makemigrations --check --dry-run
+          python manage.py collectstatic --noinput
+          python manage.py test --noinput
+      - name: Enforce the existing release OpenAPI schema contract
+        run: |
+          export DJANGO_SECRET_KEY="$(openssl rand -hex 48)"
+          python manage.py spectacular --validate --fail-on-warn --file "$RUNNER_TEMP/backend-candidate-openapi.yml"
+
+  package:
+    name: Build, scan and prove native ARM64 image without overlays
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      IMAGE: 'amaris-backend:candidate'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build direct from committed source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet && git diff --cached --quiet
+          docker build -f backend/Dockerfile --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE" backend
+          test "$(docker image inspect --format '{{.Architecture}}' "$IMAGE")" = arm64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")" = "$GITHUB_SHA"
+          echo "Candidate image ID: $(docker image inspect --format '{{.Id}}' "$IMAGE")"
+      - name: Rehearse observed PostgreSQL ledgers inside built image, then start Gunicorn
+        run: |
+          set -euo pipefail
+          network=amaris-candidate-qa
+          docker network create --internal "$network"
+          trap 'docker rm -f qa-web qa-postgres qa-valkey >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name qa-postgres --network "$network" -e POSTGRES_USER=qa_amaris \
+            -e POSTGRES_DB=qa_amaris -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine
+          docker run --detach --name qa-valkey --network "$network" valkey/valkey:8-alpine
+          for i in {1..30}; do
+            if docker exec qa-postgres pg_isready -h 127.0.0.1 -U qa_amaris -d qa_amaris && docker exec qa-valkey valkey-cli ping | grep -qx PONG; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          test "${ready:-}" = true
+          docker exec qa-postgres psql -v ON_ERROR_STOP=1 -U qa_amaris -d qa_amaris -c "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;"
+          export DJANGO_SECRET_KEY="$(openssl rand -hex 48)"
+          common=(--network "$network" -e DJANGO_SECRET_KEY -e DJANGO_DEBUG=false -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,testserver
+            -e SUPABASE_DATABASE_REQUIRED=false -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
+            -e DJANGO_CACHE_URL=redis://qa-valkey:6379/0 -e DJANGO_PUBLIC_CACHE_URL=redis://qa-valkey:6379/1
+            -e CELERY_BROKER_URL=redis://qa-valkey:6379/2 -e CELERY_RESULT_BACKEND=redis://qa-valkey:6379/3
+            -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend)
+          for history in fresh production staging; do
+            docker exec qa-postgres createdb -U qa_amaris "rehearsal_$history"
+            docker run --rm "${common[@]}" -e PYTHONPATH=/app -e "REHEARSAL_HISTORY=$history" \
+              -e "DATABASE_URL=postgresql://qa_amaris@qa-postgres:5432/rehearsal_$history" \
+              --entrypoint python "$IMAGE" ops/rehearse_release_candidate.py
+          done
+          docker run --rm "${common[@]}" -e DATABASE_URL=postgresql://qa_amaris@qa-postgres:5432/rehearsal_fresh \
+            "$IMAGE" python manage.py test content.test_announcement_media content.test_aws_staging_site_settings \
+              content.test_video_requests content.test_admin_list_performance content.test_tutor_finance --noinput
+          docker run --detach --name qa-web "${common[@]}" -e RELEASE_GIT_SHA="$GITHUB_SHA" \
+            -e DATABASE_URL=postgresql://qa_amaris@qa-postgres:5432/rehearsal_fresh "$IMAGE"
+          docker exec -i qa-web python - <<'PY'
+          import json
+          import os
+          import time
+          from urllib.request import Request, urlopen
+
+          for attempt in range(30):
+              try:
+                  def get(path):
+                      url = "http://127.0.0.1:8000" + path
+                      with urlopen(Request(url, headers={"X-Forwarded-Proto": "https"}), timeout=2) as response:
+                          return json.load(response)
+                  assert get("/health/version/")["git_sha"] == os.environ["RELEASE_GIT_SHA"]
+                  assert get("/health/ready/")["status"] == "ready"
+                  dependencies = get("/health/dependencies/")
+                  assert dependencies["status"] == "ok"
+                  print("PASS: immutable image ran normal Gunicorn entrypoint and healthy HTTP dependencies")
+                  break
+              except (OSError, AssertionError, ValueError):
+                  time.sleep(2)
+          else:
+              raise SystemExit("Immutable image release-readiness HTTP check failed")
+          PY
+      - name: Scan candidate for fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-backend:candidate
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - name: Export checked image and provenance
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/backend-candidate"
+          cd "$RUNNER_TEMP/backend-candidate"
+          docker save "$IMAGE" | gzip -1 > amaris-backend-arm64.tar.gz
+          sha256sum amaris-backend-arm64.tar.gz > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > source-sha.txt
+          docker image inspect --format '{{.Id}}' "$IMAGE" > image-id.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amaris-backend-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/backend-candidate/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error

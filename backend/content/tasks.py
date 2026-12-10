@@ -7,6 +7,7 @@ from celery import shared_task
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import caches
+from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.storage import storages
 from django.db import transaction
 from django.db.models import Q, QuerySet
@@ -18,7 +19,7 @@ from content.payment_models import Invoice, NotificationOutbox
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
 from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
-from content.services.video_requests import video_request_eta, video_request_queue_position
+from content.services.video_requests import ACTIVE_QUEUE_STATUSES, video_request_eta, video_request_queue_position
 
 # Celery autodiscovery imports content.tasks; register the finance jobs.
 from . import tutor_finance_tasks  # noqa: F401
@@ -438,29 +439,55 @@ def _send_video_request_message(
 )
 def deliver_video_request_notifications(_self) -> int:
     delivered = 0
+    checked_ready_assets: set[UUID] = set()
     for _ in range(100):
-        if not _deliver_one_video_request_notification():
+        if not _deliver_one_video_request_notification(checked_ready_assets):
             break
         delivered += 1
     return delivered
 
 
-def _deliver_one_video_request_notification() -> bool:
+def _ready_video_asset_available(item: VideoRequest) -> bool:
+    """Check object metadata through the same private storage backend as playback."""
+    if item.video_provider != VideoRequest.VideoProvider.DIRECT:
+        return True
+    try:
+        # S3 storage .size() reads object metadata, not the full video.
+        return storages["student_private"].size(item.video_external_id) > 0
+    except (OSError, ValueError, BotoCoreError, ClientError, SuspiciousFileOperation):
+        # Missing or temporarily unreadable: leave the notice pending for the
+        # next scan, without blocking other students' readable videos.
+        return False
+
+
+def _deliver_one_video_request_notification(checked_ready_assets: set[UUID]) -> bool:
     with transaction.atomic():
-        item = (
+        paid_requests = (
             VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
             .select_related("student", "assigned_tutor")
-            .filter(status=VideoRequest.Status.QUEUED, confirmation_sent_at__isnull=True)
+            .filter(
+                paid_at__isnull=False,
+                gateway_verified_at__isnull=False,
+                amount__gt=0,
+                ticket_number__isnull=False,
+            )
+            .exclude(ticket_number="")
+        )
+        item = (
+            paid_requests.filter(
+                status__in=(*ACTIVE_QUEUE_STATUSES, VideoRequest.Status.READY),
+                queue_entered_at__isnull=False,
+                confirmation_sent_at__isnull=True,
+            )
             .order_by("queue_entered_at")
             .first()
         )
         event = "confirmation"
         if item is None:
             for candidate in (
-                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
-                .select_related("student", "assigned_tutor")
-                .filter(status=VideoRequest.Status.QUEUED, position_one_sent_at__isnull=True)
-                .order_by("queue_entered_at")[:25]
+                paid_requests.filter(status=VideoRequest.Status.QUEUED, position_one_sent_at__isnull=True).order_by(
+                    "queue_entered_at"
+                )[:25]
             ):
                 if video_request_queue_position(candidate) == 1:
                     item = candidate
@@ -468,41 +495,55 @@ def _deliver_one_video_request_notification() -> bool:
                     break
         if item is None:
             item = (
-                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
-                .select_related("student", "assigned_tutor")
-                .filter(status=VideoRequest.Status.RECORDING, recording_sent_at__isnull=True)
+                paid_requests.filter(status=VideoRequest.Status.RECORDING, recording_sent_at__isnull=True)
                 .order_by("updated_at")
                 .first()
             )
             event = "recording"
         if item is None:
-            item = (
-                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
-                .select_related("student", "assigned_tutor")
-                .filter(status=VideoRequest.Status.READY, ready_notification_sent_at__isnull=True)
+            ready_candidates = (
+                paid_requests.filter(status=VideoRequest.Status.READY, ready_notification_sent_at__isnull=True)
+                .exclude(video_external_id="")
+                .exclude(pk__in=checked_ready_assets)
                 .order_by("video_ready_at", "updated_at")
-                .first()
             )
+            for candidate in ready_candidates.iterator(chunk_size=10):
+                checked_ready_assets.add(candidate.pk)
+                if _ready_video_asset_available(candidate):
+                    item = candidate
+                    break
             event = "ready"
         if item is None:
             return False
 
         if event == "confirmation":
-            position = video_request_queue_position(item)
-            eta_from, eta_to = video_request_eta(item)
+            still_queued = item.status == VideoRequest.Status.QUEUED
+            body_lines = [
+                f"Ticket: {item.ticket_number}",
+                f"Package: {item.get_request_type_display()}",
+                f"Topic: {item.topic}",
+            ]
+            if still_queued:
+                position = video_request_queue_position(item)
+                eta_from, eta_to = video_request_eta(item)
+                body_lines.extend(
+                    [
+                        f"Queue position: {position}",
+                        f"Estimated ready window: {eta_from} to {eta_to}",
+                        "The estimate is a planning range, not a delivery guarantee.",
+                    ]
+                )
+            payment_update = "paid and queued" if still_queued else "payment confirmed"
+            heading = (
+                "Your requested video is in the paid queue"
+                if still_queued
+                else "Your video request payment is confirmed"
+            )
             _send_video_request_message(
                 item,
-                subject=f"Amaris video request paid and queued — {item.ticket_number}",
-                heading="Your requested video is in the paid queue",
-                body_lines=[
-                    f"Ticket: {item.ticket_number}",
-                    f"Package: {item.get_request_type_display()}",
-                    f"Topic: {item.topic}",
-                    f"Queue position: {position}",
-                    f"Estimated ready window: {eta_from} to {eta_to}",
-                    "The estimate is a planning range, not a delivery guarantee.",
-                    "Track progress securely from your Amaris dashboard.",
-                ],
+                subject=f"Amaris video request {payment_update} — {item.ticket_number}",
+                heading=heading,
+                body_lines=[*body_lines, "Track progress securely from your Amaris dashboard."],
                 attach_invoice=True,
             )
             item.confirmation_sent_at = timezone.now()
