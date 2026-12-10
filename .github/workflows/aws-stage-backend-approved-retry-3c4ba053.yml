@@ -1,0 +1,57 @@
+name: Retry approved staging rollout with one web replica per existing host
+on:
+  push:
+    branches: [ops/aws-stage-backend-sealed-3c4ba053-20261210]
+    paths: [.github/workflows/aws-stage-backend-approved-retry-3c4ba053.yml]
+permissions: {}
+concurrency:
+  group: amaris-aws-staging-web-release
+  cancel-in-progress: false
+jobs:
+  ecs-staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Verify exact approved rollout script and passed release gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git hash-object deploy/aws/sealed_backend_staging_retry.py)" = 8b2e67d7c08096178312bce39f0ff27c732fdaaa
+          for run in 48511250928 48511511826 48516381768 48516632529 48519267993; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion' | grep -Fx success
+          done
+          python3 -m venv "$RUNNER_TEMP/rollout-python"
+          "$RUNNER_TEMP/rollout-python/bin/python" -m pip install --quiet boto3==1.42.59
+          "$RUNNER_TEMP/rollout-python/bin/python" -m py_compile deploy/aws/sealed_backend_staging_retry.py
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Execute approved staging pause, native blue-green rollout and health verification
+        id: rollout
+        run: "$RUNNER_TEMP/rollout-python/bin/python -u deploy/aws/sealed_backend_staging_retry.py deploy"
+      - name: Recover the original staging worker if this rollout still owns a pause
+        if: ${{ always() && steps.rollout.outcome != 'skipped' }}
+        run: "$RUNNER_TEMP/rollout-python/bin/python -u deploy/aws/sealed_backend_staging_retry.py restore-owned-pause"
