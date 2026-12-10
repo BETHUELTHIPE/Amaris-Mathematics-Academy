@@ -1,0 +1,141 @@
+name: Verify tutor and connected student/staff workflows
+on:
+  push:
+    branches: [qa/aws-tutor-cross-role-e2e-20261210]
+permissions: {contents: read}
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    env:
+      DATABASE_URL: postgres://qa:qa@127.0.0.1:5432/amaris_crossrole_qa
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      PAYFAST_MODE: sandbox
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_USER: qa, POSTGRES_PASSWORD: qa, POSTGRES_DB: amaris_crossrole_qa}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U qa -d amaris_crossrole_qa" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - name: Verify the deployed backend source in isolated PostgreSQL and Valkey
+        working-directory: backend
+        run: |
+          test "$(git rev-parse HEAD)" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          python -m pip install --quiet -r requirements-dev.txt
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py collectstatic --noinput --verbosity 0
+          python manage.py test --noinput
+  student:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1da63833bdefdee2a43fe77bb0397da36da7d947
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - name: Check the student dashboard on the same tutor frontend candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1da63833bdefdee2a43fe77bb0397da36da7d947
+          trap 'docker rm -f amaris-student-crossrole >/dev/null 2>&1 || true' EXIT
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-student-crossrole:qa frontend
+          python -m pip install 'playwright==1.60.0'
+          python -m playwright install --with-deps chromium
+          docker run -d --network host --name amaris-student-crossrole \
+            -e HOST=127.0.0.1 -e SITE_URL=http://127.0.0.1:3000 \
+            -e SUPABASE_URL=http://127.0.0.1:8899 -e SUPABASE_PUBLISHABLE_KEY=synthetic-dashboard-key \
+            -e CMS_API_URL=http://127.0.0.1:8000/api/v1 amaris-student-crossrole:qa
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+          DASHBOARD_ARTIFACTS=crossrole-student-lab python -u frontend/e2e/student_dashboard_speed.py
+  wait-for-staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 37
+    permissions: {actions: read}
+    outputs:
+      digest: ${{ steps.receipt.outputs.digest }}
+    steps:
+      - id: receipt
+        name: Wait for the exact approved staging rollout without changing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..60}; do
+            rollout="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48562725151")"
+            jq -e '.head_sha=="5733fd2da43665e118de275e4361649ce4b50002"' <<<"$rollout" >/dev/null
+            if [[ "$(jq -r .status <<<"$rollout")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<<"$rollout" >/dev/null
+              break
+            fi
+            sleep 30
+          done
+          jq -e '.status=="completed" and .conclusion=="success"' <<<"$rollout" >/dev/null
+          package="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48562320701")"
+          jq -e '.head_sha=="1da63833bdefdee2a43fe77bb0397da36da7d947" and .conclusion=="success"' <<<"$package" >/dev/null
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48562320701/jobs")"
+          id="$(jq -er '.jobs[]|select(.name=="image" and .conclusion=="success")|.id' <<<"$jobs")"
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "$RUNNER_TEMP/package.log"
+          digest="$(sed -nE 's/^.*Z Staging image digest (sha256:[a-f0-9]{64}) for 1da63833bdefdee2a43fe77bb0397da36da7d947\. No ECS update was run\.$/\1/p' "$RUNNER_TEMP/package.log")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+  live-staging:
+    needs: wait-for-staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      STAGING_TEST_TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+      STAGING_TEST_TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+      EXPECTED_FRONTEND_DIGEST: ${{ needs.wait-for-staging.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - name: Check real tutor login and both live AWS staging replicas without fixture writes
+        run: |
+          python -m pip install --quiet 'boto3==1.44.22' 'playwright==1.60.0'
+          python -m playwright install --with-deps chromium
+          python -u deploy/aws/qa-staging-tutor-routes-readback.py
