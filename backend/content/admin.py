@@ -3,7 +3,6 @@ from datetime import timedelta
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
-from django.core.cache import caches
 from django.db import transaction
 from django.db.models import Q
 from django.template.response import TemplateResponse
@@ -14,6 +13,7 @@ from kombu.exceptions import OperationalError
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
 from .admin_media import VideoAssetForm, begin_admin_upload
+from content.public_cache import rotate_generation
 from .models import (
     FAQ,
     LIVE_CLASS_MAX_HOURS,
@@ -67,7 +67,7 @@ class PublishableAdmin(TimeStampedAdmin):
     def _update_publishing(self, queryset, **fields):
         updated = queryset.update(updated_at=timezone.now(), **fields)
         if updated:
-            transaction.on_commit(caches["public_content"].clear, using=queryset.db)
+            transaction.on_commit(rotate_generation, using=queryset.db)
         return updated
 
     @admin.action(permissions=("change",), description="Publish selected items now")
