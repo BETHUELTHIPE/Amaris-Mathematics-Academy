@@ -40,20 +40,26 @@ def main(role):
 
     shipped_cls = xray_exporter.XRaySpanExporter
     xray_exporter.XRaySpanExporter = lambda: shipped_cls(client=CaptureOnly())
-    from amaris_cms.celery import app
-
-    assert app.conf.broker_url == "redis://trace-qa-kv:6379/0", "Only use disposable Valkey"
-    app.conf.task_default_queue = "trace-qa"
-    app.conf.beat_schedule = {
+    from django.conf import settings
+    import django
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+    only_canary = {
         "qa-trace-emission": {
             "task":"amaris.telemetry.canary",
             "schedule":2.0,
             "options":{"queue":"trace-qa","expires":10},
         },
     }
-    assert set(app.conf.beat_schedule) == {"qa-trace-emission"}
+    settings.CELERY_BEAT_SCHEDULE = only_canary
+    django.setup()
+    from amaris_cms.celery import app
+
+    assert app.conf.broker_url == "redis://trace-qa-kv:6379/0", "Only use disposable Valkey"
+    app.conf.task_default_queue = "trace-qa"
+    app.conf.beat_schedule = only_canary
+    assert set(app.conf.beat_schedule) == {"qa-trace-emission"}, "only synthetic task may be scheduled"
     if role == "beat":
-        app.start(["beat", "--loglevel=INFO", "--schedule=/tmp/qa-beat", "--max-interval=1"])
+        app.Beat(schedule="/tmp/qa-beat", max_interval=1, loglevel="INFO").run()
     elif role == "worker":
         app.start(["worker", "--loglevel=INFO", "-Q", "trace-qa", "--pool=solo",
                    "--without-gossip","--without-mingle","--without-heartbeat"])
