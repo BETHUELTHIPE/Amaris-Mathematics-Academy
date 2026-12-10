@@ -1,0 +1,182 @@
+name: Packaged student dashboard mobile and keyboard acceptance
+on:
+  push:
+    branches: [qa/student-dashboard-polish-browser-20261210]
+    paths: [.github/workflows/student-dashboard-polish-isolated-qa.yml, scripts/qa/student-dashboard-polish-browser.mjs]
+permissions:
+  contents: read
+jobs:
+  auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    env:
+      DJANGO_DEBUG: 'true'
+      DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DATABASE_URL: 'postgres://ci:ci@127.0.0.1:5432/amaris_ci'
+      REDIS_URL: 'redis://127.0.0.1:6379/0'
+      CELERY_BROKER_URL: 'redis://127.0.0.1:6379/0'
+      CELERY_RESULT_BACKEND: 'redis://127.0.0.1:6379/1'
+      PAYFAST_MODE: sandbox
+      PAYSTACK_ENABLED: 'false'
+      DJANGO_CACHE_URL: 'redis://127.0.0.1:6379/2'
+      DJANGO_PUBLIC_CACHE_URL: 'redis://127.0.0.1:6379/3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: c42876d3f2930e0808ad5b6f37c691dbaa7f4f03
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: qa-harness
+          sparse-checkout: scripts/qa/student-dashboard-polish-browser.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.6.0
+      - name: Start genuine local Auth and the isolated email inbox
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/amaris-auth-e2e"
+          mkdir "$root"
+          cd "$root"
+          supabase init
+          if [[ -f supabase/config.jsonc ]]; then
+            supabase config convert --to toml --reason ci-or-deploy
+          fi
+          mkdir -p supabase/templates
+          cp "$GITHUB_WORKSPACE"/frontend/email-templates/{confirm-signup,recovery,magic-link-login}.html supabase/templates/
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          path = Path("supabase/config.toml")
+          src = path.read_text()
+          start = src.index("[auth.email]")
+          end = src.find("\n[", start + 1)
+          part = src[start:end]
+          part, changes = re.subn(r'(?m)^enable_confirmations\s*=\s*(true|false)', 'enable_confirmations = true', part)
+          assert changes == 1
+          part, frequency_changes = re.subn(r'(?m)^max_frequency\s*=.*', 'max_frequency = "1s"', part)
+          if not frequency_changes:
+              part += '\nmax_frequency = "1s"\n'
+          extra = "\n"
+          for key, template in (("confirmation","confirm-signup"),("recovery","recovery"),("magic_link","magic-link-login")):
+              assert f"\n[auth.email.template.{key}]" not in src
+              extra += f'\n[auth.email.template.{key}]\nsubject = "Amaris E2E {key}"\ncontent_path = "./supabase/templates/{template}.html"\n'
+          config = src[:start] + part + src[end:] + extra
+          config = re.sub(r'(?m)^email_sent\s*=\s*\d+', 'email_sent = 30', config)
+          path.write_text(config)
+          for name in ('config.jsonc', 'config.json'):
+              path.with_name(name).unlink(missing_ok=True)
+          PY
+          supabase config validate
+          supabase start --ignore-health-check > "$RUNNER_TEMP/local-supabase-start.log" 2>&1 ||
+            { tail -n 35 "$RUNNER_TEMP/local-supabase-start.log"; exit 1; }
+          (supabase status -o env 2>/dev/null) > "$RUNNER_TEMP/amaris-auth-env"
+          grep -q '^API_URL="http://127.0.0.1:54321"' "$RUNNER_TEMP/amaris-auth-env"
+          curl -fsS --retry 10 --retry-all-errors http://127.0.0.1:54324/api/v1/messages >/dev/null
+      - name: Build the AWS frontend and prepare the real Django API
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet -r backend/requirements.txt
+          python backend/manage.py migrate --noinput
+          python backend/manage.py shell --interface=python <<'PY'
+          from datetime import timedelta
+          from django.contrib.auth import get_user_model
+          from django.utils import timezone
+          from content.models import Course, CourseCategory, CourseModule, Lesson, TutorAvailabilitySlot
+
+          category = CourseCategory.objects.create(name="Isolated QA", slug="isolated-qa")
+          course = Course.objects.create(
+              category=category, title="Isolated Student Mathematics", slug="isolated-student-mathematics",
+              short_description="Local checkout test", description="Local checkout test",
+              curriculum="CAPS", academic_level="Grade 12", price="950.00", status=Course.Status.PUBLISHED,
+          )
+          module = CourseModule.objects.create(course=course, title="Algebra", order=1, is_published=True)
+          Lesson.objects.create(module=module, title="Algebra", slug="algebra", order=1, is_published=True)
+          tutor = get_user_model().objects.create_user(
+              username="isolated-tutor", first_name="Isolated", last_name="Tutor", email="tutor@example.test",
+          )
+          start = timezone.now() + timedelta(days=1)
+          TutorAvailabilitySlot.objects.create(
+              tutor=tutor, programme="caps", subject="mathematics", level="Grade 12",
+              starts_at=start, ends_at=start + timedelta(hours=1),
+              zoom_join_url="https://zoom.example.test/j/000000000",
+          )
+          PY
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-student-local \
+            --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 frontend
+      - name: Register, verify, sign in and recover a disposable local student
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/amaris-auth-env"
+          export SUPABASE_URL="$API_URL" SUPABASE_PUBLISHABLE_KEY="${ANON_KEY:-$PUBLISHABLE_KEY}"
+          export SITE_URL=http://localhost:3000 CMS_API_URL=http://127.0.0.1:8000/api/v1
+          export PASSWORD_RECOVERY_SIGNING_SECRET="$(openssl rand -hex 48)"
+          echo "::add-mask::$PASSWORD_RECOVERY_SIGNING_SECRET"
+          python backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/student-django.log" 2>&1 &
+          backend=$!
+          cleanup() {
+            local result=$?
+            if (( result != 0 )); then
+              auth="$(docker ps -q --filter name=supabase_auth)"
+              if [[ "$auth" =~ ^[a-f0-9]{12,64}$ ]]; then
+                docker logs --tail 75 "$auth" 2>&1 | python -c 'import json,sys
+          for line in sys.stdin:
+              try:
+                  row = json.loads(line)
+              except ValueError:
+                  continue
+              if row.get("path") != "/recover":
+                  continue
+              kind = row.get("error_code", "none")
+              if not isinstance(kind,str) or not kind.replace("_","").isalnum():
+                  kind = "unknown"
+              error = str(row.get("error", "")).lower()
+              categories = [word for word in ("template", "rate", "smtp", "email", "pkce", "redirect", "password") if word in error]
+              print("Isolated Auth recovery HTTP", row.get("status"), "code", kind, "categories", categories)' || true
+              fi
+              docker logs --tail 14 amaris-student-local 2>&1 | grep -E 'student_registration_failed|error|Error|listening' | grep -Eiv 'email=|token=|password=' || true
+            fi
+            docker stop amaris-student-local >/dev/null 2>&1 || true
+            kill "$backend" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          docker run --rm -d --network host --name amaris-student-local \
+            -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY -e SITE_URL -e CMS_API_URL \
+            -e PASSWORD_RECOVERY_SIGNING_SECRET amaris-student-local
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 --max-time 10 http://localhost:3000/register >/dev/null
+          cp qa-harness/scripts/qa/student-dashboard-polish-browser.mjs "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node student-dashboard-polish-browser.mjs
+      - name: Preserve dashboard screenshots from the isolated browser
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: student-dashboard-synthetic-visual
+          path: ${{ runner.temp }}/student-dashboard-visual/*.png
+          if-no-files-found: warn
+          retention-days: 14
