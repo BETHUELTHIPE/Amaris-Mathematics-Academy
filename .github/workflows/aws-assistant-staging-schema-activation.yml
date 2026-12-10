@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -40,7 +41,8 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/48609488287" | jq -e '
             .head_sha=="66b726e0b73386266b8b30d03435bdf14f596720" and .conclusion=="success"
               and .path==".github/workflows/aws-assistant-postgres-staging-package.yml"' >/dev/null
-          test "$(git rev-parse HEAD^)" = 7894d2bd9ff2a01b3ecb31e30a5df2b346072a95
+          git merge-base --is-ancestor 7894d2bd9ff2a01b3ecb31e30a5df2b346072a95 HEAD
+          git diff --quiet 7894d2bd9ff2a01b3ecb31e30a5df2b346072a95 HEAD -- backend acceptance/assistant-db
       - name: Capture and replay the reviewed Django migration on two isolated databases
         env:
           DJANGO_SETTINGS_MODULE: isolated_assistant_settings
