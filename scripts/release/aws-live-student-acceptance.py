@@ -1,6 +1,4 @@
 """Run real sandbox PayFast checkout and private staging workflows with disposable accounts."""
-import base64
-import html
 import json
 import os
 import re
@@ -8,9 +6,8 @@ import secrets
 import subprocess
 import sys
 import time
-from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from playwright.sync_api import Error as BrowserError, sync_playwright
@@ -82,33 +79,46 @@ def provision(admin, alias, created):
     session = need(request(AUTH + "/token?grant_type=password", method="POST", headers={"apikey": PUBLIC},
                            payload={"email": email, "password": password}), 200, "Test password login")
     assert session["user"]["email_confirmed_at"] and session["user"]["id"] == uid
-    return {"Authorization": "Bearer " + session["access_token"]}
+    return email, password, {"Authorization": "Bearer " + session["access_token"]}
 
 
-def hosted_payment(browser, checkout, amount):
-    assert checkout["gateway_url"] == GATEWAY
-    fields = checkout["fields"]
-    assert fields["notify_url"] == API + "/payfast/itn/"
-    assert fields["email_address"].endswith("@" + DOMAIN), "Checkout recipient is not a reserved test address."
-    assert fields["amount"] == amount and re.fullmatch(r"[0-9a-f]{32}", fields["signature"])
-    page = browser.new_page()
+def signed_in(browser, student, width=320):
+    email, password, _ = student
+    context = browser.new_context(viewport={"width": width, "height": 850})
+    def allowed(route):
+        url = urlsplit(route.request.url)
+        if route.request.method not in ("GET", "HEAD", "OPTIONS") and url.hostname not in (
+            urlsplit(SITE).hostname, f"{PROJECT}.supabase.co", "sandbox.payfast.co.za"
+        ):
+            return route.abort()
+        return route.continue_()
+    context.route("**/*", allowed)
+    page = context.new_page()
+    page.goto(SITE + "/login?next=" + quote("/courses/" + SLUG, safe=""), wait_until="domcontentloaded")
+    page.locator('input[name="email"]').fill(email)
+    page.locator('input[name="password"]').fill(password)
+    page.get_by_role("button", name="Log in securely").click()
+    page.wait_for_url(lambda url: urlsplit(url).path == "/courses/" + SLUG, timeout=35000)
+    page.get_by_role("heading", name="Amaris staging sandbox test " + RUN).wait_for()
+    return page
+
+
+def payment_fields(page):
+    return page.locator('form').filter(has=page.get_by_role("button", name="Continue to PayFast", exact=True))
+
+
+def hosted_payment(page):
     try:
-        form = "".join(f'<input type="hidden" name="{html.escape(name)}" value="{html.escape(value)}">'
-                       for name, value in fields.items())
-        page.set_content('<form method="post" action="' + GATEWAY + '">' + form + '<button>Open test checkout</button></form>')
-        page.get_by_role("button", name="Open test checkout").click(no_wait_after=True, timeout=30000)
+        payment_fields(page).get_by_role("button", name="Continue to PayFast", exact=True).click(no_wait_after=True, timeout=30000)
         page.wait_for_url(lambda url: urlsplit(url).hostname == "sandbox.payfast.co.za", wait_until="domcontentloaded", timeout=75000)
         page.get_by_text("Complete Payment", exact=True).wait_for(timeout=25000)
-        print("PASS: reached the official PayFast Sandbox completion screen.", flush=True)
+        print("PASS: storefront form reached the official PayFast Sandbox wallet.", flush=True)
         page.get_by_text("Complete Payment", exact=True).click(no_wait_after=True, timeout=30000)
         page.get_by_text("Your payment was successful!", exact=False).wait_for(timeout=70000)
         print("PASS: PayFast Sandbox confirmed that its test wallet payment succeeded.", flush=True)
     except BrowserError:
-        print("PayFast Sandbox browser checkpoint:", urlsplit(page.url).hostname or "local",
-              urlsplit(page.url).path, flush=True)
-        raise RuntimeError("PayFast Sandbox completion could not be reached with the expected UI.") from None
-    finally:
-        page.close()
+        print("Sandbox browser checkpoint:", urlsplit(page.url).hostname or "local", urlsplit(page.url).path, flush=True)
+        raise RuntimeError("PayFast Sandbox completion expected UI not reached.") from None
 
 
 def poll(read, accepted, description, seconds=190):
@@ -130,23 +140,77 @@ def invoice(path, owner, other):
     print("PASS: a private invoice PDF was issued and another verified student was denied access.", flush=True)
 
 
-def course_journey(browser, owner, other):
+def course_journey(browser, buyer, outsider):
+    _, _, owner = buyer
+    _, _, other = outsider
+    details = SITE + "/courses/" + SLUG
+    course_title = "Amaris staging sandbox test " + RUN
     lesson_path = API + "/student/lessons/" + SLUG + "/fixture-lesson/"
+    anonymous = browser.new_page(viewport={"width": 320, "height": 850})
+    anonymous.goto(details, wait_until="domcontentloaded")
+    anonymous.get_by_role("link", name="Register to enrol").wait_for()
+    assert request(lesson_path)[0] in (401, 403, 404)
+    anonymous.close()
+    page = signed_in(browser, buyer)
     assert request(lesson_path, headers=owner)[0] == 404
-    checkout = need(request(API + "/student/checkout/", method="POST", headers=owner,
-                            payload={"course_slug": SLUG, "idempotency_key": "course-" + RUN}), 201, "Course checkout")
-    reference = checkout["payment_reference"]
-    assert re.fullmatch(r"PF-[a-z0-9-]+", reference) and checkout["status"] == "pending"
-    print("Sandbox checkout created one pending test course order.", flush=True)
+    page.get_by_role("link", name="Continue to enrol").click()
+    form = payment_fields(page)
+    form.wait_for(timeout=30000)
+    assert form.get_attribute("action") == GATEWAY and form.get_attribute("method").lower() == "post"
+    value = lambda name: form.locator('input[name="' + name + '"]').input_value()
+    reference = value("m_payment_id")
+    assert re.fullmatch(r"PF-[A-Za-z0-9_-]+", reference)
+    assert value("amount") == "5.00" and value("custom_str2") == SLUG
+    assert value("notify_url") == API + "/payfast/itn/"
+    assert value("email_address") == buyer[0] and re.fullmatch(r"[0-9a-f]{32}", value("signature"))
+    after_payment = value("return_url")
+    parts = urlsplit(after_payment)
+    assert f"{parts.scheme}://{parts.netloc}" == SITE and parts.path == "/payments/pending"
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    pending = need(request(f"{API}/student/payments/{reference}/", headers=owner), 200, "Owner pending state")
+    assert pending["status"] == "pending" and not pending["paid_at"]
+    assert request(lesson_path, headers=owner)[0] == 404
+    page.reload(wait_until="domcontentloaded")
+    payment_fields(page).wait_for()
+    assert payment_fields(page).locator('input[name="m_payment_id"]').input_value() == reference
+    assert "QA_ORDER_COUNT:1" in fixture("order-count")
+    print("PASS: courses page to 320px signed checkout; reload reused one pending order and granted no access.", flush=True)
     try:
-        hosted_payment(browser, checkout, "5.00")
+        hosted_payment(page)
         paid = poll(lambda: request(f"{API}/student/payments/{reference}/", headers=owner),
                     lambda result: result["status"] == "paid" and result["paid_at"] and result["enrollment_status"] == "active",
                     "PayFast course ITN and enrollment")
         assert paid["course_slug"] == SLUG
-        print("PASS: PayFast Sandbox ITN settled the course and activated enrollment.", flush=True)
+        assert "QA_SETTLED:yes" in fixture("payment-state", reference)
+        print("PASS: genuine PayFast Sandbox ITN settled the named order exactly once in the staging ledger.", flush=True)
+        page.goto(after_payment, wait_until="domcontentloaded")
+        page.goto(SITE + "/dashboard/orders", wait_until="domcontentloaded")
+        row = page.locator("article").filter(has_text=course_title)
+        row.get_by_role("link", name="Download invoice").wait_for(timeout=35000)
+        invoice_href = row.get_by_role("link", name="Download invoice").get_attribute("href")
+        assert invoice_href == "/dashboard/orders/invoice?reference=" + reference
+        ui_invoice = page.request.get(SITE + invoice_href)
+        if ui_invoice.status == 200 and ui_invoice.body().startswith(b"%PDF-"):
+            print("PASS: Orders & Payments displays an owner-only downloadable PDF.", flush=True)
+        else:
+            print("FINDING: Orders & Payments invoice link did not deliver a PDF, HTTP", ui_invoice.status, flush=True)
         invoice(f"/student/orders/{reference}/invoice/", owner, other)
-        assert "QA_SETTLED:yes" in fixture("payment-state", reference), "Signed Sandbox ITN was not found in the staging ledger."
+        second = signed_in(browser, outsider, width=390)
+        assert second.request.get(SITE + invoice_href).status in (401,403,404,503)
+        assert request(lesson_path, headers=other)[0] == 404
+        assert request(lesson_path, headers=owner)[0] == 200
+        page.goto(SITE + "/dashboard", wait_until="domcontentloaded")
+        first_lesson = page.get_by_role("link").filter(has_text=course_title)
+        first_lesson.wait_for(timeout=35000)
+        assert first_lesson.get_attribute("href") == "/learn/" + SLUG + "/fixture-lesson"
+        first_lesson.click()
+        page.get_by_role("heading", name="Acceptance lesson").wait_for(timeout=25000)
+        print("PASS: paying student opened the protected lesson from their dashboard; unpaid account was denied.", flush=True)
+        # Reopen review as a read-only probe. Do not submit a second gateway payment.
+        page.goto(SITE + "/checkout/" + SLUG, wait_until="domcontentloaded")
+        if payment_fields(page).count():
+            print("FINDING: a settled course still renders a new PayFast submission button. No second payment attempted.", flush=True)
+        assert "QA_ORDER_COUNT:1" in fixture("order-count")
     except Exception:
         fixture("payment-state", reference, "diagnostic")
         raise
@@ -167,7 +231,8 @@ def main():
         started = True
         fixture("prepare")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=os.environ["CHROME"], args=["--no-sandbox"])
+            browser = playwright.chromium.launch(executable_path=os.environ["CHROME"], args=["--no-sandbox"],
+                env={k: os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL","TZ","TMPDIR") if k in os.environ})
             try:
                 course_journey(browser, owner, other)
             finally:
