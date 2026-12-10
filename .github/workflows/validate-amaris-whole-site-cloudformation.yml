@@ -1,0 +1,57 @@
+name: Validate the Amaris whole-site CloudFormation bundle
+on:
+  push:
+    branches: [infra/amaris-whole-site-cloudformation-20261210]
+    paths:
+      - deploy/aws/whole-site/**
+      - .github/workflows/validate-amaris-whole-site-cloudformation.yml
+  pull_request:
+    paths:
+      - deploy/aws/whole-site/**
+      - .github/workflows/validate-amaris-whole-site-cloudformation.yml
+permissions:
+  contents: read
+jobs:
+  validate-templates:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: Validate regional schemas without AWS credentials
+        run: |
+          python -m pip install --quiet cfn-lint==1.62.0
+          cfn-lint -r eu-north-1 -i W3002 -t deploy/aws/whole-site/root.yml deploy/aws/whole-site/application.yml
+      - name: Validate the nested stack contract and safety defaults
+        run: |
+          python - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+          import yaml
+
+          class Loader(yaml.SafeLoader):
+              pass
+          Loader.add_multi_constructor("!",lambda loader,tag,node: loader.construct_scalar(node) if isinstance(node,yaml.ScalarNode) else loader.construct_sequence(node,deep=True))
+          directory=Path("deploy/aws/whole-site")
+          root=yaml.load((directory/"root.yml").read_text(),Loader=Loader)
+          child=yaml.safe_load((directory/"application.yml").read_text())
+          params=root["Parameters"]
+          for key,value in {"DeploymentIntent":"review-only","DeployApplication":"false","EnableCloudFront":"false"}.items():
+              assert params[key]["Default"]==value,(key,value)
+          props=root["Resources"]["Application"]["Properties"]
+          assert props["TemplateURL"]=="application.yml"
+          used=set(props["Parameters"])
+          declared=child["Parameters"]
+          assert used<=set(declared),used-set(declared)
+          assert {name for name,spec in declared.items() if "Default" not in spec}<=used
+          for name in ("WebServiceName","WorkerServiceName","BeatServiceName"):
+              assert name in child["Outputs"]
+          bucket=root["Resources"]["MediaBucket"]
+          assert bucket["DeletionPolicy"]=="Retain" and bucket["UpdateReplacePolicy"]=="Retain"
+          assert all(bucket["Properties"]["PublicAccessBlockConfiguration"].values())
+          assert root["Resources"]["PrivateAlb"]["Properties"]["Scheme"]=="internal"
+          assert root["Resources"]["Distribution"]["Properties"]["DistributionConfig"]["DefaultCacheBehavior"]["CachePolicyId"]=="4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+          print("PASS: nested parameters and outputs, deliberate provisioning gate, private edge and retained media.")
+          PY
