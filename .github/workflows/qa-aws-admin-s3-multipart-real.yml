@@ -1,0 +1,109 @@
+name: QA | authorized Admin Chromium direct private S3 multipart
+on:
+  push:
+    branches: [qa/aws-admin-s3-multipart-combined-20261210]
+    paths: [.github/workflows/qa-aws-admin-s3-multipart-real.yml, deploy/aws/qa-admin-multipart-real-browser.py]
+permissions: {}
+jobs:
+  admin:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-admin-s3-multipart-combined-20261210'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Prepare isolated browser and create 101 MiB synthetic MP4
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          python3 -m venv "$RUNNER_TEMP/qa-admin-venv"
+          "$RUNNER_TEMP/qa-admin-venv/bin/pip" install -q 'boto3>=1.43.119,<2' playwright==1.57.0
+          timeout 125s "$RUNNER_TEMP/qa-admin-venv/bin/playwright" install --with-deps chromium
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          timeout 20s ffmpeg -v error -f lavfi -i color=blue:s=32x32:r=2:d=1 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$RUNNER_TEMP/qa-admin-multipart.mp4"
+          python3 - <<'PY'
+          import os, struct
+          from pathlib import Path
+          clip = Path(os.environ["RUNNER_TEMP"]) / "qa-admin-multipart.mp4"
+          target = 101 * 1024 * 1024
+          remaining = target - clip.stat().st_size
+          assert remaining > 8
+          with clip.open("r+b") as file:
+              file.seek(0, 2)
+              file.write(struct.pack(">I4s", remaining, b"free"))
+              file.seek(remaining - 9, 1)
+              file.write(b"\0")
+          assert clip.stat().st_size == target
+          PY
+      - name: Run authorized Django admin candidate against disposable PostgreSQL and real private S3
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          backend="$registry/amaris-staging-frontend@sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1"
+          trap 'docker rm -f admin-video-{api,db,kv} >/dev/null 2>&1 || true; docker network rm admin-video >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          timeout 90s docker pull "$backend"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$backend")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          docker network create admin-video
+          docker run -d --name admin-video-db --network admin-video -e POSTGRES_DB=admin_video_e2e -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa postgres:17-alpine
+          docker run -d --name admin-video-kv --network admin-video valkey/valkey:8-alpine
+          for attempt in {1..30}; do
+            if docker exec admin-video-db pg_isready -U qa -d admin_video_e2e && docker exec admin-video-kv valkey-cli ping | grep -qx PONG; then break; fi
+            [[ "$attempt" -lt 30 ]]
+            sleep 2
+          done
+          export QA_VIDEO_STAFF_PASSWORD="$(openssl rand -hex 40)"
+          export QA_VIDEO_ADMIN_ID_FILE="$RUNNER_TEMP/qa-admin-video-actor"
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          echo "::add-mask::$QA_VIDEO_STAFF_PASSWORD"
+          docker run -d --name admin-video-api --network admin-video -p 127.0.0.1:8100:8000 \
+            -e DJANGO_SECRET_KEY="$secret" -e DJANGO_DEBUG=true -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,16.171.164.5 \
+            -e DJANGO_CSRF_TRUSTED_ORIGINS=https://16.171.164.5 -e PUBLIC_SITE_URL=https://16.171.164.5 \
+            -e DATABASE_URL=postgres://qa:qa@admin-video-db:5432/admin_video_e2e -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
+            -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false \
+            -e DJANGO_CACHE_URL=redis://admin-video-kv:6379/0 -e DJANGO_PUBLIC_CACHE_URL=redis://admin-video-kv:6379/1 \
+            -e CELERY_BROKER_URL=redis://admin-video-kv:6379/2 -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend \
+            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION=eu-north-1 \
+            -e ACADEMY_MEDIA_BUCKET=amaris-mathematics-academy-media-stage-110156539003-eu-north-1 -e ACADEMY_MEDIA_REGION=eu-north-1 \
+            -v "$GITHUB_WORKSPACE/backend/content:/app/content:ro" \
+            "$backend" gunicorn amaris_cms.asgi:application --config /app/gunicorn.conf.py
+          docker exec admin-video-api python manage.py migrate --noinput --verbosity 0
+          docker exec admin-video-api python manage.py collectstatic --noinput --verbosity 0
+          docker exec -e QA_VIDEO_STAFF_PASSWORD admin-video-api python manage.py shell -c 'import os; from django.db import connection; from django.contrib.auth import get_user_model; from django.contrib.auth.models import Permission; assert connection.settings_dict["NAME"]=="admin_video_e2e"; u=get_user_model().objects.create_user(username="qa-multipart-video-staff", password=os.environ["QA_VIDEO_STAFF_PASSWORD"], is_staff=True); assert not u.is_superuser; u.user_permissions.add(*Permission.objects.filter(content_type__app_label="content", codename__in=("add_videoasset","view_videoasset"))); print("QA_ACTOR",u.pk)' | awk '/^QA_ACTOR / {print $2}' > "$QA_VIDEO_ADMIN_ID_FILE"
+          grep -Eq '^[0-9]+$' "$QA_VIDEO_ADMIN_ID_FILE"
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 4 "http://localhost:8100/admin/login/" >/dev/null; then break; fi
+            [[ "$attempt" -lt 30 ]]
+            sleep 2
+          done
+          timeout 270s "$RUNNER_TEMP/qa-admin-venv/bin/python" -u deploy/aws/qa-admin-multipart-real-browser.py test
+      - name: Remove the exact hash-matched private QA object or unfinished session
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/qa-admin-multipart.json" ]]; then
+            timeout 90s "$RUNNER_TEMP/qa-admin-venv/bin/python" -u deploy/aws/qa-admin-multipart-real-browser.py cleanup
+          fi
