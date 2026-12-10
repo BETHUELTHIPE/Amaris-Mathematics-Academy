@@ -151,7 +151,8 @@ class StudentRescheduleCandidateTests(TransactionTestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             payment, move = pool.submit(settle), pool.submit(reschedule)
             result, code = payment.result(timeout=22), move.result(timeout=22)
-        self.assertEqual(result.status, LiveClassBooking.Status.CONFIRMED)
+        self.assertTrue(result.accepted)
+        self.assertEqual(result.payment_status, LiveClassBooking.Status.CONFIRMED)
         gateway.verify_notification.assert_called_once_with(callback)
         self.assertEqual(code, 409)
         self.booking.refresh_from_db()
