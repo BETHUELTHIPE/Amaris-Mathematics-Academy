@@ -230,8 +230,8 @@ jobs:
                           time.sleep(.25)
                   else: raise AssertionError("browser did not see committed edit before deadline")
                   print("BROWSER_EDIT_VISIBLE",round(time.monotonic()-edited,2),flush=True)
-                  c.is_published=False
-                  c.save(update_fields=["is_published"])
+                  c.status=Course.Status.REVIEW
+                  c.save(update_fields=["status","is_published"])
                   assert requests.get("http://127.0.0.1:9080"+API,timeout=5).status_code==404
                   deadline=time.monotonic()+19
                   while time.monotonic()<deadline:
