@@ -1,0 +1,111 @@
+name: Activate the Assistant-only database on AWS staging
+on:
+  push:
+    branches: [ops/aws-assistant-staging-schema-20261210]
+    paths: [.github/workflows/aws-assistant-staging-schema-activation.yml]
+permissions: {}
+concurrency:
+  group: amaris-assistant-staging-schema-once
+  cancel-in-progress: false
+jobs:
+  isolated-replay:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: read, actions: read}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: isolated-admin-only
+          POSTGRES_DB: amaris_assistant_isolated
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Require the tested, scanned Assistant backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48609488287" | jq -e '
+            .head_sha=="66b726e0b73386266b8b30d03435bdf14f596720" and .conclusion=="success"
+              and .path==".github/workflows/aws-assistant-postgres-staging-package.yml"' >/dev/null
+          test "$(git rev-parse HEAD^)" = 7894d2bd9ff2a01b3ecb31e30a5df2b346072a95
+      - name: Capture and replay the reviewed Django migration on two isolated databases
+        env:
+          DJANGO_SETTINGS_MODULE: isolated_assistant_settings
+          DJANGO_DEBUG: '1'
+          QA_ASSISTANT_SCHEMA_URL: postgresql://postgres:isolated-admin-only@127.0.0.1:5432/amaris_assistant_isolated
+          QA_ASSISTANT_URL: postgresql://amaris_assistant_app:isolated-app-only@127.0.0.1:5432/amaris_assistant_isolated
+          OPENAI_API_KEY: ''
+        run: |
+          set -euo pipefail
+          export ASSISTANT_QA_DIR="$RUNNER_TEMP/assistant-isolated-qa"
+          export PYTHONPATH="$PWD/backend:$PWD/acceptance/assistant-db"
+          mkdir "$ASSISTANT_QA_DIR"
+          python -m pip install -r backend/requirements.txt
+          python deploy/aws/assistant-activation/capture_schema.py assistant-schema.json
+          python deploy/aws/assistant-activation/test_replay.py assistant-schema.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assistant-schema-isolated
+          path: assistant-schema.json
+          if-no-files-found: error
+          retention-days: 3
+  staging-schema:
+    needs: isolated-replay
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: assistant-schema-isolated
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Activate only Assistant schema and secret, leaving ECS unchanged
+        env:
+          STAGING_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD/backend"
+          python -m pip install -r backend/requirements.txt
+          python deploy/aws/assistant-activation/activate_schema.py assistant-schema.json
