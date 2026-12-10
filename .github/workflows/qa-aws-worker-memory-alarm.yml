@@ -1,0 +1,145 @@
+name: Reconcile AWS staging worker memory alarm
+on:
+  push:
+    branches: [qa/aws-worker-memory-alarm-20261210]
+    paths: [.github/workflows/qa-aws-worker-memory-alarm.yml]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  apply:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-worker-memory-alarm-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Reconcile only the stage worker alarm and verify live metric and state
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import datetime as dt
+          import json
+          import time
+          
+          import boto3
+          
+          REGION = "eu-north-1"
+          ACCOUNT = "110156539003"
+          CLUSTER = "amaris-ecs-staging"
+          SERVICE = "amaris-staging-singleton-jobs"
+          ALARM = "amaris-staging-ecs-singleton-jobs-memory-high"
+          WEB_ALARM = "amaris-staging-ecs-memory-high"
+          THRESHOLD = 150
+          DIMENSIONS = [{"Name":"ClusterName","Value":CLUSTER},{"Name":"ServiceName","Value":SERVICE}]
+          aws = boto3.Session(region_name=REGION)
+          assert aws.client("sts").get_caller_identity()["Account"] == ACCOUNT
+          ecs, cw = aws.client("ecs"), aws.client("cloudwatch")
+          service, = ecs.describe_services(cluster=CLUSTER,services=[SERVICE])["services"]
+          assert service["serviceName"] == SERVICE and service["status"] == "ACTIVE" and service["runningCount"] >= 1
+          td = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          limits = {c["name"]:(c.get("memoryReservation"),c.get("memory")) for c in td["containerDefinitions"] if c.get("essential",True)}
+          assert limits == {"celery-worker":(192,416),"celery-beat":(96,220)}, "Review reservation-dependent threshold for current task revision."
+          print("Reservations and hard limits (MiB):",json.dumps(limits))
+          
+          def get_alarm(name):
+              hits=cw.describe_alarms(AlarmNames=[name],AlarmTypes=["MetricAlarm"])["MetricAlarms"]
+              return hits[0] if hits else None
+          
+          def samples():
+              end = dt.datetime.now(dt.timezone.utc).replace(second=0,microsecond=0)
+              points = cw.get_metric_statistics(Namespace="AWS/ECS",MetricName="MemoryUtilization",Dimensions=DIMENSIONS,
+                  StartTime=end-dt.timedelta(minutes=20),EndTime=end,Period=60,Statistics=["Average","Maximum"])["Datapoints"]
+              points = sorted(points,key=lambda item:item["Timestamp"])
+              return end,points
+          
+          def summarize(end,points):
+              if not points:
+                  return False
+              tail=points[-5:]
+              fresh=(end-tail[-1]["Timestamp"]).total_seconds() <= 240
+              contiguous=all((b["Timestamp"]-a["Timestamp"]).total_seconds()==60 for a,b in zip(tail,tail[1:]))
+              safe=len(tail)==5 and fresh and contiguous and all(i["Maximum"] < THRESHOLD for i in tail)
+              print("Live datapoints:",len(points),"latest five averages:",[round(i["Average"],1) for i in tail],
+                    "window peak:",round(max(i["Maximum"] for i in points),1),"safe for notification enable:",safe)
+              return safe
+          
+          web=get_alarm(WEB_ALARM)
+          assert web and web["ActionsEnabled"], "No active staging alarm available as a verified notification route."
+          assert {v["Name"]:v["Value"] for v in web["Dimensions"]} == {
+              "ClusterName":CLUSTER,"ServiceName":"amaris-web-staging-stateless"}
+          topic, = web["AlarmActions"]
+          assert topic.startswith(f"arn:aws:sns:{REGION}:{ACCOUNT}:") and "staging" in topic.lower()
+          end,points=samples()
+          assert points, "CloudWatch has not published the worker service memory metric."
+          summarize(end,points)
+          spec={
+              "AlarmName":ALARM,"Namespace":"AWS/ECS","MetricName":"MemoryUtilization","Dimensions":DIMENSIONS,
+              "Threshold":THRESHOLD,"ComparisonOperator":"GreaterThanOrEqualToThreshold","Period":60,
+              "Statistic":"Average","EvaluationPeriods":5,"DatapointsToAlarm":3,"TreatMissingData":"missing",
+              "AlarmActions":[topic],
+          }
+          def verify(alarm):
+              assert alarm
+              for k,v in spec.items():
+                  found=alarm.get(k)
+                  if k=="Dimensions":
+                      assert {d["Name"]:d["Value"] for d in found} == {d["Name"]:d["Value"] for d in v}
+                  else:
+                      assert found==v, ("unexpected configuration",k)
+              assert not alarm.get("OKActions") and not alarm.get("InsufficientDataActions")
+          
+          existing=get_alarm(ALARM)
+          if existing:
+              verify(existing) # Idempotent; refuse to overwrite an independently configured alarm.
+              print("Exact alarm already exists.")
+          else:
+              cw.put_metric_alarm(
+                  **spec,ActionsEnabled=False,
+                  AlarmDescription="AWS staging singleton Celery worker plus Beat: average memory at least 150% of 288 MiB combined soft reservation (432 MiB, about 68% of combined hard limits), in 3 of 5 one-minute periods."
+              )
+              print("Created staging alarm with actions initially disabled.")
+          for _ in range(30):
+              alarm=get_alarm(ALARM)
+              if alarm and (alarm["ActionsEnabled"] or alarm["StateValue"]!="INSUFFICIENT_DATA"):
+                  break
+              time.sleep(5)
+          verify(alarm)
+          if not alarm["ActionsEnabled"] and alarm["StateValue"]=="OK":
+              if summarize(*samples()):
+                  cw.enable_alarm_actions(AlarmNames=[ALARM])
+                  for _ in range(10):
+                      alarm=get_alarm(ALARM)
+                      if alarm["ActionsEnabled"]:
+                          break
+                      time.sleep(2)
+          verify(alarm)
+          assert get_alarm(WEB_ALARM)==web or all(get_alarm(WEB_ALARM).get(k)==web.get(k) for k in ("AlarmConfigurationUpdatedTimestamp","ActionsEnabled","AlarmActions","Dimensions")), "Web configuration changed concurrently; investigate."
+          print("VERIFIED_WORKER_ALARM",json.dumps({"name":ALARM,"state":alarm["StateValue"],"actions_enabled":alarm["ActionsEnabled"],"threshold_pct":THRESHOLD,"period_seconds":60,"datapoints_to_alarm":3,"evaluation_periods":5,"metric":"AWS/ECS MemoryUtilization","service":SERVICE,"existing_staging_sns":True,"forced_alarm_or_test_notice":False,"web_config_unchanged":True}))
+          PY
