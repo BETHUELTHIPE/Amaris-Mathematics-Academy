@@ -681,3 +681,7 @@ MONITORING_GRAFANA_URL = os.getenv("MONITORING_GRAFANA_URL", "").rstrip("/")
 MONITORING_PROMETHEUS_URL = os.getenv("MONITORING_PROMETHEUS_URL", "").rstrip("/")
 MONITORING_FLOWER_URL = os.getenv("MONITORING_FLOWER_URL", "").rstrip("/")
 MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
+
+
+# Stay closed until staff and providers can complete requests against the live timetable.
+STUDENT_RESCHEDULE_REQUESTS_ENABLED = env_bool("STUDENT_RESCHEDULE_REQUESTS_ENABLED", False)
