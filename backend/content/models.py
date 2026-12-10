@@ -969,3 +969,5 @@ from .tutor_application_models import TutorApplication, TutorApplicationDocument
 from .library_models import LibraryResource  # noqa: E402,F401
 
 from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
+
+from .subscription_models import CurriculumSubscription, IncludedSessionRequest  # noqa: E402,F401

@@ -1123,3 +1123,6 @@ class TutorAcademicRecordAdmin(admin.ModelAdmin):
         return False
 
 from . import tutor_personnel_admin  # noqa: E402,F401
+
+# Register the private, readonly Sandbox subscription audit queues.
+from . import subscription_admin  # noqa: E402,F401

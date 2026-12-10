@@ -75,7 +75,20 @@ router.register("faqs", FAQViewSet, basename="faqs")
 router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
+from .subscription_views import (  # noqa: E402
+    IncludedSessionRequestView,
+    SubscriptionCheckoutView,
+    SubscriptionInvoiceView,
+    SubscriptionListView,
+    SubscriptionStatusView,
+)
+
 urlpatterns = [
+    path("student/subscriptions/", SubscriptionListView.as_view(), name="student-subscriptions"),
+    path("student/subscriptions/checkout/", SubscriptionCheckoutView.as_view(), name="subscription-checkout"),
+    path("student/subscriptions/<str:reference>/", SubscriptionStatusView.as_view(), name="subscription-status"),
+    path("student/subscriptions/<str:reference>/invoice/", SubscriptionInvoiceView.as_view(), name="subscription-invoice"),
+    path("student/subscriptions/<str:reference>/sessions/", IncludedSessionRequestView.as_view(), name="subscription-sessions"),
     path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
     path("tutor/personnel/<uuid:record_id>/accept/", TutorContractAcceptView.as_view(), name="tutor-personnel-accept"),
     path("tutor/personnel/<uuid:record_id>/download/", TutorPersonnelDownloadView.as_view(), name="tutor-personnel-download"),
