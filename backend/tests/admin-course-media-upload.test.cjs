@@ -96,7 +96,7 @@ test("small S3 admin video keeps its existing direct single PUT path", async () 
 test("cancel aborts an active part and prevents completion or save ticket issuance", async () => {
   const x = harness({ stall: true });
   const attempting = x.start.fire("click");
-  for (let i=0; i<12 && !x.puts.length; i++) await Promise.resolve();
+  for (let i=0; i<10 && !x.puts.length; i++) await new Promise(setImmediate);
   assert.equal(x.puts.length, 1);
   await x.cancel.fire("click");
   await attempting;
