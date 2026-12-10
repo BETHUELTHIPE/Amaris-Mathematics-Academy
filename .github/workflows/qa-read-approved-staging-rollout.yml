@@ -38,7 +38,7 @@ jobs:
           web=amaris-web-staging-stateless
           job=amaris-staging-singleton-jobs
           aws ecs describe-services --cluster "$cluster" --services "$web" "$job" --include TAGS > "$RUNNER_TEMP/status.json"
-          jq '.services[]|{name:.serviceName,desired:.desiredCount,running:.runningCount,pending:.pendingCount,task:(.taskDefinition|split("/")[-1]),pause:([.tags[]?|select(.key=="AmarisApprovedStagingBackendRollout").value][0]),events:[.events[0:16][]|{createdAt,message}]}' "$RUNNER_TEMP/status.json"
+          jq '.services[]|{name:.serviceName,desired:.desiredCount,running:.runningCount,pending:.pendingCount,task:(.taskDefinition|split("/")[-1]),pause:([.tags[]?|select(.key=="AmarisApprovedStagingBackendRollout" or .key=="AmarisApprovedStagingBackendRetry").value][0]),events:[.events[0:16][]|{createdAt,message}]}' "$RUNNER_TEMP/status.json"
           aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 3 \
             --query 'serviceDeployments[].{state:status,when:createdAt,arn:serviceDeploymentArn}'
           ARN="$(aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 1 --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
@@ -69,3 +69,23 @@ jobs:
             aws ecs describe-service-deployments --service-deployment-arns "$ARN" \
               --query 'serviceDeployments[0].{state:status,stage:lifecycleStage,stageState:startedAt,lastUpdated:updatedAt,finished:finishedAt,loadBalancer:targetServiceRevision.requestedTaskCount}'
           fi
+
+          python3 - <<'PY'
+          import json, subprocess
+          C="amaris-ecs-staging"
+          def aws(*p): return json.loads(subprocess.check_output(["aws",*p,"--output","json"],text=True))
+          instance_ids=aws("ecs","list-container-instances","--cluster",C)["containerInstanceArns"]
+          for record in aws("ecs","describe-container-instances","--cluster",C,"--container-instances",*instance_ids)["containerInstances"]:
+              i=record["ec2InstanceId"]
+              ec2=aws("ec2","describe-instances","--instance-ids",i)["Reservations"][0]["Instances"][0]
+              print("Host",i,"agent active:",record["agentConnected"],"task count:",record["runningTasksCount"],"network attachments:",
+                  [(e.get("InterfaceType"),(e.get("Attachment") or {}).get("DeviceIndex"),(e.get("Attachment") or {}).get("Status")) for e in ec2["NetworkInterfaces"]])
+              tasks=aws("ecs","list-tasks","--cluster",C,"--container-instance",record["containerInstanceArn"])["taskArns"]
+              if tasks:
+                  for t in aws("ecs","describe-tasks","--cluster",C,"--tasks",*tasks)["tasks"]:
+                      print("Active task:",t["group"],t["lastStatus"],t["healthStatus"],t["taskDefinitionArn"].rsplit("/",1)[-1])
+          arns=aws("ecs","list-tasks","--cluster",C,"--service-name","amaris-staging-singleton-jobs","--desired-status","STOPPED")["taskArns"]
+          if arns:
+              for t in aws("ecs","describe-tasks","--cluster",C,"--tasks",*arns[:12])["tasks"]:
+                  print("Recent stopped job:",t.get("stopCode"),t.get("stoppedReason"),[(c.get("name"),c.get("exitCode"),c.get("reason")) for c in t["containers"]])
+          PY
