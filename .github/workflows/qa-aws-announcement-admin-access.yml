@@ -1,0 +1,99 @@
+name: Verify authority for the narrow staging announcement exception
+on:
+  push:
+    branches: [qa/announcement-aws-private-storage-20261210]
+    paths: [.github/workflows/qa-aws-announcement-admin-access.yml]
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read effective policy visibility and simulate only HTTPS in Stockholm
+        run: |
+          set -euo pipefail
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,json,re, fnmatch
+          from botocore.exceptions import ClientError
+          region="eu-north-1"; sts=boto3.client("sts");ecs=boto3.client("ecs");iam=boto3.client("iam");org=boto3.client("organizations",region_name="us-east-1")
+          who=sts.get_caller_identity()
+          account=who["Account"]
+          svc=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"][0]
+          task=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+          assert task["family"]=="amaris-ecs-staging-alb-web"
+          backend=next(x for x in task["containerDefinitions"] if x["name"]=="backend")
+          env={e["name"]:e["value"] for e in backend["environment"]}
+          bucket=env["ACADEMY_MEDIA_BUCKET"]
+          assert bucket=="amaris-mathematics-academy-media-stage-"+account+"-"+region
+          role=task["taskRoleArn"]
+          print("RUNTIME_SCOPE",json.dumps({"task_revision":task["revision"],"staging_task_role":role.rsplit("/",1)[-1],"exec_enabled":svc.get("enableExecuteCommand",False),
+            "announcement_storage_configured":"AMARIS_ANNOUNCEMENT_S3_BUCKET" in env or "SUPABASE_S3_ADMIN_BUCKET" in env}))
+          def checked(label,func):
+              try:return func()
+              except ClientError as e:
+                  print("AUTHORITY_CHECK",json.dumps({"call":label,"aws_code":e.response["Error"]["Code"]}))
+                  return None
+          o=checked("organizations:DescribeOrganization",lambda:org.describe_organization()["Organization"])
+          if o:
+              print("ORG_IDENTITY",json.dumps({"management_account":account in (o.get("ManagementAccountId"),o.get("MasterAccountId"))}))
+          p=checked("organizations:ListParents",lambda:org.list_parents(ChildId=account).get("Parents",[]))
+          levels=[("ACCOUNT",account)]
+          while p and len(levels)<8:
+              x=p[0]
+              levels.append((x["Type"],x["Id"]))
+              if x["Type"]=="ROOT":break
+              p=checked("organizations:ListParents",lambda:org.list_parents(ChildId=x["Id"]).get("Parents",[]))
+          for kind,target in levels:
+              policies=checked("organizations:ListPoliciesForTarget",lambda:org.list_policies_for_target(TargetId=target,Filter="SERVICE_CONTROL_POLICY")["Policies"])
+              if policies is None:continue
+              print("VISIBLE_POLICIES",json.dumps({"level":kind,"count":len(policies)}))
+              for meta in policies:
+                  item=checked("organizations:DescribePolicy",lambda:org.describe_policy(PolicyId=meta["Id"])["Policy"])
+                  if not item:continue
+                  statements=json.loads(item["Content"]).get("Statement",[])
+                  if isinstance(statements,dict):statements=[statements]
+                  for st in statements:
+                      act=st.get("Action",[])
+                      if isinstance(act,str):act=[act]
+                      if st.get("Effect")!="Deny" or not (st.get("NotAction") or any(fnmatch.fnmatchcase("s3:GetObject",str(a)) or fnmatch.fnmatchcase("s3:PutObject",str(a)) for a in act)):continue
+                      condition=st.get("Condition",{})
+                      print("RELEVANT_DENY_SHAPE",json.dumps({"level":kind,"policy_name":meta["Name"],"sid":st.get("Sid"),
+                            "condition_keys":sorted({k for m in condition.values() if isinstance(m,dict) for k in m}),
+                            "resource_pattern_count":len(st.get("Resource",[])) if isinstance(st.get("Resource"),list) else int("Resource" in st),
+                            "not_resource":"NotResource" in st}))
+          actions=["s3:GetObject","s3:PutObject"]
+          paths=["marketing/announcements/readiness-check","academy-media/videos/permission-control"]
+          ctx=[{"ContextKeyName":"aws:RequestedRegion","ContextKeyType":"string","ContextKeyValues":[region]},
+               {"ContextKeyName":"aws:SecureTransport","ContextKeyType":"boolean","ContextKeyValues":["true"]}]
+          res=checked("iam:SimulatePrincipalPolicy",lambda:iam.simulate_principal_policy(PolicySourceArn=role,ActionNames=actions,
+              ResourceArns=["arn:aws:s3:::"+bucket+"/"+p for p in paths],ContextEntries=ctx))
+          for result in (res or {}).get("EvaluationResults",[]):
+              for row in result.get("ResourceSpecificResults",[]):
+                  print("CONTEXT_SIMULATION",json.dumps({"action":result["EvalActionName"],"scope":row["EvalResourceName"].split(bucket+"/")[-1],
+                      "decision":row["EvalResourceDecision"],"organizations":result.get("OrganizationsDecisionDetail")}))
+          PY
