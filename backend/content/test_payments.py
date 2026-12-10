@@ -18,6 +18,7 @@ from content.payment_models import (
 )
 from content.services.payments import (
     PAYMENT_CANCELLED,
+    CourseCheckoutConflict,
     PaymentSecurityError,
     authoritative_payment_status,
     build_payfast_notify_url,
@@ -144,6 +145,44 @@ class PayFastPaymentAuthorityTests(TestCase):
                 idempotency_key="checkout-payment-001",
             )
         self.assertEqual(Payment.objects.count(), 1)
+
+    def test_fresh_browser_review_reuses_same_unsubmitted_course_payment(self):
+        again = create_checkout(student=self.student, course=self.course, idempotency_key="new-browser-attempt")
+        self.assertEqual(again.payment_reference, self.checkout.payment_reference)
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assert_no_fulfilment()
+
+    def test_provider_pending_checkout_cannot_be_reopened(self):
+        verified = process_payfast_notification(self.callback(payment_status="PENDING"), gateway=MockPayFastGateway())
+        self.assertTrue(verified.accepted)
+        with self.assertRaises(CourseCheckoutConflict) as conflict:
+            create_checkout(student=self.student, course=self.course, idempotency_key="second-browser-attempt")
+        self.assertEqual(conflict.exception.code, "payment_pending")
+        self.assertEqual(conflict.exception.reference, self.checkout.payment_reference)
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_paid_course_cannot_be_recharged_from_a_new_browser_attempt(self):
+        verified = process_payfast_notification(self.callback(), gateway=MockPayFastGateway())
+        self.assertTrue(verified.accepted)
+        for key in ("checkout-payment-001", "new-after-payment"):
+            with self.assertRaises(CourseCheckoutConflict) as conflict:
+                create_checkout(student=self.student, course=self.course, idempotency_key=key)
+            self.assertEqual(conflict.exception.code, "already_paid")
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertEqual(Invoice.objects.count(), 1)
+        self.assertEqual(Enrollment.objects.count(), 1)
+
+    def test_provider_confirmed_failed_attempt_can_be_restarted_with_new_key(self):
+        Payment.objects.filter(reference=self.checkout.payment_reference).update(
+            status=Payment.Status.FAILED, provider_reference="failed-gateway-reference", gateway_verified_at=timezone.now()
+        )
+        with self.assertRaises(CourseCheckoutConflict) as conflict:
+            create_checkout(student=self.student, course=self.course, idempotency_key="checkout-payment-001")
+        self.assertEqual(conflict.exception.code, "attempt_closed")
+        again = create_checkout(student=self.student, course=self.course, idempotency_key="new-after-failure")
+        self.assertNotEqual(again.payment_reference, self.checkout.payment_reference)
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.PENDING).count(), 1)
+        self.assert_no_fulfilment()
 
     def test_pending_callback_stays_pending_without_fulfilment(self):
         result = process_payfast_notification(

@@ -39,7 +39,13 @@ from .serializers import (
 )
 from .services.course_media import lesson_playback_url
 from .services.invoices import InvoiceArchiveError, archive_invoice_pdf, invoice_storage_path
-from .services.payments import PaymentSecurityError, _payfast_mode, create_checkout, process_payfast_notification
+from .services.payments import (
+    CourseCheckoutConflict,
+    PaymentSecurityError,
+    _payfast_mode,
+    create_checkout,
+    process_payfast_notification,
+)
 from .services.subscriptions import active_course_access
 
 
@@ -554,8 +560,15 @@ class AcceptancePaymentCompleteView(StudentAPIView):
         )
 
 
+class CheckoutConflictSerializer(serializers.Serializer):
+    code = serializers.ChoiceField(choices=("already_paid", "payment_pending", "attempt_closed"))
+    detail = serializers.CharField()
+    payment_reference = serializers.CharField()
+
+
 class CheckoutView(StudentAPIView):
-    @extend_schema(request=CheckoutRequestSerializer, responses={201: CheckoutResponseSerializer})
+    @extend_schema(request=CheckoutRequestSerializer,
+                   responses={201: CheckoutResponseSerializer, 409: CheckoutConflictSerializer})
     def post(self, request):
         serializer = CheckoutRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -572,10 +585,22 @@ class CheckoutView(StudentAPIView):
                 course=course,
                 idempotency_key=values["idempotency_key"],
             )
+        except CourseCheckoutConflict as exc:
+            return Response(
+                {"code": exc.code, "detail": str(exc), "payment_reference": exc.reference},
+                status=status.HTTP_409_CONFLICT,
+            )
         except PaymentSecurityError as exc:
             raise serializers.ValidationError({"detail": str(exc)}) from exc
 
-        payment = Payment.objects.get(reference=checkout.payment_reference)
+        payment = Payment.objects.get(reference=checkout.payment_reference, student=request.user.student)
+        if payment.status != Payment.Status.PENDING or payment.provider_reference:
+            code = ("already_paid" if payment.status == Payment.Status.PAID and payment.paid_at
+                    and payment.gateway_verified_at else "payment_pending")
+            return Response(
+                {"code": code, "detail": "Check your orders before trying again.", "payment_reference": payment.reference},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response(
             {
                 "payment_reference": checkout.payment_reference,

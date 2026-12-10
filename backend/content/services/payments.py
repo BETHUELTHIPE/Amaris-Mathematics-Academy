@@ -42,6 +42,13 @@ class PaymentSecurityError(ValueError):
     """Raised when a request conflicts with server-owned payment facts."""
 
 
+class CourseCheckoutConflict(PaymentSecurityError):
+    def __init__(self, code: str, reference: str):
+        super().__init__("This course payment already exists. Check your orders before trying again.")
+        self.code = code
+        self.reference = reference
+
+
 class PayFastVerificationGateway(Protocol):
     def verify_notification(self, payload: Mapping[str, str]) -> bool:
         """Return True only after server-side PayFast verification succeeds."""
@@ -143,31 +150,43 @@ def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: 
         raise PaymentSecurityError("Only published courses can be purchased.")
 
     reference = f"PF-{key}"
-    with transaction.atomic():
-        payment, created = Payment.objects.get_or_create(
-            reference=reference,
-            defaults={
-                "student": student,
-                "course": course,
-                "provider": Payment.Provider.PAYFAST,
-                "amount": course.price,
-                "currency": "ZAR",
-                "status": Payment.Status.PENDING,
-            },
-        )
-        if not created:
-            expected = (
-                payment.student_id == student.pk
-                and payment.course_id == course.pk
-                and payment.provider == Payment.Provider.PAYFAST
-                and payment.amount == course.price
-                and payment.currency == "ZAR"
-            )
-            if not expected:
-                raise PaymentSecurityError("Checkout idempotency key is already bound to a different purchase.")
-
     merchant_id, merchant_key, passphrase = _payfast_credentials()
     mode = _payfast_mode()
+    with transaction.atomic():
+        # Serialize an individual student's preparation without blocking FK key
+        # shares when the independent settlement writes enrollment and invoice.
+        student = StudentRecord.objects.select_for_update(no_key=True).get(pk=student.pk)
+        if not student.is_active:
+            raise PaymentSecurityError("Inactive students cannot create checkout sessions.")
+        existing = Payment.objects.select_for_update().filter(reference=reference).first()
+        if existing and (existing.student_id != student.pk or existing.course_id != course.pk
+                         or existing.provider != Payment.Provider.PAYFAST):
+            raise PaymentSecurityError("Checkout idempotency key is already bound to a different purchase.")
+        scoped = Payment.objects.select_for_update().filter(student=student, course=course)
+        paid = scoped.filter(status=Payment.Status.PAID).first()
+        if paid:
+            code = "already_paid" if paid.paid_at and paid.gateway_verified_at else "payment_pending"
+            raise CourseCheckoutConflict(code, paid.reference)
+        pending = scoped.filter(provider=Payment.Provider.PAYFAST, status=Payment.Status.PENDING)
+        processing = pending.exclude(provider_reference="").first()
+        if processing:
+            raise CourseCheckoutConflict("payment_pending", processing.reference)
+        if existing and existing.status != Payment.Status.PENDING:
+            raise CourseCheckoutConflict("attempt_closed", existing.reference)
+        payment = existing or pending.first()
+        if payment and (payment.amount != course.price or payment.currency != "ZAR"):
+            raise CourseCheckoutConflict("payment_pending", payment.reference)
+        if payment is None:
+            # get_or_create still covers global reference conflicts between
+            # different students; never return a conflicting row's details.
+            payment, created = Payment.objects.get_or_create(
+                reference=reference,
+                defaults={"student": student, "course": course, "provider": Payment.Provider.PAYFAST,
+                          "amount": course.price, "currency": "ZAR", "status": Payment.Status.PENDING},
+            )
+            if not created:
+                raise PaymentSecurityError("Checkout idempotency key is already bound to a different purchase.")
+
     site_url = os.getenv("PUBLIC_SITE_URL", DEFAULT_PUBLIC_SITE_URL).rstrip("/")
     api_url = os.getenv("PUBLIC_API_URL", "").rstrip("/")
     return_url = os.getenv("PAYFAST_RETURN_URL", f"{site_url}/payments/pending").strip()
@@ -426,7 +445,7 @@ def process_payfast_notification(
         return _reject_event(event, "unsupported_payment_status", verified=True)
 
     with transaction.atomic():
-        locked_payment = Payment.objects.select_for_update().select_related("student", "course").get(pk=payment.pk)
+        locked_payment = Payment.objects.select_for_update(of=("self",)).select_related("student", "course").get(pk=payment.pk)
         locked_event = PaymentWebhookEvent.objects.select_for_update().get(pk=event.pk)
 
         if locked_event.state == PaymentWebhookEvent.State.PROCESSED:

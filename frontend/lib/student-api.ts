@@ -228,21 +228,38 @@ export async function getVerifiedLiveClassSlots(filters: {
   }
 }
 
-async function checkoutKey(courseSlug: string): Promise<string> {
+export class StudentCheckoutConflict extends Error {
+  constructor(public readonly code: string, public readonly reference: string) {
+    super("This course payment already exists.");
+  }
+}
+
+async function checkoutKey(courseSlug: string, attempt: string): Promise<string> {
   const student = await requireVerifiedStudent();
-  const bytes = new TextEncoder().encode(`${student.id}:${courseSlug}`);
+  const bytes = new TextEncoder().encode(`${student.id}:${courseSlug}:${attempt}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return `checkout-${Array.from(new Uint8Array(digest)).slice(0, 20).map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-export async function createStudentCheckout(courseSlug: string): Promise<CheckoutSession> {
-  return studentFetch<CheckoutSession>("/student/checkout/", {
+export async function createStudentCheckout(courseSlug: string, attempt: string): Promise<CheckoutSession> {
+  const token = await accessToken();
+  const response = await fetch(`${cmsBaseUrl()}/student/checkout/`, {
     method: "POST",
-    body: JSON.stringify({
-      course_slug: courseSlug,
-      idempotency_key: await checkoutKey(courseSlug),
-    }),
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ course_slug: courseSlug, idempotency_key: await checkoutKey(courseSlug, attempt) }),
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(8_000),
   });
+  if (response.status === 409) {
+    const state = await response.json() as { code?: unknown; payment_reference?: unknown };
+    if (typeof state.code === "string" && typeof state.payment_reference === "string"
+        && /^PF-[A-Za-z0-9_-]{8,64}$/.test(state.payment_reference)) {
+      throw new StudentCheckoutConflict(state.code, state.payment_reference);
+    }
+  }
+  if (!response.ok) throw new Error("The course checkout could not be prepared.");
+  return response.json() as Promise<CheckoutSession>;
 }
 
 async function liveClassCheckoutKey(slotId: string, topic: string, attempt: string): Promise<string> {
