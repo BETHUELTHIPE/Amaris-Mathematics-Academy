@@ -8,7 +8,7 @@ This is an **AWS-only reference and recovery stack** for Amaris. It describes a 
 | --- | --- |
 | Network | Two availability zones, private/public subnets, private ECS tasks, one public NAT gateway, S3 gateway endpoint and security groups |
 | Edge | Internal ALB with separate Django/Next targets and optional CloudFront HTTPS through a VPC origin. Dynamic application responses are not cached. |
-| Runtime | ECS web role, notification worker and singleton scheduler, private encrypted Valkey. Runtime task definitions and services are in `application.yml`. |
+| Runtime | ECS web role (Next.js, Django and the private Nginx gateway), notification worker and singleton scheduler, private encrypted Valkey. Runtime task definitions and services are in `application.yml`. |
 | Release | ECR repository with immutable tags and scan-on-push; tasks accept digest-pinned ARM64 images. Promotion, data migration and rollback acceptance remain separate release steps. |
 | Storage | Versioned private S3 media with encryption, HTTPS enforcement and cleanup of unfinished multipart uploads. The media bucket is retained on stack removal. |
 | Operations | CloudWatch logs/container insights, health/ALB alarms, an SNS topic, X-Ray write permission. Confirm actual traces and attach an approved SNS recipient separately. |
@@ -20,12 +20,12 @@ One NAT matches the current budget-shaped design, but is a single egress depende
 - Supabase remains primary for PostgreSQL/Auth and is the supported secondary file store; this stack does not provision another database or move customer data. Use isolated, approved project credentials for the recovery environment. An approved RDS replica, if required, is a separate reviewed and restore-tested change.
 - Set the public HTTPS hostname and permitted Auth and payment return URLs to the verified host. Never reuse live credentials for an isolated test. DNS, provider-side Zoom/PayFast/Paystack settings, SMTP configuration, inbox delivery, and GitHub protected-environment approvals are not created by this stack.
 - Create the two existing-task-compatible SecureString runtime parameters in the same region after reviewing the application module's required keys; use paths for the new environment, not a shared/prod parameter. Keep the values out of GitHub and use separate read and deployment roles. The root passes only parameter ARNs, never passwords. If using a customer-managed key, supply its ARN and permit the execution role on the key policy.
-- The root exports the new Valkey endpoint and the ARN of its generated password, and the name of the new S3 media bucket. Retrieve the values privately as needed for the runtime parameters. Use TLS for Valkey URLs. Confirm file mirroring and recovery limits independently; a successful S3 upload is not evidence of a Supabase backup.
+- The root outputs the new Valkey endpoint and the ARN of its generated password, and the name of the new S3 media bucket. Retrieve the values privately as needed for the runtime parameters. Use TLS for Valkey URLs. Confirm file mirroring and recovery limits independently; a successful S3 upload is not evidence of a Supabase backup.
 - Configure the real sender/alert recipient only after approval. A CloudWatch alarm marked healthy is not proof of inbox delivery or rollback.
 
 ## Validation and first release
 
-1. Review the [live stack ownership map](existing-stack-map.md). From the repository root validate the bundle with `cfn-lint -r eu-north-1 -t deploy/aws/whole-site/root.yml deploy/aws/whole-site/application.yml`.
+1. Review the [live stack ownership map](existing-stack-map.md). From the repository root validate the bundle with `cfn-lint -r eu-north-1 -i W3002 -t deploy/aws/whole-site/root.yml deploy/aws/whole-site/application.yml`.
 2. To **prepare only** a separate recovery environment, package the local child template using an approved private artifacts bucket. This uploads template files but does not create resources:
    ```sh
    aws cloudformation package --region eu-north-1 \
