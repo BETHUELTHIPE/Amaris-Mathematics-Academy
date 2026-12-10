@@ -96,7 +96,7 @@ def test():
         page.get_by_role("searchbox", name="Search Library").fill("FULFILLED ALGEBRA")
         page.get_by_role("button", name="Search", exact=True).click()
         page.wait_for_url(re.compile(r"/dashboard/library\?"))
-        row = page.get_by_text(TITLE, exact=True)
+        row = page.get_by_role("heading", name=TITLE, exact=True)
         if title_visible:
             expect(row).to_be_visible()
         else:
@@ -104,7 +104,7 @@ def test():
 
     def download(page):
         with page.expect_download() as pending:
-            page.get_by_role("link", name=re.compile(r"Download\s+"+TITLE)).click()
+            page.get_by_role("link", name=re.compile(r"Download.*"+TITLE)).click()
         assert pending.value.path().read_bytes() == FIXTURE
         assert pending.value.suggested_filename == "qa-library-calculus.txt"
 
