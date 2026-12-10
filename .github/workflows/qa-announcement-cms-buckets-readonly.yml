@@ -1,0 +1,40 @@
+name: Verify staging CMS bucket privacy without touching objects
+on:
+  push:
+    branches: [qa/aws-announcement-workflows-20261210]
+    paths: [.github/workflows/qa-announcement-cms-buckets-readonly.yml]
+permissions: {}
+jobs:
+  buckets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Check known buckets in only the established staging project
+        env:
+          MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error
+          t=os.environ.get("MANAGEMENT_TOKEN","")
+          if not t:
+              print("STAGING_BUCKET_METADATA unavailable: staging management token not present")
+              raise SystemExit(0)
+          endpoint="https://api.supabase.com/v1/projects/atyhhjwwxgzeurnwayay/database/query"
+          # A read-only query returns only presence and privacy for the named academy buckets.
+          sql="""SELECT id, public FROM storage.buckets
+                 WHERE id IN ('amaris-cms-files','Amaris Mathematics Academy','amaris-tutor-files') ORDER BY id"""
+          req=urllib.request.Request(endpoint,method="POST",data=json.dumps({"query":sql,"read_only":True}).encode(),
+              headers={"Authorization":"Bearer "+t,"Content-Type":"application/json"})
+          try:
+              with urllib.request.urlopen(req,timeout=12) as r:
+                  rows=json.load(r)
+              allowed={"amaris-cms-files","Amaris Mathematics Academy","amaris-tutor-files"}
+              rows=rows if isinstance(rows,list) else []
+              print("STAGING_BUCKET_METADATA",json.dumps([{"bucket":v["id"],"private":v["public"] is False}
+                  for v in rows if v.get("id") in allowed and isinstance(v.get("public"),bool)]))
+          except urllib.error.HTTPError as e:
+              print("STAGING_BUCKET_METADATA unavailable:",e.code)
+          PY
