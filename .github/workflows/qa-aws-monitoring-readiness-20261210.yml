@@ -71,7 +71,7 @@ jobs:
               print("ECS:",name,"revision=",row["taskDefinition"].split("/")[-1],
                     "running/desired/pending=",row["runningCount"],row["desiredCount"],row["pendingCount"])
               definition = ecs.describe_task_definition(taskDefinition=row["taskDefinition"])["taskDefinition"]
-              observed = {"AMARIS_OTEL_ENABLED","AMARIS_OTEL_DESTINATION","AMARIS_OTEL_SAMPLE_RATIO"}
+              observed = {"AMARIS_OTEL_ENABLED","AMARIS_OTEL_DESTINATION","AMARIS_OTEL_SAMPLE_RATIO","OTEL_DEPLOYMENT_ENVIRONMENT"}
               for component in definition["containerDefinitions"]:
                   if component["name"] not in ("backend","celery-worker","celery-beat"):
                       continue
@@ -85,6 +85,8 @@ jobs:
                           public["AMARIS_OTEL_SAMPLE_RATIO"]=float(public["AMARIS_OTEL_SAMPLE_RATIO"])
                       except ValueError:
                           public["AMARIS_OTEL_SAMPLE_RATIO"]="nonstandard"
+                  if public.get("OTEL_DEPLOYMENT_ENVIRONMENT") not in ("test","staging","production","development",None):
+                      public["OTEL_DEPLOYMENT_ENVIRONMENT"]="nonstandard"
                   print("Task-definition tracing controls (only explicit allowlisted controls):",component["name"],public)
               tasks = ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
               if tasks:
@@ -289,6 +291,14 @@ jobs:
                       print("X-Ray at least one summary page over 24h:",name,len(day_traces.get("TraceSummaries",[])))
               except ClientError as exc:
                   print("X-Ray observation blocked:",name,exc.response["Error"]["Code"])
+
+          try:
+              graph=xray.get_service_graph(StartTime=now-timedelta(minutes=90),EndTime=now)
+              choices={f"amaris-{role}-{stage}" for role in ("web","beat","celery","canary") for stage in ("development","test","staging","production")}
+              service_names=sorted({row["Name"] for row in graph.get("Services",[]) if row.get("Name") in choices})
+              print("Academy-only X-Ray service graph nodes (first page, 90m):",service_names)
+          except ClientError as exc:
+              print("X-Ray service graph unavailable:",exc.response["Error"]["Code"])
 
           reply=logs.describe_log_streams(logGroupName="/amaris/mathematics-academy/staging",orderBy="LastEventTime",descending=True,limit=50)
           categories=Counter(r["logStreamName"].split("/")[0] for r in reply["logStreams"]
