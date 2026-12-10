@@ -80,7 +80,14 @@ def test():
             "x-forwarded-proto": "https",
         }
         target = BACKEND + parsed.path + ("?" + parsed.query if parsed.query else "")
-        reply = route.fetch(url=target, headers=headers, max_redirects=0, timeout=30000)
+        options = {"url": target, "headers": headers, "max_redirects": 0, "timeout": 30000}
+        if route.request.method == "POST" and route.request.post_data_buffer is not None:
+            # Preserve the browser\'s multipart-encoded Admin form body exactly; let the proxy recalculate length.
+            headers.pop("content-length", None)
+            options["post_data"] = route.request.post_data_buffer
+        reply = route.fetch(**options)
+        if parsed.path == "/admin/content/videoasset/add/" and route.request.method == "POST":
+            print(f"Admin actual Save form POST: HTTP {reply.status}.", flush=True)
         if parsed.path.endswith("/begin-upload/") and route.request.method == "POST":
             control = route.request.post_data_json
             action = control["action"]
@@ -166,8 +173,16 @@ def test():
         expect(controls.locator("[data-upload-status]")).to_contain_text(
             "File received. Save this video record.", timeout=180_000
         )
-        page.locator('input[name="_save"]').click()
-        page.wait_for_url(ORIGIN + "/admin/content/videoasset/")
+        with page.expect_response(
+            lambda response: response.request.method == "POST" and response.url == add, timeout=30_000,
+        ) as saving:
+            page.locator('input[name="_save"]').click()
+        saved = saving.value
+        if saved.status == 200:
+            page.wait_for_load_state("domcontentloaded")
+            errors = page.locator(".form-group").filter(has=page.locator(".errorlist")).count()
+            print(f"Admin Add page returned with {errors} visible field error groups.", flush=True)
+        assert saved.status in (302, 303)
         print("PASS: role-limited staff saved a private Django video asset after the four actual S3 parts.", flush=True)
         browser.close()
     assert approved and set(puts) == {1, 2, 3, 4}
