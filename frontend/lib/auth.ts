@@ -1,4 +1,4 @@
-import type { JwtPayload } from "@supabase/supabase-js";
+import type { User } from "@supabase/supabase-js";
 import { cache } from "react";
 import { redirect } from "next/navigation";
 import { getSupabaseConfig } from "@/lib/supabase/config";
@@ -12,6 +12,8 @@ export type StudentIdentity = {
   firstName: string;
   lastName: string;
   displayName: string;
+  fullName: string | null;
+  mobile: string | null;
   emailVerified: boolean;
 };
 
@@ -23,13 +25,16 @@ function getSyntheticE2EStudent(): StudentIdentity | null {
     firstName: "Responsive",
     lastName: "Student",
     displayName: "Responsive Student",
+    fullName: "Responsive Student",
+    mobile: null,
     emailVerified: true,
   };
 }
 
-export const getStudentIdentity = cache(async (): Promise<StudentIdentity | null> => {
-  const syntheticStudent = getSyntheticE2EStudent();
-  if (syntheticStudent) return syntheticStudent;
+// Request-local only: share the already verified Supabase client across
+// the shell, Library, subscriptions and student reads. Never share a token
+// between students or persist any authorization result.
+const getAuthoritativeStudent = cache(async () => {
   if (!getSupabaseConfig()) return null;
 
   const supabase = await createSupabaseServerClient();
@@ -44,7 +49,19 @@ export const getStudentIdentity = cache(async (): Promise<StudentIdentity | null
     return null;
   }
 
-  return mapClaims(data.claims, Boolean(userData.user.email_confirmed_at));
+  return { student: mapUser(userData.user), supabase };
+});
+
+export const getStudentIdentity = cache(async (): Promise<StudentIdentity | null> => {
+  return getSyntheticE2EStudent() ?? (await getAuthoritativeStudent())?.student ?? null;
+});
+
+export const getVerifiedStudentAccessToken = cache(async (): Promise<string | null> => {
+  const verified = await getAuthoritativeStudent();
+  if (!verified?.student.emailVerified) return null;
+  const { data, error } = await verified.supabase.auth.getSession();
+  if (error || data.session?.user.id !== verified.student.id) return null;
+  return data.session.access_token || null;
 });
 
 export async function requireVerifiedStudent(
@@ -90,26 +107,31 @@ export function safeRelativePath(value: string | null | undefined): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-function mapClaims(claims: JwtPayload, emailVerified: boolean): StudentIdentity {
-  const metadata = claims.user_metadata ?? {};
+function mapUser(user: User): StudentIdentity {
+  // Registration saves these fields on the Auth account. Use the verified
+  // provider response, not potentially stale metadata in the session JWT.
+  const metadata = user.user_metadata ?? {};
   const fullName = cleanName(metadata.full_name) || cleanName(metadata.name);
   const [fullFirst = "", ...fullRest] = fullName.split(/\s+/).filter(Boolean);
   const firstName =
     cleanName(metadata.first_name) ||
     cleanName(metadata.given_name) ||
-    fullFirst ||
-    "Student";
+    fullFirst;
   const lastName =
     cleanName(metadata.last_name) ||
     cleanName(metadata.family_name) ||
     fullRest.join(" ");
+  const registeredName = [firstName, lastName].filter(Boolean).join(" ");
+  const mobile = typeof metadata.mobile === "string" ? metadata.mobile.trim() : "";
   return {
-    id: claims.sub,
-    email: typeof claims.email === "string" ? claims.email : "",
-    firstName,
+    id: user.id,
+    email: user.email ?? "",
+    firstName: firstName || "Student",
     lastName,
-    displayName: [firstName, lastName].filter(Boolean).join(" "),
-    emailVerified,
+    displayName: registeredName || "Student",
+    fullName: registeredName || null,
+    mobile: /^\+?[0-9 ()-]{7,24}$/.test(mobile) && /\d/.test(mobile) ? mobile : null,
+    emailVerified: Boolean(user.email_confirmed_at),
   };
 }
 

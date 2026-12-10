@@ -1,8 +1,7 @@
 import { cache } from "react";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { requireVerifiedStudent } from "@/lib/auth";
+import { getVerifiedStudentAccessToken, requireVerifiedStudent } from "@/lib/auth";
 import { visualTestCourses, visualTestOrders } from "@/lib/student-workflow-e2e-fixtures";
 
 declare const __E2E_SYNTHETIC_STUDENT__: boolean;
@@ -182,10 +181,8 @@ function cmsBaseUrl(): string {
 // or share credentials between users or requests.
 const accessToken = cache(async function accessToken(): Promise<string> {
   await requireVerifiedStudent();
-  const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
-  if (error || !token) throw new Error("Your student session has expired. Please log in again.");
+  const token = await getVerifiedStudentAccessToken();
+  if (!token) throw new Error("Your student session has expired. Please log in again.");
   return token;
 });
 

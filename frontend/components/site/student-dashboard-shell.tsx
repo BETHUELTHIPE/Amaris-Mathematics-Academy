@@ -1,7 +1,51 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { signOutAction } from "@/app/auth/actions";
+import { academyBrand } from "@/lib/brand";
+import { getManagedBrand } from "@/lib/cms";
 import { DashboardNavigation, type DashboardSection } from "@/components/site/dashboard-navigation";
-import { Footer } from "@/components/site/footer";
-import { Header } from "@/components/site/header";
+import styles from "./student-dashboard.module.css";
+
+function WorkspaceLogo({ src }: { src: string }) {
+  return <Image src={src} alt="" width={48} height={48} loading="eager" unoptimized
+    className="size-11 shrink-0 rounded-xl bg-white object-contain p-1 sm:size-12" />;
+}
+
+async function ManagedWorkspaceLogo() {
+  const brand = await getManagedBrand();
+  return <WorkspaceLogo src={brand.logoPath} />;
+}
+
+function WorkspaceHeader() {
+  return <header className="border-b border-[#1d3861] bg-[#071a38] text-white">
+    <div className="mx-auto flex min-h-16 max-w-7xl min-w-0 items-center justify-between gap-2 px-4 py-2 sm:px-6 lg:px-8">
+      <Link href="/" prefetch={false} aria-label="Amaris Mathematics Academy home"
+        className="inline-flex min-h-11 min-w-0 items-center gap-2 rounded-lg font-bold leading-tight focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffda8b] sm:gap-3">
+        <Suspense fallback={<WorkspaceLogo src={academyBrand.logoPath} />}>
+          <ManagedWorkspaceLogo />
+        </Suspense>
+        <span>Amaris<span className="hidden font-normal text-[#d9e7fc] sm:inline"> Mathematics Academy</span></span>
+      </Link>
+      <form action={signOutAction}>
+        <button type="submit" className="min-h-11 whitespace-nowrap rounded-lg border border-[#6b83a6] px-3 text-sm font-semibold text-white hover:bg-[#16315b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffda8b]">Sign out</button>
+      </form>
+    </div>
+  </header>;
+}
+
+function WorkspaceFooter() {
+  return <footer className="border-t border-[#dce4ef] bg-white text-sm text-[#455775]">
+    <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-6 px-4 py-4 sm:px-6 lg:px-8">
+      <span>Amaris Mathematics Academy</span>
+      <nav aria-label="Student support" className="flex flex-wrap gap-x-5 font-semibold text-[#1f5bbd]">
+        <Link href="/contact" prefetch={false} className="inline-flex min-h-11 items-center hover:underline">Get help</Link>
+        <Link href="/terms" prefetch={false} className="inline-flex min-h-11 items-center hover:underline">Student terms</Link>
+        <Link href="/privacy" prefetch={false} className="inline-flex min-h-11 items-center hover:underline">Privacy</Link>
+      </nav>
+    </div>
+  </footer>;
+}
 
 type StudentDashboardShellProps = {
   active: DashboardSection;
@@ -18,22 +62,26 @@ export function StudentDashboardShell({
   headerAside,
   children,
 }: StudentDashboardShellProps) {
-  return <main className="min-h-screen min-w-0 bg-[#f5f7fb]">
-    <Header />
-    <section className="border-b border-[#dce4ef] bg-white">
-      <div className="mx-auto flex max-w-7xl min-w-0 flex-col justify-between gap-5 px-4 py-8 sm:px-5 sm:py-10 md:flex-row md:items-end lg:px-8">
-        <div className="min-w-0 flex-1">
-          <p className="eyebrow">Student dashboard</p>
-          <h1 className="mt-3 text-3xl font-semibold leading-tight tracking-[-.045em] [overflow-wrap:anywhere] sm:text-4xl lg:text-5xl">{title}</h1>
-          <p className="mt-3 max-w-2xl text-[#60708a]">{description}</p>
+  return (
+    <main className="min-h-screen min-w-0 bg-[#f5f7fb]">
+      <a className={styles.skipLink} href="#student-dashboard-content">Skip to dashboard content</a>
+      <WorkspaceHeader />
+      <section className={styles.banner} aria-labelledby="student-dashboard-title">
+        <div className={styles.bannerAccent} data-dashboard-decor aria-hidden="true" />
+        <div className="mx-auto flex max-w-7xl min-w-0 flex-col justify-between gap-4 px-4 py-6 sm:px-6 sm:py-9 md:flex-row md:items-center lg:px-8">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#ffda8b]">Student workspace</p>
+            <h1 id="student-dashboard-title" className="mt-2 text-3xl font-semibold leading-tight tracking-[-.04em] [overflow-wrap:anywhere] sm:text-4xl lg:text-5xl">{title}</h1>
+            <p className={`${styles.bannerDescription} mt-2 max-w-2xl text-sm leading-6 [overflow-wrap:anywhere] sm:text-base`}>{description}</p>
+          </div>
+          {headerAside}
         </div>
-        {headerAside}
-      </div>
-    </section>
-    <section className="mx-auto grid max-w-7xl min-w-0 gap-5 px-4 py-6 sm:px-5 sm:py-10 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)] lg:gap-7 lg:px-8">
-      <DashboardNavigation active={active} />
-      <div className="min-w-0">{children}</div>
-    </section>
-    <Footer />
-  </main>;
+      </section>
+      <section className="mx-auto grid max-w-7xl min-w-0 gap-4 px-4 py-5 sm:px-6 sm:py-8 lg:grid-cols-[minmax(0,228px)_minmax(0,1fr)] lg:gap-7 lg:px-8">
+        <DashboardNavigation active={active} />
+        <div id="student-dashboard-content" tabIndex={-1} className={styles.content}>{children}</div>
+      </section>
+      <WorkspaceFooter />
+    </main>
+  );
 }

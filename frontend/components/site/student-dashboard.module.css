@@ -1,0 +1,106 @@
+.banner {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  background: linear-gradient(120deg, #081c3e 5%, #0e2d5a 66%, #164075);
+  color: #fff;
+}
+
+.banner::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: radial-gradient(ellipse at 88% 20%, #4483d04d 0%, transparent 60%);
+  content: "";
+  pointer-events: none;
+}
+
+.bannerAccent {
+  position: absolute;
+  z-index: -1;
+  top: -6rem;
+  right: -3rem;
+  width: clamp(12rem, 36vw, 26rem);
+  aspect-ratio: 1;
+  border: 1px solid #b7d4f333;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2rem #8eb8e314, 0 0 0 5rem #8eb8e30d;
+  opacity: .9;
+  pointer-events: none;
+}
+
+.bannerDescription {
+  color: #d9e7fc;
+}
+
+.skipLink {
+  position: fixed;
+  z-index: 100;
+  top: .5rem;
+  left: 1rem;
+  padding: .65rem 1rem;
+  border-radius: .75rem;
+  background: #ffda8b;
+  color: #0a2349;
+  font-weight: 700;
+  transform: translateY(-180%);
+}
+
+.skipLink:focus {
+  transform: none;
+}
+
+.content {
+  min-width: 0;
+  scroll-margin-top: 9rem;
+}
+
+.nextStep {
+  position: relative;
+  background: linear-gradient(132deg, #fff 42%, #edf4ff 100%);
+}
+
+.nextStep::before {
+  position: absolute;
+  top: 1.25rem;
+  bottom: 1.25rem;
+  left: 0;
+  width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: #1f5bbd;
+  content: "";
+}
+
+.action:focus-visible,
+.navLink:focus-visible,
+.rowLink:focus-visible,
+.content:focus-visible {
+  outline: 3px solid #1d56b4;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bannerAccent {
+    animation: accent-arrive 220ms ease-out both;
+  }
+  .action,
+  .navLink,
+  .rowLink {
+    transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease;
+  }
+  .arrow {
+    transition: transform 160ms ease;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .action:hover .arrow,
+  .rowLink:hover .arrow {
+    transform: translateX(3px);
+  }
+}
+
+@keyframes accent-arrive {
+  from { opacity: .55; transform: translateX(8px); }
+  to { opacity: .9; transform: none; }
+}
