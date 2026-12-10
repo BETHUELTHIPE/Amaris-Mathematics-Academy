@@ -113,7 +113,9 @@ jobs:
                       outcome(name+" linked asset through Django",asset.status_code==200 and private(asset),f"HTTP {asset.status_code}")
                   else:
                       print("INFO: no same-tool static asset found in "+name+" landing markup",flush=True)
-          paths=[root,*(root+t+"/" for t in tool_names),prom,graf,flower]
+          vitals="/admin/content/webvitalbucket/"
+          vitals_report=vitals+"report/"
+          paths=[root,*(root+t+"/" for t in tool_names),prom,graf,flower,vitals,vitals_report]
           anon=Client(enforce_csrf_checks=True,raise_request_exception=False)
           outcome("all anonymous direct tool URLs require login", all(get(anon,p).status_code==302 for p in paths))
           with transaction.atomic():
@@ -161,6 +163,16 @@ jobs:
                   workers=json_data(f)
                   outcome("Flower live worker inventory via Django",f.status_code==200 and private(f) and bool(workers),f"HTTP {f.status_code}; workers={len(workers)}")
                   outcome("tool mutation method blocked",c.post(root+"flower/workers",data={},**options).status_code in (403,405))
+                  from datetime import timedelta
+                  from django.apps import apps
+                  from django.db.models import Sum
+                  from django.utils import timezone
+                  vitals_list=get(c,vitals)
+                  report=get(c,vitals_report)
+                  outcome("Web Vitals Admin list and aggregate report",vitals_list.status_code==200 and report.status_code==200,f"HTTP {vitals_list.status_code}/{report.status_code}")
+                  model=apps.get_model("content","WebVitalBucket")
+                  recent=model.objects.filter(day__gte=timezone.localdate()-timedelta(days=27))
+                  print("Web Vitals last 28 days aggregate:",recent.count(),"buckets;",recent.aggregate(samples=Sum("count"))["samples"] or 0,"samples.",flush=True)
               finally:
                   transaction.set_rollback(True)
           print("Synthetic staff credentials and sessions rolled back.",flush=True)
