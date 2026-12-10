@@ -30,7 +30,7 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
     setCheckout(null);
     try {
       const data = new FormData(event.currentTarget);
-      const files = data.getAll("documents").filter((value) => value instanceof File && value.size > 0);
+      const files = data.getAll("documents").filter((value): value is File => value instanceof File && value.size > 0);
       data.delete("documents");
       for (const file of files) data.append("documents", file);
       const selection = resolveCurriculumFields(data);
