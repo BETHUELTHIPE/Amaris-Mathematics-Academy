@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django import forms
 from django.conf import settings
+from django.apps import apps
 from django.contrib import admin, messages
 from django.core.cache import caches
 from django.db import transaction
@@ -1123,3 +1124,30 @@ class TutorAcademicRecordAdmin(admin.ModelAdmin):
         return False
 
 from . import tutor_personnel_admin  # noqa: E402,F401
+
+
+@admin.register(apps.get_model("content", "StudentRescheduleRequest"))
+class StudentRescheduleQueueAdmin(admin.ModelAdmin):
+    """See pending requests without bypassing provider confirmation."""
+
+    list_display = ("booking", "original_slot", "requested_slot", "created_at", "cancelled_at")
+    list_filter = ("cancelled_at", "created_at")
+    search_fields = ("booking__reference",)
+    list_select_related = ("booking", "original_slot", "requested_slot")
+    readonly_fields = ("booking", "original_slot", "requested_slot", "created_at", "updated_at", "cancelled_at")
+    list_per_page = 30
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
