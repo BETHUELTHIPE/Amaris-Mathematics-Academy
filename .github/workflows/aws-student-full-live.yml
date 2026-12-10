@@ -1,8 +1,7 @@
-name: Verify one genuine PayFast Sandbox settlement on AWS staging
+name: AWS staging course storefront through genuine PayFast Sandbox
 on:
   push:
-    branches: [qa/aws-payfast-sandbox-settlement-20261209]
-    paths: [.github/workflows/aws-student-full-live.yml]
+    branches: [qa/aws-course-storefront-acceptance-20261210]
 permissions: {}
 jobs:
   verify:
