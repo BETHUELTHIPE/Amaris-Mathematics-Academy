@@ -6,7 +6,6 @@ from botocore.exceptions import BotoCoreError, ClientError
 from celery import shared_task
 from django.apps import apps
 from django.conf import settings
-from django.core.cache import caches
 from django.core.files.storage import storages
 from django.db import transaction
 from django.db.models import Q, QuerySet
@@ -15,6 +14,7 @@ from django.utils import timezone
 
 from content.models import LiveClassBooking, SiteSettings, VideoRequest
 from content.payment_models import Invoice, NotificationOutbox
+from content.public_cache import rotate_generation
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
 from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
@@ -67,7 +67,7 @@ def publish_scheduled_content(_self) -> dict[str, int]:
     ).update(status=course_model.Status.PUBLISHED, is_published=True)
     published["Course"] = course_count
     if any(published.values()):
-        transaction.on_commit(caches["public_content"].clear)
+        transaction.on_commit(rotate_generation)
     return published
 
 
