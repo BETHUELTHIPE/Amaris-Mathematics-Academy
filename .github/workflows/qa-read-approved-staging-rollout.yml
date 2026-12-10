@@ -38,7 +38,7 @@ jobs:
           web=amaris-web-staging-stateless
           job=amaris-staging-singleton-jobs
           aws ecs describe-services --cluster "$cluster" --services "$web" "$job" --include TAGS > "$RUNNER_TEMP/status.json"
-          jq '.services[]|{name:.serviceName,desired:.desiredCount,running:.runningCount,pending:.pendingCount,task:(.taskDefinition|split("/")[-1]),pause:([.tags[]?|select(.key=="AmarisApprovedStagingBackendRollout").value][0]),events:[.events[0:4][]|{createdAt,message}]}' "$RUNNER_TEMP/status.json"
+          jq '.services[]|{name:.serviceName,desired:.desiredCount,running:.runningCount,pending:.pendingCount,task:(.taskDefinition|split("/")[-1]),pause:([.tags[]?|select(.key=="AmarisApprovedStagingBackendRollout").value][0]),events:[.events[0:16][]|{createdAt,message}]}' "$RUNNER_TEMP/status.json"
           aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 3 \
             --query 'serviceDeployments[].{state:status,when:createdAt,arn:serviceDeploymentArn}'
           ARN="$(aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 1 --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
@@ -50,7 +50,7 @@ jobs:
             aws elbv2 describe-target-health --target-group-arn "$tg" --query 'TargetHealthDescriptions[].{state:TargetHealth.State,reason:TargetHealth.Reason}'
           done
 
-          mapfile -t stopped < <(aws ecs list-tasks --cluster "$cluster" --service-name "$web" --desired-status STOPPED --max-items 45 --query 'taskArns[]' --output text | tr '\t' '\n')
+          mapfile -t stopped < <(aws ecs list-tasks --cluster "$cluster" --desired-status STOPPED --max-items 60 --query 'taskArns[]' --output text | tr '\t' '\n')
           if (( ${#stopped[@]} > 0 )); then
             aws ecs describe-tasks --cluster "$cluster" --tasks "${stopped[@]}" \
               --query "tasks[?ends_with(taskDefinitionArn, 'amaris-ecs-staging-alb-web:41')].{stop:stopCode,reason:stoppedReason,when:stoppedAt,containers:containers[].{name:name,exit:exitCode,health:healthStatus,reason:reason}}" --output json
@@ -58,3 +58,8 @@ jobs:
           set +e
           aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:41 \
             --query 'taskDefinition.containerDefinitions[].{name:name,logGroup:logConfiguration.options."awslogs-group",prefix:logConfiguration.options."awslogs-stream-prefix",depends:dependsOn,health:healthCheck}' --output json
+
+          aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:41 \
+            --query 'taskDefinition.{compat:compatibilities,requires:requiresCompatibilities,net:networkMode,ports:containerDefinitions[].{name:name,ports:portMappings[].{host:hostPort,container:containerPort}}}'
+          aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:40 \
+            --query 'taskDefinition.{compat:compatibilities,requires:requiresCompatibilities,net:networkMode,ports:containerDefinitions[].{name:name,ports:portMappings[].{host:hostPort,container:containerPort}}}'
