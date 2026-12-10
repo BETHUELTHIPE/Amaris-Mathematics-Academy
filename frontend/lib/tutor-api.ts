@@ -129,6 +129,7 @@ export async function tutorFetch<T>(
   path: string,
   method: "GET" | "POST" | "PATCH" = "GET",
   data?: Record<string, unknown>,
+  timeoutMs = 12_000,
 ): Promise<T> {
   const token = await verifiedTutorToken();
 
@@ -147,7 +148,7 @@ export async function tutorFetch<T>(
       },
       ...(data ? { body: JSON.stringify(data) } : {}),
       cache: "no-store",
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new TutorApiError(503, "Tutor services are temporarily unavailable.");
@@ -155,7 +156,7 @@ export async function tutorFetch<T>(
   if (!response.ok) {
     let message = response.status === 401 || response.status === 403
       ? "This account has not been approved as a tutor."
-      : path.startsWith("/tutor/videos/")
+      : (path.startsWith("/tutor/videos/") || path.startsWith("/tutor/requested-videos/"))
         ? "The video upload is temporarily unavailable. Try again."
         : "Unable to save your tutor session. Check the details and try again.";
     if (response.status === 400) {
