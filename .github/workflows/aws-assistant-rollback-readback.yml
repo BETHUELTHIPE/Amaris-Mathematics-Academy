@@ -1,0 +1,77 @@
+name: Read Assistant rollback and staging migration diagnostic
+on:
+  push:
+    branches: [qa/aws-assistant-rollback-readback-20261210]
+    paths: [.github/workflows/aws-assistant-rollback-readback.yml]
+permissions: {}
+jobs:
+  readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read the two staging services and their exact task state
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          for service in amaris-web-staging-stateless amaris-staging-singleton-jobs; do
+            aws ecs describe-services --cluster "$cluster" --services "$service" --query "services[].{name:serviceName,task:taskDefinition,desired:desiredCount,pending:pendingCount,running:runningCount,primary:deployments[?status=='PRIMARY'].rolloutState}" --output json | sed -E 's@arn:aws:ecs:[^/]*/task-definition/@@g'
+            read -ra running <<< "$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+            if (("${#running[@]}")); then aws ecs describe-tasks --cluster "$cluster" --tasks "${running[@]}" --query 'tasks[].{health:healthStatus,status:lastStatus,images:containers[].{name:name,digest:imageDigest,status:lastStatus}}' --output json; fi
+          done
+          for endpoint in /health/live/ /health/ready/ /ai-guide; do
+            printf '%s %s\n' "$endpoint" "$(curl -kfsS --max-time 10 --output /dev/null --write-out '%{http_code}' "https://16.171.164.5$endpoint")"
+          done
+      - name: Classify private diagnostic without exposing logs or configuration
+        run: |
+          set -euo pipefail
+          export AWS_ACCOUNT=110156539003
+          python - <<'PY'
+          import json, re, subprocess
+          def aws(*args):
+              p = subprocess.run(["aws", *args, "--no-cli-pager", "--output", "json"], capture_output=True, text=True)
+              if p.returncode:
+                  print("Read-only SSM listing unavailable" if "AccessDenied" in p.stderr else "Read-only SSM call failed")
+                  return {}
+              return json.loads(p.stdout)
+          result = aws("ssm", "list-commands", "--filters", "key=InvokedAfter,value=2026-12-10T17:05:00Z", "key=InvokedBefore,value=2026-12-10T17:08:00Z")
+          commands = [x for x in result.get("Commands", []) if x.get("Comment") == "Amaris Assistant private schema and HTTP check on approved green task"]
+          if not commands:
+              print("No matching Assistant command was visible.")
+          for command in commands:
+              for instance in command.get("InstanceIds", []):
+                  data = aws("ssm", "get-command-invocation", "--command-id", command["CommandId"], "--instance-id", instance)
+                  stdout, stderr = data.get("StandardOutputContent", ""), data.get("StandardErrorContent", "")
+                  statuses = {"Success", "Failed", "TimedOut", "Cancelled", "InProgress", "Pending", "Delayed"}
+                  print("SSM status:", data.get("Status") if data.get("Status") in statuses else "Unknown", "exit:", data.get("ResponseCode"))
+                  reasons = ["ProgrammingError", "OperationalError", "MigrationSchemaMissing", "InconsistentMigrationHistory",
+                             "NodeNotFoundError", "RuntimeError", "ModuleNotFoundError", "FileNotFoundError", "ImproperlyConfigured",
+                             "permission denied", "not found", "unexpected EOF", "syntax error", "unbound variable",
+                             "PASS_ASSISTANT_STAGING_SCHEMA", "PASS_STAGING_CANDIDATE_GETS"]
+                  found = [name for name in reasons if re.search(re.escape(name), stdout+"\n"+stderr, re.I)]
+                  print("Known diagnostic markers:", ", ".join(found) if found else "none")
+          PY
