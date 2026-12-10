@@ -1,4 +1,5 @@
 import "server-only";
+import { fetchDjango } from "@/lib/request-correlation";
 
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
@@ -36,7 +37,7 @@ export async function applicationRequest(path = "", init: RequestInit = {}, toke
   const base = bindings.CMS_API_URL || process.env.CMS_API_URL;
   if (!base) throw new ApplicationError(503, "Applications are temporarily unavailable. Please try again shortly.");
   try {
-    return await fetch(`${normalizeCmsApiBaseUrl(base)}/tutor-applications/${path}`, {
+    return await fetchDjango(`${normalizeCmsApiBaseUrl(base)}/tutor-applications/${path}`, {
       ...init,
       headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}` },
       cache: "no-store",
