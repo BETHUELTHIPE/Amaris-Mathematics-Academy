@@ -10,7 +10,8 @@ from django.core.exceptions import ValidationError
 from django.core.handlers.asgi import ASGIRequest
 from django.http import Http404, HttpResponse, StreamingHttpResponse
 
-from .course_media import MAX_BYTES, s3_client, valid_requested_video_key
+from .course_media import s3_client, valid_requested_video_key
+from .video_multipart import MAX_OBJECT_SIZE
 
 BYTE_RANGE = re.compile(r"bytes=(?:[0-9]{1,16}-[0-9]{0,16}|-[0-9]{1,16})")
 CONTENT_RANGE = re.compile(r"bytes [0-9]+-[0-9]+/[0-9]+")
@@ -26,7 +27,7 @@ def check_requested_video_object(request_id, key):
         if (
             head.get("ContentType") != "video/mp4"
             or head.get("ServerSideEncryption") != "AES256"
-            or not 16 <= head.get("ContentLength", 0) <= MAX_BYTES
+            or not 16 <= head.get("ContentLength", 0) <= MAX_OBJECT_SIZE
         ):
             raise ValidationError("The stored file is not a verified private MP4.")
         result = client.get_object(Bucket=settings.ACADEMY_MEDIA_BUCKET, Key=key, Range="bytes=0-15")
@@ -60,7 +61,7 @@ def requested_video_response(request, request_id, key):
     if (
         result.get("ContentType") != "video/mp4"
         or result.get("ServerSideEncryption") != "AES256"
-        or not 0 < result.get("ContentLength", 0) <= MAX_BYTES
+        or not 0 < result.get("ContentLength", 0) <= MAX_OBJECT_SIZE
         or (range_header and not CONTENT_RANGE.fullmatch(content_range))
     ):
         body.close()
