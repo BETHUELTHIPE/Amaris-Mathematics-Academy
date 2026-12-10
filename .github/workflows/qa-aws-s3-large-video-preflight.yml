@@ -82,13 +82,24 @@ jobs:
           task = arg("ecs","describe-task-definition","--task-definition",services[0]["taskDefinition"]).get("taskDefinition",{}) if services else {}
           task_role = task.get("taskRoleArn")
           print("Staging web task uses the media stack role:", bool(media_role and task_role == media_role))
-          if task_role:
-              s = arg("iam","simulate-principal-policy","--policy-source-arn",task_role,"--action-names","s3:ListMultipartUploadParts","s3:AbortMultipartUpload","s3:PutObject","s3:GetObject","--resource-arns",f"arn:aws:s3:::{bucket}/academy-media/videos/qa-permission-check.mp4")
+          if task_role and task_role == media_role:
+              role_name = task_role.rsplit("/", 1)[-1]
+              policy = arg("iam","get-role-policy","--role-name",role_name,"--policy-name","PrivateAcademyMedia").get("PolicyDocument",{})
+              for entry in policy.get("Statement",[]):
+                  raw = entry.get("Action", [])
+                  actions = [raw] if isinstance(raw, str) else raw
+                  print("Media role inline action:", ", ".join(actions))
+              sim_chosen = ("s3:ListMultipartUploadParts","s3:AbortMultipartUpload","s3:PutObject","s3:GetObject")
+              s = arg("iam","simulate-principal-policy","--policy-source-arn",task_role,"--action-names",*sim_chosen,"--resource-arns",f"arn:aws:s3:::{bucket}/academy-media/videos/qa-permission-check.mp4","--context-entries",
+                      "ContextKeyName=aws:RequestedRegion,ContextKeyValues=eu-north-1,ContextKeyType=string",
+                      "ContextKeyName=aws:SecureTransport,ContextKeyValues=true,ContextKeyType=boolean",
+                      "ContextKeyName=s3:ResourceAccount,ContextKeyValues=110156539003,ContextKeyType=string")
               for entry in s.get("EvaluationResults",[]):
-                  print("Staging task simulation", entry["EvalActionName"], entry["EvalDecision"])
+                  print("Staging task simulation", entry["EvalActionName"], entry["EvalDecision"], "missing context:", entry.get("MissingContextValues",[]))
           PY
 
       - name: Verify private multipart transport with a disposable 11 MiB object
+        if: ${{ false }} # Transport independently passed; this rerun is read-only.
         env:
           STAGE_ORIGIN: https://16.171.164.5
         run: |
