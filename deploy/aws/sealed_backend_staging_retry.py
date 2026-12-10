@@ -1,11 +1,17 @@
 """Roll the one approved sealed backend to staging, preserving rollback and the singleton worker."""
 import copy
 import os
+from pathlib import Path
+import re
+import shlex
 import sys
 import time
 import urllib.request
 
 import boto3
+from botocore.exceptions import ClientError
+
+import staging_post_test_gate as gate
 
 ACCOUNT = "110156539003"
 REGION = "eu-north-1"
@@ -25,6 +31,8 @@ MARKER = f"{int(os.environ['GITHUB_RUN_ID'])}-{int(os.environ['GITHUB_RUN_ATTEMP
 ecs = boto3.client("ecs", region_name=REGION)
 ec2 = boto3.client("ec2", region_name=REGION)
 ecr = boto3.client("ecr", region_name=REGION)
+alb = boto3.client("elbv2", region_name=REGION)
+ssm = boto3.client("ssm", region_name=REGION)
 
 
 def need(ok, why):
@@ -119,6 +127,17 @@ def prepare(task, names):
         env = c.setdefault("environment", [])
         env[:] = [v for v in env if v["name"] != "RELEASE_GIT_SHA"]
         env.append({"name": "RELEASE_GIT_SHA", "value": REV})
+        # Existing wrapper exports can shadow the task-level variable.
+        for key in ("entryPoint", "command"):
+            for i, fragment in enumerate(c.get(key, [])):
+                rewritten, replacements = re.subn(
+                    r"(?m)^([ \t]*export[ \t]+RELEASE_GIT_SHA=)[a-f0-9]{40}(?=[ \t]*(?:$|;))",
+                    lambda m: m.group(1) + REV,
+                    fragment,
+                )
+                need(len(re.findall(r"(?m)^[ \t]*(?:export[ \t]+)?RELEASE_GIT_SHA[ \t]*=", fragment)) == replacements,
+                     "Unrecognized release SHA assignment in task wrapper")
+                c[key][i] = rewritten
     need(found == names, "Unexpected set of backend containers")
     return ecs.register_task_definition(**new)["taskDefinition"]["taskDefinitionArn"]
 
@@ -137,17 +156,55 @@ def restore_jobs(ref):
         ecs.update_service(cluster=CLUSTER, service=JOBS, taskDefinition=ref, desiredCount=1)
 
 
-def abandon_web(baseline):
-    ongoing = [d for d in services_deployments() if d["serviceDeploymentArn"] not in baseline]
-    active = {"PENDING", "IN_PROGRESS", "STOP_REQUESTED", "ROLLBACK_REQUESTED", "ROLLBACK_IN_PROGRESS"}
-    item = next((d for d in ongoing if d["status"] in active), None)
-    if item and item["status"] in ("PENDING", "IN_PROGRESS"):
-        ecs.stop_service_deployment(serviceDeploymentArn=item["serviceDeploymentArn"], stopType="ROLLBACK")
-        print("Requested native staging rollback without altering alarm configuration.", flush=True)
-    elif not item and any(d["status"] == "SUCCESSFUL" for d in ongoing):
-        if not healthy(WEB, 2, WEB_BASE):
-            ecs.update_service(cluster=CLUSTER, service=WEB, taskDefinition=WEB_BASE)
-            print("Requested an exact baseline blue-green return after the new web failed public smoke.", flush=True)
+def abandon_web(arn, expected_task, service_arn, cluster_arn):
+    if not arn:
+        return
+    state = gate.deployment(ecs, arn)
+    if state["status"] in {"PENDING", "IN_PROGRESS"}:
+        gate.owned_revision(ecs, state, service_arn, cluster_arn, expected_task)
+        ecs.stop_service_deployment(serviceDeploymentArn=arn, stopType="ROLLBACK")
+        print("Requested native rollback of only this approved staging deployment ARN.", flush=True)
+    elif state["status"] == "SUCCESSFUL" and not healthy(WEB, 2, WEB_BASE):
+        raise RuntimeError("Completed deployment requires reviewed baseline recovery; no second deployment started")
+
+
+def smoke_candidates(rows, seconds):
+    end = time.monotonic() + seconds
+    refs = [r["containerInstanceArn"] for r in rows]
+    hosts = ecs.describe_container_instances(cluster=CLUSTER, containerInstances=refs)
+    need(not hosts.get("failures") and len(hosts["containerInstances"]) == 2, "Cannot resolve both original ECS hosts")
+    resolved = {h["containerInstanceArn"]: h["ec2InstanceId"] for h in hosts["containerInstances"]}
+    script = Path(__file__).with_name("staging_candidate_get_smoke.sh").read_text()
+    pending = {}
+    for row in rows:
+        need(end - time.monotonic() > 24, "Insufficient hook time for bounded GET probes")
+        instance = resolved[row["containerInstanceArn"]]
+        task = row["taskArn"].rsplit("/", 1)[-1]
+        need(re.fullmatch(r"i-[a-f0-9]{17}", instance) and re.fullmatch(r"[a-f0-9]{32}", task),
+             "Private probe host or task ID shape changed")
+        args = "set -- " + " ".join(shlex.quote(value) for value in (task, REV, DIGEST))
+        reply = ssm.send_command(InstanceIds=[instance], DocumentName="AWS-RunShellScript",
+            Comment="Read-only GET smoke on an exact green Amaris ECS task",
+            TimeoutSeconds=30, Parameters={"commands": [args, script], "executionTimeout": ["22"]})
+        pending[reply["Command"]["CommandId"]] = instance
+    while pending and time.monotonic() < end:
+        for command, instance in list(pending.items()):
+            try:
+                reply = ssm.get_command_invocation(CommandId=command, InstanceId=instance)
+            except ClientError as e:
+                if e.response["Error"]["Code"] == "InvocationDoesNotExist":
+                    continue
+                raise
+            status = reply["Status"]
+            if status == "Success":
+                need("PASS_STAGING_CANDIDATE_GETS" in reply.get("StandardOutputContent", "").splitlines(),
+                     "Candidate smoke did not emit its explicit success marker")
+                del pending[command]
+            elif status not in {"Pending", "InProgress", "Delayed"}:
+                raise RuntimeError("The exact green GET smoke failed; see the bounded SSM invocation")
+        if pending:
+            time.sleep(2)
+    need(not pending, "Exact green GET smoke did not complete before the gate deadline")
 
 
 def verify_artifact():
@@ -165,6 +222,22 @@ def deploy():
     need(marker(j) is None, "Another worker pause is marked; no rollout started")
     config = w["deploymentConfiguration"]
     need(config.get("strategy") == "BLUE_GREEN" and config.get("alarms", {}).get("enable") and config["alarms"].get("rollback"), "Native blue-green rollback alarms must be enabled")
+    need("ContinueServiceDeployment" in ecs.meta.service_model.operation_names,
+         "AWS SDK cannot act on the native PAUSE hook; no rollout started")
+    pauses = [h for h in config.get("lifecycleHooks", []) if h.get("targetType") == "PAUSE"
+              and gate.STAGE in h.get("lifecycleStages", [])]
+    need(len(pauses) == 1 and pauses[0].get("timeoutConfiguration", {}).get("action") == "ROLLBACK",
+         "Required private traffic PAUSE with rollback-on-timeout is not configured")
+    lb, = w["loadBalancers"]
+    advanced = lb["advancedConfiguration"]
+    public_rule, test_rule = advanced["productionListenerRule"], advanced["testListenerRule"]
+    old_group = gate.rule_group(alb, public_rule)
+    green_group, = {lb["targetGroupArn"], advanced["alternateTargetGroupArn"]} - {old_group}
+    port = lb["containerPort"]
+    need(port == 8080, "Candidate smoke expects the private CMS ingress on port 8080")
+    gate.targets(alb, old_group, port)
+    original_hosts = {row["containerInstanceArn"] for row in tasks(WEB)}
+    cluster_arn = w["clusterArn"]
     original_constraints = w.get("placementConstraints", [])
     need(original_constraints == [{"type": "distinctInstance"}], "Expected only the diagnosed service placement constraint")
     need(len({t.get("containerInstanceArn") for t in tasks(WEB)}) == 2, "Original web replicas are not distributed on the two hosts")
@@ -184,6 +257,7 @@ def deploy():
     web_done = False
     jobs_done = False
     placement_relaxed = False
+    deployment_arn = None
     try:
         need(marker(service(JOBS)) == MARKER and service(JOBS)["desiredCount"] == 1, "Pause not safely owned")
         ecs.update_service(cluster=CLUSTER, service=JOBS, desiredCount=0)
@@ -196,12 +270,28 @@ def deploy():
         placement_relaxed = True
         ecs.update_service(cluster=CLUSTER, service=WEB, taskDefinition=new_w, placementConstraints=[])
         print(f"Started native blue-green staging rollout to {new_w.rsplit('/', 1)[-1]}.", flush=True)
+        def test_gate():
+            nonlocal deployment_arn
+            new_arn = gate.select(services_deployments(), baseline)
+            if not new_arn:
+                return False
+            need(deployment_arn is None or deployment_arn == new_arn, "Deployment identity changed")
+            deployment_arn = new_arn
+            return gate.decide(ecs, alb, arn=new_arn, service_arn=w["serviceArn"], cluster_arn=cluster_arn,
+                               task_definition=new_w, image=IMAGE, digest=DIGEST, read_tasks=lambda: tasks(WEB),
+                               original_hosts=original_hosts, public_rule=public_rule, test_rule=test_rule,
+                               old_group=old_group, green_group=green_group, port=port, smoke=smoke_candidates)
+
+        wait(test_gate, 440, "Native private test-traffic gate did not open; do not continue")
+        print("PASS: candidate-only private GET smoke passed and the one native PAUSE was continued.", flush=True)
+
         def web_ready():
-            added = [x for x in services_deployments() if x["serviceDeploymentArn"] not in baseline]
-            if added and added[0]["status"] in {"FAILED","STOPPED","ROLLBACK_FAILED","ROLLBACK_SUCCESSFUL"}:
+            state = gate.deployment(ecs, deployment_arn)
+            if state["status"] in gate.TERMINAL:
                 raise RuntimeError("Native staging deployment ended without promoting the candidate")
-            return bool(added and added[0]["status"] == "SUCCESSFUL" and healthy(WEB,2,new_w,("backend",)))
-        wait(web_ready, 780, "Timed out waiting for native blue-green deployment to finish")
+            return (state["status"] == "SUCCESSFUL" and gate.rule_group(alb, public_rule) == green_group
+                    and healthy(WEB,2,new_w,("backend",)))
+        wait(web_ready, 780, "Timed out waiting for already-validated native blue-green deployment to finish")
         need(len({t.get("containerInstanceArn") for t in tasks(WEB)}) == 2, "Candidate replicas did not land one per host")
         public_smoke()
         ecs.update_service(cluster=CLUSTER, service=WEB, placementConstraints=original_constraints)
@@ -219,7 +309,7 @@ def deploy():
         if not jobs_done:
             if started_web and not web_done:
                 try:
-                    abandon_web(baseline)
+                    abandon_web(deployment_arn, new_w, w["serviceArn"], cluster_arn)
                     wait(lambda: healthy(WEB,2,WEB_BASE),480,"Original two web replicas not yet stable after rollback")
                 except Exception as exc:
                     print("Rollback request requires readback:", type(exc).__name__, flush=True)
