@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
+import { getSiteUrl } from "@/lib/supabase/config";
 import { libraryRequest, LibraryError } from "@/lib/library-api";
 import { boundedBody, libraryFailure, privateLibraryHeaders, validLibraryId } from "@/lib/library-http";
 export const dynamic = "force-dynamic";
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
   try {
-    if (request.headers.get("origin") !== new URL(request.url).origin) throw new LibraryError(403, "Use the Amaris website to update documents.");
+    // The public HTTPS origin may differ from the internal AWS proxy URL.
+    if (request.headers.get("origin") !== new URL(getSiteUrl()).origin) throw new LibraryError(403, "Use the Amaris website to update documents.");
     const { id } = await params;
     if (!validLibraryId(id)) throw new LibraryError(400, "Invalid document.");
     const input = JSON.parse(await (await boundedBody(request, 1024)).text()) as { is_published?: unknown };
