@@ -156,10 +156,10 @@ def workflows(browser, owner, run_db):
     with signed_context(browser, CURRENT, 320, 720, who="other") as ctx:
         page = ctx.new_page()
         page.goto(CURRENT + "/tutor/dashboard/videos")
-        expect(page.get_by_role("alert")).to_contain_text("Tutor access requires academy approval")
+        expect(page.get_by_role("alert").filter(has_text="Tutor access requires academy approval")).to_be_visible()
         assert VIDEO not in page.content()
         page.goto(CURRENT + "/tutor/dashboard/personnel")
-        expect(page.get_by_role("alert")).to_contain_text("tutor approval required")
+        expect(page.get_by_role("alert").filter(has_text="tutor approval required")).to_be_visible()
         assert CONTRACT not in page.content()
     with signed_context(browser, CURRENT, 320, 720, signed=False) as ctx:
         page = ctx.new_page()
