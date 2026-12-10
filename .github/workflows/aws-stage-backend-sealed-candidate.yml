@@ -1,0 +1,113 @@
+name: Publish the sealed backend candidate and check ECS staging capacity
+on:
+  push:
+    branches: [ops/aws-stage-backend-sealed-3c4ba053-20261210]
+    paths: [.github/workflows/aws-stage-backend-sealed-candidate.yml]
+permissions: {}
+concurrency:
+  group: amaris-aws-staging-backend-sealed
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_PAGER: ''
+      AWS_REGION: eu-north-1
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      RELEASE_SHA: 3c4ba0533d57bb11d436b2b831b6ede009097812
+      IMAGE_ID: sha256:3fc8d7baea3d960e4c3b3440ed03be5ddb8ad188d754c530b3ba812513530100
+      ACCOUNT: '110156539003'
+      ECR_NAME: amaris-staging-frontend
+    steps:
+      - name: Trust only the immutable successful package and worker build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16387170863" |
+            jq -e --arg sha "$RELEASE_SHA" '(.workflow_run.id==48511250928) and (.workflow_run.head_sha==$sha) and (.expired|not) and .digest=="sha256:c5bacbbb349afb029ab65cf2cde107968d6968d799fe2ca52e9679902c1c3efb"'
+          for run in 48511250928 48511511826; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion' | grep -Fx success
+          done
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: amaris-backend-arm64-3c4ba0533d57bb11d436b2b831b6ede009097812
+          github-token: ${{ github.token }}
+          run-id: 48511250928
+          path: ${{ runner.temp }}/sealed-backend
+      - name: Validate actual image architecture, repo revision and tested image ID
+        run: |
+          cd "$RUNNER_TEMP/sealed-backend"
+          sha256sum -c SHA256SUMS
+          test "$(cat source-sha.txt)" = "$RELEASE_SHA"
+          docker load -i amaris-backend-arm64.tar.gz
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE_ID")" = "$IMAGE_ID"
+          test "$(docker image inspect --format '{{.Architecture}}' "$IMAGE_ID")" = arm64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_ID")" = "$RELEASE_SHA"
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Publish only into existing staging ECR and verify registry digest/config
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT"
+          registry="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+          tag="backend-sealed-$RELEASE_SHA"
+          aws ecr describe-repositories --registry-id "$ACCOUNT" --repository-names "$ECR_NAME" >/dev/null
+          check_image() {
+            aws ecr batch-get-image --registry-id "$ACCOUNT" --repository-name "$ECR_NAME" --image-ids "imageTag=$tag" > "$RUNNER_TEMP/sealed-ecr.json"
+          }
+          check_image
+          if jq -e '.images|length==0' "$RUNNER_TEMP/sealed-ecr.json" >/dev/null; then
+            jq -e '.failures[0].failureCode=="ImageNotFound"' "$RUNNER_TEMP/sealed-ecr.json" >/dev/null
+            aws ecr get-login-password |
+              docker login --username AWS --password-stdin "$registry" >/dev/null
+            docker tag "$IMAGE_ID" "$registry/$ECR_NAME:$tag"
+            docker push "$registry/$ECR_NAME:$tag" | tail -2
+            docker logout "$registry" >/dev/null
+            check_image
+          fi
+          jq -er --arg expected "$IMAGE_ID" '(.images[0].imageManifest|fromjson|.config.digest)==$expected' "$RUNNER_TEMP/sealed-ecr.json" | grep -Fx true
+          digest="$(jq -er '.images[0].imageId.imageDigest|select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/sealed-ecr.json")"
+          echo "PASS: exact previously tested backend $RELEASE_SHA published at staging registry digest $digest."
+      - name: Read existing staging hosts and deployment requirements without changing ECS
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          cluster="amaris-ecs-staging"
+          def aws(*args):
+              return json.loads(subprocess.check_output(["aws",*args,"--output","json"],text=True))
+          services=aws("ecs","describe-services","--cluster",cluster,"--services","amaris-web-staging-stateless","amaris-staging-singleton-jobs")["services"]
+          assert len(services)==2
+          for s in services:
+              td=aws("ecs","describe-task-definition","--task-definition",s["taskDefinition"])["taskDefinition"]
+              print("Service",s["serviceName"],"healthy desired/running/pending",s["desiredCount"],s["runningCount"],s["pendingCount"],"strategy",s.get("deploymentConfiguration",{}).get("strategy",s["deploymentController"]["type"]),
+                    "task reservations CPU/MiB",td.get("cpu"),td.get("memory"),"placement constraints:",[x.get("type") for x in s.get("placementConstraints",[])],flush=True)
+              for c in td["containerDefinitions"]:
+                  print("Container",c["name"],"CPU",c.get("cpu"),"memory/reservation",c.get("memory"),c.get("memoryReservation"),flush=True)
+          ids=aws("ecs","list-container-instances","--cluster",cluster)["containerInstanceArns"]
+          assert ids
+          hosts=aws("ecs","describe-container-instances","--cluster",cluster,"--container-instances",*ids)["containerInstances"]
+          for index,h in enumerate(hosts,1):
+              remaining={r["name"]:r["integerValue"] for r in h["remainingResources"] if r["name"] in ("CPU","MEMORY")}
+              total={r["name"]:r["integerValue"] for r in h["registeredResources"] if r["name"] in ("CPU","MEMORY")}
+              print(f"Host {index} status={h['status']} connected={h['agentConnected']} currentTasks={h['runningTasksCount']}",remaining,total,flush=True)
+          print("Read-only ECS check: no service, migration, task or worker was changed.",flush=True)
+          PY
