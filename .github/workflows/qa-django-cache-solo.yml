@@ -113,8 +113,8 @@ jobs:
           c.save(update_fields=["title"])
           assert generation()!=snap
           assert client.get(API).json()["title"]==UPDATED
-          c.is_published=False
-          c.save(update_fields=["is_published"])
+          c.status=Course.Status.REVIEW
+          c.save(update_fields=["status","is_published"])
           assert client.get(API).status_code==404
           from datetime import timedelta
           from django.utils import timezone
