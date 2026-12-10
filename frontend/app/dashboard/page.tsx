@@ -91,16 +91,15 @@ function StudentDashboardSkeleton() {
   </div>;
 }
 
-async function StudentDashboardContent({ coursesPage, videosPage }: { coursesPage?: string; videosPage?: string }) {
-  const recommended = courses.slice(0, 2);
-  // Start independent student-scoped reads together so the workflow panel
-  // does not add another serial API round trip to the dashboard loading path.
-  const pendingSecondary = Promise.allSettled([
-    getStudentVideoRequests(),
-    getStudentOrders(),
-  ]);
+function loadSecondaryDashboard() {
+  return Promise.allSettled([getStudentVideoRequests(), getStudentOrders()]);
+}
 
-  let enrolledCourses: Awaited<ReturnType<typeof getStudentCourses>> = [];
+async function StudentDashboardContent({ coursesPage, videosPage }: { coursesPage?: string; videosPage?: string }) {
+  // Keep all three private reads parallel. The primary course action can now
+  // appear without waiting for orders or video-request history.
+  const pendingSecondary = loadSecondaryDashboard();
+  let enrolledCourses: StudentCourse[] = [];
   let courseServiceAvailable = true;
   try {
     enrolledCourses = await getStudentCourses();
@@ -108,6 +107,37 @@ async function StudentDashboardContent({ coursesPage, videosPage }: { coursesPag
     courseServiceAvailable = false;
   }
 
+  return <>
+    <StudentNextStep courses={enrolledCourses} available={courseServiceAvailable} />
+    <Suspense fallback={<div role="status" aria-label="Loading the rest of your dashboard" className="mt-4 min-h-40 rounded-2xl border border-[#dce4ef] bg-white p-4">
+      <div aria-hidden="true" className="h-4 w-32 rounded bg-[#e9eef6]" />
+      <span className="sr-only">Loading learning activity and video requests</span>
+    </div>}>
+      <StudentDashboardDetails
+        enrolledCourses={enrolledCourses}
+        courseServiceAvailable={courseServiceAvailable}
+        pendingSecondary={pendingSecondary}
+        coursesPage={coursesPage}
+        videosPage={videosPage}
+      />
+    </Suspense>
+  </>;
+}
+
+async function StudentDashboardDetails({
+  enrolledCourses,
+  courseServiceAvailable,
+  pendingSecondary,
+  coursesPage,
+  videosPage,
+}: {
+  enrolledCourses: StudentCourse[];
+  courseServiceAvailable: boolean;
+  pendingSecondary: ReturnType<typeof loadSecondaryDashboard>;
+  coursesPage?: string;
+  videosPage?: string;
+}) {
+  const recommended = courses.slice(0, 2);
   const [videoResult, ordersResult] = await pendingSecondary;
   const videoRequestServiceAvailable = videoResult.status === "fulfilled";
   const videoRequests = videoResult.status === "fulfilled" ? videoResult.value : [];
@@ -120,8 +150,6 @@ async function StudentDashboardContent({ coursesPage, videosPage }: { coursesPag
 
 
   return <>
-        <StudentNextStep courses={enrolledCourses} available={courseServiceAvailable} />
-
         <section aria-label="Learning at a glance" className="mt-4 grid min-w-0 grid-cols-2 gap-3 xl:grid-cols-4">
           {[
             ["My courses", courseServiceAvailable ? String(enrolledCourses.length) : "—"],
