@@ -58,7 +58,7 @@ jobs:
               file.write(b"\0")
           assert clip.stat().st_size == target
           PY
-      - name: Run authorized Django admin candidate against disposable PostgreSQL and real private S3
+      - name: Verify native Django Admin Save and real private multipart playback asset row
         run: |
           set -euo pipefail
           registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
