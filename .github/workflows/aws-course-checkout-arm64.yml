@@ -1,0 +1,50 @@
+name: Package and scan exact direct checkout candidate for ECS ARM64
+on:
+  push:
+    branches: [qa/aws-course-checkout-arm64-20261210]
+    paths: [.github/workflows/aws-course-checkout-arm64.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [frontend, backend]
+    env:
+      CANDIDATE_SHA: 00468f21e70df882cd67473af524d912b5048ce3
+      COMPONENT: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 00468f21e70df882cd67473af524d912b5048ce3
+          persist-credentials: false
+      - name: Native image build and startup smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(uname -m)" = aarch64
+          image="amaris-$COMPONENT:qa"
+          if [[ "$COMPONENT" == frontend ]]; then
+            docker build -f deploy/aws/frontend.Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=https://example.test --label "org.opencontainers.image.revision=$CANDIDATE_SHA" -t "$image" frontend
+            docker run -d --name amaris-frontend -p 127.0.0.1:3000:3000 -e SITE_URL=https://example.test "$image"
+            trap 'docker rm -f amaris-frontend >/dev/null 2>&1 || true' EXIT
+            curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready >/dev/null
+          else
+            docker build -f backend/Dockerfile --label "org.opencontainers.image.revision=$CANDIDATE_SHA" -t "$image" backend
+            docker run --rm --entrypoint python -e DJANGO_DEBUG=true -e SUPABASE_DATABASE_REQUIRED=false -e PAYFAST_MODE=sandbox "$image" manage.py check --fail-level ERROR
+          fi
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          printf 'PASS: native arm64 %s built from exact revision %s.\n' "$COMPONENT" "$CANDIDATE_SHA"
+      - name: Scan for fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-${{ matrix.app }}:qa
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
