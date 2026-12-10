@@ -1,0 +1,59 @@
+name: Check staging room for a correlation rollout
+on:
+  push:
+    branches: [qa/request-correlation-staging-20261210]
+    paths: [.github/workflows/qa-staging-correlation-capacity.yml]
+permissions:
+  contents: read
+jobs:
+  live-proxy-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect registered host capacity without making changes
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,json
+          e=boto3.client("ecs")
+          cluster="amaris-ecs-staging"; name="amaris-web-staging-stateless"
+          s=e.describe_services(cluster=cluster,services=[name])["services"][0]
+          d=e.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"]
+          needed={k:sum((int(c.get(k,0) or 0) if k!="memory" else int(c.get("memoryReservation") or c.get("memory") or 0)) for c in d["containerDefinitions"]) for k in ["cpu","memory"]}
+          instances=e.list_container_instances(cluster=cluster,status="ACTIVE").get("containerInstanceArns",[])
+          available=[]
+          if instances:
+              for x in e.describe_container_instances(cluster=cluster,containerInstances=instances)["containerInstances"]:
+                  m={i["name"]:i.get("integerValue",0) for i in x["remainingResources"] if i["name"] in ("CPU","MEMORY")}
+                  available.append({"memory_mib":m.get("MEMORY"),"cpu_units":m.get("CPU"),"connected":x.get("agentConnected"),"running_tasks":x.get("runningTasksCount")})
+          print("READ_ONLY_CAPACITY",json.dumps({"task_family":d["family"],"revision":d["revision"],"controller":s.get("deploymentController"),
+              "strategy":s.get("deploymentConfiguration",{}).get("strategy"),"desired":s["desiredCount"],"running":s["runningCount"],"new_task":needed,"hosts":available}),flush=True)
+          
+          PY
