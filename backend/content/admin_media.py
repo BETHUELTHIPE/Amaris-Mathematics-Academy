@@ -32,8 +32,9 @@ class MediaUploadWidget(forms.HiddenInput):
         return False
 
     def render(self, name, value, attrs=None, renderer=None):
+        attrs = {**self.attrs, **(attrs or {})}
         hidden = super().render(name, value, attrs, renderer)
-        if attrs and attrs.get("data-upload-admin") == "disabled":
+        if attrs.get("data-upload-admin") == "disabled":
             return hidden
         enabled = enabled_providers()
         return format_html(
@@ -48,10 +49,10 @@ class MediaUploadWidget(forms.HiddenInput):
             'Large S3 files are sent directly in parts. '
             '<a href="{}" target="_blank" rel="noopener noreferrer">Open the academy Vimeo folder</a>.</p>'
             "{}</div>",
-            (attrs or {}).get("data-asset", ""),
+            attrs.get("data-asset", ""),
             reverse("admin:content_videoasset_begin_upload"),
-            "yes" if enabled["s3"] and (attrs or {}).get("data-allow-s3") == "yes" else "no",
-            "yes" if enabled["vimeo"] and (attrs or {}).get("data-allow-vimeo") == "yes" else "no",
+            "yes" if enabled["s3"] and attrs.get("data-allow-s3") == "yes" else "no",
+            "yes" if enabled["vimeo"] and attrs.get("data-allow-vimeo") == "yes" else "no",
             FOLDER_URL,
             hidden,
         )
