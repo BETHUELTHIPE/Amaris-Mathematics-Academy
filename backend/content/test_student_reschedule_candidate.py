@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 
 from amaris_cms.urls import urlpatterns as deployed_routes
 from content.authentication import SupabaseStudentPrincipal
-from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+from content.models import LiveClassBooking, StudentRecord, StudentRescheduleRequest, TutorAvailabilitySlot
 from content.services.live_classes import create_live_class_checkout, process_live_class_notification
 from content.services.payments import PaymentSecurityError
 from content.student_reschedule_candidate import StudentRescheduleCandidateView
@@ -158,3 +158,67 @@ class StudentRescheduleCandidateTests(TransactionTestCase):
         self.booking.refresh_from_db()
         self.assertEqual(self.booking.slot_id, self.old_slot.pk)
         self.assertEqual(LiveClassBooking.objects.get(reference=checkout.booking_reference).slot_id, self.new_slot.pk)
+
+    def request_client(self, student):
+        client = APIClient()
+        client.force_authenticate(SupabaseStudentPrincipal(
+            student=student, supabase_user_id=str(student.supabase_user_id), email=student.email,
+        ))
+        return client
+
+    def request_route(self):
+        return reverse("student-reschedule-request", args=(self.booking.reference,))
+
+    def intent(self):
+        return {"previous_slot_id": self.old_slot.pk, "slot_id": self.new_slot.pk}
+
+    def test_pending_owner_request_and_cancel_never_modify_the_current_booking(self):
+        owner = self.request_client(self.student)
+        outsider = self.request_client(self.other)
+        path = self.request_route()
+        self.assertEqual(APIClient().get(path, secure=True).status_code, 401)
+        self.assertEqual(outsider.get(path, secure=True).status_code, 404)
+        self.assertEqual(outsider.post(path, self.intent(), format="json", secure=True).status_code, 404)
+        info = owner.get(path, secure=True)
+        self.assertEqual(info.status_code, 200)
+        self.assertIn("no-store", info["Cache-Control"])
+        self.assertEqual([item["id"] for item in info.json()["options"]], [self.new_slot.pk])
+        self.assertNotIn(b"zoom.example.test", info.content)
+        state = self.booking.reminder_sent_at
+        for _ in range(2):
+            result = owner.post(path, self.intent(), format="json", secure=True)
+            self.assertEqual(result.status_code, 202)
+            self.assertEqual(result.json()["pending"]["status"], "pending_provider_verification")
+        self.assertEqual(StudentRescheduleRequest.objects.filter(booking=self.booking).count(), 1)
+        self.assertEqual(outsider.delete(path, secure=True).status_code, 404)
+        self.assertIsNone(owner.delete(path, secure=True).json()["pending"])
+        self.assertIsNotNone(StudentRescheduleRequest.objects.get(booking=self.booking).cancelled_at)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.slot_id, self.old_slot.pk)
+        self.assertEqual(self.booking.reminder_sent_at, state)
+        self.assertEqual(self.booking.invoice_number, "INV-QA-PRESERVED")
+        self.assertEqual(self.booking.provider_reference, "QA-ONLY")
+
+    def test_pending_requests_reject_stale_or_already_booked_times(self):
+        client = self.request_client(self.student)
+        path = self.request_route()
+        stale = {"previous_slot_id": self.new_slot.pk, "slot_id": self.old_slot.pk}
+        self.assertEqual(client.post(path, stale, format="json", secure=True).status_code, 409)
+        create_live_class_checkout(student=self.other, slot=self.new_slot, topic="Synthetic competing hold",
+                                   idempotency_key="qa-reschedule-hold")
+        self.assertEqual(client.get(path, secure=True).json()["options"], [])
+        self.assertEqual(client.post(path, self.intent(), format="json", secure=True).status_code, 409)
+        self.assertFalse(StudentRescheduleRequest.objects.exists())
+
+    def test_superuser_queue_is_readonly_and_hidden_from_unprivileged_staff(self):
+        student = self.request_client(self.student)
+        self.assertEqual(student.post(self.request_route(), self.intent(), format="json", secure=True).status_code, 202)
+        path = reverse("admin:content_studentreschedulerequest_changelist")
+        admin = APIClient()
+        admin.force_login(get_user_model().objects.create_superuser("read-only-qa-superuser", email="qa-admin@example.test"))
+        self.assertContains(admin.get(path, secure=True), self.booking.reference)
+        ident = StudentRescheduleRequest.objects.get().pk
+        detail = reverse("admin:content_studentreschedulerequest_change", args=(ident,))
+        self.assertEqual(admin.post(detail, {"cancelled_at":"2030-01-01"}, secure=True).status_code, 403)
+        admin.force_login(get_user_model().objects.create_user("read-only-qa-staff", is_staff=True))
+        self.assertEqual(admin.get(path, secure=True).status_code, 403)
