@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: front
-          ref: 'aa987c487ad51d2e0b71fe9407904baae0ee0248'
+          ref: '58720016ef6e54624ba5b2aa91b0d8a99d7bad36'
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -95,7 +95,7 @@ jobs:
           python manage.py shell <<'PY'
           from content.models import Course,CourseCategory
           c=CourseCategory.objects.create(name="Cache QA",slug="cache-qa")
-          Course.objects.create(category=c,title="Cache QA Algebra first",slug="qa-real-cache-algebra",
+          Course.objects.create(category=c,title="Cache QA Algebra first",slug="university-calculus-foundations",
               short_description="Synthetic catalogue fixture",description="Test course body",
               curriculum="CAPS",academic_level="Grade 12",price=950,is_published=True,status=Course.Status.PUBLISHED)
           
@@ -123,7 +123,7 @@ jobs:
           from content.models import Course,CourseCategory
           TITLE="Cache QA Algebra first"
           UPDATED="Cache QA Algebra committed"
-          SLUG="qa-real-cache-algebra"
+          SLUG="university-calculus-foundations"
           API="/api/v1/courses/"+SLUG+"/"
           c=Course.objects.get(slug=SLUG)
           client=Client(HTTP_HOST="127.0.0.1")
@@ -147,6 +147,8 @@ jobs:
           cookie_response=client.get(API,HTTP_COOKIE="qa_session=untrusted")
           assert cookie_response.status_code==200 and "no-store" in cookie_response.headers["Cache-Control"]
           assert client.get("/api/v1/student/orders/").status_code in (401,403)
+          slot_response=client.get("/api/v1/live-classes/slots/")
+          assert slot_response.status_code==200 and "no-store" in slot_response.headers["Cache-Control"]
           print("ROLLBACK_AND_AUTH_BOUNDARY PASS",flush=True)
           c.refresh_from_db()
           counts=collections.Counter()
