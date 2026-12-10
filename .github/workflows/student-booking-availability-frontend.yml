@@ -1,0 +1,15 @@
+name: Build the verified booking availability frontend
+on:
+  push:
+    branches: [fix/student-booking-private-slot-read-frontend-20261210]
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - run: node --test tests/booking-availability-identity.test.mjs
+        working-directory: frontend
+      - run: docker build -f deploy/aws/frontend.Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=https://example.test -t amaris-booking-availability-qa frontend
