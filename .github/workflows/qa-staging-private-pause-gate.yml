@@ -1,0 +1,36 @@
+name: Verify draft ECS private test traffic gate in fixtures only
+on:
+  push:
+    branches: [draft/aws-staging-private-pause-gate-20261210]
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Test exact gate, rollback, and deadline without any AWS credentials or network calls
+        run: |
+          set -euo pipefail
+          bash -n deploy/aws/staging_candidate_get_smoke.sh
+          python -m py_compile deploy/aws/staging_post_test_gate.py deploy/aws/sealed_backend_staging_retry.py
+          python -m unittest discover -s deploy/aws -p test_staging_post_test_gate.py -v
+      - name: Check the pinned SDK API contract locally
+        run: |
+          python -m pip install --disable-pip-version-check --quiet 'boto3==1.43.119'
+          python - <<'PY'
+          from botocore.session import get_session
+          m = get_session().get_service_model("ecs")
+          resume = m.operation_model("ContinueServiceDeployment")
+          assert set(resume.input_shape.members) == {"action","hookId","serviceDeploymentArn"}
+          assert set(resume.input_shape.members["action"].enum) == {"CONTINUE","ROLLBACK"}
+          d = m.operation_model("DescribeServiceDeployments").output_shape.members["serviceDeployments"].member.members
+          assert {"lifecycleStage","lifecycleHookDetails","targetServiceRevision"} <= d.keys()
+          assert {"arn","requestedTaskCount","runningTaskCount","pendingTaskCount"} <= d["targetServiceRevision"].members.keys()
+          assert {"expiresAt","hookId","timeoutAction","targetType","status"} <= d["lifecycleHookDetails"].member.members.keys()
+          r = m.operation_model("DescribeServiceRevisions").output_shape.members["serviceRevisions"].member.members
+          assert {"serviceArn","clusterArn","taskDefinition","serviceRevisionArn"} <= r.keys()
+          print("PASS: SDK accepts native, exact revision and PAUSE hook API calls.")
+          PY
