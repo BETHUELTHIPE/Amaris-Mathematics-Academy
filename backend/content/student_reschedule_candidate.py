@@ -13,14 +13,14 @@ from rest_framework import serializers
 from rest_framework.response import Response
 
 from .live_class_views import LiveClassStudentAPIView
-from .models import LiveClassBooking, TutorAvailabilitySlot
+from .models import LiveClassBooking, StudentRescheduleRequest, TutorAvailabilitySlot
 
 
 class RescheduleUnavailable(Exception):
     """The replacement or current booking state no longer allows the move."""
 
 
-def move_paid_booking(*, student_id, reference, previous_slot_id, next_slot_id):
+def _process_slot_change(*, student_id, reference, previous_slot_id, next_slot_id, request_only):
     booking_hint = (
         LiveClassBooking.objects.filter(reference=reference, student_id=student_id)
         .values("pk", "slot_id")
@@ -78,8 +78,16 @@ def move_paid_booking(*, student_id, reference, previous_slot_id, next_slot_id):
                     | Q(status=LiveClassBooking.Status.PENDING_PAYMENT, slot_id=new.pk)
                 )
             )
+            if request_only:
+                pending = StudentRescheduleRequest.objects.filter(booking=booking, cancelled_at__isnull=True).first()
+                if pending:
+                    if pending.original_slot_id == old.pk and pending.requested_slot_id == new.pk:
+                        return pending
+                    raise RescheduleUnavailable
             if competing.exists():
                 raise RescheduleUnavailable
+            if request_only:
+                return StudentRescheduleRequest.objects.create(booking=booking, original_slot=old, requested_slot=new)
             booking.slot = new
             booking.reminder_sent_at = None
             booking.save(update_fields=("slot", "reminder_sent_at", "updated_at"))
@@ -93,6 +101,14 @@ def move_paid_booking(*, student_id, reference, previous_slot_id, next_slot_id):
             raise
         raise RescheduleUnavailable from exc
     return booking
+
+
+def move_paid_booking(**values):
+    return _process_slot_change(**values, request_only=False)
+
+
+def request_paid_booking_move(**values):
+    return _process_slot_change(**values, request_only=True)
 
 
 class RescheduleRequest(serializers.Serializer):

@@ -3,6 +3,7 @@ from __future__ import annotations
 from django.core.files.storage import storages
 from django.db.models import Q
 from django.http import FileResponse
+from django.conf import settings
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
@@ -146,6 +147,7 @@ class LiveClassBookingStatusSerializer(serializers.Serializer):
     invoice_number = serializers.CharField(allow_blank=True, allow_null=True)
     invoice_ready = serializers.BooleanField()
     zoom_join_url = serializers.URLField(allow_blank=True)
+    reschedule_requests_enabled = serializers.BooleanField()
 
 
 class LiveClassStudentAPIView(APIView):
@@ -263,6 +265,7 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                 "currency": booking.currency,
                 "invoice_number": booking.invoice_number,
                 "invoice_ready": bool(booking.confirmation_sent_at),
+                "reschedule_requests_enabled": settings.STUDENT_RESCHEDULE_REQUESTS_ENABLED,
                 "zoom_join_url": (
                     booking.slot.zoom_join_url if booking.status == LiveClassBooking.Status.CONFIRMED else ""
                 ),
