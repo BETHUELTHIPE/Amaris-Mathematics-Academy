@@ -14,6 +14,7 @@ from rest_framework.test import APIClient
 
 from content.authentication import SupabaseStudentAuthentication
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+from content.tutor_application_models import TutorApplication
 
 
 class TutorSelfServiceTests(TestCase):
@@ -79,6 +80,49 @@ class TutorSelfServiceTests(TestCase):
         self.assertEqual(allowed.status_code, 200)
         self.assertEqual(allowed.data["tutor"]["email"], self.tutor.email)
         self.assertEqual(StudentRecord.objects.count(), 0)
+
+    def test_contact_profile_is_scoped_to_the_verified_subject_and_approved_email(self):
+        own = TutorApplication.objects.create(
+            supabase_user_id=self.payload()["id"], email=self.tutor.email.upper(),
+            full_name="Tutor de la Cruz Fixture", phone="+27 71 000 0001",
+            review_notes="Recruiter-only notes",
+        )
+        url = reverse("tutor-dashboard")
+        response = self.request("get", url, data={"tutor_id": self.other_tutor.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(response.data["tutor"], {
+            "name": own.full_name, "full_name": own.full_name, "email": self.tutor.email,
+            "mobile": own.phone,
+        })
+        self.assertNotContains(response, own.review_notes)
+        other = self.request("get", url, email=self.other_tutor.email, data={"tutor_id": self.tutor.pk})
+        self.assertEqual(other.status_code, 200)
+        self.assertIsNone(other.data["tutor"]["mobile"])
+        self.assertNotContains(other, own.phone)
+        self.assertNotContains(other, own.full_name)
+        different_subject = self.payload()
+        different_subject["id"] = str(uuid.uuid4())
+        with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=different_subject):
+            same_email = self.client.get(url, HTTP_AUTHORIZATION="Bearer synthetic", secure=True)
+        self.assertEqual(same_email.status_code, 200)
+        self.assertNotContains(same_email, own.phone)
+        self.assertNotContains(same_email, own.full_name)
+
+    def test_contact_profile_can_use_verified_phone_and_staff_recorded_name(self):
+        self.tutor.first_name = "Jane Anne"
+        self.tutor.last_name = "de la Cruz"
+        self.tutor.save(update_fields=["first_name", "last_name"])
+        url = reverse("tutor-dashboard")
+        payload = {**self.payload(), "phone": "+27 71 000 0002"}
+        with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=payload):
+            unconfirmed = self.client.get(url, HTTP_AUTHORIZATION="Bearer synthetic", secure=True)
+        self.assertIsNone(unconfirmed.data["tutor"]["mobile"])
+        payload["phone_confirmed_at"] = "2026-10-01T12:00:00Z"
+        with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=payload):
+            confirmed = self.client.get(url, HTTP_AUTHORIZATION="Bearer synthetic", secure=True)
+        self.assertEqual(confirmed.data["tutor"]["full_name"], "Jane Anne de la Cruz")
+        self.assertEqual(confirmed.data["tutor"]["mobile"], payload["phone"])
 
     def test_ambiguous_approved_email_is_denied(self):
         duplicate = get_user_model().objects.create_user(username="duplicate", email=self.tutor.email)
