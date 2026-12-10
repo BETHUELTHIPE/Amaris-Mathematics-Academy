@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 export type AssistantTurn = { id: string; question: string; answer: string };
 export type AssistantState = {
@@ -23,18 +23,23 @@ const provinces = [
 const fieldStyle = "min-h-11 w-full rounded-xl border border-[#cdd8e7] bg-white px-3 text-sm";
 
 export function AssistantOnboarding({
-  profile, onDone, signal,
-}: { profile: AssistantState; onDone: () => void; signal: AbortSignal | undefined }) {
+  profile, onDone,
+}: { profile: AssistantState; onDone: () => void }) {
   const [southAfrican, setSouthAfrican] = useState(
     profile.south_african === null ? "" : profile.south_african ? "yes" : "no",
   );
   const [province, setProvince] = useState(profile.province);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
     const data = new FormData(event.currentTarget);
     setSaving(true);
     setError("");
@@ -54,6 +59,7 @@ export function AssistantOnboarding({
         }),
         signal,
       });
+      if (signal.aborted) return;
       if (response.ok) {
         onDone();
       } else {
@@ -64,9 +70,10 @@ export function AssistantOnboarding({
         setError(fieldErrors?.join(" ") || "Could not save your profile. Please try again.");
       }
     } catch {
-      if (!signal?.aborted) setError("Could not save your profile. Please try again.");
+      if (!signal.aborted) setError("Could not save your profile. Please try again.");
     } finally {
-      setSaving(false);
+      pending.current = null;
+      if (!signal.aborted) setSaving(false);
     }
   }
 

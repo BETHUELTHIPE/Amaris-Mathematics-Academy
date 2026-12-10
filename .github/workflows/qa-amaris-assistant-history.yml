@@ -72,6 +72,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
+          npm exec -- eslint app/ai-guide/page.tsx app/api/assistant/route.ts app/privacy/page.tsx app/terms/page.tsx components/site/{amaris-assistant,amaris-assistant-launcher,assistant-onboarding}.tsx
           node --test tests/amaris-assistant-contract.test.mjs
           npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
           NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts

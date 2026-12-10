@@ -1,0 +1,12 @@
+# Private Amaris Assistant history
+
+The academy's existing verified account is the identity for Assistant chat and voice. The email displayed on onboarding is the verified account email, not a second identity. Onboarding requires first name, surname, an answer to the South African question and a province when the answer is Yes. Django records separate positive acceptance of the terms and the AI disclaimer as one versioned acceptance event. When either text materially changes, update the backend consent version at the same time as the UI text. People must accept the new version before their chats reopen.
+
+PostgreSQL stores one continuous conversation per account, paginated newest-first by page and displayed in chronological order. The account's UUID comes only from verified Auth, never from browser input. The frontend does not store chat in local or session storage. User and assistant messages are saved as one complete exchange. Retries reuse a request ID; an unavailable answer is shown as an error rather than stored as a reply. Old anonymous conversations cannot be imported because the previous widget did not save them. The AI may receive the most recent five exchanges for context, but not the onboarding form. Published website facts remain the source for answers.
+
+## Release checklist
+- Deploy the reviewed backend and frontend candidate together. Do not release the old anonymous fallback on its own.
+- Apply the additive Django migration in staging first. Verify the normal Django database identity can write and that the Supabase Data API roles have no table grants or row policies for these tables.
+- Confirm the published terms, privacy notice, chat retention and account-deletion handling before opening to real users. For erasure, remove the verified UUID's AssistantProfile via Django; its AssistantTurn records cascade. Access to the live database must follow normal privacy and approval rules.
+- Use an isolated test database and fixture accounts for acceptance. Then verify HTTPS/proxy origin handling on AWS staging, email-verified sign-in, both terms checkboxes, persisted history under the same account and denial for another account. Verify the deployed AI integration separately; the browser CI uses published fallback responses and makes no live OpenAI requests.
+- Roll back app images without reversing the additive migration or deleting saved histories. If rolling back to the old assistant would restore anonymous chat, disable Assistant routing until the reviewed app pair is restored.

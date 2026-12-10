@@ -407,7 +407,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
               <button type="button" onClick={refresh} className="min-h-11 rounded-xl bg-[#0b2a5b] px-4 text-white">Try again</button>
             </div>
           ) : profile && !profile.ready ? (
-            <AssistantOnboarding profile={profile} signal={life.current?.signal} onDone={refresh} />
+            <AssistantOnboarding profile={profile} onDone={refresh} />
           ) : mode === null ? (
             <div className="min-h-0 flex-1 overflow-y-auto bg-[#f5f7fb] p-5">
               <div className="mx-auto max-w-sm text-center">
