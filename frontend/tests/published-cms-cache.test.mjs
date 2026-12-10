@@ -30,8 +30,10 @@ test("coalesces anonymous requests, respects privacy and expiry, and does not ca
   assert.equal(calls, 4);
   assert.equal(await fetchPublishedCms(base, "/student/orders/"), null);
   assert.equal(calls, 4);
+  status = 404;
+  assert.equal(await fetchPublishedCms(base, "/courses/unpublished/"), undefined);
   status = 503;
   assert.equal(await fetchPublishedCms(base, "/courses/failure/"), null);
   status = 200;
-  assert.equal((await fetchPublishedCms(base, "/courses/failure/")).calls, 6);
+  assert.equal((await fetchPublishedCms(base, "/courses/failure/")).calls, 7);
 });
