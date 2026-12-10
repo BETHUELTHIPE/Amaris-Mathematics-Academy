@@ -76,7 +76,7 @@
       const destination = provider.value;
       const enabled = controls.dataset[destination] === "yes";
       const pending = upload?.mode === "multipart" && !ticket.value;
-      button.disabled = busy || cancelling || !enabled;
+      button.disabled = busy || cancelling || !enabled || !!ticket.value;
       provider.disabled = busy || cancelling || pending;
       input.disabled = busy || cancelling || pending || !enabled;
       stop.hidden = !pending;
