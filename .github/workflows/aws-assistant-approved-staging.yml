@@ -1,0 +1,117 @@
+name: Deploy the approved Amaris Assistant pair to AWS staging
+on:
+  push:
+    branches: [ops/aws-assistant-approved-staging-20261210]
+    paths: [.github/workflows/aws-assistant-approved-staging.yml]
+permissions: {}
+concurrency:
+  group: amaris-aws-staging-web-release
+  cancel-in-progress: false
+jobs:
+  wait-for-package:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    permissions: {actions: read}
+    outputs:
+      front: ${{ steps.gate.outputs.front }}
+      back: ${{ steps.gate.outputs.back }}
+    steps:
+      - name: Verify release package and exact pair
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_SHA: 547ba3d621fb40238eafa3a28564ddeca512a1d9
+          RUN_ID: '48599058048'
+          FRONT: 2e1a3b6e23e4fb8a5f7ef5dafed0c2c7afc4e417
+          BACK: f66ab27875fe69e0364c8f19693854e2d5d1f64c
+        run: |
+          set -euo pipefail
+          for attempt in {1..60}; do
+            data="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")"
+            jq -e --arg sha "$PACKAGE_SHA" '.head_sha==$sha and .path==".github/workflows/aws-assistant-staging-package.yml" and .event=="push"' <<<"$data" >/dev/null
+            if [[ "$(jq -r .status <<<"$data")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<<"$data" >/dev/null
+              break
+            fi
+            sleep 20
+          done
+          jq -e '.status=="completed" and .conclusion=="success"' <<<"$data" >/dev/null
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs")"
+          for component in frontend backend; do
+            if [[ "$component" == frontend ]]; then source="$FRONT"; key=front; else source="$BACK"; key=back; fi
+            image_job="$(jq -er --arg name "image ($component)" '[.jobs[]|select(.name==$name and .conclusion=="success")]|if length==1 then .[0].id else error("Expected successful native image job") end' <<<"$jobs")"
+            gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$image_job/logs" > "$RUNNER_TEMP/image-$component.log"
+            digest="$(sed -nE "s/^.*Z SEALED_ASSISTANT $component $source (sha256:[a-f0-9]{64})$/\1/p" "$RUNNER_TEMP/image-$component.log")"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf '%s=%s\n' "$key" "$digest" >> "$GITHUB_OUTPUT"
+  ecs-staging:
+    needs: wait-for-package
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 44
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      STAGING_DASHBOARD_DIGEST: ${{ needs.wait-for-package.outputs.front }}
+      STAGING_ASSISTANT_BACK_DIGEST: ${{ needs.wait-for-package.outputs.back }}
+      STAGING_ASSISTANT_BACK_CONFIG: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      STAGING_DASHBOARD_CONFIG: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      FRONT: 2e1a3b6e23e4fb8a5f7ef5dafed0c2c7afc4e417
+      BACK: f66ab27875fe69e0364c8f19693854e2d5d1f64c
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify staging safety contracts before authenticating to AWS
+        working-directory: deploy/aws/assistant-staging
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          python3 -m venv "$RUNNER_TEMP/rollout-python"
+          "$RUNNER_TEMP/rollout-python/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/rollout-python/bin/python" -m unittest -v
+          bash -n green.sh
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify both exact ECR manifests and configurations
+        run: |
+          set -euo pipefail
+          for component in frontend backend; do
+            if [[ "$component" == frontend ]]; then
+              source="$FRONT"; digest="$STAGING_DASHBOARD_DIGEST"; key=STAGING_DASHBOARD_CONFIG
+            else
+              source="$BACK"; digest="$STAGING_ASSISTANT_BACK_DIGEST"; key=STAGING_ASSISTANT_BACK_CONFIG
+            fi
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            observed="$(aws ecr batch-get-image --registry-id 110156539003 --repository-name amaris-staging-frontend --image-ids "imageTag=assistant-$component-$source")"
+            cfg="$(jq -er --arg digest "$digest" '.images | select(length==1) | .[0] | select(.imageId.imageDigest==$digest) | .imageManifest | fromjson | .config.digest' <<<"$observed")"
+            [[ "$cfg" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf '%s=%s\n' "$key" "$cfg" >> "$GITHUB_ENV"
+      - name: Perform the approved staging pause and blue-green Assistant rollout
+        id: rollout
+        run: "$RUNNER_TEMP/rollout-python/bin/python -u deploy/aws/assistant-staging/release.py deploy"
+      - name: Recover the original staging worker if this rollout still owns a pause
+        if: ${{ always() && (steps.rollout.outcome == 'success' || steps.rollout.outcome == 'failure' || steps.rollout.outcome == 'cancelled') }}
+        run: "$RUNNER_TEMP/rollout-python/bin/python -u deploy/aws/assistant-staging/release.py restore-owned-pause"
+
+# Retain the existing public sidecar repository and pin its observed digest.
