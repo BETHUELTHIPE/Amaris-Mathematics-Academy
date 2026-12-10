@@ -195,7 +195,12 @@ class StudentOrdersView(StudentAPIView):
         student = request.user.student
         orders = []
 
-        payments = Payment.objects.filter(student=student).select_related("course", "invoice")[:100]
+        payments = (
+            Payment.objects.filter(student=student).select_related("course", "invoice").only(
+                "reference", "amount", "currency", "status", "created_at", "paid_at", "gateway_verified_at",
+                "course__title", "course__slug", "invoice__invoice_number",
+            )[:100]
+        )
         for payment in payments:
             try:
                 invoice = payment.invoice
@@ -221,7 +226,13 @@ class StudentOrdersView(StudentAPIView):
                 }
             )
 
-        bookings = LiveClassBooking.objects.filter(student=student).select_related("slot", "slot__tutor")[:100]
+        bookings = (
+            LiveClassBooking.objects.filter(student=student).select_related("slot__tutor").only(
+                "reference", "topic", "amount", "currency", "status", "created_at", "paid_at",
+                "invoice_number", "confirmation_sent_at",
+                "slot__tutor__first_name", "slot__tutor__last_name", "slot__tutor__username",
+            )[:100]
+        )
         for booking in bookings:
             orders.append(
                 {
@@ -241,7 +252,10 @@ class StudentOrdersView(StudentAPIView):
                 }
             )
 
-        video_requests = VideoRequest.objects.filter(student=student)[:100]
+        video_requests = VideoRequest.objects.filter(student=student).only(
+            "reference", "topic", "request_type", "amount", "currency", "status", "created_at", "paid_at",
+            "invoice_number", "confirmation_sent_at",
+        )[:100]
         for item in video_requests:
             orders.append(
                 {
@@ -273,7 +287,8 @@ class StudentNotificationsView(StudentAPIView):
 
         payment_notifications = (
             NotificationOutbox.objects.filter(payment__student=student)
-            .select_related("payment", "payment__course")
+            .select_related("payment__course")
+            .only("status", "updated_at", "payment__status", "payment__course__title")
             .order_by("-updated_at")[:100]
         )
         for item in payment_notifications:
@@ -289,7 +304,11 @@ class StudentNotificationsView(StudentAPIView):
                 }
             )
 
-        for booking in LiveClassBooking.objects.filter(student=student).select_related("slot", "slot__tutor")[:100]:
+        booking_events = LiveClassBooking.objects.filter(student=student).select_related("slot__tutor").only(
+            "reference", "topic", "confirmation_sent_at", "reminder_sent_at",
+            "slot__tutor__first_name", "slot__tutor__last_name", "slot__tutor__username",
+        )[:100]
+        for booking in booking_events:
             if booking.confirmation_sent_at:
                 notifications.append(
                     {
@@ -325,7 +344,10 @@ class StudentNotificationsView(StudentAPIView):
                 "Your private explanation is ready to watch.",
             ),
         )
-        for item in VideoRequest.objects.filter(student=student)[:100]:
+        video_rows = VideoRequest.objects.filter(student=student).only(
+            "reference", "topic", *(field for field, _title, _message in video_events)
+        )[:100]
+        for item in video_rows:
             for field, title, message in video_events:
                 occurred_at = getattr(item, field)
                 if occurred_at:

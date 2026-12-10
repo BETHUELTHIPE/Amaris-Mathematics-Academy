@@ -11,7 +11,9 @@ from unittest.mock import Mock, patch
 
 from botocore.exceptions import ClientError
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
@@ -466,6 +468,34 @@ class StudentJourneyApiTests(APITestCase):
         payment.gateway_verified_at = None
         payment.save(update_fields=["gateway_verified_at"])
         self.assertEqual(self.client.get(invoice_url, secure=True).status_code, 404)
+
+    def test_dashboard_reads_use_three_projected_queries_without_private_json(self):
+        payment = Payment.objects.create(
+            reference="PF-DASHBOARD-PROJECTED", student=self.student, course=self.course,
+            provider=Payment.Provider.PAYFAST, status=Payment.Status.PAID, amount=self.course.price,
+            paid_at=timezone.now(), gateway_verified_at=timezone.now(),
+            raw_response={"synthetic_large_private_payload": "x" * 100_000},
+        )
+        Invoice.objects.create(
+            payment=payment, student=self.student, course=self.course,
+            invoice_number="INV-DASH-LIMITED", amount=self.course.price, issued_at=timezone.now(),
+        )
+        NotificationOutbox.objects.create(
+            payment=payment, destination=self.student.email, status=NotificationOutbox.Status.SENT,
+            payload={"synthetic_large_private_payload": "y" * 100_000},
+        )
+        self.authenticate()
+        for name in ("student-orders", "student-notifications"):
+            with self.subTest(route=name), CaptureQueriesContext(connection) as captured:
+                result = self.client.get(reverse(name), secure=True)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(len(result.data), 1)
+                self.assertIn(self.course.title, str(result.data))
+                self.assertNotIn("synthetic_large_private_payload", str(result.data))
+            sql = "\n".join(query["sql"].lower() for query in captured.captured_queries)
+            self.assertEqual(len(captured), 3, sql)
+            for unused in ('"raw_response"', '"payload"', '"destination"', '"instructions"', '"password"'):
+                self.assertNotIn(unused, sql)
 
     def test_booking_and_video_history_never_exposes_another_student_or_private_payloads(self):
         tutor = get_user_model().objects.create_user(username="dashboard.synthetic.tutor")
