@@ -1,0 +1,126 @@
+name: Apply the exact private AWS staging announcement grant
+on:
+  push:
+    branches: [qa/announcement-aws-private-storage-20261210]
+    paths: [.github/workflows/qa-aws-staging-announcement-role-grant.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-iam-grant
+  cancel-in-progress: false
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Validate privacy, then attach and verify only the approved inline grant
+        run: |
+          set -euo pipefail
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import json,time,boto3
+          from botocore.exceptions import ClientError
+          REGION="eu-north-1"
+          ACCOUNT_EXPECTED="110156539003"
+          EXPECTED_ROLE="amaris-staging-course-media-MediaTaskRole-H5dYl9GFCupC"
+          NAME="AmarisStagingAnnouncementReadWrite"
+          PREFIX="marketing/announcements/"
+          sts=boto3.client("sts",region_name=REGION)
+          ecs=boto3.client("ecs",region_name=REGION)
+          iam=boto3.client("iam")
+          s3=boto3.client("s3",region_name=REGION)
+          account=sts.get_caller_identity()["Account"]
+          assert account==ACCOUNT_EXPECTED
+          svc=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"][0]
+          task=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+          assert task["family"]=="amaris-ecs-staging-alb-web" and task["revision"]==44
+          arn=task["taskRoleArn"]
+          assert arn==f"arn:aws:iam::{account}:role/{EXPECTED_ROLE}"
+          assert not arn==task.get("executionRoleArn")
+          app=next(c for c in task["containerDefinitions"] if c["name"]=="backend")
+          v={x["name"]:x["value"] for x in app["environment"]}
+          bucket=v["ACADEMY_MEDIA_BUCKET"]
+          assert bucket==f"amaris-mathematics-academy-media-stage-{account}-{REGION}"
+          assert s3.get_bucket_location(Bucket=bucket)["LocationConstraint"]==REGION
+          assert all(s3.get_public_access_block(Bucket=bucket)["PublicAccessBlockConfiguration"].values())
+          assert not s3.get_bucket_policy_status(Bucket=bucket)["PolicyStatus"]["IsPublic"]
+          kms=s3.get_bucket_encryption(Bucket=bucket)["ServerSideEncryptionConfiguration"]["Rules"]
+          assert kms
+          print("PRIVATE_BUCKET_CHECK",json.dumps({"staging":True,"public_access_blocked":True,"encrypted":True,
+             "algorithms":sorted({k["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] for k in kms})}),flush=True)
+          base=f"arn:aws:s3:::{bucket}/"
+          paths={"announcement_target":base+PREFIX+"permission-check","adjacent_unrelated":base+"marketing/not-announcements/permission-check",
+                 "existing_video":base+"academy-media/videos/permission-check"}
+          actions=["s3:GetObject","s3:PutObject","s3:DeleteObject","s3:PutObjectAcl"]
+          doc={"Version":"2012-10-17","Statement":[{"Sid":"StagingAnnouncementFilesOnly","Effect":"Allow",
+               "Action":["s3:GetObject","s3:PutObject"],"Resource":base+PREFIX+"*","Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}
+          ctx=[{"ContextKeyName":"aws:RequestedRegion","ContextKeyType":"string","ContextKeyValues":[REGION]},
+               {"ContextKeyName":"aws:SecureTransport","ContextKeyType":"boolean","ContextKeyValues":["true"]}]
+          def sim(extra=False):
+              kwargs={"PolicyInputList":[json.dumps(doc)]} if extra else {}
+              res=iam.simulate_principal_policy(PolicySourceArn=arn,ActionNames=actions,ResourceArns=list(paths.values()),ContextEntries=ctx,**kwargs)
+              reverse={v:k for k,v in paths.items()}
+              out={}
+              for row in res["EvaluationResults"]:
+                  for s in row.get("ResourceSpecificResults",[]):
+                      out[(reverse[s["EvalResourceName"]],row["EvalActionName"])]=s["EvalResourceDecision"]
+              if len(out)!=len(actions)*len(paths):raise RuntimeError("resource-specific policy simulation incomplete")
+              return out
+          def fmt(x): return {"/".join(k):v for k,v in x.items()}
+          before=sim(); expected=sim(extra=True)
+          for key,val in expected.items():
+              if key[0]=="announcement_target" and key[1] in ("s3:GetObject","s3:PutObject"):
+                  assert val=="allowed",fmt(expected)
+              else:assert before[key]==val,(key,before[key],val)
+          print("GRANT_PREVIEW",json.dumps({"before":fmt(before),"proposed":fmt(expected)}),flush=True)
+          try:
+              prior=iam.get_role_policy(RoleName=EXPECTED_ROLE,PolicyName=NAME)["PolicyDocument"]
+          except ClientError as e:
+              if e.response["Error"]["Code"]!="NoSuchEntity":
+                  print("GRANT_BLOCKED",e.response["Error"]["Code"],"could not verify existing inline policy",flush=True)
+                  raise SystemExit(2)
+              prior=None
+          if prior:
+              assert prior==doc,"existing same-name inline policy differs; do not overwrite"
+              print("GRANT_PRESENT",NAME,flush=True)
+          else:
+              try:
+                  iam.put_role_policy(RoleName=EXPECTED_ROLE,PolicyName=NAME,PolicyDocument=json.dumps(doc))
+              except ClientError as e:
+                  print("GRANT_BLOCKED",e.response["Error"]["Code"],"AWS denied exact inline role update",flush=True)
+                  raise SystemExit(2)
+              assert iam.get_role_policy(RoleName=EXPECTED_ROLE,PolicyName=NAME)["PolicyDocument"]==doc
+              print("GRANT_ATTACHED_AND_READ_BACK",NAME,flush=True)
+          for _ in range(10):
+              actual=sim()
+              if actual==expected:
+                  print("GRANT_VERIFIED",json.dumps(fmt(actual)),flush=True)
+                  break
+              time.sleep(3)
+          else:
+              print("GRANT_NOT_EFFECTIVE",json.dumps(fmt(actual)),flush=True)
+              raise SystemExit(3)
+          PY
