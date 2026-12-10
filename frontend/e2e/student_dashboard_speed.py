@@ -255,6 +255,8 @@ def screenshot_layout(browser, origin):
             assert decor.evaluate("(node) => getComputedStyle(node).animationName") == "none"
             page.keyboard.press("Tab")
             expect(page.get_by_role("link", name="Skip to dashboard content")).to_be_focused()
+            expect(page.get_by_role("link", name="Amaris Mathematics Academy home")).to_be_visible()
+            expect(page.get_by_role("button", name="Sign out", exact=True)).to_be_visible()
         finally:
             ctx.close()
 
