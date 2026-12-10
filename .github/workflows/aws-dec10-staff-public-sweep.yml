@@ -75,6 +75,15 @@ jobs:
                       good = good and urlsplit(headers.get("Location", "")).path == "/admin/login/"
                   if path == "/health/dependencies/" and good:
                       good = json.loads(body).get("status") == "ok"
+                  if path == "/api/v1/settings/" and status == 404:
+                      try:
+                          has_missing_row_contract = json.loads(body).get("detail") == "Site settings have not been configured."
+                      except (ValueError, AttributeError):
+                          has_missing_row_contract = False
+                      print("SITE_SETTINGS_NOT_CONFIGURED:", has_missing_row_contract, flush=True)
+                  if path == "/api/v1/bootstrap/" and status == 200:
+                      payload = json.loads(body)
+                      print("BOOTSTRAP_SETTINGS_IS_NULL:", payload.get("settings") is None, flush=True)
                   print(f"{'PASS' if good else 'FAIL'} {path}: HTTP {status}", flush=True)
                   if not good:
                       failed.append(path)
