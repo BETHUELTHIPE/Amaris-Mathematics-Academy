@@ -38,19 +38,25 @@ with sync_playwright() as playwright:
     }, headers={"Origin":"https://unrelated.example.test"}, max_redirects=0)
     assert foreign.status == 403, f"Foreign Origin HTTP {foreign.status}"
     page.get_by_role("radio").check()
-    page.get_by_role("button", name="Submit reschedule request").click()
+    with page.expect_response(lambda response: response.url == action and response.request.method == "POST") as submitted:
+        page.get_by_role("button", name="Submit reschedule request").click()
+    assert submitted.value.status == 303, f"Canonical submit HTTP {submitted.value.status}"
+    assert submitted.value.headers.get("location") == reschedule, "Canonical submit result or redirect mismatched"
     page.wait_for_url(reschedule)
-    expect(page.get_by_role("status")).to_contain_text("Pending Zoom and calendar verification")
+    expect(page.get_by_role("region", name="Request status").get_by_role("status")).to_contain_text("Pending Zoom and calendar verification")
     expect(page.get_by_text("Your class has not moved.", exact=False)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth"), "320px pending page overflows"
     print("PASS: canonical HTTPS owner submitted a pending request from the real booking page at 320px; foreign Origin denied.")
     outsider = browser.new_context(ignore_https_errors=True).new_page()
     sign_in(outsider, "other")
     outsider.goto(reschedule)
-    expect(outsider.get_by_role("alert")).to_contain_text("This booking is unavailable from your account.")
+    expect(outsider.get_by_text("This booking is unavailable from your account.", exact=True)).to_be_visible()
     expect(outsider.get_by_role("button", name="Cancel this request")).to_have_count(0)
     print("PASS: another signed-in student cannot see or cancel the owner's request.")
-    page.get_by_role("button", name="Cancel this request").click()
+    with page.expect_response(lambda response: response.url == action and response.request.method == "POST") as cancelled:
+        page.get_by_role("button", name="Cancel this request").click()
+    assert cancelled.value.status == 303, f"Canonical cancel HTTP {cancelled.value.status}"
+    assert cancelled.value.headers.get("location") == reschedule, "Canonical cancel result or redirect mismatched"
     page.wait_for_url(reschedule)
     expect(page.get_by_role("button", name="Submit reschedule request")).to_be_visible()
     page.get_by_role("link", name="Back to current booking").click()

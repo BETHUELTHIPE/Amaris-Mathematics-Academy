@@ -19,7 +19,7 @@ from playwright.sync_api import expect, sync_playwright
 ORIGIN = "http://127.0.0.1:3000"
 AUTH_ORIGIN = "http://127.0.0.1:8899"
 API_ORIGIN = "http://127.0.0.1:8000"
-ROOT = os.environ["GITHUB_WORKSPACE"] + "/sealed-backend/backend"
+ROOT = os.environ["GITHUB_WORKSPACE"] + "/backend"
 STUDENTS = {
     who: {
         "id": f"00000000-0000-4000-8000-00000000010{index}",
