@@ -1,0 +1,223 @@
+name: Verify AWS staging CloudWatch and request traces
+on:
+  push:
+    branches: [qa/aws-staging-cloudwatch-trace-20261210]
+    paths: [.github/workflows/qa-aws-cloudwatch-trace.yml]
+permissions: {}
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Collect read-only measurements and trace evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY' | tee amaris-cw-measurements.txt
+          import boto3, datetime as dt, http.client, json, os, re, ssl, time, uuid
+          from botocore.exceptions import ClientError
+          from urllib.parse import urljoin,urlsplit
+          out={}
+          utc=dt.timezone.utc
+          boot=dt.datetime.now(utc)
+          MARK="AMR-QA-"+uuid.uuid4().hex[:14].upper()
+          REG="eu-north-1"
+          CL="amaris-ecs-staging"
+          WEB="amaris-web-staging-stateless"
+          JOB="amaris-staging-singleton-jobs"
+          HOST="16.171.164.5"
+          def log(label,value):
+              print(label,json.dumps(value,default=str,separators=(",",":")),flush=True)
+          def safe(label,func,default=None):
+              try: return func()
+              except ClientError as e:
+                  log("CHECK_UNAVAILABLE",{"check":label,"code":e.response.get("Error",{}).get("Code")})
+                  return default
+          ecs=boto3.client("ecs",region_name=REG)
+          logs=boto3.client("logs",region_name=REG)
+          cw=boto3.client("cloudwatch",region_name=REG)
+          xray=boto3.client("xray",region_name=REG)
+          elbv2=boto3.client("elbv2",region_name=REG)
+          sss=ecs.describe_services(cluster=CL,services=[WEB,JOB])["services"]
+          assert len(sss)==2 and all(s["status"]=="ACTIVE" and s["runningCount"]>0 for s in sss)
+          layers={}
+          for svc in sss:
+              d=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+              log("ECS",{"service":svc["serviceName"],"desired":svc["desiredCount"],"running":svc["runningCount"],"pending":svc["pendingCount"],"task":d["family"]+":"+str(d["revision"])})
+              for c in d["containerDefinitions"]:
+                  lc=c.get("logConfiguration",{})
+                  opt=lc.get("options",{})
+                  key=svc["serviceName"]+"/"+c["name"]
+                  layers[key]={"driver":lc.get("logDriver"),"group":opt.get("awslogs-group"),"prefix":opt.get("awslogs-stream-prefix"),"name":c["name"]}
+                  if c["name"] in ("backend","frontend","worker","beat","celery","jobs"):
+                      env={item["name"]:item["value"] for item in c.get("environment",[]) if item["name"] in ("AMARIS_OTEL_ENABLED","AMARIS_OTEL_DESTINATION","AMARIS_OTEL_SAMPLE_RATIO")}
+                      log("TELEMETRY_FLAGS",{"layer":key,**env})
+          log("LOG_ROUTES",layers)
+          routes=[
+          ("frontend","/",[200]),("frontend","/courses",[200]),("frontend","/courses/university-calculus-foundations",[200]),
+          ("frontend","/announcements",[200]),("frontend","/book-online-live-class",[200,302,307]),("frontend","/request-a-video",[200,302,307]),
+          ("frontend","/login",[200]),("frontend","/register",[200]),("frontend","/dashboard",[200,302,307]),("frontend","/dashboard/orders",[200,302,307]),
+          ("frontend","/dashboard/library",[200,302,307]),("frontend","/tutor/dashboard",[200,302,307]),("frontend","/tutor/dashboard/personnel",[200,302,307]),
+          ("frontend","/tutor/dashboard/library",[200,302,307]),("frontend","/ai-guide",[200]),("django-admin","/admin/login/",[200]),
+          ("health","/health/live/",[200]),("health","/health/ready/",[200]),
+          ("api","/api/v1/bootstrap/",[200]),("api","/api/v1/courses/",[200]),("api","/api/v1/courses/university-calculus-foundations/",[200]),
+          ("api","/api/v1/announcements/",[200]),("api","/api/v1/live-classes/slots/",[200]),("api","/api/v1/video-requests/packages/",[200]),
+          ("private-api","/api/v1/student/orders/",[401,403]),("private-api","/api/v1/student/library/",[401,403]),
+          ("private-api","/api/v1/student/video-requests/",[401,403]),("private-api","/api/v1/tutor/dashboard/",[401,403]),
+          ("private-api","/api/v1/tutor/videos/",[401,403]),("private-api","/api/v1/tutor/earnings/",[401,403]),
+          ("private-api","/api/v1/tutor/personnel/",[401,403]),
+          ("expected-404","/api/v1/courses/qa-trace-"+MARK.lower()+"/",[404])]
+          probes=[]
+          # Staging serves the known IP with its staging certificate; anonymous traffic only, no cookies/tokens.
+          def probe(kind,path,expected,marker=None):
+              marker=marker or (MARK+"-"+str(len(probes)+1))
+              c=http.client.HTTPSConnection(HOST,timeout=8,context=ssl._create_unverified_context())
+              start=time.time()
+              h={}
+              try:
+                  c.request("GET",path,headers={"X-Correlation-ID":marker,"User-Agent":"Amaris-cloudwatch-qa "+MARK+" "+marker,"Accept-Encoding":"identity"})
+                  r=c.getresponse()
+                  raw=r.read(2500000)
+                  for k in ("X-Correlation-ID","X-Request-ID","X-Amzn-Trace-Id","Traceparent"):
+                      v=r.getheader(k)
+                      if v and re.fullmatch(r"[A-Za-z0-9;=._ -]{1,160}",v):h[k.lower()]=v
+                  status=r.status
+              except (OSError,http.client.HTTPException):
+                  status=0; raw=b""
+              finally: c.close()
+              event={"layer":kind,"route":path,"sent":marker,"status":status,"status_expected":status in expected,
+                     "reference_echoed":h.get("x-correlation-id")==marker,"response_ids":h,
+                     "start_ms":int(start*1000),"end_ms":int(time.time()*1000)}
+              probes.append(event)
+              if kind!="sampling": log("PROBE",event)
+              return raw
+          for kind,path,expected in routes:
+              if path=="/":
+                  html=probe(kind,path,expected).decode(errors="replace")
+                  candidates=[]
+                  for value in re.findall(r'(?:src|href)="([^"]+)"',html):
+                      x=urlsplit(urljoin("https://"+HOST+"/",value))
+                      if x.hostname==HOST and x.path.startswith(("/_next/static/","/assets/")) and x.path.endswith((".js",".css")) and x.path not in candidates:candidates.append(x.path)
+                  for suf in (".js",".css"):
+                      for static in [x for x in candidates if x.endswith(suf)][:1]:probe("static",static,[200])
+              else:probe(kind,path,expected)
+              time.sleep(.15)
+          # A brief, paced extra sample against a read-only route, preserving the server's sampling decision.
+          for _ in range(28):
+              probe("sampling","/api/v1/bootstrap/",[200])
+              time.sleep(.18)
+          probe_end=dt.datetime.now(utc)
+          log("PROBE_TOTAL",{"tag":MARK,"total":len(probes),"expected":sum(p["status_expected"] for p in probes),"ids_echoed":sum(p["reference_echoed"] for p in probes),"from":boot,"to":probe_end})
+          # Discover the exact ALB and target-group resources from the deployed web service.
+          web=next(s for s in sss if s["serviceName"]==WEB)
+          targets=[]
+          for row in web.get("loadBalancers",[]):
+              tg=row.get("targetGroupArn")
+              if not tg:continue
+              details=safe("discover-target-group",lambda:elbv2.describe_target_groups(TargetGroupArns=[tg])["TargetGroups"][0],{})
+              hs=safe("target-health",lambda:elbv2.describe_target_health(TargetGroupArn=tg)["TargetHealthDescriptions"],[])
+              for alb in details.get("LoadBalancerArns",[]):
+                  d={"LoadBalancer":alb.split("loadbalancer/")[-1],"TargetGroup":tg.split(":")[-1],"target_states":[v["TargetHealth"]["State"] for v in hs]}
+                  targets.append(d)
+                  attrs=safe("alb-access-log-config",lambda:elbv2.describe_load_balancer_attributes(LoadBalancerArn=alb)["Attributes"],[])
+                  log("ALB",{"target_states":d["target_states"],"access_logs_enabled":next((v["Value"] for v in attrs if v["Key"]=="access_logs.s3.enabled"),None)})
+          def metric(ns,name,dimensions,stat="Average"):
+              a=safe("metric "+name,lambda:cw.get_metric_statistics(Namespace=ns,MetricName=name,
+                 Dimensions=[{"Name":k,"Value":v} for k,v in dimensions.items()],StartTime=boot-dt.timedelta(minutes=10),
+                 EndTime=dt.datetime.now(utc),Period=60,Statistics=[stat])["Datapoints"])
+              return None if a is None else {"n":len(a),"latest":max(a,key=lambda p:p["Timestamp"])[stat] if a else None,"latest_time":max(a,key=lambda p:p["Timestamp"])["Timestamp"] if a else None}
+          for prefix in ("amaris","Amaris"):
+              ar=safe("alarm-discovery",lambda:cw.describe_alarms(AlarmNamePrefix=prefix,MaxRecords=100),{})
+              rows=ar.get("MetricAlarms",[])+ar.get("CompositeAlarms",[])
+              log("STAGING_ALARMS",[{"name":a["AlarmName"],"state":a["StateValue"],"actions_enabled":a["ActionsEnabled"],"alarm_actions":len(a.get("AlarmActions",[]))} for a in rows if "staging" in a["AlarmName"].lower()])
+          groups=sorted({d["group"] for d in layers.values() if d.get("group")})
+          assert groups
+          log_start=int((boot-dt.timedelta(seconds=3)).timestamp()*1000)
+          want={p["sent"] for p in probes}
+          span_ids=set()
+          exact_trace_pairs=set()
+          matches={}
+          for attempt in range(3):
+              if attempt: time.sleep(22)
+              for key,v in layers.items():
+                  group=v.get("group")
+                  if not group:continue
+                  stream=(v["prefix"]+"/"+v["name"]+"/") if v.get("prefix") else None
+                  opts={"logGroupName":group,"startTime":log_start,"limit":100}
+                  if stream:opts["logStreamNamePrefix"]=stream
+                  streams=safe("recent stream "+key,lambda:logs.describe_log_streams(logGroupName=group,orderBy="LastEventTime",descending=True,limit=20)["logStreams"],[])
+                  log("STREAMS",{"layer":key,"streams_seen":sum(1 for s in streams if not stream or s["logStreamName"].startswith(stream)),
+                       "newest_event":max((s.get("lastEventTimestamp",0) for s in streams if not stream or s["logStreamName"].startswith(stream)),default=0)})
+                  own=safe("canary-log "+key,lambda:logs.filter_log_events(**opts,filterPattern='"'+MARK+'"')["events"],[])
+                  scoped=set()
+                  for ev in own:
+                      msg=ev.get("message","")
+                      tags=set(re.findall(re.escape(MARK)+r"-\d+",msg))&want
+                      scoped|=tags
+                      if "xray_request" in msg:
+                          for tid in re.findall(r"\b1-[a-f0-9]{8}-[a-f0-9]{24}\b",msg):
+                              for tag in tags:exact_trace_pairs.add((tag,tid))
+                  match=matches.setdefault(key,set());match.update(scoped)
+                  tx=safe("xray log "+key,lambda:logs.filter_log_events(**opts,filterPattern='"xray_request"')["events"],[])
+                  for ev in tx:
+                      msg=ev.get("message","")
+                      for tid in re.findall(r"\b1-[a-f0-9]{8}-[a-f0-9]{24}\b",msg):span_ids.add(tid)
+              if len(span_ids)>=3 and any(matches.values()):break
+          log("MATCHED_LOG_REFERENCES",{k:sorted(v) for k,v in matches.items()})
+          log("EXACT_LOG_TRACE_PAIRS",sorted(exact_trace_pairs))
+          for tid in sorted(span_ids)[:10]:
+              payload=safe("xray trace",lambda:xray.batch_get_traces(TraceIds=[tid])["Traces"],[])
+              for trace in payload:
+                  docs=[json.loads(x["Document"]) for x in trace["Segments"]]
+                  log("XRAY_MATCH",{"trace":tid,"segments":len(docs),"service_names":sorted({str(d.get("name","")) for d in docs}),
+                      "http_statuses":sorted({d.get("http",{}).get("response",{}).get("status") for d in docs if isinstance(d.get("http",{}).get("response",{}).get("status"),int)})})
+          summ=safe("xray summary",lambda:xray.get_trace_summaries(StartTime=boot-dt.timedelta(minutes=15),EndTime=dt.datetime.now(utc),Sampling=False)["TraceSummaries"],[])
+          log("XRAY_SUMMARY",{"count":len(summ),"service_names":sorted({str(s.get("Name","")) for t in summ for s in t.get("ServiceIds",[])})})
+          for n in (WEB,JOB):
+              for m in ("CPUUtilization","MemoryUtilization"):
+                  log("METRIC",{"service":n,"name":m,"result":metric("AWS/ECS",m,{"ClusterName":CL,"ServiceName":n},"Maximum")})
+          if targets:
+              dims={"LoadBalancer":targets[0]["LoadBalancer"]}
+              for m,stat in [("RequestCount","Sum"),("TargetResponseTime","Average"),("HTTPCode_Target_5XX_Count","Sum")]:
+                  log("METRIC",{"layer":"ALB","name":m,"result":metric("AWS/ApplicationELB",m,dims,stat)})
+              log("METRIC",{"layer":"ALB","name":"HealthyHostCount","result":metric("AWS/ApplicationELB","HealthyHostCount",{"LoadBalancer":targets[0]["LoadBalancer"],"TargetGroup":targets[0]["TargetGroup"]},"Minimum")})
+          with open("amaris-cw-probes.json","w") as fp: json.dump(probes,fp,indent=2)
+          
+          PY
+      - name: Save sanitized probe evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cloudwatch-trace-evidence
+          path: |
+            amaris-cw-measurements.txt
+            amaris-cw-probes.json
+          retention-days: 30
