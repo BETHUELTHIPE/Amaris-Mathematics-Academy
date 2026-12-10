@@ -134,9 +134,14 @@ def frontend_task_definition(task, keep):
         else:
             # Reuse the running backend and CMS exactly, even if the old task definition
             # expressed their image using a tag rather than a digest.
-            repository = c["image"].split("@", 1)[0].rsplit(":", 1)[0]
-            need(repository.startswith(f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/"),
-                 "Unexpected existing backend/sidecar image repository")
+            original = c["image"]
+            repository, marker, existing_digest = original.partition("@")
+            if marker:
+                need(existing_digest == BASE_DIGESTS[name], "Existing component digest changed")
+            if ":" in repository.rsplit("/", 1)[-1]:
+                repository = repository.rsplit(":", 1)[0]
+            need(re.fullmatch(r"[a-zA-Z0-9._/-]+(?::[0-9]+/[a-z0-9._/-]+)?", repository),
+                 "Unexpected existing backend/sidecar image repository syntax")
             c["image"] = f"{repository}@{BASE_DIGESTS[name]}"
     return new
 

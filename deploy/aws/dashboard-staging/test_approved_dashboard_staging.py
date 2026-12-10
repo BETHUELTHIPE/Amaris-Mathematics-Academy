@@ -24,6 +24,13 @@ class DashboardTaskTests(unittest.TestCase):
             self.assertEqual(new,{**old,"image":expected})
         self.assertTrue(all(c["image"].endswith(":old") for c in containers))
 
+    def test_preserves_existing_public_sidecar_repository(self):
+        components = [{"name": name, "image": "docker.io/library/nginx:1.28" if name == "cms" else "example.test/backend:old"}
+                      for name in rollout.BASE_DIGESTS]
+        actual = rollout.frontend_task_definition({"containerDefinitions": components}, {"containerDefinitions"})
+        cms = next(item for item in actual["containerDefinitions"] if item["name"] == "cms")
+        self.assertEqual(cms["image"], "docker.io/library/nginx@" + rollout.BASE_DIGESTS["cms"])
+
     def test_refuse_unexpected_sidecar(self):
         with self.assertRaisesRegex(RuntimeError,"Unexpected set"):
             rollout.frontend_task_definition({"containerDefinitions":[]},{"containerDefinitions"})

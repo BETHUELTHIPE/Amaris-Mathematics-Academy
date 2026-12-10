@@ -99,3 +99,5 @@ jobs:
       - name: Recover the original staging worker if this rollout still owns a pause
         if: ${{ always() && (steps.rollout.outcome == 'success' || steps.rollout.outcome == 'failure' || steps.rollout.outcome == 'cancelled') }}
         run: "$RUNNER_TEMP/rollout-python/bin/python -u deploy/aws/dashboard-staging/approved_dashboard_staging.py restore-owned-pause"
+
+# Retain the existing public sidecar repository and pin its observed digest.
