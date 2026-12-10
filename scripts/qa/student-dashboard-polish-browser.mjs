@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { setTimeout as pause } from "node:timers/promises";
@@ -122,6 +122,21 @@ async function testUnpaidCheckouts() {
 
 const dashboardArtifactPath = join(process.env.RUNNER_TEMP, "student-dashboard-visual");
 const primary = page => page.locator("[data-dashboard-primary-action]");
+
+async function testDashboardStream(page) {
+  const flag = join(process.env.RUNNER_TEMP,"delay-secondary-for-student-dashboard");
+  await writeFile(flag, "fixture only");
+  try {
+    await page.goto(site + "/dashboard", {waitUntil:"commit"});
+    await primary(page).waitFor({timeout:8000});
+    assert.equal(await primary(page).innerText(),"Browse courses");
+    const later = page.getByRole("status",{name:"Loading the rest of your dashboard"});
+    assert.equal(await later.isVisible(),true,"Course CTA was delayed by orders/video history");
+    await later.waitFor({state:"hidden",timeout:15000});
+    await page.getByRole("heading",{name:"My learning workflows"}).waitFor();
+    console.log("PASS the course action arrived before deliberately delayed 4s order/video results in the packaged app");
+  } finally { await rm(flag,{force:true}); }
+}
 
 async function testDashboardPolish(page) {
   await mkdir(dashboardArtifactPath, {recursive:true});
@@ -246,6 +261,7 @@ async function main() {
     await submit(page,"Verify email");
     await path(page,"/dashboard");
     await page.getByRole("heading",{name:"My learning workflows"}).waitFor();
+    await testDashboardStream(page);
     await testDashboardPolish(page);
     assert.equal(await page.getByText(/temporarily unavailable/i).count(),0);
     for (const screen of ["/dashboard/orders","/dashboard/notifications","/dashboard/library","/book-online-live-class","/request-a-video"]) {

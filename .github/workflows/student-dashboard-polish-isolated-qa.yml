@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c42876d3f2930e0808ad5b6f37c691dbaa7f4f03
+          ref: 9710287983bc8170db493faebda67c4349791ed9
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -135,7 +135,24 @@ jobs:
           export SITE_URL=http://localhost:3000 CMS_API_URL=http://127.0.0.1:8000/api/v1
           export PASSWORD_RECOVERY_SIGNING_SECRET="$(openssl rand -hex 48)"
           echo "::add-mask::$PASSWORD_RECOVERY_SIGNING_SECRET"
-          python backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/student-django.log" 2>&1 &
+          cat > "$RUNNER_TEMP/qa_dashboard_settings.py" <<'PY'
+          from amaris_cms.settings import *
+          from os import environ
+          from pathlib import Path
+          from time import sleep
+
+          def delay_secondary_fixture(get_response):
+              def middleware(request):
+                  if request.path in ("/api/v1/student/orders/", "/api/v1/student/video-requests/"):
+                      flag = Path(environ["RUNNER_TEMP"]) / "delay-secondary-for-student-dashboard"
+                      if flag.exists():
+                          sleep(4.0)
+                  return get_response(request)
+              return middleware
+
+          MIDDLEWARE = [*MIDDLEWARE, "qa_dashboard_settings.delay_secondary_fixture"]
+          PY
+          PYTHONPATH="$RUNNER_TEMP${PYTHONPATH:+:$PYTHONPATH}" DJANGO_SETTINGS_MODULE=qa_dashboard_settings python backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/student-django.log" 2>&1 &
           backend=$!
           cleanup() {
             local result=$?
