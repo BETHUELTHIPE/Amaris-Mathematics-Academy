@@ -1,3 +1,4 @@
+import type { LiveClassSlot } from "@/lib/live-classes";
 import { cache } from "react";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
@@ -207,6 +208,23 @@ async function studentFetch<T>(path: string, init: RequestInit = {}): Promise<T>
     throw new Error(`Student API request failed (${response.status}): ${body.slice(0, 180)}`);
   }
   return response.json() as Promise<T>;
+}
+
+export async function getVerifiedLiveClassSlots(filters: {
+  programme: string;
+  subject: string;
+}): Promise<{ slots: LiveClassSlot[]; unavailable: boolean }> {
+  const query = new URLSearchParams(filters);
+  try {
+    // This page has already verified the student. Use the authenticated,
+    // no-store API path, not the public catalogue's shared address quota.
+    const slots = await studentFetch<unknown>(`/live-classes/slots/?${query}`);
+    return Array.isArray(slots)
+      ? { slots: slots as LiveClassSlot[], unavailable: false }
+      : { slots: [], unavailable: true };
+  } catch {
+    return { slots: [], unavailable: true };
+  }
 }
 
 async function checkoutKey(courseSlug: string): Promise<string> {
