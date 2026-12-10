@@ -14,12 +14,12 @@ jobs:
       matrix:
         app: [frontend, backend]
     env:
-      CANDIDATE_SHA: 00468f21e70df882cd67473af524d912b5048ce3
+      CANDIDATE_SHA: e4c42419170cf4e7cff85813c1bcb56e3d613882
       COMPONENT: ${{ matrix.app }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 00468f21e70df882cd67473af524d912b5048ce3
+          ref: e4c42419170cf4e7cff85813c1bcb56e3d613882
           persist-credentials: false
       - name: Native image build and startup smoke
         shell: bash
