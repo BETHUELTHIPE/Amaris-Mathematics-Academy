@@ -122,6 +122,7 @@ def test():
                           else "unavailable" if "unavailable" in raw or "confirm" in raw else "none" if not raw else "other")
         form_count = tutor.locator("form:has(input[type=file])").count()
         print(f"Tutor Library HTTP {response.status}; exact route={surface=='/tutor/dashboard/library'}; error={classification}; upload form count={form_count}.", flush=True)
+        tutor.get_by_text("Upload a document for students", exact=True).click()
         form = tutor.locator('form:has(input[type="file"])')
         form.locator('[name="title"]').fill(TITLE)
         form.locator('[name="resource_type"]').select_option("worksheet")
