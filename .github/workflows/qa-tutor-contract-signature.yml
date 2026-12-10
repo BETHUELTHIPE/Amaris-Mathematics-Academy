@@ -1,0 +1,95 @@
+name: Tutor personnel required fields, signature and browser acceptance
+on:
+  push:
+    branches: [qa/aws-tutor-contract-required-signature-20261210]
+permissions: {contents: read}
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_USER: qa, POSTGRES_PASSWORD: qa, POSTGRES_DB: amaris_contract_qa}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U qa -d amaris_contract_qa" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+      mailpit:
+        image: axllent/mailpit:v1.27.4
+        ports: ['1025:1025', '8025:8025']
+    env:
+      DATABASE_URL: postgres://qa:qa@127.0.0.1:5432/amaris_contract_qa
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: synthetic-dashboard-key
+      CMS_API_URL: http://127.0.0.1:8000/api/v1
+      SITE_URL: http://127.0.0.1:3000
+      HOST: '127.0.0.1'
+      EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+      EMAIL_HOST: '127.0.0.1'
+      EMAIL_PORT: '1025'
+      EMAIL_USE_TLS: 'false'
+      EMAIL_USE_SSL: 'false'
+      TUTOR_PERSONNEL_ADMIN_EMAIL: contract-qa-admin@example.test
+      DJANGO_SETTINGS_MODULE: contract_qa_settings
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          path: shipped
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - name: Typecheck and verify shared validation rules
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          node --test tests/tutor-personnel-validation.test.mjs
+      - name: Run browser-to-worker contract acceptance without shared credentials
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD/shipped/backend:$PWD/acceptance/contract"
+          export CONTRACT_QA_STORE="$RUNNER_TEMP/amaris-contract-$GITHUB_RUN_ID"
+          python -m pip install --quiet -r shipped/backend/requirements-dev.txt 'playwright==1.60.0'
+          test "$(git -C shipped rev-parse HEAD)" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          cp backend/content/tutor_personnel_views.py backend/content/test_tutor_personnel.py shipped/backend/content/
+          python shipped/backend/manage.py test content.test_tutor_personnel --noinput
+          python -m playwright install --with-deps chromium
+          python shipped/backend/manage.py migrate --noinput
+          python shipped/backend/manage.py collectstatic --noinput --verbosity 0
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-contract:qa frontend
+          services=()
+          cleanup() {
+            for service in "${services[@]}"; do kill "$service" 2>/dev/null || true; done
+            docker rm -f amaris-contract >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          python shipped/backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/contract-django.log" 2>&1 &
+          services+=("$!")
+          celery -A amaris_cms worker -Q notifications --pool=solo --loglevel=INFO > "$RUNNER_TEMP/contract-worker.log" 2>&1 &
+          services+=("$!")
+          celery -A amaris_cms beat --schedule "$RUNNER_TEMP/contract-beat" --loglevel=INFO > "$RUNNER_TEMP/contract-beat.log" 2>&1 &
+          services+=("$!")
+          docker run -d --network host --name amaris-contract -e HOST -e SITE_URL -e CMS_API_URL \
+            -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY amaris-contract:qa
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+          if ! python -u frontend/e2e/tutor_contract_signature_browser.py; then
+            tail -30 "$RUNNER_TEMP/contract-worker.log"
+            tail -25 "$RUNNER_TEMP/contract-django.log"
+            exit 1
+          fi

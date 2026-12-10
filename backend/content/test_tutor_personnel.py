@@ -55,6 +55,50 @@ class PersonnelTests(TestCase):
         self.assertEqual(self.req("get","tutor-personnel-download",[row.id],user=self.other).status_code,404)
         self.assertEqual(self.req("get","tutor-personnel-download",[row.id]).status_code,200)
 
+    def test_contract_requires_written_signature_and_consent_before_any_acceptance(self):
+        record = Record.objects.create(tutor=self.tutor, kind="contract", body="QA only test contract text.", issued_by=self.admin)
+        valid = {"signed_name": "QA Tutor", "consent": True, "version": agreement_version(record)}
+        for value in (None, "", "     ", "..", "1234"):
+            with self.subTest(signature=value):
+                details = {**valid, "signed_name": value}
+                if value is None:
+                    details.pop("signed_name")
+                response = self.req("post", "tutor-personnel-accept", [record.id], details)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("signed_name", response.data)
+        for consent in (False, None):
+            details = {**valid, "consent": consent}
+            if consent is None:
+                details.pop("consent")
+            response = self.req("post", "tutor-personnel-accept", [record.id], details)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("consent", response.data)
+        record.refresh_from_db()
+        self.assertEqual(record.status, Record.Status.OFFERED)
+        self.assertIsNone(record.submitted_at)
+        self.assertIsNone(record.pdf)
+        self.assertIsNone(record.emailed_at)
+        response = self.req("post", "tutor-personnel-accept", [record.id], {**valid, "signed_name": "  Zoë   Ndlovu  "})
+        self.assertEqual(response.status_code, 200)
+        record.refresh_from_db()
+        self.assertEqual(record.signed_name, "Zoë Ndlovu")
+
+    def test_incomplete_leave_or_resignation_creates_no_record(self):
+        tomorrow = str(timezone.localdate() + timedelta(days=1))
+        base = {"id": str(uuid.uuid4()), "kind": "leave", "body": "Synthetic personnel request",
+                "start_date": tomorrow, "end_date": tomorrow, "signed_name": "QA Tutor", "consent": True}
+        for kind in ("leave", "resignation"):
+            values = {**base, "kind": kind}
+            if kind == "resignation":
+                values.pop("end_date")
+            for field in ("body", "start_date", "consent", "signed_name") + (("end_date",) if kind == "leave" else ()):
+                with self.subTest(kind=kind, field=field):
+                    data = {key: value for key, value in values.items() if key != field}
+                    response = self.req("post", "tutor-personnel", data=data)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(field, response.data)
+        self.assertFalse(Record.objects.exists())
+
     def test_leave_retry_and_dual_archive(self):
         today=timezone.localdate()+timedelta(days=1)
         data={"id":str(uuid.uuid4()),"kind":"leave","body":"Synthetic leave request","start_date":str(today),"end_date":str(today),"signed_name":"QA Tutor","consent":True}

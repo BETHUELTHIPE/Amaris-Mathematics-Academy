@@ -40,6 +40,12 @@ class Signature(serializers.Serializer):
     signed_name = serializers.CharField(min_length=2, max_length=160)
     consent = serializers.BooleanField()
 
+    def validate_signed_name(self, value):
+        signature = " ".join(value.split())
+        if sum(letter.isalpha() for letter in signature) < 2:
+            raise serializers.ValidationError("Type your full name as your signature.")
+        return signature
+
     def validate_consent(self, value):
         if not value:
             raise serializers.ValidationError("Explicit confirmation is required.")
@@ -55,12 +61,12 @@ class RequestInput(Signature):
 
     def validate(self, attrs):
         if attrs["start_date"] < timezone.localdate():
-            raise serializers.ValidationError("Choose a current or future effective date.")
+            raise serializers.ValidationError({"start_date": "Choose today or a future date."})
         end = attrs.get("end_date")
         if attrs["kind"] == Record.Kind.LEAVE and (not end or end < attrs["start_date"]):
-            raise serializers.ValidationError("Leave requires a valid start and end date.")
+            raise serializers.ValidationError({"end_date": "Enter an end date on or after the start date."})
         if attrs["kind"] == Record.Kind.RESIGNATION and end:
-            raise serializers.ValidationError("Resignation requires only an effective date.")
+            raise serializers.ValidationError({"end_date": "Resignation requires only an effective date."})
         return attrs
 
 
