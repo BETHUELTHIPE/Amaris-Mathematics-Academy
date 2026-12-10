@@ -52,4 +52,5 @@ jobs:
           python -m pip install --quiet -r requirements-dev.txt
           python manage.py makemigrations --check --dry-run
           python manage.py spectacular --file /tmp/amaris-reschedule-schema.yaml --validate --fail-on-warn
+          python manage.py collectstatic --noinput --verbosity 0
           python manage.py test content.test_student_reschedule_candidate content.test_live_classes --verbosity 2 --noinput
