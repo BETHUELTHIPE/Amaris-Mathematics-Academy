@@ -1,0 +1,76 @@
+name: Exact sealed ARM64 Beat and worker tracing with local X-Ray sink
+on:
+  push:
+    branches: [qa/aws-monitoring-readiness-20261210]
+    paths: ['.github/workflows/qa-immutable-celery-xray-canary-20261210.yml',deploy/aws/qa-celery-xray-canary-20261210.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  canary:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    env:
+      EXPECTED: 3c4ba0533d57bb11d436b2b831b6ede009097812
+      IMAGE_ID: sha256:3fc8d7baea3d960e4c3b3440ed03be5ddb8ad188d754c530b3ba812513530100
+      PACKAGE_RUN: '48511250928'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: amaris-backend-arm64-${{ env.EXPECTED }}
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed-backend
+      - name: Verify exact ARM image and run real Celery on an internal Docker network
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/sealed-backend"
+          exact=amaris-backend:candidate
+          (cd "$package"; sha256sum -c SHA256SUMS; test "$(cat source-sha.txt)" = "$EXPECTED"; docker load -i amaris-backend-arm64.tar.gz)
+          test "$(docker image inspect --format '{{.Id}}' "$exact")" = "$IMAGE_ID"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$exact")" = "$EXPECTED"
+          cleanup() {
+            rc=$?
+            if ((rc)); then
+              docker logs --tail 35 trace-qa-beat || true
+              docker logs --tail 35 trace-qa-worker || true
+            fi
+            docker rm -f trace-qa-{worker,beat,db,kv} >/dev/null 2>&1 || true
+            docker network rm trace-qa >/dev/null 2>&1 || true
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          docker pull postgres:17-alpine
+          docker pull valkey/valkey:8-alpine
+          docker network create --internal trace-qa
+          docker run -d --name trace-qa-db --network trace-qa -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa -e POSTGRES_DB=qa postgres:17-alpine
+          docker run -d --name trace-qa-kv --network trace-qa valkey/valkey:8-alpine
+          for attempt in {1..30}; do
+            if docker exec trace-qa-db pg_isready -U qa -d qa && docker exec trace-qa-kv valkey-cli ping | grep -qx PONG; then break; fi
+            [[ "$attempt" -lt 30 ]]
+            sleep 1
+          done
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          options=(
+            --network trace-qa -e SERVICE_ROLE=qa -e PYTHONPATH=/app
+            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,testserver -e DJANGO_SECRET_KEY="$secret"
+            -e DATABASE_URL=postgresql://qa:qa@trace-qa-db:5432/qa -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
+            -e SUPABASE_DATABASE_REQUIRED=false
+            -e DJANGO_CACHE_URL=redis://trace-qa-kv:6379/2 -e DJANGO_PUBLIC_CACHE_URL=redis://trace-qa-kv:6379/3
+            -e CELERY_BROKER_URL=redis://trace-qa-kv:6379/0 -e CELERY_RESULT_BACKEND=redis://trace-qa-kv:6379/1
+            -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend -e PUBLIC_SITE_URL=https://academy.example.test
+            -e AMARIS_OTEL_ENABLED=true -e AMARIS_OTEL_DESTINATION=xray -e AMARIS_OTEL_SAMPLE_RATIO=1
+            -e OTEL_DEPLOYMENT_ENVIRONMENT=staging -e RELEASE_GIT_SHA="$EXPECTED"
+            -v "$GITHUB_WORKSPACE/deploy/aws/qa-celery-xray-canary-20261210.py:/tmp/qa-trace.py:ro"
+          )
+          docker run -d --name trace-qa-worker "${options[@]}" "$exact" python /tmp/qa-trace.py worker
+          docker run -d --name trace-qa-beat "${options[@]}" "$exact" python /tmp/qa-trace.py beat
+          sleep 34
+          docker logs trace-qa-beat > "$RUNNER_TEMP/trace-beat.log" 2>&1
+          docker logs trace-qa-worker > "$RUNNER_TEMP/trace-worker.log" 2>&1
+          python "$GITHUB_WORKSPACE/deploy/aws/qa-celery-xray-canary-20261210.py" check "$RUNNER_TEMP/trace-beat.log" "$RUNNER_TEMP/trace-worker.log"
