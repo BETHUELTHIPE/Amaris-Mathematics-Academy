@@ -1,6 +1,7 @@
 import "server-only";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
+import { getVerifiedStudentAccessToken } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type LibraryRole = "student" | "tutor";
@@ -24,7 +25,8 @@ export async function libraryToken(): Promise<string> {
   return token;
 }
 export async function libraryRequest(role: LibraryRole, path = "", init: RequestInit = {}, token?: string): Promise<Response> {
-  const accessToken = token ?? await libraryToken();
+  const accessToken = token ?? await (role === "tutor" ? getVerifiedStudentAccessToken() : libraryToken());
+  if (!accessToken) throw new LibraryError(401, "Sign in with a verified account to use the Library.");
   const bindings = env as unknown as { CMS_API_URL?: string };
   const base = bindings.CMS_API_URL || process.env.CMS_API_URL;
   if (!base) throw new LibraryError(503, "The Library is temporarily unavailable.");

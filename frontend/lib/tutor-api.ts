@@ -3,7 +3,7 @@ import { cache } from "react";
 
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getVerifiedStudentAccessToken } from "@/lib/auth";
 
 export type TutorSlot = {
   id: number;
@@ -113,15 +113,10 @@ export class TutorApiError extends Error {
 // Cache only the tutor's verified token within one React server request.
 // Django enforces tutor ownership on every subsequent no-store API request.
 const verifiedTutorToken = cache(async () => {
-  const supabase = await createSupabaseServerClient();
-  // getUser revalidates with Supabase Auth. Never accept an unverified, client-supplied role.
-  const { data: userData, error: userError } = await supabase.auth.getUser();
-  if (userError || !userData.user || !userData.user.email_confirmed_at) {
-    throw new TutorApiError(401, "Sign in with a verified tutor account.");
-  }
-  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
-  if (sessionError || !token) throw new TutorApiError(401, "Your tutor session has expired.");
+  // Reuse the request-local authoritative Auth lookup. This provides identity,
+  // not a tutor role; Django verifies approval on every no-store request.
+  const token = await getVerifiedStudentAccessToken();
+  if (!token) throw new TutorApiError(401, "Sign in with a verified tutor account.");
   return token;
 });
 

@@ -34,9 +34,9 @@ test("private orders and notifications stream only after verified identity", asy
   }
 });
 
-test("tutor timetable is not blocked on verified earnings read", async () => {
+test("tutor timetable is not blocked on off-tab earnings reads", async () => {
   const page = await read("../app/tutor/dashboard/page.tsx");
-  assert.match(page, /const pendingEarnings = getTutorEarnings\(notices\.payments_page\)\.catch\(/);
+  assert.match(page, /active === "earnings"\s*\? getTutorEarnings\(notices\.payments_page\)\.catch\(/);
   assert.match(page, /dashboard = await getTutorDashboard\(\)/);
   assert.match(page, /<Suspense fallback=\{<TutorEarningsSkeleton \/>\}>/);
   assert.match(page, /<TutorEarningsDetails pending=\{pendingEarnings\} \/>/);
@@ -57,7 +57,9 @@ test("request-local token deduplication never caches student or tutor API respon
     assert.doesNotMatch(api, /unstable_cache|force-cache|localStorage|sessionStorage/);
   }
   assert.match(student, /requireVerifiedStudent\(\)/);
-  assert.match(tutor, /supabase\.auth\.getUser\(\)/);
-  assert.match(tutor, /user\.email_confirmed_at/);
+  assert.match(tutor, /await getVerifiedStudentAccessToken\(\)/);
+  const identity = await read("../lib/auth.ts");
+  assert.match(identity, /supabase\.auth\.getUser\(\)/);
+  assert.match(identity, /user\.email_confirmed_at/);
   assert.match(tutor, /getTutorDashboard\(\)/);
 });

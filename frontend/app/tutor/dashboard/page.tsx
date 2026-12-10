@@ -3,18 +3,15 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { BookOpen, CalendarDays, CheckCircle2, Clock3, LibraryBig, LogOut, Plus, ShieldCheck, Video } from "lucide-react";
-import { signOutAction } from "@/app/auth/actions";
+import { BookOpen, CalendarDays, CheckCircle2, Clock3, LibraryBig, Plus, ShieldCheck, Video } from "lucide-react";
 import { getStudentIdentity } from "@/lib/auth";
-import { Footer } from "@/components/site/footer";
-import { Header } from "@/components/site/header";
 import { createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction, saveTutorAcademicAction } from "@/app/tutor/actions";
-import { getTutorDashboard, getTutorEarnings, getTutorVideoLibrary, TutorApiError, type TutorEarnings } from "@/lib/tutor-api";
-import { TutorLessonVideos } from "@/components/tutor/lesson-videos";
+import { getTutorDashboard, getTutorEarnings, TutorApiError, type TutorEarnings } from "@/lib/tutor-api";
 import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
 import { TutorHistoryPanel } from "@/components/tutor/history-panel";
 import { TutorTeachingDashboard } from "@/components/tutor/teaching-dashboard";
-import { TutorDashboardTabs } from "@/components/tutor/dashboard-tabs";
+import { TutorLoading, TutorWorkspace } from "@/components/tutor/workspace";
+import { TutorDashboardTabs, tutorSection } from "@/components/tutor/dashboard-tabs";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
 
 export const dynamic = "force-dynamic";
@@ -44,22 +41,9 @@ async function TutorEarningsDetails({ pending }: { pending: Promise<TutorEarning
   return <TutorEarningsPanel earnings={await pending} />;
 }
 
-async function TutorVideoDetails() {
-  const library = await getTutorVideoLibrary().catch(() => null);
-  if (!library) {
-    return <section className="rounded-[2rem] border border-[#dce4ef] bg-white p-5 sm:p-9">
-      <h2 className="text-2xl font-semibold">Lesson videos</h2>
-      <p role="status" className="mt-2 text-sm text-[#53647b]">Lesson videos are temporarily unavailable.</p>
-    </section>;
-  }
-  return <TutorLessonVideos library={library} />;
-}
+type DashboardSearch = { section?: string; error?: string; success?: string; slots_page?: string; bookings_page?: string; payments_page?: string };
 
-export default async function TutorDashboardPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ error?: string; success?: string; slots_page?: string; bookings_page?: string; payments_page?: string }>;
-}) {
+export default async function TutorDashboardPage({ searchParams }: { searchParams: Promise<DashboardSearch> }) {
   // Authorize the verified identity before starting even a private tutor API fetch.
   // An anonymous or unverified visitor must not render the dashboard route,
   // including the insufficient-permissions page shown to verified students.
@@ -70,9 +54,17 @@ export default async function TutorDashboardPage({
   }
 
   const notices = await searchParams;
-  // Start independently scoped financial read while loading the timetable.
-  // Django still verifies tutor permissions on each no-store API request.
-  const pendingEarnings = getTutorEarnings(notices.payments_page).catch((): TutorEarnings | null => null);
+  return <TutorWorkspace><Suspense fallback={<TutorLoading label="Loading your tutor dashboard…" />}>
+    <TutorDashboardContent notices={notices} />
+  </Suspense></TutorWorkspace>;
+}
+
+async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) {
+  const active = tutorSection(notices.section, notices.payments_page);
+  // Fetch only the selected workflow. Django authorizes each private read independently.
+  const pendingEarnings = active === "earnings"
+    ? getTutorEarnings(notices.payments_page).catch((): TutorEarnings | null => null)
+    : null;
   let dashboard: Awaited<ReturnType<typeof getTutorDashboard>>;
   try {
     dashboard = await getTutorDashboard();
@@ -82,8 +74,6 @@ export default async function TutorDashboardPage({
     }
     const denied = error instanceof TutorApiError && [401, 403].includes(error.status);
     return (
-      <main className="min-h-screen bg-[#f5f7fb]">
-        <Header />
         <section className="mx-auto max-w-2xl px-5 py-20">
           <div className="rounded-[2rem] border border-[#dce4ef] bg-white p-9">
             <ShieldCheck className="size-10 text-[#1f5bbd]" />
@@ -94,13 +84,11 @@ export default async function TutorDashboardPage({
                 : "We could not reach your private tutor dashboard. Please try again shortly."}
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
-              <Link href="/tutor/login" className="rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white">Tutor sign in</Link>
+              <Link href="/tutor/login" prefetch={false} className="rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white">Tutor sign in</Link>
               <Link href="/contact" className="rounded-full border border-[#dce4ef] px-6 py-3 font-bold text-[#1f5bbd]">Contact academy</Link>
             </div>
           </div>
         </section>
-        <Footer />
-      </main>
     );
   }
 
@@ -108,8 +96,7 @@ export default async function TutorDashboardPage({
   const bookingHistory = paginatePrivateRows(dashboard.bookings, notices.bookings_page, 8);
 
   return (
-    <main className="min-h-screen bg-[#f5f7fb]">
-      <Header />
+    <>
       <section className="bg-[#07152d] text-white">
         <div className="mx-auto max-w-7xl px-5 py-10 lg:px-8 lg:py-14">
           <p className="text-xs font-bold uppercase tracking-[.18em] text-[#ffcc66]">Private tutor workspace</p>
@@ -118,11 +105,6 @@ export default async function TutorDashboardPage({
               <h1 className="text-4xl font-semibold tracking-tight">Welcome, {dashboard.tutor.name}.</h1>
               <p className="mt-3 max-w-2xl text-sm leading-7 text-white/70">Manage your Zoom class timetable, booking details and teaching hours from one secure dashboard.</p>
             </div>
-            <form action={signOutAction}>
-              <button type="submit" className="flex min-h-11 items-center gap-2 rounded-full border border-white/25 px-5 text-sm font-semibold hover:bg-white/10">
-                <LogOut className="size-4" /> Sign out
-              </button>
-            </form>
           </div>
           <div className="mt-8 grid gap-4 sm:grid-cols-3">
             {[
@@ -138,15 +120,15 @@ export default async function TutorDashboardPage({
       </section>
 
       <div className="mx-auto max-w-7xl space-y-8 px-5 py-10 lg:px-8 lg:py-14">
-        <Link href="/tutor/dashboard/library" className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
-        <Link href="/tutor/dashboard/personnel" className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
-        <TutorDashboardTabs
-          initialSection={notices.payments_page !== undefined ? "Earnings" : "Teaching"}
-          teaching={<TutorTeachingDashboard activity={dashboard.teaching_activity} />}
-          performance={<TutorTeachingDashboard activity={dashboard.teaching_activity} academic={dashboard.academic_activity} mode="performance" />}
-          earnings={<div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense><TutorHistoryPanel history={dashboard.analytics} /></div>}
-        />
-        <Suspense fallback={<p role="status">Loading lesson videos…</p>}><TutorVideoDetails /></Suspense>
+        <Link href="/tutor/dashboard/library" prefetch={false} className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
+        <Link href="/tutor/dashboard/personnel" prefetch={false} className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
+        <Link id="lesson-videos" href="/tutor/dashboard/videos" prefetch={false} className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Lesson videos</h2><p className="mt-2 text-sm text-[#60708a]">Upload recordings and check their review status.</p></Link>
+        <div id="dashboard-section" className="min-w-0 space-y-4 scroll-mt-8">
+          <TutorDashboardTabs active={active} />
+          {active === "teaching" && <TutorTeachingDashboard activity={dashboard.teaching_activity} />}
+          {active === "performance" && <TutorTeachingDashboard activity={dashboard.teaching_activity} academic={dashboard.academic_activity} mode="performance" />}
+          {pendingEarnings && <div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense><TutorHistoryPanel history={dashboard.analytics} /></div>}
+        </div>
         {notices.success && <div role="status" className="flex items-center gap-3 rounded-xl border border-[#a7ddcb] bg-[#ebfbf4] p-4 text-sm text-[#136950] [overflow-wrap:anywhere]"><CheckCircle2 className="size-5 shrink-0" />{notices.success.slice(0, 180)}</div>}
         {notices.error && <div role="alert" className="rounded-xl border border-[#f5c2bf] bg-[#fff3f3] p-4 text-sm text-[#9b2525] [overflow-wrap:anywhere]">{notices.error.slice(0, 180)}</div>}
 
@@ -247,7 +229,6 @@ export default async function TutorDashboardPage({
           <PrivatePagination basePath="/tutor/dashboard" anchor="bookings-list" queryKey="bookings_page" current={bookingHistory.current} totalPages={bookingHistory.totalPages} preserve={{ slots_page: slotHistory.current }} />
         </section>
       </div>
-      <Footer />
-    </main>
+    </>
   );
 }
