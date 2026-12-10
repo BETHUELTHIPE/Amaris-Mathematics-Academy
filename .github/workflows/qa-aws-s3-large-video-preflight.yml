@@ -69,6 +69,23 @@ jobs:
           print("Bucket versioning:", read("get-bucket-versioning").get("Status", "unknown"))
           enc = read("get-bucket-encryption").get("ServerSideEncryptionConfiguration", {}).get("Rules", [])
           print("Configured encryption algorithms:", sorted({r.get("ApplyServerSideEncryptionByDefault", {}).get("SSEAlgorithm", "unknown") for r in enc}))
+          def arg(*uses):
+              p = subprocess.run(["aws",*uses,"--region","eu-north-1","--output","json"],
+                  text=True,capture_output=True,timeout=30)
+              if p.returncode:
+                  print(uses[0] + " " + uses[1] + " unavailable.")
+                  return {}
+              return json.loads(p.stdout or "{}")
+          stacks = arg("cloudformation","describe-stacks","--stack-name","amaris-staging-course-media").get("Stacks",[])
+          media_role = next((x["OutputValue"] for stack in stacks for x in stack.get("Outputs",[]) if x["OutputKey"]=="TaskRoleArn"), None)
+          services = arg("ecs","describe-services","--cluster","amaris-ecs-staging","--services","amaris-web-staging-stateless").get("services",[])
+          task = arg("ecs","describe-task-definition","--task-definition",services[0]["taskDefinition"]).get("taskDefinition",{}) if services else {}
+          task_role = task.get("taskRoleArn")
+          print("Staging web task uses the media stack role:", bool(media_role and task_role == media_role))
+          if task_role:
+              s = arg("iam","simulate-principal-policy","--policy-source-arn",task_role,"--action-names","s3:ListMultipartUploadParts","s3:AbortMultipartUpload","s3:PutObject","s3:GetObject","--resource-arns",f"arn:aws:s3:::{bucket}/academy-media/videos/qa-permission-check.mp4")
+              for entry in s.get("EvaluationResults",[]):
+                  print("Staging task simulation", entry["EvalActionName"], entry["EvalDecision"])
           PY
 
       - name: Verify private multipart transport with a disposable 11 MiB object
