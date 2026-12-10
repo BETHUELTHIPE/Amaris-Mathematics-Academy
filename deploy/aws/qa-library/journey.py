@@ -80,11 +80,14 @@ def test():
         page.get_by_role("button", name="Search", exact=True).click()
         page.wait_for_url(re.compile(r"/dashboard/library\?"))
         row = page.get_by_text(TITLE, exact=True)
-        (expect(row).to_be_visible if title_visible else expect(row).to_have_count)(*([] if title_visible else [0]))
+        if title_visible:
+            expect(row).to_be_visible()
+        else:
+            expect(row).to_have_count(0)
 
     def download(page):
         with page.expect_download() as pending:
-            page.get_by_role("link", name=f"Download {TITLE}", exact=True).click()
+            page.get_by_role("link", name=re.compile(r"Download\s+"+TITLE)).click()
         assert pending.value.path().read_bytes() == FIXTURE
         assert pending.value.suggested_filename == "qa-library-calculus.txt"
 
@@ -107,7 +110,7 @@ def test():
             "name":"qa-library-calculus.txt", "mimeType":"text/plain", "buffer":FIXTURE,
         })
         form.locator('[name="sharing_permitted"]').check()
-        with tutor.expect_response(lambda r: urlsplit(r.url).path == "/api/library" and r.request.method=="POST") as q:
+        with tutor.expect_response(lambda r: urlsplit(r.url).path == "/api/library/upload" and r.request.method=="POST") as q:
             form.get_by_role("button", name="Upload to Library").click()
         assert q.value.status == 201
         resource = django("published")["id"]
