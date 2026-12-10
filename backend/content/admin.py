@@ -511,6 +511,9 @@ class EnrollmentAdmin(TimeStampedAdmin):
 
 @admin.register(Payment)
 class PaymentAdmin(TimeStampedAdmin):
+    # Keep the filtered paginator count without counting the whole ledger again.
+    show_full_result_count = False
+
     list_display = (
         "reference",
         "student",
@@ -897,6 +900,10 @@ class VideoRequestDocumentAdmin(TimeStampedAdmin):
 
 @admin.register(VideoRequest)
 class VideoRequestAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
+    # Django's automatic relation loading skips nullable FKs, including assigned_tutor.
+    list_select_related = ("student", "assigned_tutor")
+    show_full_result_count = False
+
     list_display = (
         "ticket_number",
         "student",
