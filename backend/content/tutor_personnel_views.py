@@ -3,6 +3,8 @@ from django.http import FileResponse
 from django.core.files.base import ContentFile
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers
 from rest_framework.response import Response
 from rest_framework.exceptions import NotFound
@@ -29,10 +31,10 @@ class Output(serializers.ModelSerializer):
         model = Record
         fields = ("id", "reference", "kind", "status", "body", "version", "start_date", "end_date", "submitted_at", "primary_at", "backup_at", "emailed_at", "reviewed_at")
 
-    def get_version(self, obj):
+    def get_version(self, obj) -> str | None:
         return agreement_version(obj) if obj.kind == Record.Kind.CONTRACT else None
 
-    def get_reference(self, obj):
+    def get_reference(self, obj) -> str:
         return str(obj)
 
 
@@ -69,10 +71,15 @@ class AcceptInput(Signature):
 
 
 class TutorPersonnelListView(PrivatePersonnelView):
+    @extend_schema(responses={200: Output(many=True)})
     def get(self, request):
         rows = Record.objects.filter(tutor=request.user).defer("pdf")
         return Response(Output([*rows.filter(status=Record.Status.OFFERED)[:50], *rows.exclude(status=Record.Status.OFFERED)[:50]], many=True).data)
 
+    @extend_schema(
+        request=RequestInput,
+        responses={200: Output, 201: Output, 409: OpenApiResponse(description="Submission reference already in use.")},
+    )
     def post(self, request):
         form = RequestInput(data=request.data)
         form.is_valid(raise_exception=True)
@@ -93,6 +100,10 @@ class TutorPersonnelListView(PrivatePersonnelView):
 
 
 class TutorContractAcceptView(PrivatePersonnelView):
+    @extend_schema(
+        request=AcceptInput,
+        responses={200: Output, 409: OpenApiResponse(description="Agreement changed or is unavailable.")},
+    )
     def post(self, request, record_id):
         form = AcceptInput(data=request.data)
         form.is_valid(raise_exception=True)
@@ -110,6 +121,12 @@ class TutorContractAcceptView(PrivatePersonnelView):
 
 
 class TutorPersonnelDownloadView(PrivatePersonnelView):
+    @extend_schema(
+        responses={
+            (200, "application/pdf"): OpenApiTypes.BINARY,
+            503: OpenApiResponse(description="Document temporarily unavailable."),
+        }
+    )
     def get(self, request, record_id):
         record = get_object_or_404(Record, pk=record_id, tutor=request.user, submitted_at__isnull=False)
         data = bytes(record.pdf or b"")

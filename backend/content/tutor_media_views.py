@@ -5,7 +5,7 @@ from urllib.error import URLError
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.exceptions import ValidationError
-from drf_spectacular.utils import extend_schema, inline_serializer
+from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
 from rest_framework import serializers, status
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
@@ -35,6 +35,13 @@ class UploadStartSerializer(serializers.Serializer):
     filename = serializers.CharField(max_length=255)
     title = serializers.CharField(max_length=180)
     size = serializers.IntegerField(min_value=1, max_value=MAX_BYTES)
+
+
+class UploadStartResultSerializer(serializers.Serializer):
+    url = serializers.URLField()
+    headers = serializers.DictField(child=serializers.CharField(), required=False)
+    submission = serializers.UUIDField()
+    ticket = serializers.CharField()
 
 
 class UploadFinishSerializer(serializers.Serializer):
@@ -69,7 +76,14 @@ class TutorVideoUploadView(TutorMediaAPIView):
 class TutorVideoUploadStartView(TutorMediaAPIView):
     throttle_classes = (UploadStartThrottle,)
 
-    @extend_schema(request=UploadStartSerializer, responses=serializers.DictField)
+    @extend_schema(
+        request=UploadStartSerializer,
+        responses={
+            201: UploadStartResultSerializer,
+            400: OpenApiResponse(description="Invalid upload request."),
+            502: OpenApiResponse(description="Upload provider temporarily unavailable."),
+        },
+    )
     def post(self, request):
         serializer = UploadStartSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

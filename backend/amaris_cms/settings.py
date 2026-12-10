@@ -387,6 +387,10 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Published website, course and learning-content API.",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    "ENUM_NAME_OVERRIDES": {
+        "CourseVideoProviderEnum": "content.models.VideoAsset.Provider",
+        "TutorUploadProviderEnum": (("s3", "s3"), ("vimeo", "vimeo")),
+    },
 }
 
 CORS_ALLOWED_ORIGINS = env_list(
