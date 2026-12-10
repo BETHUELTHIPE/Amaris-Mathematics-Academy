@@ -1,0 +1,88 @@
+name: Direct course checkout through the isolated student browser
+on:
+  push:
+    branches: [qa/aws-course-checkout-guard-20261210]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: qa_amaris
+          POSTGRES_DB: qa_amaris
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U qa_amaris -d qa_amaris" --health-interval 5s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "valkey-cli ping" --health-interval 5s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check TypeScript and lint for direct course checkout
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npx eslint app/checkout lib/student-api.ts
+      - name: Build exact frontend image
+        run: >-
+          docker build -f deploy/aws/frontend.Dockerfile --label org.opencontainers.image.revision=$GITHUB_SHA
+          --build-arg NEXT_PUBLIC_SITE_URL=http://127.0.0.1:3000 -t amaris-subscriptions:qa frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Run 320px purchase and 390px access-denial flows against real local Django
+        env:
+          DJANGO_DEBUG: 'true'
+          DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1,testserver'
+          SUPABASE_DATABASE_REQUIRED: 'false'
+          DATABASE_URL: 'postgresql://qa_amaris@127.0.0.1:5432/qa_amaris'
+          DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+          DJANGO_CACHE_URL: 'redis://127.0.0.1:6379/0'
+          DJANGO_PUBLIC_CACHE_URL: 'redis://127.0.0.1:6379/1'
+          CELERY_BROKER_URL: 'redis://127.0.0.1:6379/2'
+          CELERY_RESULT_BACKEND: 'redis://127.0.0.1:6379/3'
+          EMAIL_BACKEND: 'django.core.mail.backends.locmem.EmailBackend'
+          SUPABASE_URL: 'http://127.0.0.1:8899'
+          SUPABASE_PUBLISHABLE_KEY: 'synthetic-key-not-a-provider'
+          PUBLIC_SITE_URL: 'http://127.0.0.1:3000'
+          PUBLIC_API_URL: 'http://127.0.0.1:8000'
+          COURSE_SUBSCRIPTIONS_SANDBOX_ENABLED: 'false'
+          PAYFAST_MODE: 'sandbox'
+          PAYFAST_MERCHANT_ID: '10000100'
+          PAYFAST_MERCHANT_KEY: 'synthetic-sandbox-key'
+        run: |
+          set -euo pipefail
+          python -m pip install -r backend/requirements-dev.txt playwright==1.60.0
+          python -m playwright install --with-deps chromium
+          export DJANGO_SECRET_KEY="$(openssl rand -hex 48)"
+          (
+            cd backend
+            python manage.py migrate --noinput
+          )
+          python backend/manage.py runserver 127.0.0.1:8000 --noreload >"$RUNNER_TEMP/qa-django.log" 2>&1 &
+          backend=$!
+          docker run --detach --name amaris-subscription-web --network host \
+            -e COURSE_SUBSCRIPTIONS_SANDBOX_ENABLED -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY \
+            -e SITE_URL=http://127.0.0.1:3000 -e CMS_API_URL=http://127.0.0.1:8000/api/v1 amaris-subscriptions:qa
+          trap 'docker rm -f amaris-subscription-web >/dev/null 2>&1 || true; kill "$backend" || true' EXIT
+          for i in {1..40}; do
+            if curl -fsS http://127.0.0.1:3000/health/ready >/dev/null &&
+              curl -fsS http://127.0.0.1:8000/health/ready/ >/dev/null; then
+              healthy=true
+              break
+            fi
+            sleep 2
+          done
+          test "${healthy:-}" = true
+          python frontend/e2e/course_storefront_checkout.py
