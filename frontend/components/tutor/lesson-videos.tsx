@@ -134,7 +134,7 @@ export function TutorLessonVideos({ library }: { library: TutorVideoLibrary }) {
           <button disabled={busy || multipart.cancelling} type="submit" className="min-h-12 rounded-full bg-[#0b2a5b] px-6 font-semibold text-white disabled:opacity-60">
             {busy ? "Submitting…" : (transferred || multipart.pending) ? "Retry submission" : "Upload for review"}
           </button>
-          {multipart.pending && (!busy || (progress ?? 0) < 100) && <button type="button" disabled={multipart.cancelling}
+          {multipart.pending && (progress ?? 0) < 100 && <button type="button" disabled={multipart.cancelling}
             onClick={cancelLargeUpload} className="ml-3 min-h-12 rounded-full border border-[#b7c5d8] px-4 text-sm font-semibold">
             {multipart.cancelling ? "Cancelling…" : "Cancel large upload"}
           </button>}
