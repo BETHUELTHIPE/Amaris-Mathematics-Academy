@@ -6,7 +6,7 @@ const values = new Map<string, Entry>();
 const active = new Map<string, Promise<unknown>>();
 const known = /^\/(?:bootstrap\/|courses\/(?:\?page_size=100|[a-z0-9_-]{1,120}\/)?)$/;
 
-export async function fetchPublishedCms<T>(base: string, path: string): Promise<T | null> {
+export async function fetchPublishedCms<T>(base: string, path: string): Promise<T | null | undefined> {
   // No Authorization, cookies, account, form, invoice, payment or video URLs.
   if (!known.test(path)) return null;
   const url = base + path;
@@ -14,7 +14,7 @@ export async function fetchPublishedCms<T>(base: string, path: string): Promise<
   if (entry && entry.until > Date.now()) return entry.value as T;
   if (entry) values.delete(url);
   const existing = active.get(url);
-  if (existing) return (await existing) as T | null;
+  if (existing) return (await existing) as T | null | undefined;
 
   const request = async (): Promise<T | null> => {
     try {
@@ -25,13 +25,14 @@ export async function fetchPublishedCms<T>(base: string, path: string): Promise<
         redirect: "error",
         signal: AbortSignal.timeout(4_000),
       });
+      if (response.status === 404) return undefined; // Authoritative absence, not an outage.
       if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return null;
       const value = (await response.json()) as T;
       const cc = response.headers.get("cache-control") ?? "";
       const age = Math.max(0, Number(response.headers.get("age") ?? 0)) || 0;
       const maxAge = Number(cc.match(/(?:^|,)\s*max-age=(\d+)\b/i)?.[1] ?? 0);
       const ttl = Math.min(FRESH_MS, (maxAge - age) * 1_000);
-      const size = Number(response.headers.get("content-length")) || JSON.stringify(value).length;
+      const size = Number(response.headers.get("content-length")) || (JSON.stringify(value)?.length ?? MAX_LENGTH + 1);
       if (ttl > 0 && size <= MAX_LENGTH && !/\b(?:private|no-store|no-cache)\b/i.test(cc)
           && !response.headers.has("set-cookie") && response.headers.get("vary") !== "*") {
         if (values.size >= MAX_KEYS) {
