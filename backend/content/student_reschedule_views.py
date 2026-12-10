@@ -20,6 +20,7 @@ class ReplacementSlotSerializer(serializers.Serializer):
 
 
 class PendingRequestSerializer(serializers.Serializer):
+    id = serializers.IntegerField(min_value=1)
     status = serializers.ChoiceField(choices=("pending_provider_verification", "review_window_closed"))
     starts_at = serializers.DateTimeField()
     ends_at = serializers.DateTimeField()
@@ -84,11 +85,16 @@ def _state(booking):
             and pending.requested_slot.is_active
         )
         state["pending"] = {
+            "id": pending.pk,
             "status": "pending_provider_verification" if open_window else "review_window_closed",
             "starts_at": pending.requested_slot.starts_at,
             "ends_at": pending.requested_slot.ends_at,
         }
     return StudentRescheduleStateSerializer(state).data
+
+
+class CancelRescheduleRequest(serializers.Serializer):
+    request_id = serializers.IntegerField(min_value=1)
 
 
 class StudentRescheduleRequestView(LiveClassStudentAPIView):
@@ -127,7 +133,9 @@ class StudentRescheduleRequestView(LiveClassStudentAPIView):
             return self._response({"detail": "Booking not found."}, 404)
         return self._response(_state(self._booking(reference)), 202)
 
-    @extend_schema(responses={200: StudentRescheduleStateSerializer, 404: OpenApiResponse(description="Booking not found.")})
+    @extend_schema(request=CancelRescheduleRequest,
+                   responses={200: StudentRescheduleStateSerializer, 404: OpenApiResponse(description="Booking not found."),
+                              409: OpenApiResponse(description="The open request changed.")})
     def delete(self, request, reference):
         with transaction.atomic():
             booking = LiveClassBooking.objects.select_for_update(of=("self",)).filter(
@@ -135,8 +143,12 @@ class StudentRescheduleRequestView(LiveClassStudentAPIView):
             ).select_related("slot").first()
             if booking is None:
                 return self._response({"detail": "Booking not found."}, 404)
+            serializer = CancelRescheduleRequest(data=request.data)
+            serializer.is_valid(raise_exception=True)
             now = timezone.now()
-            StudentRescheduleRequest.objects.filter(booking=booking, cancelled_at__isnull=True).update(
-                cancelled_at=now, updated_at=now,
-            )
+            affected = StudentRescheduleRequest.objects.filter(
+                pk=serializer.validated_data["request_id"], booking=booking, cancelled_at__isnull=True,
+            ).update(cancelled_at=now, updated_at=now)
+            if not affected:
+                return self._response({"detail": "The open request changed. Refresh and try again."}, 409)
         return self._response(_state(booking))
