@@ -160,12 +160,16 @@ jobs:
               resource_type="worksheet", subject="Mathematics", level="QA", sharing_permitted=True, is_published=False)
           worksheet.file = ContentFile(b"Synthetic staff worksheet bytes", name="worksheet.txt")
           worksheet.save()
-          paths = {}
-          for model in admin.site._registry:
+          from django.test import RequestFactory
+          form_request = RequestFactory().get("/admin/", secure=True)
+          form_request.user = get_user_model().objects.get(username="qa-superuser")
+          paths, add_forms = {}, {}
+          for model, model_admin in admin.site._registry.items():
               key = f"{model._meta.app_label}_{model._meta.model_name}"
               paths[key] = reverse(f"admin:{key}_changelist")
+              add_forms[key] = [reverse(f"admin:{key}_add"), 200 if model_admin.has_add_permission(form_request) else 403]
           Path(os.environ["RUNNER_TEMP"], "admin-fixtures.json").write_text(
-              json.dumps({"passwords": users, "paths": paths, "page": page.pk, "announcement": announcement.pk,
+              json.dumps({"passwords": users, "paths": paths, "page": page.pk, "announcement": announcement.pk, "add_forms":add_forms,
                   "booking": str(booking.pk), "payment": payment.pk, "invoice": invoice.pk,
                   "outbox": outbox.pk, "library": str(worksheet.pk)})
           )
@@ -253,6 +257,17 @@ jobs:
           assert count >= 35 and not failures, failures
           print(f"PASS: superuser opened {count} registered Django admin model list pages.")
           form_failures = []
+          add_allowed = 0
+          add_denied = 0
+          for key, (route, expected) in sorted(data["add_forms"].items()):
+              status, _, body = owner(route)
+              if status != expected or (status == 200 and b"<form" not in body):
+                  form_failures.append(f"registered add form {key}: HTTP {status}, expected {expected}")
+              elif status == 200:
+                  add_allowed += 1
+              else:
+                  add_denied += 1
+          print(f"Registered add forms: {add_allowed} allowed, {add_denied} deliberately denied.", flush=True)
           for route in ("/admin/auth/user/add/", "/admin/content/page/add/", "/admin/content/announcement/add/",
                         "/admin/content/course/add/", "/admin/content/sitesettings/",
                         f"/admin/content/announcement/{data['announcement']}/change/"):
