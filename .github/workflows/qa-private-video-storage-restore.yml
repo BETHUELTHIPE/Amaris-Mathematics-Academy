@@ -76,6 +76,9 @@ jobs:
           args={"Bucket":bucket,"ExpectedBucketOwner":identity}
           step(s3.get_bucket_versioning(**args).get("Status")=="Enabled","Staging bucket versioning must be enabled.")
           step(not s3.list_object_versions(**args,Prefix=folder).get("Versions"),"Disposable S3 prefix was already used.")
+          previous="academy-media/videos/qa-backup-restore/48510708394-1/"
+          step(not s3.list_object_versions(**args,Prefix=previous).get("Versions"),"Earlier S3 fixture prefix was not empty.")
+          print("PASS: earlier test's S3 prefix has no remaining object versions.",flush=True)
           versions={}
           secondary=[]
           def put(key, data):
@@ -112,8 +115,11 @@ jobs:
                   try:
                       status,_=http(root+"/object/"+mirror,method="DELETE",data=json.dumps({"prefixes":[path]}).encode(),
                                     headers={**hdr,"Content-Type":"application/json"})
-                      status_after,_=http(root+"/object/authenticated/"+mirror+"/"+path,headers=hdr)
-                      step(status in (200,204) and status_after in (400,404),"Secondary object removal not confirmed.")
+                      prefix=path.rsplit("/",1)[0]
+                      list_status,list_body=http(root+"/object/list/"+mirror,method="POST",
+                          data=json.dumps({"prefix":prefix,"limit":2}).encode(),headers={**hdr,"Content-Type":"application/json"})
+                      print("Secondary cleanup HTTP status:",status,"exact prefix list HTTP status:",list_status,flush=True)
+                      step(status in (200,204) and list_status==200 and json.loads(list_body)==[],"Secondary object removal not confirmed.")
                   except Exception:
                       errors+=1
               for key,version in versions.items():
