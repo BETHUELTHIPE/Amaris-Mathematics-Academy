@@ -1,0 +1,131 @@
+name: Django and Valkey cache verification
+on:
+  push:
+    branches: [fix/aws-public-cache-backend-20261210]
+    paths: [.github/workflows/qa-django-cache-solo.yml]
+permissions:
+  contents: read
+jobs:
+  django:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: qa
+          POSTGRES_DB: qa
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U qa" --health-interval 3s --health-timeout 3s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+    env:
+      DJANGO_DEBUG: "true"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1"
+      DJANGO_SECRET_KEY: "isolated-qa-not-a-deployment-key"
+      DATABASE_URL: "postgresql://qa:qa@127.0.0.1:5432/qa"
+      DATABASE_CONN_MAX_AGE: "0"
+      SUPABASE_DATABASE_REQUIRED: "false"
+      DJANGO_CACHE_URL: "redis://127.0.0.1:6379/2"
+      DJANGO_PUBLIC_CACHE_URL: "redis://127.0.0.1:6379/3"
+      OTEL_SDK_DISABLED: "true"
+      NEXT_PUBLIC_SITE_URL: "http://127.0.0.1:3000"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install and verify public content cache against PostgreSQL and Valkey
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          pip install -r requirements.txt
+          python manage.py migrate --noinput --verbosity 0
+          python manage.py collectstatic --noinput --verbosity 0
+          python manage.py test content.tests.PublicContentApiTests --noinput --verbosity 1
+          PYTHONPATH=. python -u - <<'PY'
+          import collections, concurrent.futures as cf, json, os, threading, time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import urlsplit
+          from urllib.request import Request,urlopen
+          from urllib.error import HTTPError
+          
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          import django
+          django.setup()
+          from django.core.cache import caches
+          from django.db import transaction, connection
+          from django.test import Client
+          from django.test.utils import CaptureQueriesContext
+          from content.public_cache import generation
+          from content.models import Course,CourseCategory
+          TITLE="Cache QA Algebra first"
+          UPDATED="Cache QA Algebra committed"
+          SLUG="university-calculus-foundations"
+          API="/api/v1/courses/"+SLUG+"/"
+          cat=CourseCategory.objects.create(name="Cache QA",slug="cache-qa")
+          c=Course.objects.create(category=cat,title=TITLE,slug=SLUG,short_description="Fixture",
+              description="Fixture",curriculum="CAPS",academic_level="Grade 12",price=950,
+              is_published=True,status=Course.Status.PUBLISHED)
+          client=Client(HTTP_HOST="127.0.0.1")
+          caches["public_content"].clear()
+          caches["public_content"].set("qa-unrelated","kept")
+          with CaptureQueriesContext(connection) as cold:
+              first=client.get(API)
+          with CaptureQueriesContext(connection) as warm:
+              second=client.get(API)
+          assert first.status_code==200 and second.content==first.content
+          assert len(cold)>0 and len(warm)==0,(len(cold),len(warm))
+          print("DB_QUERIES",len(cold),len(warm),flush=True)
+          snap=generation()
+          with transaction.atomic():
+              c.title="Cache QA rolled back"
+              c.save(update_fields=["title"])
+              assert generation()==snap
+              transaction.set_rollback(True)
+          assert generation()==snap and client.get(API).json()["title"]==TITLE
+          assert caches["public_content"].get("qa-unrelated")=="kept"
+          cookie_response=client.get(API,HTTP_COOKIE="qa_session=untrusted")
+          assert cookie_response.status_code==200 and "no-store" in cookie_response.headers["Cache-Control"]
+          assert client.get("/api/v1/student/orders/").status_code in (401,403)
+          slot_response=client.get("/api/v1/live-classes/slots/")
+          assert slot_response.status_code==200 and "no-store" in slot_response.headers["Cache-Control"]
+          from unittest.mock import patch
+          store=caches["public_content"]
+          with patch.object(store, "_redis_available_for_attempt", return_value=False):
+              with CaptureQueriesContext(connection) as fallback:
+                  uncached=client.get(API)
+              assert uncached.status_code==200 and len(fallback)>0
+              assert "no-store" in uncached.headers["Cache-Control"]
+          print("ROLLBACK_AUTH_AND_CACHE_OUTAGE PASS",flush=True)
+          c.refresh_from_db()
+          counts=collections.Counter()
+          count_lock=threading.Lock()
+          
+
+          c.title=UPDATED
+          c.save(update_fields=["title"])
+          assert generation()!=snap
+          assert client.get(API).json()["title"]==UPDATED
+          c.is_published=False
+          c.save(update_fields=["is_published"])
+          assert client.get(API).status_code==404
+          from datetime import timedelta
+          from django.utils import timezone
+          from content.tasks import publish_scheduled_content
+          c.status=Course.Status.REVIEW
+          c.publish_at=timezone.now()-timedelta(seconds=1)
+          c.save(update_fields=["status","publish_at"])
+          old=generation()
+          assert publish_scheduled_content.run()["Course"]==1
+          assert generation()!=old and client.get(API).status_code==200
+          assert caches["public_content"].get("qa-unrelated")=="kept"
+          print("COMMIT_UNPUBLISH_SCHEDULED PASS",flush=True)
+
+          PY
