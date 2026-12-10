@@ -1,0 +1,178 @@
+name: Read-only mobile student browser acceptance on AWS staging
+on:
+  push:
+    branches: [fix/staging-student-mobile-browser-qa-20261210]
+    paths: [.github/workflows/aws-student-mobile-browser-qa.yml, scripts/qa/aws-student-mobile-browser-fixture.py]
+permissions:
+  contents: read
+jobs:
+  browser:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/fix/staging-student-mobile-browser-qa-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Create and validate a disposable verified staging student
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+          QA_PUBLIC_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+        run: python3 scripts/qa/aws-student-mobile-browser-fixture.py create
+      - name: Test real student sign-in, dashboard, browsing and sign-out
+        run: |
+          set -euo pipefail
+          [[ -n "$TEST_STUDENT_EMAIL" && -n "$TEST_STUDENT_PASSWORD" ]]
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-package-lock playwright@1.60.0
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          node <<'JS'
+          const { chromium } = require("playwright");
+          const assert = require("node:assert/strict");
+          const site = "https://16.171.164.5";
+          const routes = ["/dashboard","/dashboard/orders","/dashboard/notifications","/dashboard/library",
+                          "/book-online-live-class","/request-a-video"];
+          const never = /temporarily unavailable|internal server error|something went wrong/i;
+          const errors = [];
+          async function check(name, fn) {
+            try { await fn(); console.log("PASS",name); return true; }
+            catch (error) { errors.push(name); console.log("FAIL",name,error.name); return false; }
+          }
+          (async () => {
+            const browser = await chromium.launch({executablePath:process.env.CHROME,args:["--no-sandbox"]});
+            const desktop = {width:1440,height:900};
+            const settings = {viewport:desktop,locale:"en-ZA",timezoneId:"Africa/Johannesburg"};
+            try {
+              const visitor = await browser.newPage(settings);
+              for (const route of routes) {
+                await check("anonymous browser goes to login from "+route, async () => {
+                  await visitor.goto(site+route,{waitUntil:"domcontentloaded",timeout:18000});
+                  await visitor.waitForURL(url=>url.origin===site&&url.pathname==="/login",{timeout:16000});
+                  const u = new URL(visitor.url());
+                  assert.equal(u.searchParams.get("next"),route);
+                  assert.equal(await visitor.getByRole("button",{name:"Log in securely"}).isVisible(),true);
+                });
+              }
+              await visitor.setViewportSize({width:320,height:760});
+              for (const route of ["/login","/forgot-password","/reset-password","/verify-email"]) {
+                await check("320px authentication GET layout "+route,async()=>{
+                  const response=await visitor.goto(site+route+(route==="/verify-email"?"?email=longsyntheticstudentaddressatnarrowviewport%40example.test":""),{waitUntil:"domcontentloaded",timeout:18000});
+                  assert.equal(response?.status(),200);
+                  assert.equal(new URL(visitor.url()).pathname,route==="/reset-password"?"/forgot-password":route);
+                  if (route==="/reset-password") assert(await visitor.getByText(/secure reset session has expired/i).count());
+                  await visitor.locator("main h1").first().waitFor();
+                  const dimensions=await visitor.evaluate(()=>({viewport:window.innerWidth,content:Math.max(document.body.scrollWidth,document.documentElement.scrollWidth)}));
+                  console.log("LAYOUT",route,dimensions.viewport,dimensions.content);
+                  assert(dimensions.content<=dimensions.viewport+2);
+                });
+              }
+              await visitor.close();
+              const page = await browser.newPage(settings);
+              const login = await check("real verified staging student signs in and opens the dashboard",async () => {
+                await page.goto(site+"/login?next=%2Fdashboard",{waitUntil:"domcontentloaded"});
+                const form=page.locator("form").filter({has:page.locator('input[name="password"]')});
+                await form.locator('input[name="email"]').fill(process.env.TEST_STUDENT_EMAIL);
+                await form.locator('input[name="password"]').fill(process.env.TEST_STUDENT_PASSWORD);
+                await form.getByRole("button",{name:"Log in securely"}).click();
+                console.log("Password sign-in form submitted in the staging browser.");
+                try {
+                  await page.waitForURL(url=>url.origin===site&&url.pathname==="/dashboard",{timeout:28000});
+                } catch (error) {
+                  console.log("Browser login result:", new URL(page.url()).pathname,
+                    "inline alert present:", await page.getByRole("alert").filter({visible:true}).count() > 0);
+                  throw error;
+                }
+                await page.getByRole("heading",{name:"My learning workflows"}).waitFor({timeout:15000});
+              });
+              if (login) {
+                await check("student opens the course catalogue in the browser", async () => {
+                  const response = await page.goto(site+"/courses", {waitUntil:"domcontentloaded",timeout:24000});
+                  assert.equal(response?.status(),200);
+                  assert.equal(new URL(page.url()).pathname,"/courses");
+                  await page.locator("main h1").first().waitFor({timeout:12000});
+                  assert.equal(await page.locator("main").getByText(never).count(),0);
+                });
+                for (const width of [320,390,834,1440]) {
+                  await page.setViewportSize({width,height:900});
+                  for (const route of routes) {
+                    await check(width+"px signed-in "+route,async () => {
+                      const response = await page.goto(site+route,{waitUntil:"domcontentloaded",timeout:24000});
+                      assert.equal(response?.status(),200);
+                      assert.equal(new URL(page.url()).pathname,route);
+                      await page.locator("main h1").first().waitFor({timeout:12000});
+                      await page.waitForLoadState("networkidle",{timeout:12000}).catch(()=>{});
+                      assert.equal(await page.locator("main").getByText(never).count(),0);
+                      const dimensions = await page.evaluate(()=>({viewport:window.innerWidth,content:Math.max(document.body.scrollWidth,document.documentElement.scrollWidth)}));
+                  console.log("LAYOUT", route, dimensions.viewport, dimensions.content);
+                  assert(dimensions.content <= dimensions.viewport + 2);
+                    });
+                  }
+                }
+                await check("dashboard workflow refresh keeps the real session",async()=>{
+                  await page.goto(site+"/dashboard",{waitUntil:"domcontentloaded"});
+                  await page.getByRole("button",{name:"Refresh my workflow progress"}).click();
+                  await page.getByRole("heading",{name:"My learning workflows"}).waitFor({timeout:16000});
+                  await page.reload({waitUntil:"domcontentloaded"});
+                  await page.getByRole("heading",{name:"My learning workflows"}).waitFor();
+                  assert.equal(await page.getByText("Workflow status is temporarily unavailable.").count(),0);
+                });
+                await check("live booking accepts the registered profile and offers the filters",async()=>{
+                  await page.goto(site+"/book-online-live-class",{waitUntil:"domcontentloaded"});
+                  await page.getByRole("heading",{name:"Choose your programme, topic and tutor time."}).waitFor();
+                  assert.equal(await page.locator('[name="programme"]').count(),1);
+                  assert.equal(await page.locator('[name="subject"]').count(),1);
+                  assert.equal(await page.getByText(/^Registered student:/).count(),1);
+                });
+                await check("320px booking programme, level and custom topic search uses GET only",async()=>{
+                  await page.setViewportSize({width:320,height:760});
+                  await page.goto(site+"/book-online-live-class",{waitUntil:"domcontentloaded"});
+                  const form = page.locator("form").filter({has:page.locator('select[name="programme"]')});
+                  assert.equal(await form.getAttribute("method"),"get");
+                  await form.locator('select[name="programme"]').selectOption("caps");
+                  await form.locator('select[name="subject"]').selectOption("mathematics");
+                  await form.locator('select[name="level"]').selectOption("Grade 12");
+                  await form.locator('select[name="topic"]').selectOption("__custom__");
+                  await form.locator('input[name="customTopic"]').fill("Synthetic calculus availability only");
+                  const verifyUrl = page.waitForURL(url=>url.origin===site&&url.pathname==="/book-online-live-class"&&url.searchParams.get("customTopic")==="Synthetic calculus availability only",{timeout:15000});
+                  const search = page.waitForRequest(req => {
+                    const url = new URL(req.url());
+                    return url.origin===site&&url.pathname==="/book-online-live-class"&&url.searchParams.has("customTopic");
+                  }, {timeout:15000});
+                  await form.getByRole("button",{name:"Show available tutor times"}).click();
+                  await verifyUrl;
+                  assert.equal((await search).method(),"GET");
+                  assert.equal(await form.locator('select[name="programme"]').inputValue(),"caps");
+                  assert.equal(await form.locator('select[name="level"]').inputValue(),"Grade 12");
+                  assert.equal(await form.locator('input[name="customTopic"]').inputValue(),"Synthetic calculus availability only");
+                  const dimensions=await page.evaluate(()=>({viewport:window.innerWidth,content:Math.max(document.body.scrollWidth,document.documentElement.scrollWidth)}));
+                  console.log("LAYOUT after selected booking filters", dimensions.viewport, dimensions.content);
+                  assert(dimensions.content<=dimensions.viewport+2);
+                  assert.equal(await page.locator("main").getByText(never).count(),0);
+                });
+                await check("320px dashboard link opens request-a-video with authenticated session",async()=>{
+                  await page.setViewportSize({width:320,height:760});
+                  await page.goto(site+"/dashboard",{waitUntil:"domcontentloaded"});
+                  await page.locator("main").getByRole("link",{name:/Request a topic video/i}).filter({visible:true}).first().click();
+                  await page.waitForURL(url=>url.origin===site&&url.pathname==="/request-a-video",{timeout:15000});
+                  await page.locator("main h1").first().waitFor();
+                });
+                await check("student signs out and dashboard requires login again",async()=>{
+                  await page.setViewportSize(desktop);
+                  await page.goto(site+"/dashboard",{waitUntil:"domcontentloaded"});
+                  const button = page.getByRole("button",{name:"Sign out",exact:true}).filter({visible:true}).first();
+                  await button.click();
+                  await page.waitForURL(url=>url.origin===site&&url.pathname!=="/dashboard",{timeout:16000}).catch(()=>{});
+                  await page.goto(site+"/dashboard",{waitUntil:"domcontentloaded"});
+                  await page.waitForURL(url=>url.origin===site&&url.pathname==="/login",{timeout:16000});
+                });
+              }
+              await page.close();
+            } finally { await browser.close(); }
+            if (errors.length) { console.error("Failed journey groups:",errors.join(" | ")); process.exitCode=1; }
+          })().catch(error=>{console.error("Student browser harness failed:",error.name);process.exitCode=1;});
+          JS
+      - name: Remove only this run’s disposable Auth user
+        if: always() && env.AMARIS_BROWSER_QA_ID != ''
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: python3 scripts/qa/aws-student-mobile-browser-fixture.py cleanup
