@@ -202,7 +202,7 @@ jobs:
           (cd front/frontend && exec env CMS_API_URL=https://127.0.0.1:9443/api/v1 HOST=127.0.0.1 PORT=3000 node .output/server/index.mjs) > "$RUNNER_TEMP/announcement-frontend.log" 2>&1 &
           curl --cacert "$AWS_CA_BUNDLE" --retry 10 --retry-delay 1 --retry-connrefused -fsS https://127.0.0.1:9443/api/v1/announcements/ >/dev/null
           curl --retry 10 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3000/announcements >/dev/null
-          PYTHONPATH=backend python -u - <<'PY' || { tail -30 "$RUNNER_TEMP/announcement-django.log" "$RUNNER_TEMP/announcement-frontend.log" "$RUNNER_TEMP/announcement-s3.log" | sed -E "s/\?X-Amz-[^ ]*/?[redacted-signature]/g"; exit 1; }
+          PYTHONPATH=backend python -u - <<'PY' || { tail -n 30 "$RUNNER_TEMP/announcement-django.log" "$RUNNER_TEMP/announcement-frontend.log" "$RUNNER_TEMP/announcement-s3.log" | sed -E "s/\?X-Amz-[^ ]*/?[redacted-signature]/g"; exit 1; }
           from concurrent.futures import ThreadPoolExecutor
           from datetime import timedelta
           import json, os, pathlib, ssl, subprocess, time
@@ -252,9 +252,10 @@ jobs:
               errs=[x.strip() for x in page.locator(".errorlist, .invalid-feedback").all_inner_texts() if x.strip()]
               assert not errs,errs
           def sign(page,username):
-              page.goto(api+"/admin/login/?next=/admin/")
-              page.locator("#id_username").fill(username)
-              page.locator("#id_password").fill("isolated-fixture-password-7854")
+              response=page.goto(api+"/admin/login/?next=/admin/")
+              assert response and response.status==200 and page.locator('input[name="username"]').count()==1,(page.url,response.status if response else None,page.title())
+              page.locator('input[name="username"]').fill(username)
+              page.locator('input[name="password"]').fill("isolated-fixture-password-7854")
               with page.expect_navigation(wait_until="domcontentloaded"):
                   page.locator('button[type="submit"],input[type="submit"]').first.click()
               assert urlsplit(page.url).path=="/admin/",page.url
