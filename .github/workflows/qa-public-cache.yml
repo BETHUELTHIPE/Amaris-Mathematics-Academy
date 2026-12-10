@@ -218,14 +218,14 @@ jobs:
               for _ in range(6): get_page()
               assert counts[API]==first_count,counts
               print("FRONTEND_WARM",json.dumps({"pages":6,"additional_detail_fetches":counts[API]-first_count}),flush=True)
-              with sync_playwright() as p:
+              with cf.ThreadPoolExecutor(max_workers=1) as orm, sync_playwright() as p:
                   browser=p.chromium.launch()
                   page=browser.new_page(viewport={"width":390,"height":844})
                   page.goto(url,wait_until="domcontentloaded")
                   page.get_by_role("heading",name=TITLE,exact=True).wait_for()
                   assert generation()==snap
                   c.title=UPDATED
-                  c.save(update_fields=["title"])
+                  orm.submit(c.save,update_fields=["title"]).result()
                   assert generation()!=snap
                   assert requests.get("http://127.0.0.1:9080"+API,timeout=5).json()["title"]==UPDATED
                   assert caches["public_content"].get("qa-unrelated")=="kept"
@@ -241,7 +241,7 @@ jobs:
                   else: raise AssertionError("browser did not see committed edit before deadline")
                   print("BROWSER_EDIT_VISIBLE",round(time.monotonic()-edited,2),flush=True)
                   c.status=Course.Status.REVIEW
-                  c.save(update_fields=["status","is_published"])
+                  orm.submit(c.save,update_fields=["status","is_published"]).result()
                   assert requests.get("http://127.0.0.1:9080"+API,timeout=5).status_code==404
                   deadline=time.monotonic()+19
                   while time.monotonic()<deadline:
@@ -255,9 +255,9 @@ jobs:
                   from content.tasks import publish_scheduled_content
                   c.status=Course.Status.REVIEW
                   c.publish_at=timezone.now()-timedelta(seconds=1)
-                  c.save(update_fields=["status","publish_at"])
+                  orm.submit(c.save,update_fields=["status","publish_at"]).result()
                   before_scheduled=generation()
-                  result=publish_scheduled_content.run()
+                  result=orm.submit(publish_scheduled_content.run).result()
                   assert result["Course"]==1 and generation()!=before_scheduled
                   assert caches["public_content"].get("qa-unrelated")=="kept"
                   assert requests.get("http://127.0.0.1:9080"+API,timeout=5).json()["title"]==UPDATED
