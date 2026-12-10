@@ -55,6 +55,9 @@ class AdminVideoMultipartTests(TestCase):
         self.assertContains(self.client.get(reverse("admin:content_videoasset_add"), secure=True), 'data-vimeo="no"')
         self.client.force_login(self.edit_staff)
         self.assertEqual(self.post(action="multipart_start").status_code, 403)
+        change = self.client.get(reverse("admin:content_videoasset_change", args=[self.old.pk]), secure=True)
+        self.assertContains(change, f'data-asset="{self.old.pk}"')
+        self.assertContains(change, 'data-s3="yes"')
 
         secured = Client(enforce_csrf_checks=True)
         secured.force_login(self.admin)
