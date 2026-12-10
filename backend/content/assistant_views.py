@@ -5,18 +5,21 @@ import uuid
 from dataclasses import dataclass
 
 from django.conf import settings
+from django.db import OperationalError, ProgrammingError
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
 from rest_framework.authentication import get_authorization_header
-from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.exceptions import APIException, AuthenticationFailed
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
+from assistant_history.database import RUNTIME_ALIAS
+from assistant_history.models import AssistantProfile
+
 from .authentication import SupabaseStudentAuthentication
-from .models import AssistantProfile
 from .services.assistant import answer_published_website_question, answer_website_question
 
 CONSENT_VERSION = "2026-12-10.1"
@@ -111,9 +114,26 @@ def turn_data(turn):
     return {"id": str(turn.request_id), "question": turn.question, "answer": turn.answer}
 
 
+class AssistantStorageUnavailable(APIException):
+    status_code = 503
+    default_detail = "Saved Amaris Assistant chats are temporarily unavailable."
+    default_code = "assistant_storage_unavailable"
+
+
 class PrivateAssistantView(APIView):
     authentication_classes = (AssistantAuthentication,)
     permission_classes = (IsAuthenticated,)
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if RUNTIME_ALIAS not in settings.DATABASES:
+            raise AssistantStorageUnavailable()
+
+    def handle_exception(self, exc):
+        if isinstance(exc, (OperationalError, ProgrammingError)):
+            logging.getLogger(__name__).warning("Assistant history unavailable: %s", type(exc).__name__)
+            exc = AssistantStorageUnavailable()
+        return super().handle_exception(exc)
 
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)

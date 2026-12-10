@@ -1,14 +1,18 @@
 import json
 import uuid
+from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.core.cache import cache
-from django.db import connection
-from django.test import TestCase, override_settings
+from django.db import connections
+from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
 
+from assistant_history.database import RUNTIME_ALIAS
+from assistant_history.models import AssistantProfile, AssistantTurn
 from content.assistant_views import CONSENT_VERSION
-from content.models import AssistantProfile, AssistantTurn, StudentRecord
+from content.models import StudentRecord
 from content.services.assistant import (
     _assistant_instructions,
     answer_published_website_question,
@@ -16,11 +20,32 @@ from content.services.assistant import (
 )
 
 
+class AssistantStorageBoundaryTests(SimpleTestCase):
+    def test_healthy_account_gets_private_503_when_separate_db_is_not_configured(self):
+        import uuid
+
+        profile = {"id": str(uuid.uuid4()), "email": "owner@example.test", "email_confirmed_at": "confirmed"}
+        keys = dict(settings.DATABASES)
+        keys.pop(RUNTIME_ALIAS, None)
+        with (
+            patch("content.assistant_views.settings.DATABASES", keys),
+            patch("content.assistant_views.AssistantAuthentication._validate_token", return_value=profile),
+        ):
+            client = APIClient()
+            client.credentials(HTTP_AUTHORIZATION="Bearer qa")
+            response = client.get("/api/v1/assistant/", secure=True)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertNotIn("owner@example.test", response.content.decode())
+
+
+@skipUnless(RUNTIME_ALIAS in settings.DATABASES, "Assistant alias acceptance requires isolated PostgreSQL.")
 @override_settings(
     OPENAI_API_KEY="test-openai-key",
     OPENAI_ASSISTANT_MODEL="gpt-4.1-mini",
 )
 class AmarisAssistantApiTests(TestCase):
+    databases = {"default", RUNTIME_ALIAS} & set(settings.DATABASES)
     path = "/api/v1/assistant/"
 
     def setUp(self):
@@ -147,27 +172,46 @@ class AmarisAssistantApiTests(TestCase):
         self.assertIsNone(oldest["older"])
 
     def test_postgresql_tables_have_row_security(self):
-        if connection.vendor != "postgresql":
-            self.skipTest("PostgreSQL-specific migration assertion")
-        with connection.cursor() as cursor:
+        with connections[RUNTIME_ALIAS].cursor() as cursor:
             cursor.execute(
                 "SELECT relname, relrowsecurity FROM pg_class WHERE relname IN "
-                "('content_assistantprofile', 'content_assistantturn') ORDER BY relname"
+                "('assistant_history_assistantprofile', 'assistant_history_assistantturn') ORDER BY relname"
             )
-            self.assertEqual(cursor.fetchall(), [("content_assistantprofile", True), ("content_assistantturn", True)])
+            self.assertEqual(
+                cursor.fetchall(),
+                [("assistant_history_assistantprofile", True), ("assistant_history_assistantturn", True)],
+            )
 
     def test_postgresql_data_api_roles_cannot_read_assistant_tables(self):
-        if connection.vendor != "postgresql":
-            self.skipTest("PostgreSQL-specific migration assertion")
-        with connection.cursor() as cursor:
+        with connections[RUNTIME_ALIAS].cursor() as cursor:
             cursor.execute("SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')")
             roles = [row[0] for row in cursor.fetchall()]
             for role in roles:
-                for table in ("content_assistantprofile", "content_assistantturn"):
+                for table in ("assistant_history_assistantprofile", "assistant_history_assistantturn"):
                     cursor.execute(
                         "SELECT has_table_privilege(%s, %s, 'SELECT, INSERT, UPDATE, DELETE')", [role, table]
                     )
                     self.assertFalse(cursor.fetchone()[0], (role, table))
+
+    def test_history_is_only_routed_to_assistant_postgres(self):
+        self.assertEqual(self.onboard().status_code, 200)
+        self.assertEqual(AssistantProfile.objects.get()._state.db, RUNTIME_ALIAS)
+        self.assertEqual(connections["default"].vendor, "sqlite")
+        with connections["default"].cursor() as cursor:
+            tables = connections["default"].introspection.table_names(cursor)
+        self.assertFalse(any("assistant" in name for name in tables))
+        with connections[RUNTIME_ALIAS].cursor() as cursor:
+            cursor.execute("SELECT current_user, current_schema()")
+            self.assertEqual(cursor.fetchone(), ("amaris_assistant_app", "amaris_assistant"))
+            for schema, table, privilege in (
+                ("amaris_assistant", "django_migrations", "SELECT"),
+                ("public", "unrelated_booking_sentinel", "SELECT"),
+                ("amaris_assistant", "assistant_history_assistantprofile", "DELETE"),
+            ):
+                cursor.execute("SELECT has_table_privilege(current_user, %s, %s)", [f"{schema}.{table}", privilege])
+                self.assertFalse(cursor.fetchone()[0], (table, privilege))
+            cursor.execute("SELECT has_schema_privilege(current_user, 'amaris_assistant', 'CREATE')")
+            self.assertFalse(cursor.fetchone()[0])
 
     def test_fallback_fails_closed_for_private_course_access_status(self):
         self.assertIsNone(answer_published_website_question("Is my course access activated?"))
