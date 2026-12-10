@@ -54,22 +54,27 @@ jobs:
                       return json.load(result)
               except HTTPError as err:
                   print(f"{config} read unavailable: HTTP {err.code}",flush=True)
-                  return {}
+                  return None
           def host_kind(value):
               host=(urlsplit(value).hostname or "").lower()
               if host.endswith(".onrender.com"): return "Render"
               if host.endswith(".cloudfront.net"): return "AWS CloudFront"
               if host=="16.171.164.5": return "AWS staging address"
+              if host in ("localhost","127.0.0.1"): return "local development"
+              if host.endswith(".chatgpt.site"): return "ChatGPT Sites"
               return "other" if host else "not set"
           for label, ref in (("staging","atyhhjwwxgzeurnwayay"),("production","epkcuseloinygkakxxdu")):
               a=get(ref,"auth")
+              if a is None:
+                  print(label,"Auth fallback and redirect allowlist not verified.",flush=True)
+                  continue
               print(label,"Auth fallback type:",host_kind(a.get("site_url","")),flush=True)
               entries=a.get("uri_allow_list") or ""
               if isinstance(entries,str):
                   entries=entries.split(",")
               print(label,"allowed redirects include Render:",any(host_kind(e.strip())=="Render" for e in entries),flush=True)
           storage=get("epkcuseloinygkakxxdu","storage")
-          limit=storage.get("fileSizeLimit")
+          limit=(storage or {}).get("fileSizeLimit")
           if isinstance(limit,int) and limit>0:
               print("Production Supabase project file limit bytes:",limit,flush=True)
           PY
