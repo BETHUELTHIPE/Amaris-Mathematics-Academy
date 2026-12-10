@@ -108,6 +108,13 @@ jobs:
           for index,h in enumerate(hosts,1):
               remaining={r["name"]:r["integerValue"] for r in h["remainingResources"] if r["name"] in ("CPU","MEMORY")}
               total={r["name"]:r["integerValue"] for r in h["registeredResources"] if r["name"] in ("CPU","MEMORY")}
+              reservations=aws("ec2","describe-instances","--instance-ids",h["ec2InstanceId"])["Reservations"]
+              instance=reservations[0]["Instances"][0]
+              kind=instance["InstanceType"]
+              limits=aws("ec2","describe-instance-types","--instance-types",kind)["InstanceTypes"][0]["NetworkInfo"]
+              attached=len(instance["NetworkInterfaces"])
+              trunk=any(n.get("InterfaceType")=="trunk" for n in instance["NetworkInterfaces"])
+              print(f"Host {index} type={kind} ENI attached={attached} max={limits['MaximumNetworkInterfaces']} trunk={trunk} free={limits['MaximumNetworkInterfaces']-attached}",flush=True)
               print(f"Host {index} status={h['status']} connected={h['agentConnected']} currentTasks={h['runningTasksCount']}",remaining,total,flush=True)
           print("Read-only ECS check: no service, migration, task or worker was changed.",flush=True)
           PY
