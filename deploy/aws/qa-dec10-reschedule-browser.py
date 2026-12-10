@@ -43,14 +43,14 @@ with sync_playwright() as playwright:
     assert submitted.value.status == 303, f"Canonical submit HTTP {submitted.value.status}"
     assert submitted.value.headers.get("location") == reschedule, "Canonical submit result or redirect mismatched"
     page.wait_for_url(reschedule)
-    expect(page.get_by_role("status")).to_contain_text("Pending Zoom and calendar verification")
+    expect(page.get_by_role("region", name="Request status").get_by_role("status")).to_contain_text("Pending Zoom and calendar verification")
     expect(page.get_by_text("Your class has not moved.", exact=False)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth"), "320px pending page overflows"
     print("PASS: canonical HTTPS owner submitted a pending request from the real booking page at 320px; foreign Origin denied.")
     outsider = browser.new_context(ignore_https_errors=True).new_page()
     sign_in(outsider, "other")
     outsider.goto(reschedule)
-    expect(outsider.get_by_role("alert")).to_contain_text("This booking is unavailable from your account.")
+    expect(outsider.get_by_text("This booking is unavailable from your account.", exact=True)).to_be_visible()
     expect(outsider.get_by_role("button", name="Cancel this request")).to_have_count(0)
     print("PASS: another signed-in student cannot see or cancel the owner's request.")
     with page.expect_response(lambda response: response.url == action and response.request.method == "POST") as cancelled:
