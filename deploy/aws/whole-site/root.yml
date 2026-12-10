@@ -1,0 +1,408 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Amaris Mathematics Academy AWS whole-site recovery reference. Creates a separate environment; never imports or updates the deployed site.
+Parameters:
+  DeploymentIntent:
+    Type: String
+    AllowedValues: [review-only, create-separate-environment]
+    Default: review-only
+  EnvironmentName:
+    Type: String
+    AllowedPattern: 'amaris-[a-z0-9-]{3,20}'
+    Description: Unique infrastructure and metrics label for this separate environment.
+  DeployApplication:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+  EnableCloudFront:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+  CloudFrontOriginPrefixList:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^pl-[a-f0-9]+$'
+  PublicHost:
+    Type: String
+    Default: example.invalid
+    AllowedPattern: '[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?'
+  FrontendImage:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^.+@sha256:[0-9a-f]{64}$'
+  BackendImage:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^.+@sha256:[0-9a-f]{64}$'
+  GatewayImage:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^.+@sha256:[0-9a-f]{64}$'
+  ReleaseGitSha:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[0-9a-f]{40}$'
+  FrontendEnvironmentParameterArn:
+    Type: String
+    Default: arn:aws:ssm:eu-north-1:000000000000:parameter/not-configured
+    AllowedPattern: '^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/.+$'
+  BackendEnvironmentParameterArn:
+    Type: String
+    Default: arn:aws:ssm:eu-north-1:000000000000:parameter/not-configured
+    AllowedPattern: '^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter/.+$'
+  RuntimeKmsKeyArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/.+$'
+Rules:
+  SeparateEnvironmentApproval:
+    Assertions:
+      - Assert: !Equals [!Ref DeploymentIntent, create-separate-environment]
+        AssertDescription: Review-only is the default. Confirm the isolated environment and cost before creation.
+  RequireAppInputs:
+    RuleCondition: !Equals [!Ref DeployApplication, 'true']
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref FrontendImage, '']]
+          - !Not [!Equals [!Ref BackendImage, '']]
+          - !Not [!Equals [!Ref GatewayImage, '']]
+          - !Not [!Equals [!Ref ReleaseGitSha, '']]
+          - !Not [!Equals [!Ref FrontendEnvironmentParameterArn, 'arn:aws:ssm:eu-north-1:000000000000:parameter/not-configured']]
+          - !Not [!Equals [!Ref BackendEnvironmentParameterArn, 'arn:aws:ssm:eu-north-1:000000000000:parameter/not-configured']]
+          - !Not [!Equals [!Ref PublicHost, example.invalid]]
+        AssertDescription: Deploying application tasks requires immutable images, runtime parameter ARNs, canonical hostname and source revision.
+  RequireEdgeOrigin:
+    RuleCondition: !Equals [!Ref EnableCloudFront, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CloudFrontOriginPrefixList, '']]
+        AssertDescription: CloudFront requires the verified IPv4 origin-facing managed prefix list for the deployment region.
+Conditions:
+  AppEnabled: !Equals [!Ref DeployApplication, 'true']
+  EdgeEnabled: !Equals [!Ref EnableCloudFront, 'true']
+  HasCustomKms: !Not [!Equals [!Ref RuntimeKmsKeyArn, '']]
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{Key: Name, Value: !Ref EnvironmentName}]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  AttachInternet:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref InternetGateway}
+  PublicA:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, AvailabilityZone: !Select [0, !GetAZs ''], CidrBlock: 10.42.0.0/24, MapPublicIpOnLaunch: false}
+  PublicB:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, AvailabilityZone: !Select [1, !GetAZs ''], CidrBlock: 10.42.1.0/24, MapPublicIpOnLaunch: false}
+  PrivateA:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, AvailabilityZone: !Select [0, !GetAZs ''], CidrBlock: 10.42.10.0/24, MapPublicIpOnLaunch: false}
+  PrivateB:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Vpc, AvailabilityZone: !Select [1, !GetAZs ''], CidrBlock: 10.42.11.0/24, MapPublicIpOnLaunch: false}
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Vpc}
+  PrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Vpc}
+  RoutePublic:
+    Type: AWS::EC2::Route
+    DependsOn: AttachInternet
+    Properties: {RouteTableId: !Ref PublicRoutes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref InternetGateway}
+  AttachPublicA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicA, RouteTableId: !Ref PublicRoutes}
+  AttachPublicB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicB, RouteTableId: !Ref PublicRoutes}
+  AttachPrivateA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PrivateA, RouteTableId: !Ref PrivateRoutes}
+  AttachPrivateB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PrivateB, RouteTableId: !Ref PrivateRoutes}
+  EgressAddress:
+    Type: AWS::EC2::EIP
+    DependsOn: AttachInternet
+    Properties: {Domain: vpc}
+  Nat:
+    Type: AWS::EC2::NatGateway
+    DependsOn: RoutePublic
+    Properties: {SubnetId: !Ref PublicA, AllocationId: !GetAtt EgressAddress.AllocationId}
+  RoutePrivate:
+    Type: AWS::EC2::Route
+    Properties: {RouteTableId: !Ref PrivateRoutes, DestinationCidrBlock: 0.0.0.0/0, NatGatewayId: !Ref Nat}
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties: {VpcId: !Ref Vpc, VpcEndpointType: Gateway, ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3', RouteTableIds: [!Ref PrivateRoutes]}
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties: {VpcId: !Ref Vpc, GroupDescription: Amaris private ECS tasks}
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties: {VpcId: !Ref Vpc, GroupDescription: Amaris private application load balancer}
+  CacheSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: Amaris Valkey from application tasks only
+      SecurityGroupIngress:
+        - {SourceSecurityGroupId: !Ref AppSecurityGroup, IpProtocol: tcp, FromPort: 6379, ToPort: 6379}
+  AppFrontendIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: {GroupId: !Ref AppSecurityGroup, SourceSecurityGroupId: !Ref AlbSecurityGroup, IpProtocol: tcp, FromPort: 3000, ToPort: 3000}
+  AppBackendIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: {GroupId: !Ref AppSecurityGroup, SourceSecurityGroupId: !Ref AlbSecurityGroup, IpProtocol: tcp, FromPort: 8000, ToPort: 8000}
+  EdgeIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: EdgeEnabled
+    Properties: {GroupId: !Ref AlbSecurityGroup, SourcePrefixListId: !Ref CloudFrontOriginPrefixList, IpProtocol: tcp, FromPort: 80, ToPort: 80}
+  PrivateAlb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties: {Type: application, Scheme: internal, SecurityGroups: [!Ref AlbSecurityGroup], Subnets: [!Ref PrivateA, !Ref PrivateB]}
+  FrontendTargets:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties: {VpcId: !Ref Vpc, TargetType: ip, Protocol: HTTP, Port: 3000, HealthCheckPath: '/health/ready', Matcher: {HttpCode: '200'}}
+  BackendTargets:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties: {VpcId: !Ref Vpc, TargetType: ip, Protocol: HTTP, Port: 8000, HealthCheckPath: '/health/ready/', Matcher: {HttpCode: '200'}}
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref PrivateAlb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref FrontendTargets}]
+  BackendPaths:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref Listener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values: ['/api/v1/*', '/admin', '/admin/*', '/health/*', '/static/*']
+      Actions: [{Type: forward, TargetGroupArn: !Ref BackendTargets}]
+  BackendDocs:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref Listener
+      Priority: 20
+      Conditions:
+        - Field: path-pattern
+          Values: ['/api/docs*', '/api/schema*', '/errors/*']
+      Actions: [{Type: forward, TargetGroupArn: !Ref BackendTargets}]
+  PrivateOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    Condition: EdgeEnabled
+    DependsOn: [Listener, EdgeIngress]
+    Properties:
+      VpcOriginEndpointConfig:
+        Arn: !Ref PrivateAlb
+        Name: !Sub '${EnvironmentName}-origin'
+        HTTPPort: 80
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Condition: EdgeEnabled
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        IPV6Enabled: true
+        HttpVersion: http2and3
+        ViewerCertificate: {CloudFrontDefaultCertificate: true}
+        Origins:
+          - Id: amaris-private-alb
+            DomainName: !GetAtt PrivateAlb.DNSName
+            VpcOriginConfig: {VpcOriginId: !GetAtt PrivateOrigin.Id}
+        DefaultCacheBehavior:
+          TargetOriginId: amaris-private-alb
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+          Compress: true
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortUnfinishedPrivateVideoUploads
+            Status: Enabled
+            Prefix: academy-media/videos/
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 14}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Sub 'https://${PublicHost}']
+            AllowedMethods: [PUT]
+            AllowedHeaders: [Content-Type, If-None-Match, x-amz-server-side-encryption]
+            MaxAge: 300
+  MediaPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref MediaBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt MediaBucket.Arn, !Sub '${MediaBucket.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': false}}
+  Images:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties: {ImageTagMutability: IMMUTABLE, ImageScanningConfiguration: {ScanOnPush: true}}
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties: {ClusterSettings: [{Name: containerInsights, Value: enabled}]}
+  SubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties: {Description: Amaris private Valkey subnets, SubnetIds: [!Ref PrivateA, !Ref PrivateB]}
+  CacheSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      GenerateSecretString:
+        SecretStringTemplate: '{}'
+        GenerateStringKey: password
+        PasswordLength: 40
+        ExcludePunctuation: true
+  Valkey:
+    Type: AWS::ElastiCache::ReplicationGroup
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      ReplicationGroupDescription: Amaris shared private Valkey
+      Engine: valkey
+      CacheNodeType: cache.t4g.micro
+      NumCacheClusters: 2
+      AutomaticFailoverEnabled: true
+      MultiAZEnabled: true
+      AtRestEncryptionEnabled: true
+      TransitEncryptionEnabled: true
+      AuthToken: !Sub '{{resolve:secretsmanager:${CacheSecret}:SecretString:password}}'
+      CacheSubnetGroupName: !Ref SubnetGroup
+      SecurityGroupIds: [!Ref CacheSecurityGroup]
+      SnapshotRetentionLimit: 3
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: 'sts:AssumeRole', Condition: {StringEquals: {'aws:SourceAccount': !Ref 'AWS::AccountId'}, ArnLike: {'aws:SourceArn': !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'}}}]
+      ManagedPolicyArns: [!Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy']
+      Policies:
+        - !If
+          - AppEnabled
+          - PolicyName: ReadOnlyExplicitRuntimeConfig
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: ssm:GetParameters
+                  Resource: [!Ref BackendEnvironmentParameterArn, !Ref FrontendEnvironmentParameterArn]
+                - !If
+                  - HasCustomKms
+                  - {Effect: Allow, Action: 'kms:Decrypt', Resource: !Ref RuntimeKmsKeyArn}
+                  - !Ref 'AWS::NoValue'
+          - !Ref 'AWS::NoValue'
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: 'sts:AssumeRole', Condition: {StringEquals: {'aws:SourceAccount': !Ref 'AWS::AccountId'}, ArnLike: {'aws:SourceArn': !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'}}}]
+      Policies:
+        - PolicyName: PrivateMediaAndTracing
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: 's3:ListBucket', Resource: !GetAtt MediaBucket.Arn}
+              - Effect: Allow
+                Action: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject', 's3:AbortMultipartUpload', 's3:ListMultipartUploadParts']
+                Resource: !Sub '${MediaBucket.Arn}/*'
+              - {Effect: Allow, Action: 'xray:PutTraceSegments', Resource: '*'}
+  Alerts:
+    Type: AWS::SNS::Topic
+  BackendUnhealthy:
+    Type: AWS::CloudWatch::Alarm
+    Condition: AppEnabled
+    Properties:
+      AlarmDescription: Amaris backend target group dropped below two healthy web replicas.
+      Namespace: AWS/ApplicationELB
+      MetricName: HealthyHostCount
+      Dimensions: [{Name: TargetGroup, Value: !GetAtt BackendTargets.TargetGroupFullName}, {Name: LoadBalancer, Value: !GetAtt PrivateAlb.LoadBalancerFullName}]
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 2
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+  AlbErrors:
+    Type: AWS::CloudWatch::Alarm
+    Condition: AppEnabled
+    Properties:
+      AlarmDescription: Amaris load balancer generated five or more 5xx per minute.
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_ELB_5XX_Count
+      Dimensions: [{Name: LoadBalancer, Value: !GetAtt PrivateAlb.LoadBalancerFullName}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+  Application:
+    Type: AWS::CloudFormation::Stack
+    Condition: AppEnabled
+    DependsOn: [BackendPaths, BackendDocs, RoutePrivate]
+    Properties:
+      TemplateURL: application.yml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+        ClusterArn: !GetAtt Cluster.Arn
+        PrivateSubnetIds: !Join [',', [!Ref PrivateA, !Ref PrivateB]]
+        ApplicationSecurityGroupId: !Ref AppSecurityGroup
+        FrontendTargetGroupArn: !Ref FrontendTargets
+        BackendTargetGroupArn: !Ref BackendTargets
+        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+        BackendTaskRoleArn: !GetAtt TaskRole.Arn
+        FrontendImage: !Ref FrontendImage
+        BackendImage: !Ref BackendImage
+        GatewayImage: !Ref GatewayImage
+        FrontendEnvironmentParameterArn: !Ref FrontendEnvironmentParameterArn
+        BackendEnvironmentParameterArn: !Ref BackendEnvironmentParameterArn
+        PublicOrigin: !Sub 'https://${PublicHost}'
+        PublicHost: !Ref PublicHost
+        ReleaseGitSha: !Ref ReleaseGitSha
+Outputs:
+  PrivateSubnets: {Value: !Join [',', [!Ref PrivateA, !Ref PrivateB]]}
+  ClusterArn: {Value: !GetAtt Cluster.Arn}
+  PrivateAlbDns: {Value: !GetAtt PrivateAlb.DNSName}
+  CloudFrontDomain: {Condition: EdgeEnabled, Value: !GetAtt Distribution.DomainName}
+  EcrRepository: {Value: !GetAtt Images.RepositoryUri}
+  MediaBucket: {Value: !Ref MediaBucket}
+  ValkeyEndpoint: {Value: !GetAtt Valkey.PrimaryEndPoint.Address}
+  ValkeyCredentialArn: {Value: !Ref CacheSecret}
+  AlertTopicArn: {Value: !Ref Alerts}
+  WebServiceName: {Condition: AppEnabled, Value: !GetAtt Application.Outputs.WebServiceName}
+  WorkerServiceName: {Condition: AppEnabled, Value: !GetAtt Application.Outputs.WorkerServiceName}
+  BeatServiceName: {Condition: AppEnabled, Value: !GetAtt Application.Outputs.BeatServiceName}
