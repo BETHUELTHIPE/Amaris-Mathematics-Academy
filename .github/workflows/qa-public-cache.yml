@@ -1,0 +1,249 @@
+name: Browser-to-Django cache acceptance
+on:
+  push:
+    branches: [fix/aws-public-cache-backend-20261210]
+    paths: [.github/workflows/qa-public-cache.yml]
+permissions:
+  contents: read
+jobs:
+  staging-readonly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read response headers on AWS staging without sign-in
+        run: |
+          python3 -u - <<'PY'
+          import ssl,time,http.client,json
+          host="16.171.164.5"
+          for path in ("/courses","/courses/university-calculus-foundations","/api/v1/bootstrap/","/api/v1/courses/","/api/v1/live-classes/slots/","/api/v1/student/orders/","/api/v1/tutor/dashboard/","/admin/login/"):
+              for i in range(2):
+                  t=time.monotonic()
+                  c=http.client.HTTPSConnection(host,timeout=8,context=ssl._create_unverified_context())
+                  try:
+                      c.request("GET",path,headers={"Accept-Encoding":"gzip"})
+                      r=c.getresponse()
+                      r.read(2097152)
+                      print("STAGING",json.dumps({"path":path,"attempt":i+1,"status":r.status,"ms":round((time.monotonic()-t)*1000),
+                          "cache_control":r.getheader("Cache-Control"),"age":r.getheader("Age"),"vary":r.getheader("Vary")}),flush=True)
+                  finally:
+                      c.close()
+          
+          PY
+  isolated-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: qa
+          POSTGRES_DB: qa
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U qa" --health-interval 3s --health-timeout 3s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+    env:
+      DJANGO_DEBUG: "true"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1"
+      DJANGO_SECRET_KEY: "isolated-qa-not-a-deployment-key"
+      DATABASE_URL: "postgresql://qa:qa@127.0.0.1:5432/qa"
+      DATABASE_CONN_MAX_AGE: "0"
+      SUPABASE_DATABASE_REQUIRED: "false"
+      DJANGO_CACHE_URL: "redis://127.0.0.1:6379/2"
+      DJANGO_PUBLIC_CACHE_URL: "redis://127.0.0.1:6379/3"
+      OTEL_SDK_DISABLED: "true"
+      NEXT_PUBLIC_SITE_URL: "http://127.0.0.1:3000"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: front
+          ref: 'aa987c487ad51d2e0b71fe9407904baae0ee0248'
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: front/frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install Django and browser tooling
+        run: |
+          python -m pip install -r backend/requirements.txt "playwright==1.56.0" "requests==2.32.5"
+          python -m playwright install --with-deps chromium
+      - name: Build exact Nitro frontend and test its cache policy
+        working-directory: front/frontend
+        run: |
+          npm ci --include=dev --no-audit --no-fund
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          node --test tests/published-cms-cache.test.mjs
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+      - name: Check shared cache, browser freshness, and protected routes
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          python manage.py migrate --noinput --verbosity 0
+          python manage.py collectstatic --noinput --verbosity 0
+          python manage.py shell <<'PY'
+          from content.models import Course,CourseCategory
+          c=CourseCategory.objects.create(name="Cache QA",slug="cache-qa")
+          Course.objects.create(category=c,title="Cache QA Algebra first",slug="qa-real-cache-algebra",
+              short_description="Synthetic catalogue fixture",description="Test course body",
+              curriculum="CAPS",academic_level="Grade 12",price=950,is_published=True,status=Course.Status.PUBLISHED)
+          
+          PY
+          gunicorn amaris_cms.wsgi:application --workers 2 --threads 4 --bind 127.0.0.1:9080 > "$RUNNER_TEMP/cache-django.log" 2>&1 &
+          trap 'kill $(jobs -pr) 2>/dev/null || true' EXIT
+          curl --retry 12 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:9080/health/live/
+          PYTHONPATH=. python -u - <<'PY' | tee "$RUNNER_TEMP/cache-e2e.txt"
+          import collections, concurrent.futures as cf, json, os, threading, time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import urlsplit
+          from urllib.request import Request,urlopen
+          from urllib.error import HTTPError
+          import requests
+          from playwright.sync_api import sync_playwright
+          
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          import django
+          django.setup()
+          from django.core.cache import caches
+          from django.db import transaction, connection
+          from django.test import Client
+          from django.test.utils import CaptureQueriesContext
+          from content.public_cache import generation
+          from content.models import Course,CourseCategory
+          TITLE="Cache QA Algebra first"
+          UPDATED="Cache QA Algebra committed"
+          SLUG="qa-real-cache-algebra"
+          API="/api/v1/courses/"+SLUG+"/"
+          c=Course.objects.get(slug=SLUG)
+          client=Client(HTTP_HOST="127.0.0.1")
+          caches["public_content"].clear()
+          caches["public_content"].set("qa-unrelated","kept")
+          with CaptureQueriesContext(connection) as cold:
+              first=client.get(API)
+          with CaptureQueriesContext(connection) as warm:
+              second=client.get(API)
+          assert first.status_code==200 and second.content==first.content
+          assert len(cold)>0 and len(warm)==0,(len(cold),len(warm))
+          print("DB_QUERIES",len(cold),len(warm),flush=True)
+          snap=generation()
+          with transaction.atomic():
+              c.title="Cache QA rolled back"
+              c.save(update_fields=["title"])
+              assert generation()==snap
+              transaction.set_rollback(True)
+          assert generation()==snap and client.get(API).json()["title"]==TITLE
+          assert caches["public_content"].get("qa-unrelated")=="kept"
+          cookie_response=client.get(API,HTTP_COOKIE="qa_session=untrusted")
+          assert cookie_response.status_code==200 and "no-store" in cookie_response.headers["Cache-Control"]
+          assert client.get("/api/v1/student/orders/").status_code in (401,403)
+          print("ROLLBACK_AND_AUTH_BOUNDARY PASS",flush=True)
+          c.refresh_from_db()
+          counts=collections.Counter()
+          count_lock=threading.Lock()
+          
+          class Bridge(BaseHTTPRequestHandler):
+              def log_message(self,*args): pass
+              def do_GET(self):
+                  with count_lock: counts[self.path]+=1
+                  if not self.path.startswith("/api/v1/"):
+                      self.send_error(404);return
+                  try:
+                      response=urlopen(Request("http://127.0.0.1:9080"+self.path,
+                          headers={"Accept":"application/json"}),timeout=7)
+                  except HTTPError as exc:
+                      response=exc
+                  with response:
+                      raw=response.read()
+                      self.send_response(response.code)
+                      for name in ("Content-Type","Cache-Control","Vary"):
+                          if name in response.headers:self.send_header(name,response.headers[name])
+                      self.send_header("Content-Length",str(len(raw)))
+                      self.end_headers()
+                      self.wfile.write(raw)
+          
+          server=ThreadingHTTPServer(("127.0.0.1",9081),Bridge)
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          from subprocess import Popen
+          f=open(os.environ["RUNNER_TEMP"]+"/cache-front.log","w")
+          frontend=Popen(["node",".output/server/index.mjs"],cwd="../front/frontend",env={
+              **os.environ,"CMS_API_URL":"http://127.0.0.1:9081/api/v1","PORT":"3000","HOST":"127.0.0.1"},stdout=f,stderr=f)
+          url="http://127.0.0.1:3000/courses/"+SLUG
+          def get_page():
+              response=requests.get(url,timeout=20)
+              assert response.status_code==200 and TITLE in response.text
+          try:
+              for _ in range(40):
+                  try:
+                      if requests.get("http://127.0.0.1:3000/health/ready",timeout=2).status_code==200: break
+                  except requests.RequestException: pass
+                  time.sleep(.5)
+              else: raise RuntimeError("frontend not ready")
+              ts=time.monotonic()
+              with cf.ThreadPoolExecutor(max_workers=12) as pool:
+                  list(pool.map(lambda _:get_page(),range(12)))
+              first_count=counts[API]
+              assert first_count==1,counts
+              print("FRONTEND_COLD",json.dumps({"pages":12,"detail_fetches":first_count,"ms":round((time.monotonic()-ts)*1000,1)}),flush=True)
+              for _ in range(6): get_page()
+              assert counts[API]==first_count,counts
+              print("FRONTEND_WARM",json.dumps({"pages":6,"additional_detail_fetches":counts[API]-first_count}),flush=True)
+              with sync_playwright() as p:
+                  browser=p.chromium.launch()
+                  page=browser.new_page(viewport={"width":390,"height":844})
+                  page.goto(url,wait_until="domcontentloaded")
+                  page.get_by_role("heading",name=TITLE,exact=True).wait_for()
+                  assert generation()==snap
+                  c.title=UPDATED
+                  c.save(update_fields=["title"])
+                  assert generation()!=snap
+                  assert requests.get("http://127.0.0.1:9080"+API,timeout=5).json()["title"]==UPDATED
+                  assert caches["public_content"].get("qa-unrelated")=="kept"
+                  edited=time.monotonic()
+                  deadline=edited+19
+                  while time.monotonic()<deadline:
+                      page.reload(wait_until="domcontentloaded")
+                      try:
+                          page.get_by_role("heading",name=UPDATED,exact=True).wait_for(timeout=800)
+                          break
+                      except Exception:
+                          time.sleep(.25)
+                  else: raise AssertionError("browser did not see committed edit before deadline")
+                  print("BROWSER_EDIT_VISIBLE",round(time.monotonic()-edited,2),flush=True)
+                  c.is_published=False
+                  c.save(update_fields=["is_published"])
+                  assert requests.get("http://127.0.0.1:9080"+API,timeout=5).status_code==404
+                  deadline=time.monotonic()+19
+                  while time.monotonic()<deadline:
+                      resp=page.reload(wait_until="domcontentloaded")
+                      if resp and resp.status==404: break
+                      time.sleep(.6)
+                  else: raise AssertionError("browser still serves unpublished fixture")
+                  print("BROWSER_UNPUBLISH PASS",flush=True)
+                  browser.close()
+          finally:
+              frontend.terminate()
+              frontend.wait(timeout=10)
+              server.shutdown()
+          
+          PY
+      - name: Preserve measured cache evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: amaris-cache-evidence
+          path: |
+            ${{ runner.temp }}/cache-e2e.txt
+            ${{ runner.temp }}/cache-front.log
+            ${{ runner.temp }}/cache-django.log
+          retention-days: 30
