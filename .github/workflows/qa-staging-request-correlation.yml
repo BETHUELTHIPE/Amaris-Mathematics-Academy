@@ -1,0 +1,139 @@
+name: Verify staging request correlation candidate
+on:
+  push:
+    branches: [qa/request-correlation-staging-20261210]
+    paths: [.github/workflows/qa-staging-request-correlation.yml]
+permissions:
+  contents: read
+jobs:
+  live-proxy-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check the patch against the exact running task definition without changing AWS
+        run: |
+          set -euo pipefail
+          current="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          [[ "$current" == *"/amaris-ecs-staging-alb-web:44" ]]
+          aws ecs describe-task-definition --task-definition "$current" | python ops/qa/request_correlation_proxy.py --verify
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: qa
+          POSTGRES_DB: qa
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U qa" --health-interval 3s --health-timeout 3s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+    env:
+      DJANGO_DEBUG: "true"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1"
+      DJANGO_SECRET_KEY: "isolated-tracing-fixture-only"
+      DATABASE_URL: "postgresql://qa:qa@127.0.0.1:5432/qa"
+      DATABASE_CONN_MAX_AGE: "0"
+      SUPABASE_DATABASE_REQUIRED: "false"
+      DJANGO_CACHE_URL: "redis://127.0.0.1:6379/2"
+      DJANGO_PUBLIC_CACHE_URL: "redis://127.0.0.1:6379/3"
+      OTEL_SDK_DISABLED: "true"
+      NEXT_PUBLIC_SITE_URL: "http://127.0.0.1:8080"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: front
+          ref: 'd9e2d101d719b62a89288700ab06e535c91e9fc8'
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: front/frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install test dependencies
+        run: |
+          python -m pip install -q -r backend/requirements.txt playwright==1.56.0
+          python -m playwright install --with-deps chromium
+          docker pull nginx:1.28-alpine
+      - name: Build frontend and verify public cache rules
+        working-directory: front/frontend
+        run: |
+          npm ci --include=dev --no-audit --no-fund
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          node --test tests/published-cms-cache.test.mjs
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+      - name: Drive Chromium through Nginx, frontend and Django
+        shell: bash
+        run: |
+          set -euo pipefail
+          python backend/manage.py migrate --noinput --verbosity 0
+          python backend/manage.py collectstatic --noinput --verbosity 0
+          python backend/manage.py shell <<'PY'
+          from content.models import Course, CourseCategory
+          category=CourseCategory.objects.create(name="Request QA",slug="request-qa")
+          Course.objects.create(category=category,title="Request correlation fixture",slug="university-calculus-foundations",
+              short_description="Synthetic",description="Synthetic",curriculum="CAPS",academic_level="Grade 12",
+              price=950,is_published=True,status=Course.Status.PUBLISHED)
+          PY
+          cat > "$RUNNER_TEMP/correlation-django.py" <<'PY'
+          from django.core.wsgi import get_wsgi_application
+          from wsgiref.simple_server import make_server, WSGIServer
+          from socketserver import ThreadingMixIn
+          class Threaded(ThreadingMixIn, WSGIServer):
+              daemon_threads=True
+          make_server("127.0.0.1",9080,get_wsgi_application(),server_class=Threaded).serve_forever()
+          PY
+          DJANGO_SETTINGS_MODULE=amaris_cms.settings PYTHONPATH=backend python -u "$RUNNER_TEMP/correlation-django.py" > "$RUNNER_TEMP/django-correlation.log" 2>&1 &
+          (cd front/frontend && exec env CMS_API_URL=http://127.0.0.1:9080/api/v1 HOST=127.0.0.1 PORT=3000 node .output/server/index.mjs) > "$RUNNER_TEMP/frontend-correlation.log" 2>&1 &
+          trap 'kill $(jobs -pr) 2>/dev/null || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3000/ >/dev/null
+          python -u ops/qa/request_correlation_browser.py
+      - name: Preserve synthetic request evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: amaris-request-correlation-evidence
+          path: |
+            ${{ runner.temp }}/request-correlation-evidence.json
+            ${{ runner.temp }}/nginx-correlation.log
+            ${{ runner.temp }}/django-correlation.log
+            ${{ runner.temp }}/frontend-correlation.log
+          retention-days: 14
