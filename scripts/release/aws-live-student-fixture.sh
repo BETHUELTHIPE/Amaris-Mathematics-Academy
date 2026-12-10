@@ -3,6 +3,10 @@ set -euo pipefail
 backend="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
 [[ "$backend" =~ ^[a-f0-9]{12,64}$ ]]
 test "$(docker inspect --format '{{.Config.Image}}' "$backend" | cut -d@ -f2)" = 'sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1'
+frontend_digest='sha256:9c168fd1861c84dcce5634d1f905b3fd0051f1227d8350d81119a5900bbad488'
+mapfile -t web_containers < <(docker ps -q --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)
+[[ "${#web_containers[@]}" -gt 0 ]]
+docker inspect --format '{{.Config.Image}}' "${web_containers[@]}" | grep -qF "@$frontend_digest"
 docker exec -i "$backend" python - "$@" <<'PY'
 import os
 import re
@@ -40,6 +44,8 @@ elif action == "prepare":
             curriculum="CAPS", academic_level="Grade 12", price="5.00", status=Course.Status.PUBLISHED)
         module=CourseModule.objects.create(course=course,title="Test module",order=1,is_published=True)
         Lesson.objects.create(module=module,slug="fixture-lesson",title="Acceptance lesson",order=1,is_published=True)
+elif action == "order-count":
+    print("QA_ORDER_COUNT:" + str(Payment.objects.filter(course__slug=slug, student__email=email).count()))
 elif action == "payment-state":
     payment = Payment.objects.get(reference=args[0],course__slug=slug,student__email=email)
     events = PaymentWebhookEvent.objects.filter(provider="payfast",local_reference=payment.reference)
