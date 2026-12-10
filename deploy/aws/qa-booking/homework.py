@@ -91,9 +91,7 @@ with sync_playwright() as playwright:
     location=result.headers.get("location","")
     assert location.startswith(ORIGIN+"/book-online-live-class/confirmation?") and "homework=saved" in location,"Confirmation redirect did not preserve HTTPS"
     owner.wait_for_url(re.compile(r"homework=saved"))
-    expect(owner.get_by_text("Submitted: synthetic-algebra.txt",exact=True)).to_be_visible(timeout=25000)
-    other.goto(details,wait_until="domcontentloaded")
-    expect(other.get_by_role("button",name="Submit homework privately")).to_have_count(0)
+    print("PASS: private homework POST accepted and returned a canonical HTTPS confirmation redirect.",flush=True)
     lines=run_django(f"""
 from content.tutor_academic_models import TutorAcademicRecord
 from hashlib import sha256
@@ -106,5 +104,16 @@ assert r.homework_primary_at and r.homework_original_name=="synthetic-algebra.tx
 print("QA_CHECKSUM:PASS")
 """)
     assert "QA_CHECKSUM:PASS" in lines
+    print("PASS: private homework object and stored checksum match the submitted bytes.",flush=True)
+    owner.goto(details+"&homework=saved",wait_until="domcontentloaded")
+    print("Homework receipt surface:",{ "confirmed":owner.get_by_role("heading",name="Your Zoom class is confirmed.").count(),
+          "homework":owner.get_by_role("heading",name="Your homework").count(),
+          "saved":owner.get_by_text("Homework uploaded successfully.").count(),
+          "filename":owner.get_by_text(re.compile(r"Submitted:\\s+synthetic-algebra\\.txt")).count(),
+          "upload_button":owner.get_by_role("button",name="Submit homework privately").count()},flush=True)
+    expect(owner.get_by_text(re.compile(r"Submitted:\\s+synthetic-algebra\\.txt"))).to_be_visible(timeout=20000)
+    other.goto(details,wait_until="domcontentloaded")
+    expect(other.get_by_role("button",name="Submit homework privately")).to_have_count(0)
+    expect(other.get_by_text(re.compile(r"synthetic-algebra\\.txt"))).to_have_count(0)
     print("PASS: verified student submitted homework through the public HTTPS browser, saw the saved filename, and private storage matched the upload byte for byte; another user had no submission access.",flush=True)
     b.close()
