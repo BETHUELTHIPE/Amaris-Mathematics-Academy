@@ -1,13 +1,13 @@
-name: Combined student checkout and private fulfilment with guarded diagnostics
+name: Real private S3 multipart tutor and request acceptance
 on:
   push:
-    branches: [qa/aws-student-video-combined-e2e-20261209]
+    branches: [qa/aws-tutor-multipart-real-s3-20261210]
 permissions: {}
 jobs:
   student:
-    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-student-video-combined-e2e-20261209'
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-tutor-multipart-real-s3-20261210'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 12
+    timeout-minutes: 15
     environment: {name: staging, deployment: false}
     permissions: {contents: read, id-token: write}
     env:
@@ -19,12 +19,12 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: dd51ba18e77fef97d085ae9f6cee4a73d8e0bbca
+          ref: 0401b2801b3b72b0ceb82eb40d028e9871168862
           path: frontend-release
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 49fee7c91b0aa3a972952a77256ac5418d6b8f0a
+          ref: 3748ccb8c4fd700d1ce2a5a12da226b3e5c09e82
           path: backend-release
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
@@ -47,12 +47,12 @@ jobs:
         working-directory: frontend-release
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = dd51ba18e77fef97d085ae9f6cee4a73d8e0bbca
-          docker build -f deploy/aws/frontend.Dockerfile --label 'org.opencontainers.image.revision=dd51ba18e77fef97d085ae9f6cee4a73d8e0bbca' --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 -t amaris-student-e2e:fixed frontend
+          test "$(git rev-parse HEAD)" = 0401b2801b3b72b0ceb82eb40d028e9871168862
+          docker build -f deploy/aws/frontend.Dockerfile --label 'org.opencontainers.image.revision=0401b2801b3b72b0ceb82eb40d028e9871168862' --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 -t amaris-student-e2e:fixed frontend
       - name: Prepare runtime read-only staging Auth configuration and enumerate exact student pages
         run: |
           set -euo pipefail
-          test "$(git -C frontend-release rev-parse HEAD)" = dd51ba18e77fef97d085ae9f6cee4a73d8e0bbca
+          test "$(git -C frontend-release rev-parse HEAD)" = 0401b2801b3b72b0ceb82eb40d028e9871168862
           git -C frontend-release ls-tree -r --name-only HEAD frontend/app/dashboard | awk '/\/page\.(tsx|ts|jsx|js)$/ {sub(/^frontend\/app/,""); sub(/\/page\.[^.]+$/,""); print}' | jq -Rn '[inputs]' > "$RUNNER_TEMP/student-routes.json"
           jq -e 'length>0' "$RUNNER_TEMP/student-routes.json"
           printf 'QA_STUDENT_ROUTES=%s\nQA_SHARED_ENV=%s\n' "$RUNNER_TEMP/student-routes.json" "$RUNNER_TEMP/student-auth.env" >> "$GITHUB_ENV"
@@ -93,11 +93,24 @@ jobs:
           echo "::add-mask::$QA_STAFF_PASSWORD"
           command -v ffmpeg >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y ffmpeg; }
           timeout 20s ffmpeg -loglevel error -f lavfi -i color=c=blue:s=96x64:r=12 -t 2 -pix_fmt yuv420p -c:v libaom-av1 -cpu-used 8 -crf 40 -b:v 0 -movflags +faststart "$RUNNER_TEMP/qa-request-film.mp4"
+          python3 - <<'PY'
+          import os, struct
+          from pathlib import Path
+          target = Path(os.environ["RUNNER_TEMP"]) / "qa-request-film.mp4"
+          padding = 130 * 1024 * 1024 - target.stat().st_size
+          assert padding > 8
+          with target.open("r+b") as clip:
+              clip.seek(0, 2)
+              clip.write(struct.pack(">I4s", padding, b"free"))
+              clip.seek(padding - 9, 1)
+              clip.write(b"\0")
+          assert target.stat().st_size == 130 * 1024 * 1024
+          PY
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
           timeout 90s docker pull "$backend"
-          test "$(git -C backend-release rev-parse HEAD)" = 49fee7c91b0aa3a972952a77256ac5418d6b8f0a
+          test "$(git -C backend-release rev-parse HEAD)" = 3748ccb8c4fd700d1ce2a5a12da226b3e5c09e82
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$backend")" = 89ae4dd9a0d934b04da37b6afcc26572daedb41e
-          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$frontend")" = dd51ba18e77fef97d085ae9f6cee4a73d8e0bbca
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$frontend")" = 0401b2801b3b72b0ceb82eb40d028e9871168862
           docker network create student-e2e
           docker run -d --name student-e2e-db --network student-e2e -e POSTGRES_DB=student_e2e -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa postgres:17-alpine
           docker run -d --name student-e2e-kv --network student-e2e valkey/valkey:8-alpine
@@ -141,10 +154,10 @@ jobs:
               sleep 2
             done
           done
-          timeout 240s python3 -u deploy/aws/qa-requested-tutor-browser.py test
+          timeout 370s python3 -u deploy/aws/qa-requested-tutor-browser.py test
       - name: Remove only the journaled and hash-matched staging S3 object
         if: always() && env.QA_SHARED_ENV != ''
-        run: timeout 45s python3 -u deploy/aws/qa-requested-tutor-browser.py cleanup
+        run: timeout 85s python3 -u deploy/aws/qa-requested-tutor-browser.py cleanup
       - name: Remove the exact temporary Auth identities
         if: always() && (env.OWNER_QA_ID != '' || env.OTHER_QA_ID != '' || env.TUTOR_QA_ID != '')
         env:

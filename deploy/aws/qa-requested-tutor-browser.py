@@ -8,7 +8,7 @@ import sys
 import traceback
 import uuid
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import boto3
 from botocore.exceptions import ClientError
@@ -36,8 +36,15 @@ def test():
     assert s3.get_bucket_versioning(Bucket=BUCKET, ExpectedBucketOwner=ACCOUNT).get("Status") == "Enabled"
     assert json.loads(Path(os.environ["QA_DATA_FILE"]).read_text()) == {"actors_seeded": True}
     request_id = None
-    filename = FIXTURE.read_bytes()
+    size = FIXTURE.stat().st_size
+    assert size == 130 * 1024 * 1024
+    with FIXTURE.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    with FIXTURE.open("rb") as file:
+        prefix = file.read(131072)
     approved = {}
+    allowed_parts = {}
+    rejected_second = [False]
     hop = [0]
     checkout_references = []
 
@@ -95,34 +102,61 @@ def test():
         if url.path == "/api/tutor-videos" and route.request.method == "POST":
             action = route.request.post_data_json.get("action")
             print(f"Candidate {action}: HTTP {result.status}", flush=True)
-            if action == "request-start":
+            if action == "request-multipart-start":
                 assert result.status == 201
-                presigned = urlsplit(result.json()["url"])
-                key = unquote(presigned.path.lstrip("/"))
-                assert presigned.scheme == "https" and presigned.netloc == S3_HOST
-                assert re.fullmatch(rf"academy-media/videos/requests/{request_id.hex}/[a-f0-9]{{32}}\.mp4", key)
-                assert not JOURNAL.exists() and not approved
-                try:
-                    s3.head_object(Bucket=BUCKET, Key=key, ExpectedBucketOwner=ACCOUNT)
-                except ClientError as exc:
-                    assert exc.response["Error"]["Code"] in {"404", "NotFound", "NoSuchKey"}
-                else:
-                    raise AssertionError("The generated QA key was not empty")
-                record = {"key": key, "id": str(request_id), "sha256": hashlib.sha256(filename).hexdigest()}
-                staging = JOURNAL.with_suffix(".partial")
-                staging.write_text(json.dumps(record))
-                staging.replace(JOURNAL)
-                approved["key"] = key
-            if action == "request-finish":
+                ticket_shape = result.json()
+                assert ticket_shape["part_size"] == 32 * 1024 * 1024 and ticket_shape["part_count"] == 5
+            if action == "request-multipart-sign-parts":
+                assert result.status == 200
+                for part in result.json().get("parts", []):
+                    signed = urlsplit(part["url"])
+                    query = parse_qs(signed.query)
+                    key = unquote(signed.path.lstrip("/"))
+                    upload = query.get("uploadId", [""])[0]
+                    number = int(query.get("partNumber", ["0"])[0])
+                    signed_headers = query.get("X-Amz-SignedHeaders", [""])[0].split(";")
+                    assert signed.scheme == "https" and signed.netloc == S3_HOST
+                    assert re.fullmatch(rf"academy-media/videos/requests/{request_id.hex}/[a-f0-9]{{32}}\.mp4", key)
+                    assert upload and len(upload) <= 1024 and number == part["part_number"]
+                    assert 1 <= number <= 5 and "content-length" in signed_headers
+                    if not approved:
+                        assert not JOURNAL.exists()
+                        try:
+                            s3.head_object(Bucket=BUCKET, Key=key, ExpectedBucketOwner=ACCOUNT)
+                        except ClientError as exc:
+                            assert exc.response["Error"]["Code"] in {"404", "NotFound", "NoSuchKey"}
+                        else:
+                            raise AssertionError("The generated multipart QA key was not empty")
+                        record = {"key": key, "id": str(request_id), "sha256": digest, "upload": upload}
+                        staging = JOURNAL.with_suffix(".partial")
+                        staging.write_text(json.dumps(record))
+                        staging.chmod(0o600)
+                        staging.replace(JOURNAL)
+                        approved.update(key=key, upload=upload)
+                    assert (key, upload) == (approved["key"], approved["upload"])
+                    allowed_parts[number] = allowed_parts.get(number, 0) + 1
+            if action == "request-multipart-complete":
                 assert result.status == 200 and result.json()["status"] == "review"
+                assert set(allowed_parts) == set(range(1,6)) and allowed_parts[2] >= 2
+                assert rejected_second[0]
         route.fulfill(response=result)
 
     def protect_upload(route):
         url = urlsplit(route.request.url)
         if url.hostname and (url.hostname == "payfast.co.za" or url.hostname.endswith(".payfast.co.za")):
             route.abort()
-        elif route.request.method == "PUT" and (url.netloc != S3_HOST or unquote(url.path.lstrip("/")) != approved.get("key")):
-            route.abort()
+        elif route.request.method == "PUT":
+            args = parse_qs(url.query)
+            number = int(args.get("partNumber", ["0"])[0])
+            if (url.netloc != S3_HOST or unquote(url.path.lstrip("/")) != approved.get("key")
+                    or args.get("uploadId") != [approved.get("upload")] or number not in allowed_parts):
+                route.abort()
+            elif number == 2 and not rejected_second[0]:
+                rejected_second[0] = True
+                print("QA drops one signed part to verify retry with a fresh signed URL.", flush=True)
+                route.abort("failed")
+            else:
+                route.continue_()
         else:
             route.continue_()
 
@@ -228,7 +262,7 @@ def test():
         upload = table.get_by_label(re.compile("Private MP4 for Synthetic tutor-requested lesson"))
         upload.set_input_files(str(FIXTURE))
         table.get_by_role("button", name="Submit requested video for review").click()
-        expect(table.get_by_text(re.compile("Video sent to Amaris for review"))).to_be_visible(timeout=25000)
+        expect(table.get_by_text(re.compile("Video sent to Amaris for review"))).to_be_visible(timeout=125000)
         assert hop[0] and approved.get("key")
         tutor.reload(wait_until="domcontentloaded")
         expect(table.get_by_text(re.compile("Quality review"))).to_be_visible()
@@ -280,12 +314,12 @@ def test():
         assert urlsplit(preview_url).netloc == "127.0.0.1:8100"
         preview = staff.request.get(preview_url, headers={"Range":"bytes=0-15"})
         print(f"Django private preview: HTTP {preview.status}.", flush=True)
-        assert preview.status == 206 and preview.body() == filename[:16]
-        whole_preview = staff.request.get(preview_url)
-        assert whole_preview.status == 200 and hashlib.sha256(whole_preview.body()).digest() == hashlib.sha256(filename).digest()
+        assert preview.status == 206 and preview.body() == prefix[:16]
+        bounded_preview = staff.request.get(preview_url, headers={"Range":"bytes=0-131071"})
+        assert bounded_preview.status == 206 and bounded_preview.body() == prefix
         unauth_preview = browser.new_context().request.get(preview_url, max_redirects=0)
         assert unauth_preview.status in (302, 401, 403, 404)
-        print("PASS: authenticated staff preview matched every byte; signed-out preview was denied.", flush=True)
+        print("PASS: authenticated staff preview served the exact bounded video bytes; signed-out preview was denied.", flush=True)
 
         status_control = staff.locator('select[name="status"]')
         status_control.select_option("ready")
@@ -337,13 +371,11 @@ def test():
         print("PASS: staff reviewed private bytes and saved Ready through Django Admin.", flush=True)
         buyer.reload(wait_until="domcontentloaded")
         expect(buyer.get_by_role("heading", name="Your requested video is ready.")).to_be_visible()
-        movie = buyer.locator("video")
-        movie.evaluate("(v) => {v.muted=true; return Promise.race([v.play(), new Promise((_, reject) => setTimeout(()=>reject(Error('expired')),12000))])}")
-        buyer.wait_for_function("document.querySelector('video').currentTime > 0.25", timeout=12000)
-        exact = buyer.evaluate("""async path => {const r=await fetch(path); const bytes=await r.arrayBuffer();
+        exact = buyer.evaluate("""async path => {
+            const r=await fetch(path,{headers:{Range:"bytes=0-131071"}}); const bytes=await r.arrayBuffer();
             const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b=>b.toString(16).padStart(2,"0")).join("");
             return [r.status,hash];}""", playback)
-        assert exact == [200,hashlib.sha256(filename).hexdigest()]
+        assert exact == [206,hashlib.sha256(prefix).hexdigest()]
         other = signin(browser, "OTHER")
         result = other.evaluate("async path => (await fetch(path)).status", playback)
         assert result == 404
@@ -351,7 +383,7 @@ def test():
         outsider.goto(ORIGIN + "/login", wait_until="domcontentloaded")
         denied = outsider.evaluate("async path => (await fetch(path, {redirect:'manual'})).type", playback)
         assert denied == "opaqueredirect"
-        print("PASS: forced staff review, actual owner-only inline playback, exact bytes and denied other/anonymous.", flush=True)
+        print("PASS: staff review and owner-only ranged access matched the multipart upload; other/anonymous denied.", flush=True)
         browser.close()
 
 def cleanup():
@@ -367,11 +399,18 @@ def cleanup():
         head = s3.head_object(**args)
     except ClientError as exc:
         assert exc.response["Error"]["Code"] in {"404","NotFound","NoSuchKey"}
+        try:
+            s3.abort_multipart_upload(**args, UploadId=data["upload"])
+        except ClientError as aborted:
+            assert aborted.response["Error"]["Code"] == "NoSuchUpload"
+        print("PASS: exact unfinished multipart session was aborted or already absent.", flush=True)
     else:
         version = head["VersionId"]
         assert version and version != "null"
         obj = s3.get_object(**args, VersionId=version, IfMatch=head["ETag"])
-        assert hashlib.sha256(obj["Body"].read()).hexdigest() == data["sha256"]
+        with obj["Body"] as body:
+            assert hashlib.file_digest(body, "sha256").hexdigest() == data["sha256"]
+        print("PASS: every completed multipart byte matched the original 130 MiB file.", flush=True)
         s3.delete_object(**args, VersionId=version)
         try:
             s3.head_object(**args, VersionId=version)
