@@ -4,8 +4,7 @@ import { getSupabaseConfig } from "@/lib/supabase/config";
 import type { Database } from "@/lib/supabase/database.types";
 import { createCorrelationReference } from "@/lib/recovery";
 
-export async function refreshSupabaseSession(request: NextRequest) {
-  const correlationReference = createCorrelationReference();
+export async function refreshSupabaseSession(request: NextRequest, correlationReference = createCorrelationReference()) {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-amaris-correlation-id", correlationReference);
   const isPrivateDashboard = ["/dashboard", "/tutor/dashboard"].some(
