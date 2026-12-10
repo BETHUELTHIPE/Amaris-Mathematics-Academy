@@ -1,0 +1,116 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from uuid import uuid4
+
+from django.contrib.auth import get_user_model
+from django.db import connections
+from django.test import TransactionTestCase, override_settings
+from django.urls import path, reverse
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from amaris_cms.urls import urlpatterns as deployed_routes
+from content.authentication import SupabaseStudentPrincipal
+from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+from content.services.live_classes import create_live_class_checkout
+from content.services.payments import PaymentSecurityError
+from content.student_reschedule_candidate import StudentRescheduleCandidateView
+
+urlpatterns = [
+    path("__qa__/reschedule/<str:reference>/", StudentRescheduleCandidateView.as_view(), name="qa-reschedule"),
+    *deployed_routes,
+]
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class StudentRescheduleCandidateTests(TransactionTestCase):
+    def setUp(self):
+        tutor = get_user_model().objects.create(username="synthetic-tutor")
+        self.student = self.student_record("qa-student@example.test")
+        self.other = self.student_record("qa-other@example.test")
+        self.old_slot, self.new_slot = self.make_slot(tutor, 3), self.make_slot(tutor, 4)
+        self.booking = LiveClassBooking.objects.create(
+            reference="LCB-QA-PRESERVED", idempotency_key="qa-preserved-checkout", student=self.student,
+            slot=self.old_slot, programme="caps", subject="mathematics", level="Grade 12",
+            topic="Synthetic algebra", amount=250, currency="ZAR", status=LiveClassBooking.Status.CONFIRMED,
+            paid_at=timezone.now(), gateway_verified_at=timezone.now(), provider_reference="QA-ONLY",
+            invoice_number="INV-QA-PRESERVED", reminder_sent_at=timezone.now(),
+        )
+        self.url = reverse("qa-reschedule", args=(self.booking.reference,))
+
+    @staticmethod
+    def student_record(email):
+        return StudentRecord.objects.create(
+            supabase_user_id=uuid4(), email=email, first_name="Synthetic", last_name="Student",
+        )
+
+    @staticmethod
+    def make_slot(tutor, days):
+        start = timezone.now() + timedelta(days=days)
+        return TutorAvailabilitySlot.objects.create(
+            tutor=tutor, programme="caps", subject="mathematics", level="Grade 12", starts_at=start,
+            ends_at=start + timedelta(hours=1), zoom_join_url="https://zoom.example.test/j/00000000000",
+        )
+
+    def move(self, student):
+        client = APIClient()
+        client.force_authenticate(SupabaseStudentPrincipal(
+            student=student, supabase_user_id=str(student.supabase_user_id), email=student.email,
+        ))
+        return client.post(self.url, {"previous_slot_id": self.old_slot.pk, "slot_id": self.new_slot.pk},
+                           format="json", secure=True)
+
+    def test_paid_owner_uses_public_id_and_keeps_invoice_payment_and_identity(self):
+        available = APIClient().get(reverse("live-class-slots"), secure=True)
+        self.assertEqual(available.status_code, 200)
+        self.assertIn(self.new_slot.pk, [item["id"] for item in available.json()])
+        self.assertEqual(self.move(self.other).status_code, 404)
+        self.assertEqual(self.move(self.student).status_code, 200)
+        self.assertEqual(self.move(self.student).status_code, 409)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.slot_id, self.new_slot.pk)
+        self.assertIsNone(self.booking.reminder_sent_at)
+        self.assertEqual(self.booking.invoice_number, "INV-QA-PRESERVED")
+        self.assertEqual(self.booking.provider_reference, "QA-ONLY")
+        self.assertEqual(self.booking.reference, "LCB-QA-PRESERVED")
+        self.assertIsNotNone(self.booking.gateway_verified_at)
+
+    def test_manual_paid_timestamp_alone_cannot_reschedule(self):
+        LiveClassBooking.objects.filter(pk=self.booking.pk).update(gateway_verified_at=None)
+        self.assertEqual(self.move(self.student).status_code, 409)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.slot_id, self.old_slot.pk)
+
+    def test_postgresql_concurrent_payfast_checkout_and_reschedule_never_double_book(self):
+        if connections["default"].vendor != "postgresql":
+            self.skipTest("Requires actual PostgreSQL row locking")
+        start = Barrier(2, timeout=15)
+
+        def payfast_checkout():
+            try:
+                start.wait()
+                create_live_class_checkout(student=self.other, slot=self.new_slot, topic="Synthetic race",
+                                           idempotency_key="qa-payfast-checkout-race")
+                return True
+            except PaymentSecurityError:
+                return False
+            finally:
+                connections.close_all()
+
+        def reschedule():
+            try:
+                start.wait()
+                return self.move(self.student).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            checkout = pool.submit(payfast_checkout)
+            move = pool.submit(reschedule)
+            opened, code = checkout.result(timeout=22), move.result(timeout=22)
+        self.assertIn((opened, code), ((True, 409), (False, 200)))
+        active = LiveClassBooking.objects.filter(
+            slot=self.new_slot, status__in=(LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.PENDING_PAYMENT)
+        )
+        self.assertEqual(active.count(), 1)
