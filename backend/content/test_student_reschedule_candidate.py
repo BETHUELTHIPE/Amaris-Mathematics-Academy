@@ -25,7 +25,7 @@ urlpatterns = [
 ]
 
 
-@override_settings(ROOT_URLCONF=__name__)
+@override_settings(ROOT_URLCONF=__name__, STUDENT_RESCHEDULE_REQUESTS_ENABLED=True)
 class StudentRescheduleCandidateTests(TransactionTestCase):
     def setUp(self):
         tutor = get_user_model().objects.create(username="synthetic-tutor")
@@ -191,8 +191,14 @@ class StudentRescheduleCandidateTests(TransactionTestCase):
             self.assertEqual(result.json()["pending"]["status"], "pending_provider_verification")
         self.assertEqual(StudentRescheduleRequest.objects.filter(booking=self.booking).count(), 1)
         self.assertEqual(outsider.delete(path, secure=True).status_code, 404)
-        self.assertIsNone(owner.delete(path, secure=True).json()["pending"])
+        old_pending = result.json()["pending"]["id"]
+        self.assertIsNone(owner.delete(path, {"request_id":old_pending}, format="json", secure=True).json()["pending"])
         self.assertIsNotNone(StudentRescheduleRequest.objects.get(booking=self.booking).cancelled_at)
+        replacement = owner.post(path, self.intent(), format="json", secure=True).json()["pending"]["id"]
+        self.assertNotEqual(old_pending, replacement)
+        refused = owner.delete(path, {"request_id":old_pending}, format="json", secure=True)
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(owner.get(path, secure=True).json()["pending"]["id"], replacement)
         self.booking.refresh_from_db()
         self.assertEqual(self.booking.slot_id, self.old_slot.pk)
         self.assertEqual(self.booking.reminder_sent_at, state)
@@ -222,3 +228,10 @@ class StudentRescheduleCandidateTests(TransactionTestCase):
         self.assertEqual(admin.post(detail, {"cancelled_at":"2030-01-01"}, secure=True).status_code, 403)
         admin.force_login(get_user_model().objects.create_user("read-only-qa-staff", is_staff=True))
         self.assertEqual(admin.get(path, secure=True).status_code, 403)
+
+    @override_settings(STUDENT_RESCHEDULE_REQUESTS_ENABLED=False)
+    def test_disabled_api_exposes_no_request_options(self):
+        client = self.request_client(self.student)
+        self.assertEqual(client.get(self.request_route(), secure=True).status_code, 404)
+        self.assertEqual(client.post(self.request_route(), self.intent(), format="json", secure=True).status_code, 404)
+        self.assertFalse(StudentRescheduleRequest.objects.exists())
