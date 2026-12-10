@@ -114,11 +114,30 @@ jobs:
               obj = s3.get_object(**args, VersionId=version)
               assert obj["ServerSideEncryption"] == "AES256"
               actual = hashlib.sha256()
-              with obj["Body"] as body:
+              body = obj["Body"]
+              try:
                   for piece in body.iter_chunks(chunk_size=mib):
                       actual.update(piece)
+              finally:
+                  body.close()
               assert actual.hexdigest() == expected.hexdigest()
               print("PASS: private AWS S3 accepted all parts, including a retry; correct CORS, length, encrypted data and SHA-256.")
+              abort_key = key + ".aborted"
+              aborted_args = {**args, "Key":abort_key}
+              aborted = s3.create_multipart_upload(**aborted_args, ContentType="video/mp4", ServerSideEncryption="AES256")["UploadId"]
+              try:
+                  s3.upload_part(**aborted_args,UploadId=aborted,PartNumber=1,Body=parts[0])
+              finally:
+                  s3.abort_multipart_upload(**aborted_args,UploadId=aborted)
+              from botocore.exceptions import ClientError
+              try:
+                  s3.list_parts(**aborted_args,UploadId=aborted)
+              except ClientError as e:
+                  assert e.response["Error"]["Code"] == "NoSuchUpload"
+              else:
+                  raise AssertionError("Aborted multipart session survived")
+              assert not s3.list_object_versions(Bucket=bucket,Prefix=abort_key,ExpectedBucketOwner=account).get("Versions")
+              print("PASS: cancellation removed the unfinished upload without publishing an object.")
           finally:
               if upload:
                   s3.abort_multipart_upload(**args, UploadId=upload)
