@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: front
-          ref: '58720016ef6e54624ba5b2aa91b0d8a99d7bad36'
+          ref: '09ea09a35d391a1366c80167ff19e87d6593440e'
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
