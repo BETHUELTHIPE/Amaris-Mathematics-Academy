@@ -1,8 +1,7 @@
 import "server-only";
 import { env } from "cloudflare:workers";
-import { requireVerifiedStudent } from "@/lib/auth";
+import { getVerifiedStudentAccessToken, requireVerifiedStudent } from "@/lib/auth";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type CurriculumSubscription = {
   reference: string;
@@ -41,9 +40,8 @@ export const subscriptionsSandboxEnabled = () => process.env.COURSE_SUBSCRIPTION
 
 export async function subscriptionRequest(path = "", init: RequestInit = {}, asPdf = false) {
   await requireVerifiedStudent("/dashboard/subscriptions");
-  const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.auth.getSession();
-  if (error || !data.session?.access_token) throw new Error("Sign in to view your subscriptions.");
+  const token = await getVerifiedStudentAccessToken();
+  if (!token) throw new Error("Sign in to view your subscriptions.");
   const base = (env as unknown as { CMS_API_URL?: string }).CMS_API_URL || process.env.CMS_API_URL;
   if (!base) throw new Error("Subscription service is unavailable.");
   return fetch(`${normalizeCmsApiBaseUrl(base)}/student/subscriptions/${path}`, {
@@ -51,7 +49,7 @@ export async function subscriptionRequest(path = "", init: RequestInit = {}, asP
     headers: {
       Accept: asPdf ? "application/pdf, */*;q=0.8" : "application/json",
       "Content-Type": "application/json",
-      Authorization: `Bearer ${data.session.access_token}`,
+      Authorization: `Bearer ${token}`,
     },
     cache: "no-store",
     redirect: "error",

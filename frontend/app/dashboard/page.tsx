@@ -3,11 +3,13 @@ import { Suspense } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   ShieldCheck,
   Video,
 } from "lucide-react";
 import { requireVerifiedStudent } from "@/lib/auth";
+import styles from "@/components/site/student-dashboard.module.css";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
 import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visuals";
@@ -20,9 +22,62 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
+
+type StudentCourse = Awaited<ReturnType<typeof getStudentCourses>>[number];
+
+function courseDestination({ course, resume }: StudentCourse) {
+  const lesson = resume.last_lesson;
+  return lesson
+    ? `/learn/${encodeURIComponent(course.slug)}/${encodeURIComponent(lesson.slug)}?t=${resume.last_position_seconds}`
+    : course.first_lesson_slug
+      ? `/learn/${encodeURIComponent(course.slug)}/${encodeURIComponent(course.first_lesson_slug)}`
+      : `/courses/${encodeURIComponent(course.slug)}`;
+}
+
+function StudentNextStep({
+  courses: enrolled,
+  available,
+}: {
+  courses: StudentCourse[];
+  available: boolean;
+}) {
+  const next = enrolled.find(item => item.resume.last_lesson && item.resume.progress_percent < 100)
+    ?? enrolled.find(item => item.resume.progress_percent < 100)
+    ?? enrolled[0];
+  const lesson = next?.resume.last_lesson;
+  const href = !available ? "/dashboard/library" : next ? courseDestination(next) : "/courses";
+  const label = !available ? "Open my library" : !next ? "Browse courses" : lesson
+    ? next.resume.progress_percent >= 100 ? "Review lesson" : "Resume lesson"
+    : next.course.first_lesson_slug ? "Start first lesson" : "Open course";
+  const title = !available ? "Course progress is temporarily unavailable." : next?.course.title ?? "Find your first course.";
+  const description = !available
+    ? "Your account remains secure. You can open your library while we reconnect to course progress."
+    : lesson ? `Continue with ${lesson.title}. Your lesson position is saved.`
+      : next ? "Pick up this course from its first available lesson." : "Explore a topic at your level and learn at your own pace.";
+
+  return (
+    <section aria-labelledby="student-next-step" className={`${styles.nextStep} grid min-w-0 gap-4 rounded-2xl border border-[#d3e2f5] px-4 py-5 sm:px-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-center`}>
+      <div className="min-w-0">
+        <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.12em] text-[#17488b]">
+          <BookOpen aria-hidden="true" className="size-4 shrink-0" /> Your next step
+        </p>
+        <h2 id="student-next-step" className="mt-2 text-xl font-semibold tracking-tight text-[#0b2347] [overflow-wrap:anywhere] sm:text-2xl">{title}</h2>
+        <p className="mt-1 max-w-xl text-sm leading-6 text-[#465e7d] [overflow-wrap:anywhere]">{description}</p>
+      </div>
+      <Link href={href} prefetch={false} data-dashboard-primary-action className={`${styles.action} inline-flex min-h-11 min-w-0 items-center justify-center gap-2 rounded-xl bg-[#0d2f61] px-4 py-2.5 text-center text-sm font-bold text-white hover:bg-[#1b477f] md:w-auto`}>
+        {label}<ArrowRight aria-hidden="true" className={`${styles.arrow} size-4 shrink-0`} />
+      </Link>
+    </section>
+  );
+}
+
 function StudentDashboardSkeleton() {
-  return <div role="status" aria-label="Loading your private dashboard" className="space-y-6">
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-hidden="true">
+  return <div role="status" aria-label="Loading your private dashboard" className="space-y-4">
+    <div aria-hidden="true" className="min-h-32 rounded-2xl border border-[#d3e2f5] bg-white p-5">
+      <div className="h-4 w-24 rounded bg-[#e9eef6]" />
+      <div className="mt-3 h-6 w-48 max-w-full rounded bg-[#e9eef6]" />
+    </div>
+    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-hidden="true">
       {Array.from({ length: 4 }, (_, index) => <div key={index} className="h-32 rounded-2xl border border-[#dce4ef] bg-white p-5">
         <div className="h-4 w-24 rounded bg-[#e9eef6]" />
         <div className="mt-5 h-9 w-16 rounded bg-[#e9eef6]" />
@@ -59,27 +114,25 @@ async function StudentDashboardContent({ coursesPage, videosPage }: { coursesPag
   const orderServiceAvailable = ordersResult.status === "fulfilled";
   const orders = ordersResult.status === "fulfilled" ? ordersResult.value : [];
 
-  const lessonsStarted = enrolledCourses.filter((item) => item.resume.last_lesson).length;
+  const coursesStarted = enrolledCourses.filter((item) => item.resume.last_lesson).length;
   const courseHistory = paginatePrivateRows(enrolledCourses, coursesPage, 8);
   const videoHistory = paginatePrivateRows(videoRequests, videosPage, 8);
 
 
   return <>
-       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {[
-            ["Active courses", String(enrolledCourses.length)],
-            ["Lessons started", String(lessonsStarted)],
-            ["Video requests", String(videoRequests.length)],
-            ["Certificates earned", "0"],
-          ].map(([label, value]) => <div key={label} className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-6">
-            <p className="text-sm text-[#60708a]">{label}</p>
-            <p className="mt-3 text-4xl font-bold tracking-tight">{value}</p>
-          </div>)}
-        </div>
+        <StudentNextStep courses={enrolledCourses} available={courseServiceAvailable} />
 
-        {!courseServiceAvailable && <div className="mt-6 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-5 text-sm text-[#765314]">
-          Course progress is temporarily unavailable. Your verified account remains secure; try again shortly.
-        </div>}
+        <section aria-label="Learning at a glance" className="mt-4 grid min-w-0 grid-cols-2 gap-3 xl:grid-cols-4">
+          {[
+            ["My courses", courseServiceAvailable ? String(enrolledCourses.length) : "—"],
+            ["Courses started", courseServiceAvailable ? String(coursesStarted) : "—"],
+            ["Video requests", videoRequestServiceAvailable ? String(videoRequests.length) : "—"],
+            ["Certificates earned", "0"],
+          ].map(([label, value]) => <div key={label} className="min-w-0 rounded-xl border border-[#dce4ef] bg-white px-3 py-4 sm:px-5">
+            <p className="text-xs font-semibold leading-5 text-[#465e7d] [overflow-wrap:anywhere] sm:text-sm">{label}</p>
+            <p className="mt-1 text-3xl font-bold tabular-nums tracking-tight text-[#0b2347]">{value}</p>
+          </div>)}
+        </section>
 
         {!videoRequestServiceAvailable && <div className="mt-6 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-5 text-sm text-[#765314]">
           Video-request progress is temporarily unavailable. Your documents and paid tickets remain private; try again shortly.
@@ -96,28 +149,25 @@ async function StudentDashboardContent({ coursesPage, videosPage }: { coursesPag
           <p className="eyebrow">My courses</p>
           <h2 className="mt-3 text-3xl font-semibold tracking-[-.035em]">Continue where you stopped.</h2>
           <div className="mt-6 grid gap-4">
-            {courseHistory.rows.map(({ course, resume }) => {
+            {courseHistory.rows.map((item) => {
+              const { course, resume } = item;
               const lesson = resume.last_lesson;
-              const href = lesson
-                ? `/learn/${encodeURIComponent(course.slug)}/${encodeURIComponent(lesson.slug)}?t=${resume.last_position_seconds}`
-                : course.first_lesson_slug
-                  ? `/learn/${encodeURIComponent(course.slug)}/${encodeURIComponent(course.first_lesson_slug)}`
-                  : `/courses/${encodeURIComponent(course.slug)}`;
-              return <Link key={course.slug} href={href} className="group block min-w-0 rounded-2xl border border-[#dce4ef] p-4 transition hover:border-[#aac3ec] hover:bg-[#f8fbff]">
+              const href = courseDestination(item);
+              return <Link key={course.slug} href={href} prefetch={false} className={`${styles.rowLink} block min-w-0 rounded-xl border border-[#dce4ef] p-4 hover:border-[#aac3ec] hover:bg-[#f8fbff]`}>
                 <div className="flex items-center justify-between gap-4">
-                  <div>
+                  <div className="min-w-0">
                     <h3 className="font-semibold [overflow-wrap:anywhere]">{course.title}</h3>
-                    <p className="mt-1 text-sm text-[#60708a]">
+                    <p className="mt-1 text-sm text-[#60708a] [overflow-wrap:anywhere]">
                       {lesson ? `Resume: ${lesson.title} · ${resume.progress_percent}% complete` : "Start your first lesson"}
                     </p>
                   </div>
-                  <ArrowRight className="size-5 text-[#1f5bbd] transition group-hover:translate-x-1" />
+                  <ArrowRight aria-hidden="true" className={`${styles.arrow} size-5 shrink-0 text-[#1f5bbd]`} />
                 </div>
               </Link>;
             })}
           </div>
           <PrivatePagination basePath="/dashboard" anchor="my-courses" queryKey="courses_page" current={courseHistory.current} totalPages={courseHistory.totalPages} preserve={{ videos_page: videoHistory.current }} />
-        </section> : <div id="my-courses" className="mt-6 min-w-0 scroll-mt-36 rounded-3xl border border-[#dce4ef] bg-white p-5 sm:p-9">
+        </section> : !courseServiceAvailable ? <section id="my-courses" className="mt-6 min-w-0 scroll-mt-36 rounded-2xl border border-[#dce4ef] bg-white p-5"><h2 className="text-xl font-semibold">My courses</h2><p className="mt-2 text-sm text-[#465e7d]">We could not load your course shelf. Refresh to try again.</p></section> : <div id="my-courses" className="mt-6 min-w-0 scroll-mt-36 rounded-3xl border border-[#dce4ef] bg-white p-5 sm:p-9">
           <div className="grid gap-8 md:grid-cols-[1fr_auto] md:items-center">
             <div>
               <span className="inline-flex rounded-full bg-[#edf3ff] px-3 py-1 text-xs font-bold text-[#1f5bbd]">Ready when you are</span>
@@ -128,32 +178,32 @@ async function StudentDashboardContent({ coursesPage, videosPage }: { coursesPag
           </div>
         </div>}
 
-        <section id="requested-videos" className="mt-8 scroll-mt-36 rounded-3xl border border-[#dce4ef] bg-white p-7 sm:p-9">
+        <section id="requested-videos" className="mt-7 min-w-0 scroll-mt-36 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-7">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div><p className="eyebrow">My requested videos</p><h2 className="mt-2 text-2xl font-semibold">Paid queue and completed lessons</h2></div>
-            <Link href="/request-a-video" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-5 font-bold text-white"><Video className="size-4" /> Request a topic video</Link>
+            <Link href="/request-a-video" prefetch={false} className={`${styles.action} inline-flex min-h-11 min-w-0 items-center justify-center gap-2 rounded-xl border border-[#bad0eb] bg-[#edf4ff] px-3 text-center text-sm font-bold text-[#0b2a5b] hover:bg-[#e1edfc]`}><Video aria-hidden="true" className="size-4 shrink-0" /> Request a topic video</Link>
           </div>
           {videoRequests.length ? <div className="mt-6 grid gap-3">
-            {videoHistory.rows.map((item) => <Link key={item.request_reference} href={`/request-a-video/confirmation?reference=${encodeURIComponent(item.request_reference)}`} className="group rounded-2xl border border-[#dce4ef] p-5 transition hover:border-[#aac3ec] hover:bg-[#f8fbff]">
+            {videoHistory.rows.map((item) => <Link key={item.request_reference} href={`/request-a-video/confirmation?reference=${encodeURIComponent(item.request_reference)}`} prefetch={false} className={`${styles.rowLink} min-w-0 rounded-xl border border-[#dce4ef] p-4 hover:border-[#aac3ec] hover:bg-[#f8fbff]`}>
               <div className="flex items-center justify-between gap-4">
-                <div><h3 className="font-semibold [overflow-wrap:anywhere]">{item.topic}</h3><p className="mt-1 text-sm text-[#60708a]">{item.status_label}{item.queue_position ? ` · Queue ${item.queue_position}` : ""}{item.ticket_number ? ` · ${item.ticket_number}` : ""}</p></div>
-                <ArrowRight className="size-5 text-[#1f5bbd] transition group-hover:translate-x-1" />
+                <div className="min-w-0"><h3 className="font-semibold [overflow-wrap:anywhere]">{item.topic}</h3><p className="mt-1 text-sm text-[#60708a] [overflow-wrap:anywhere]">{item.status_label}{item.queue_position ? ` · Queue ${item.queue_position}` : ""}{item.ticket_number ? ` · ${item.ticket_number}` : ""}</p></div>
+                <ArrowRight aria-hidden="true" className={`${styles.arrow} size-5 shrink-0 text-[#1f5bbd]`} />
               </div>
             </Link>)}
-          </div> : <p className="mt-5 text-sm leading-7 text-[#60708a]">No video requests yet. Upload a question, assignment or past paper and choose the explanation you need.</p>}
+          </div> : videoRequestServiceAvailable ? <p className="mt-5 text-sm leading-7 text-[#60708a]">No video requests yet. Upload a question, assignment or past paper and choose the explanation you need.</p> : null}
           <PrivatePagination basePath="/dashboard" anchor="requested-videos" queryKey="videos_page" current={videoHistory.current} totalPages={videoHistory.totalPages} preserve={{ courses_page: courseHistory.current }} />
         </section>
 
         <section className="mt-8">
-          <div className="flex items-end justify-between">
+          <div className="flex flex-wrap items-end justify-between gap-2">
             <div><p className="eyebrow">Recommended next</p><h2 className="mt-2 text-2xl font-semibold">Popular starting points</h2></div>
             <Link href="/courses" className="text-sm font-bold text-[#1f5bbd]">View all</Link>
           </div>
           <div className="mt-5 grid gap-4 md:grid-cols-2">
-            {recommended.map((course) => <Link key={course.slug} href={`/courses/${course.slug}`} className="group rounded-2xl border border-[#dce4ef] bg-white p-6 transition hover:-translate-y-1 hover:shadow-lg">
+            {recommended.map((course) => <Link key={course.slug} href={`/courses/${course.slug}`} className={`${styles.rowLink} min-w-0 rounded-xl border border-[#dce4ef] bg-white p-5 hover:border-[#aac3ec] hover:bg-[#f8fbff]`}>
               <div className="flex items-center justify-between">
                 <span className="rounded-full bg-[#edf3ff] px-3 py-1 text-xs font-bold text-[#1f5bbd]">{course.curriculum}</span>
-                <ArrowRight className="size-4 text-[#60708a] transition group-hover:translate-x-1" />
+                <ArrowRight aria-hidden="true" className={`${styles.arrow} size-4 shrink-0 text-[#60708a]`} />
               </div>
               <h3 className="mt-5 break-words text-xl font-semibold [overflow-wrap:anywhere]">{course.title}</h3>
               <p className="mt-2 text-sm text-[#60708a]">{course.lessons} lessons · {course.hours} hours</p>
@@ -175,8 +225,8 @@ export default async function DashboardPage({ searchParams }: {
   return <StudentDashboardShell
     active="overview"
     title={`Welcome, ${firstName}.`}
-    description="Your next mathematics step will always be clear here."
-    headerAside={<div className={`inline-flex max-w-full self-start items-center gap-2 rounded-2xl px-4 py-2 text-left text-sm font-semibold leading-5 md:shrink-0 ${profileSaved ? "bg-[#daf5ec] text-[#13715f]" : "bg-[#fff3d6] text-[#7b5710]"}`}>
+    description="Pick up a lesson, explore a course, and keep your work in one place."
+    headerAside={<div className={`inline-flex max-w-full self-start items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold leading-5 md:shrink-0 ${profileSaved ? "bg-[#daf5ec] text-[#13715f]" : "bg-[#fff3d6] text-[#7b5710]"}`}>
       {profileSaved ? <CheckCircle2 className="size-4" /> : <ShieldCheck className="size-4" />}
       {profileSaved ? "Email verified · profile active" : "Email verified"}
     </div>}

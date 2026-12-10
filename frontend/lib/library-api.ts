@@ -1,7 +1,7 @@
 import "server-only";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getVerifiedStudentAccessToken } from "@/lib/auth";
 
 export type LibraryRole = "student" | "tutor";
 export type LibraryResource = {
@@ -15,12 +15,8 @@ export class LibraryError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 export async function libraryToken(): Promise<string> {
-  const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.auth.getUser();
-  if (error || !data.user?.email_confirmed_at) throw new LibraryError(401, "Sign in with a verified account to use the Library.");
-  const session = await supabase.auth.getSession();
-  const token = session.data.session?.access_token;
-  if (!token) throw new LibraryError(401, "Your session expired. Please sign in again.");
+  const token = await getVerifiedStudentAccessToken();
+  if (!token) throw new LibraryError(401, "Sign in with a verified account to use the Library.");
   return token;
 }
 export async function libraryRequest(role: LibraryRole, path = "", init: RequestInit = {}, token?: string): Promise<Response> {

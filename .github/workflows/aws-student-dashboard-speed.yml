@@ -1,0 +1,64 @@
+name: Compare signed-in dashboard layouts and mobile speed
+on:
+  push:
+    branches: [qa/student-dashboard-combined-20261210]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      HOST: '127.0.0.1'
+      SUPABASE_URL: 'http://127.0.0.1:8899'
+      SUPABASE_PUBLISHABLE_KEY: 'synthetic-dashboard-key'
+      CMS_API_URL: 'http://127.0.0.1:8000/api/v1'
+      COURSE_SUBSCRIPTIONS_SANDBOX_ENABLED: 'true'
+      DASHBOARD_BASELINE: 'http://127.0.0.1:3001'
+      DASHBOARD_CURRENT: 'http://127.0.0.1:3000'
+      DASHBOARD_ARTIFACTS: 'dashboard-lab'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e4c42419170cf4e7cff85813c1bcb56e3d613882
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate TypeScript and existing student route contracts
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          node --test tests/dashboard-streaming-performance.test.mjs tests/student-responsive-contract.test.mjs tests/google-registration.test.mjs tests/private-dashboard-pagination.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Build the baseline and exact candidate as ECS frontend images
+        run: |
+          docker build -f baseline/deploy/aws/frontend.Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=http://127.0.0.1:3001 -t amaris-dashboard:baseline baseline/frontend
+          docker build -f deploy/aws/frontend.Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=http://127.0.0.1:3000 -t amaris-dashboard:candidate frontend
+          python -m pip install 'playwright==1.60.0'
+          python -m playwright install --with-deps chromium
+      - name: Compare authenticated labs and verify every student dashboard page
+        run: |
+          trap 'docker rm -f dashboard-candidate dashboard-baseline >/dev/null 2>&1 || true' EXIT
+          for name in baseline candidate; do
+            port=3000
+            if [[ "$name" == baseline ]]; then port=3001; fi
+            docker run -d --network host --name "dashboard-$name"               -e HOST -e "PORT=$port" -e "SITE_URL=http://127.0.0.1:$port"               -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY -e CMS_API_URL               -e COURSE_SUBSCRIPTIONS_SANDBOX_ENABLED amaris-dashboard:$name
+            curl -fsS --retry 18 --retry-all-errors --retry-delay 2 "http://127.0.0.1:$port/health/ready" >/dev/null
+          done
+          python -u frontend/e2e/student_dashboard_speed.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-student-dashboard-lab
+          path: dashboard-lab
+          retention-days: 7
+          if-no-files-found: warn

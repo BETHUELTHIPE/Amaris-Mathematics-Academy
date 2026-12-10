@@ -13,7 +13,7 @@ test("dashboard preserves protected live course data and offers a working sectio
   assert.match(page, /requireVerifiedStudent\("\/dashboard"\)/);
   assert.match(page, /await getStudentCourses\(\)/);
   assert.match(page, /getStudentCourses/);
-  assert.match(navigation, /label: "Profile & security", href: "\/reset-password"/);
+  assert.match(navigation, /label: "Profile & security", href: "\/dashboard\/account"/);
   assert.match(navigation, /label: "My courses", href: "\/dashboard#my-courses"/);
   assert.match(navigation, /label: "Orders & payments", href: "\/dashboard\/orders"/);
   assert.match(navigation, /label: "Notifications", href: "\/dashboard\/notifications"/);
