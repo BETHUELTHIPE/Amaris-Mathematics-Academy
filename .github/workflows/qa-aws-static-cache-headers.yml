@@ -1,0 +1,40 @@
+name: Read-only AWS staging static cache evidence
+on:
+  push:
+    branches: [fix/aws-public-cache-backend-20261210]
+    paths: [.github/workflows/qa-aws-static-cache-headers.yml]
+permissions: {}
+jobs:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Inspect cache policy for assets loaded by the course page
+        run: |
+          python3 -u - <<'PY'
+          import re,ssl,http.client
+          from urllib.parse import urlsplit,urljoin
+          h="16.171.164.5"
+          def get(path):
+              c=http.client.HTTPSConnection(h,timeout=8,context=ssl._create_unverified_context())
+              try:
+                  c.request("GET",path,headers={"Accept-Encoding":"identity"})
+                  r=c.getresponse()
+                  return r.status,r.getheader("Cache-Control"),r.getheader("Age"),r.read(2500000)
+              finally:c.close()
+          _,_,_,html=get("/courses")
+          paths=[]
+          for raw in re.findall(r'(?:src|href)="([^"]+)"',html.decode(errors="replace")):
+              x=urlsplit(urljoin("https://"+h+"/",raw))
+              if x.hostname==h and re.match(r"^/(?:assets/|_next/static/|_vinext/)",x.path) and x.path.endswith((".js",".css")) and x.path not in paths:
+                  paths.append(x.path)
+          print("DISCOVERED",len(paths))
+          selected=[]
+          for suffix in (".js",".css"):
+              selected.extend([x for x in paths if x.endswith(suffix)][:2])
+          for path in selected:
+              for i in range(2):
+                  status,cache,age,b=get(path)
+                  print("ASSET",path,status,cache,"age",age,"bytes",len(b),flush=True)
+          
+          PY
