@@ -15,6 +15,14 @@ from rest_framework.throttling import UserRateThrottle
 from .models import VideoAsset, VideoRequest
 from .services.course_media import MAX_BYTES, REQUEST_SCOPE, begin_video_upload, enabled_providers, verify_video_upload
 from .services.requested_video_media import check_requested_video_object
+from .services.video_multipart import (
+    MAX_OBJECT_SIZE,
+    MAX_SIGN_BATCH,
+    begin_multipart,
+    cancel_multipart,
+    complete_multipart,
+    sign_multipart_parts,
+)
 from .tutor_views import TutorOnlyAPIView
 
 
@@ -231,3 +239,133 @@ class TutorRequestVideoFinishView(TutorMediaAPIView):
             item.video_ready_at = None
             item.save(update_fields=("video_provider", "video_external_id", "status", "video_ready_at", "updated_at"))
         return Response(TutorAssignedVideoRequestSerializer(item).data)
+
+
+class TutorMultipartStartSerializer(serializers.Serializer):
+    request_id = serializers.UUIDField(required=False)
+    filename = serializers.CharField(max_length=255)
+    title = serializers.CharField(max_length=180, required=False)
+    size = serializers.IntegerField(min_value=1, max_value=MAX_OBJECT_SIZE)
+
+
+class TutorMultipartTicketSerializer(serializers.Serializer):
+    asset_id = serializers.UUIDField()
+    ticket = serializers.CharField(max_length=3800)
+
+
+class TutorMultipartPartsSerializer(TutorMultipartTicketSerializer):
+    numbers = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        min_length=1,
+        max_length=MAX_SIGN_BATCH,
+    )
+
+
+class TutorMultipartSignThrottle(UserRateThrottle):
+    scope = "tutor_multipart_sign"
+    rate = "2000/hour"
+
+
+class TutorVideoMultipartView(TutorMediaAPIView):
+    requested = False
+
+    def get_throttles(self):
+        operation = self.kwargs.get("operation")
+        if operation == "start":
+            return [UploadStartThrottle()]
+        return [TutorMultipartSignThrottle()]
+
+    def _begin(self, request, scope):
+        serializer = TutorMultipartStartSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        title = values.get("title")
+        if self.requested:
+            item = _assigned_requests(request.user).filter(
+                pk=values.get("request_id"), status__in=UPLOAD_STATES,
+            ).first()
+            if item is None:
+                return Response({"detail": REQUEST_UPLOAD_HINT}, status=status.HTTP_404_NOT_FOUND)
+            asset = item.pk
+            title = item.topic
+        else:
+            asset = uuid.uuid4()
+            if not title:
+                raise ValidationError("Provide a lesson title.")
+        plan = begin_multipart(
+            user_id=request.user.pk, asset_id=asset, scope=scope,
+            filename=values["filename"], size=values["size"], title=title,
+        )
+        return Response({**plan, "asset_id": asset}, status=status.HTTP_201_CREATED)
+
+    def _record_course(self, request, asset, result):
+        video, _ = VideoAsset.objects.get_or_create(
+            pk=asset,
+            defaults={
+                "title": result["title"], "provider": VideoAsset.Provider.S3,
+                "submitted_by": request.user, "aws_media_key": result["key"],
+            },
+        )
+        if (
+            video.submitted_by_id != request.user.pk
+            or video.provider != VideoAsset.Provider.S3
+            or video.aws_media_key != result["key"]
+        ):
+            raise ValidationError("The upload does not match this lesson.")
+        return Response(TutorVideoSerializer(video).data)
+
+    def _record_request(self, request, asset, result):
+        key = result["key"]
+        check_requested_video_object(asset, key)
+        with transaction.atomic():
+            item = _assigned_requests(request.user).select_for_update().filter(pk=asset).first()
+            if item is None:
+                return Response({"detail": REQUEST_UPLOAD_HINT}, status=status.HTTP_404_NOT_FOUND)
+            if item.status not in UPLOAD_STATES:
+                if item.video_provider == VideoRequest.VideoProvider.S3 and item.video_external_id == key:
+                    return Response(TutorAssignedVideoRequestSerializer(item).data)
+                return Response(
+                    {"detail": "The request already has a submission in review."}, status=status.HTTP_409_CONFLICT,
+                )
+            item.video_provider = VideoRequest.VideoProvider.S3
+            item.video_external_id = key
+            item.status = VideoRequest.Status.REVIEW
+            item.video_ready_at = None
+            item.save(update_fields=("video_provider", "video_external_id", "status", "video_ready_at", "updated_at"))
+        return Response(TutorAssignedVideoRequestSerializer(item).data)
+
+    @extend_schema(responses=serializers.DictField)
+    def post(self, request, operation):
+        scope = REQUEST_SCOPE if self.requested else "tutor"
+        try:
+            if operation == "start":
+                return self._begin(request, scope)
+            if operation not in {"sign-parts", "complete", "cancel"}:
+                return Response(status=status.HTTP_404_NOT_FOUND)
+            cls = TutorMultipartPartsSerializer if operation == "sign-parts" else TutorMultipartTicketSerializer
+            serializer = cls(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            values = serializer.validated_data
+            args = {"user_id": request.user.pk, "asset_id": values["asset_id"], "scope": scope}
+            if operation == "cancel":
+                cancel_multipart(values["ticket"], **args)
+                return Response({"cancelled": True})
+            if self.requested:
+                items = _assigned_requests(request.user).filter(pk=values["asset_id"])
+                if operation == "sign-parts":
+                    items = items.filter(status__in=UPLOAD_STATES)
+                if not items.exists():
+                    return Response({"detail": REQUEST_UPLOAD_HINT}, status=status.HTTP_404_NOT_FOUND)
+            if operation == "sign-parts":
+                return Response({"parts": sign_multipart_parts(values["ticket"], numbers=values["numbers"], **args)})
+            result = complete_multipart(values["ticket"], **args)
+            if self.requested:
+                return self._record_request(request, values["asset_id"], result)
+            return self._record_course(request, values["asset_id"], result)
+        except ValidationError as exc:
+            return Response({"detail": exc.messages[0]}, status=status.HTTP_400_BAD_REQUEST)
+        except (BotoCoreError, ClientError, URLError, TimeoutError):
+            return Response(
+                {"detail": "Private S3 could not finish this step. Retry the remaining upload."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )

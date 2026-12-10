@@ -39,6 +39,7 @@ from .tutor_media_views import (
     TutorRequestVideoFinishView,
     TutorRequestVideoListView,
     TutorRequestVideoStartView,
+    TutorVideoMultipartView,
     TutorVideoUploadFinishView,
     TutorVideoUploadStartView,
     TutorVideoUploadView,
@@ -119,6 +120,13 @@ urlpatterns = [
     path("tutor/requested-videos/", TutorRequestVideoListView.as_view(), name="tutor-requested-video-list"),
     path("tutor/requested-videos/start/", TutorRequestVideoStartView.as_view(), name="tutor-requested-video-start"),
     path("tutor/requested-videos/finish/", TutorRequestVideoFinishView.as_view(), name="tutor-requested-video-finish"),
+    path(
+        "tutor/videos/multipart/<str:operation>/", TutorVideoMultipartView.as_view(), name="tutor-video-multipart",
+    ),
+    path(
+        "tutor/requested-videos/multipart/<str:operation>/",
+        TutorVideoMultipartView.as_view(requested=True), name="tutor-requested-video-multipart",
+    ),
     path("tutor/videos/", TutorVideoUploadView.as_view(), name="tutor-video-list"),
     path("tutor/videos/start/", TutorVideoUploadStartView.as_view(), name="tutor-video-start"),
     path("tutor/videos/finish/", TutorVideoUploadFinishView.as_view(), name="tutor-video-finish"),
