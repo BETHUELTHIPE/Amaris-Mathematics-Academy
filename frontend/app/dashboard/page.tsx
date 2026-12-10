@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { requireVerifiedStudent } from "@/lib/auth";
 import styles from "@/components/site/student-dashboard.module.css";
+import { StudentContactDetails } from "@/components/site/student-contact-details";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
 import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visuals";
@@ -259,6 +260,10 @@ export default async function DashboardPage({ searchParams }: {
       {profileSaved ? "Email verified · profile active" : "Email verified"}
     </div>}
   >
+    <section aria-labelledby="dashboard-contact-heading" className="mb-4 min-w-0 rounded-2xl border border-[#dce4ef] bg-white px-4 py-4 sm:px-6">
+      <h2 id="dashboard-contact-heading" className="text-lg font-semibold text-[#0b2a5b]">Your details</h2>
+      <StudentContactDetails student={user} columns />
+    </section>
     <Suspense fallback={<StudentDashboardSkeleton />}>
       <StudentDashboardContent coursesPage={courses_page} videosPage={videos_page} />
     </Suspense>

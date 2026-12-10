@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CircleCheck, LockKeyhole } from "lucide-react";
+import { StudentContactDetails } from "@/components/site/student-contact-details";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { requireVerifiedStudent } from "@/lib/auth";
 
@@ -9,14 +10,11 @@ export const metadata: Metadata = { title: "Profile & Security — Student Dashb
 
 export default async function StudentAccountPage() {
   const student = await requireVerifiedStudent("/dashboard/account");
-  return <StudentDashboardShell active="profile" title="Profile & security" description="Check your verified email and manage how you sign in.">
+  return <StudentDashboardShell active="profile" title="Profile & security" description="Check your contact details and manage how you sign in.">
     <div className="grid min-w-0 gap-4 xl:grid-cols-2">
       <section className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-7" aria-labelledby="account-personal">
         <h2 id="account-personal" className="text-xl font-semibold text-[#0b2a5b]">Your details</h2>
-        <dl className="mt-5 space-y-4 text-sm">
-          <div><dt className="font-semibold text-[#455775]">Name</dt><dd className="mt-1 break-words">{student.displayName}</dd></div>
-          <div><dt className="font-semibold text-[#455775]">Email address</dt><dd className="mt-1 break-all">{student.email}</dd></div>
-        </dl>
+        <StudentContactDetails student={student} />
         <p className="mt-5 inline-flex items-center gap-2 rounded-full bg-[#ecf7f2] px-3 py-2 text-sm font-semibold text-[#166752]"><CircleCheck className="size-4" aria-hidden="true" />Email verified</p>
       </section>
       <section className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-7" aria-labelledby="account-password">

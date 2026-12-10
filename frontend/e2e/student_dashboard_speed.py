@@ -57,20 +57,25 @@ def b64(data):
 
 
 def student_sessions():
-    for i, (label, first) in enumerate((("owner", "Riley"), ("other", "Casey")), 1):
+    for i, (label, first) in enumerate((("owner", "Riley"), ("other", "Casey"), ("unverified", "Unverified")), 1):
         email = f"{label}@example.test"
         uid = f"00000000-0000-4000-8000-00000000010{i}"
-        meta = {"first_name": first, "last_name": "Fixture"}
+        meta = {"first_name": first, "last_name": "de la Cruz Fixture" if label == "owner" else "Fixture"}
+        if label != "other":
+            meta["mobile"] = "+27 71 000 0001" if label == "owner" else "+27 71 000 0003"
+        # Simulate token metadata that predates a contact change.
+        jwt_meta = {"first_name": first, "last_name": "Outdated", "mobile": "+27 71 000 0009"}
         user = {
             "id": uid, "email": email, "aud": "authenticated", "role": "authenticated",
-            "email_confirmed_at": "2026-12-01T00:00:00Z", "created_at": "2026-12-01T00:00:00Z",
+            "email_confirmed_at": None if label == "unverified" else "2026-12-01T00:00:00Z",
+            "created_at": "2026-12-01T00:00:00Z",
             "app_metadata": {"provider": "email"}, "user_metadata": meta, "identities": [],
         }
         now = int(time.time())
         fields = [
             {"alg": "HS256", "typ": "JWT"},
             {"sub": uid, "iat": now, "exp": now + 3600, "aud": "authenticated", "iss": AUTH_ORIGIN + "/auth/v1",
-             "email": email, "user_metadata": meta, "role": "authenticated"},
+             "email": f"stale-{email}", "user_metadata": jwt_meta, "role": "authenticated"},
         ]
         body = ".".join(b64(json.dumps(part).encode()) for part in fields)
         signed = body + "." + b64(hmac.new(b"dashboard-local-fixture-only", body.encode(), hashlib.sha256).digest())
@@ -286,6 +291,44 @@ def privacy_and_controls(browser, origin):
     owner.close()
 
 
+
+def contact_details(browser, origin):
+    routes = ("/dashboard", "/dashboard/account")
+    owner_values = ("Riley de la Cruz Fixture", "owner@example.test", "+27 71 000 0001")
+    for width, height in ((320, 720), (1440, 1000)):
+        owner = signed_context(browser, origin, width, height)
+        page = owner.new_page()
+        for route in routes:
+            response = page.goto(origin + route)
+            assert response and response.ok
+            cache_control = response.headers.get("cache-control", "").lower()
+            assert "private" in cache_control and "no-store" in cache_control, cache_control
+            section = page.get_by_role("region", name="Your details")
+            for value in ("Full name", "Email address", "Cell phone number", *owner_values):
+                expect(section.get_by_text(value, exact=True)).to_be_visible()
+            expect(section).not_to_contain_text("Outdated")
+            expect(section).not_to_contain_text("+27 71 000 0009")
+            expect(section).not_to_contain_text("stale-owner@example.test")
+            layout_fits(page)
+        owner.close()
+
+    for who in ("other", "unverified", "anonymous"):
+        context = signed_context(browser, origin, 320, 720, who=who, signed=who != "anonymous")
+        page = context.new_page()
+        for route in routes:
+            page.goto(origin + route)
+            if who == "other":
+                section = page.get_by_role("region", name="Your details")
+                for value in ("Casey Fixture", "other@example.test", "Not on file"):
+                    expect(section.get_by_text(value, exact=True)).to_be_visible()
+            else:
+                page.wait_for_url("**/verify-email?email=**" if who == "unverified" else "**/login?next=**")
+                expect(page.get_by_role("region", name="Your details")).to_have_count(0)
+                assert "+27 71 000 0003" not in page.content()
+            assert not any(value in page.content() for value in owner_values)
+        context.close()
+
+
 def main():
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     start_fixtures()
@@ -306,8 +349,9 @@ def main():
         (ARTIFACTS / "timings.json").write_text(json.dumps(reports, indent=2) + "\n")
         screenshot_layout(browser, CURRENT)
         privacy_and_controls(browser, CURRENT)
+        contact_details(browser, CURRENT)
         browser.close()
-        print("PASS: all six private pages fit 320/390/834/1440px; reduced-motion navigation, auth, Library search and owner isolation passed.", flush=True)
+        print("PASS: all six private pages fit 320/390/834/1440px; reduced-motion navigation, auth, Library search and private contact details passed.", flush=True)
 
 
 if __name__ == "__main__":
