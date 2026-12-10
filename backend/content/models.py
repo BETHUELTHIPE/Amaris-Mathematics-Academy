@@ -419,6 +419,29 @@ class Announcement(PublishableModel):
             )
         ]
 
+    def clean(self):
+        from urllib.parse import urlsplit
+
+        super().clean()
+        errors = {}
+        if self.publish_at and self.expires_at and self.expires_at <= self.publish_at:
+            errors["expires_at"] = "The notice must expire after its publication time."
+        link = (self.link_url or "").strip()
+        if link:
+            try:
+                parsed = urlsplit(link)
+                local = link.startswith("/") and not link.startswith("//") and not parsed.netloc
+                https = parsed.scheme.lower() == "https" and parsed.hostname and not (
+                    parsed.username or parsed.password
+                )
+                if "\\" in link or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in link) or not (local or https):
+                    raise ValueError
+            except ValueError:
+                errors["link_url"] = "Enter a site path or a public HTTPS link without credentials."
+        if errors:
+            raise ValidationError(errors)
+
+
     def __str__(self) -> str:
         return self.title
 
@@ -452,7 +475,7 @@ class AnnouncementMedia(TimeStampedModel):
             self.Kind.PDF: {".pdf"},
         }
         extension = Path(self.file.name).suffix.lower()
-        if extension not in extensions.get(self.Kind(self.kind), set()):
+        if extension not in extensions.get(self.kind, set()):
             raise ValidationError({"file": "File extension does not match the selected media type."})
         # Existing stored objects should not trigger a remote S3 HEAD during metadata edits.
         if not self.file._committed:
