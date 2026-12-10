@@ -165,7 +165,7 @@ class MarketingMediaTests(TestCase):
     def test_superuser_can_create_change_and_delete_pdf(self):
         self.client.force_login(self.admin)
         with TemporaryDirectory() as media_root:
-            with override_settings(MEDIA_ROOT=media_root):
+            with override_settings(MEDIA_ROOT=media_root), patch("content.admin.announcement_storage_ready", return_value=True):
                 add = self.client.post(
                     reverse("admin:content_announcementmedia_add"),
                     {
@@ -203,3 +203,31 @@ class MarketingMediaTests(TestCase):
                 )
                 self.assertEqual(delete.status_code, 302)
                 self.assertFalse(AnnouncementMedia.objects.filter(pk=asset.pk).exists())
+    def test_admin_rejects_new_media_when_private_storage_is_unconfigured(self):
+        self.client.force_login(self.admin)
+        with patch("content.admin.announcement_storage_ready", return_value=False):
+            response = self.client.post(
+                reverse("admin:content_announcementmedia_add"),
+                {"announcement": self.announcement.pk, "kind": "pdf", "title": "Do not persist",
+                 "order": 0, "file": SimpleUploadedFile("test.pdf", b"%PDF-1.7\n", content_type="application/pdf")},
+                secure=True,
+            )
+        self.assertContains(response, "Private announcement storage is not configured")
+        self.assertFalse(AnnouncementMedia.objects.filter(title="Do not persist").exists())
+
+    def test_announcement_rejects_unsafe_link_and_reversed_times(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        now = timezone.now()
+        item = Announcement(title="Invalid notice", message="Fixture", link_url="//example.test",
+                            publish_at=now, expires_at=now-timedelta(seconds=60))
+        with self.assertRaises(ValidationError) as caught:
+            item.full_clean()
+        self.assertEqual(set(caught.exception.message_dict), {"link_url", "expires_at"})
+
+    def test_unknown_media_kind_returns_validation_error(self):
+        item = AnnouncementMedia(announcement=self.announcement, kind="bad", title="Fixture",
+                                 file=SimpleUploadedFile("test.pdf", b"%PDF-1.7\n"))
+        with self.assertRaises(ValidationError):
+            item.full_clean()
