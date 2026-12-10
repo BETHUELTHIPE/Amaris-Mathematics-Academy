@@ -1,8 +1,10 @@
 """Protected student requests; only an intent is persisted without provider approval."""
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q
+from django.http import Http404
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers
@@ -98,6 +100,11 @@ class CancelRescheduleRequest(serializers.Serializer):
 
 
 class StudentRescheduleRequestView(LiveClassStudentAPIView):
+    def initial(self, request, *args, **kwargs):
+        if not settings.STUDENT_RESCHEDULE_REQUESTS_ENABLED:
+            raise Http404
+        return super().initial(request, *args, **kwargs)
+
     def _booking(self, reference):
         return LiveClassBooking.objects.filter(reference=reference, student=self.student).select_related("slot").first()
 
