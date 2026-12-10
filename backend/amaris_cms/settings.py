@@ -141,7 +141,7 @@ CACHES = {
         },
     },
     "public_content": {
-        "BACKEND": "amaris_cms.cache.ResilientRedisCache",
+        "BACKEND": "amaris_cms.cache.PublicContentRedisCache",
         "LOCATION": os.getenv("DJANGO_PUBLIC_CACHE_URL", "redis://redis_cache:6379/1"),
         "TIMEOUT": int(os.getenv("DJANGO_CACHE_DEFAULT_TIMEOUT", "300")),
         "KEY_PREFIX": os.getenv("DJANGO_PUBLIC_CACHE_KEY_PREFIX", "amaris-public"),
