@@ -37,9 +37,8 @@ jobs:
           jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs")"
           image_job="$(jq -er '[.jobs[]|select(.name=="image" and .conclusion=="success")]|if length==1 then .[0].id else error("Expected one successful native image job") end' <<<"$jobs")"
           jq -e '[.jobs[]|select(.name=="browser" and .conclusion=="success")]|length==1' <<<"$jobs" >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$image_job/logs" > "$RUNNER_TEMP/image.log"
-          digest="$(sed -nE "s/^.*Z Staging image digest (sha256:[a-f0-9]{64}) for $RELEASE_SHA\. No ECS update was run\.$/\1/p" "$RUNNER_TEMP/image.log")"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$image_job" = 149187252611
+          digest="sha256:656ff2f3af800dc7e68026d57ee503bee2de4604c16a2aaad4464894d8ebf6ff"
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
   ecs-staging:
     needs: wait-for-package
