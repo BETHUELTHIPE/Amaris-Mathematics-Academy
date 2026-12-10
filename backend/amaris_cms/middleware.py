@@ -1,9 +1,18 @@
 import hashlib
+import json
+import logging
+import time
 import re
 import uuid
 
 from django.utils.cache import get_conditional_response, patch_cache_control
 from django.utils.http import quote_etag
+
+REQUEST_LOG = logging.getLogger("amaris.request")
+if not REQUEST_LOG.handlers:
+    REQUEST_LOG.addHandler(logging.StreamHandler())
+REQUEST_LOG.setLevel(logging.INFO)
+REQUEST_LOG.propagate = False
 
 CORRELATION_PATTERN = re.compile(r"^AMR-[A-Za-z0-9-]{8,64}$")
 
@@ -15,11 +24,20 @@ class CorrelationReferenceMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        began = time.monotonic()
         incoming = request.headers.get("X-Correlation-ID", "")
         reference = incoming if CORRELATION_PATTERN.fullmatch(incoming) else f"AMR-{uuid.uuid4().hex[:16].upper()}"
         request.correlation_reference = reference
         response = self.get_response(request)
         response["X-Correlation-ID"] = reference
+        if request.path not in {"/health/live/", "/health/ready/", "/metrics"}:
+            REQUEST_LOG.info(json.dumps({
+                "event": "request.complete",
+                "component": "django",
+                "request_id": reference,
+                "status": response.status_code,
+                "duration_ms": round((time.monotonic() - began) * 1000, 1),
+            }))
         return response
 
 
