@@ -1,9 +1,14 @@
 import json
+import uuid
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
+from django.db import connection
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
+from content.assistant_views import CONSENT_VERSION
+from content.models import AssistantProfile, AssistantTurn, StudentRecord
 from content.services.assistant import (
     _assistant_instructions,
     answer_published_website_question,
@@ -16,98 +21,153 @@ from content.services.assistant import (
     OPENAI_ASSISTANT_MODEL="gpt-4.1-mini",
 )
 class AmarisAssistantApiTests(TestCase):
+    path = "/api/v1/assistant/"
+
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
+        self.owner, self.other = uuid.uuid4(), uuid.uuid4()
+        self.users = {
+            "owner": {"id": str(self.owner), "email": "owner@example.test", "email_confirmed_at": "confirmed"},
+            "other": {"id": str(self.other), "email": "other@example.test", "email_confirmed_at": "confirmed"},
+            "unverified": {"id": str(self.owner), "email": "owner@example.test"},
+        }
+        patcher = patch("content.assistant_views.AssistantAuthentication._validate_token", self.users.__getitem__)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.profile = {
+            "first_name": "  Synthetic  ",
+            "surname": "Learner",
+            "email": "owner@example.test",
+            "south_african": True,
+            "province": "Gauteng",
+            "accept_terms": True,
+            "accept_disclaimer": True,
+            "consent_version": CONSENT_VERSION,
+        }
+        self.use("owner")
 
-    @patch(
-        "content.views.answer_website_question",
-        return_value=("The published course catalogue is available at /courses.", "resp_test_123"),
-    )
-    def test_assistant_returns_grounded_answer(self, answer):
-        response = self.client.post(
-            "/api/v1/assistant/",
-            {"message": "Which courses can I study?"},
-            format="json",
-            secure=True,
+    def use(self, token):
+        self.client.credentials(**({"HTTP_AUTHORIZATION": f"Bearer {token}"} if token else {}))
+
+    def onboard(self, **overrides):
+        return self.client.post(self.path + "onboarding/", {**self.profile, **overrides}, format="json", secure=True)
+
+    def ask(self, message, key=None):
+        return self.client.post(
+            self.path, {"message": message, "request_id": str(key or uuid.uuid4())}, format="json", secure=True
         )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["answer"], "The published course catalogue is available at /courses.")
-        answer.assert_called_once_with("Which courses can I study?")
+    def history(self, **query):
+        return self.client.get(self.path, query, secure=True)
 
-    def test_assistant_rejects_empty_question(self):
-        response = self.client.post("/api/v1/assistant/", {"message": "   "}, format="json", secure=True)
+    @patch("content.assistant_views.answer_website_question")
+    def test_sign_in_and_both_acceptances_gate_direct_api(self, provider):
+        for token in (None, "unverified"):
+            self.use(token)
+            self.assertEqual(self.history().status_code, 401)
+            self.assertEqual(self.onboard().status_code, 401)
+            self.assertEqual(self.ask("Where are courses?").status_code, 401)
+        self.use("owner")
+        self.assertEqual(self.ask("Where are courses?").status_code, 403)
+        for invalid in (
+            {"first_name": " "},
+            {"surname": ""},
+            {"email": "other@example.test"},
+            {"province": ""},
+            {"province": "invented"},
+            {"south_african": False, "province": "Gauteng"},
+            {"accept_terms": False},
+            {"accept_disclaimer": False},
+            {"consent_version": "outdated"},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.onboard(**invalid).status_code, 400)
+        self.assertFalse(AssistantProfile.objects.exists())
+        self.assertFalse(AssistantTurn.objects.exists())
+        self.assertFalse(StudentRecord.objects.exists())
+        provider.assert_not_called()
 
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("question", response.json()["detail"].lower())
-
-    def test_assistant_rejects_oversized_question(self):
-        response = self.client.post("/api/v1/assistant/", {"message": "x" * 1201}, format="json", secure=True)
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("1,200", response.json()["detail"])
+    @patch("content.assistant_views.answer_website_question", return_value=("See /courses.", "test"))
+    def test_returning_owner_persistence_context_and_retry(self, provider):
+        self.assertEqual(self.onboard().status_code, 200)
+        record = AssistantProfile.objects.get()
+        self.assertEqual(record.first_name, "Synthetic")
+        self.assertEqual(record.consent_version, CONSENT_VERSION)
+        self.assertIsNotNone(record.accepted_at)
+        key = uuid.uuid4()
+        first = self.ask("Which courses?", key)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(self.ask("Which courses?", key).json(), first.json())
+        self.assertEqual(self.ask("A different question", key).status_code, 409)
+        self.assertEqual(self.ask("Where can I see those?", uuid.uuid4()).status_code, 200)
+        provider.assert_called_with("Where can I see those?", history=[("Which courses?", "See /courses.")])
+        self.assertEqual(provider.call_count, 2)
+        self.client = APIClient()
+        self.use("owner")
+        result = self.history()
+        self.assertEqual(result["Cache-Control"], "private, no-store")
+        self.assertEqual([x["question"] for x in result.json()["turns"]], ["Which courses?", "Where can I see those?"])
+        self.use("other")
+        self.assertEqual(self.onboard(email="other@example.test", south_african=False, province="").status_code, 200)
+        self.assertEqual(self.history().json()["turns"], [])
+        self.assertEqual(self.history(before=str(key)).status_code, 400)
 
     @override_settings(OPENAI_API_KEY="")
-    @patch("content.views.answer_website_question")
-    def test_assistant_fails_closed_when_openai_is_not_configured(self, answer):
-        response = self.client.post(
-            "/api/v1/assistant/",
-            {"message": "Has my payment been confirmed?"},
-            format="json",
-            secure=True,
-        )
+    def test_public_fallback_is_saved_but_unknown_answers_are_not(self):
+        self.assertEqual(self.onboard().status_code, 200)
+        self.assertEqual(self.ask("   ").status_code, 400)
+        self.assertEqual(self.ask("x" * 1201).status_code, 400)
+        result = self.ask("How can I register, choose courses and book lessons?")
+        self.assertEqual(result.status_code, 200)
+        for term in ("/register", "/courses", "R250"):
+            self.assertIn(term, result.json()["turn"]["answer"])
+        self.assertEqual(self.ask("Is my payment confirmed?").status_code, 503)
+        self.assertEqual(AssistantTurn.objects.count(), 1)
 
-        self.assertEqual(response.status_code, 503)
-        answer.assert_not_called()
+    def test_updated_consent_is_required_before_reading_existing_history(self):
+        self.assertEqual(self.onboard().status_code, 200)
+        AssistantProfile.objects.update(consent_version="old")
+        self.assertFalse(self.history().json()["ready"])
+        self.assertEqual(self.ask("What are the courses?").status_code, 403)
 
-    @override_settings(OPENAI_API_KEY="")
-    @patch("content.views.answer_website_question")
-    def test_registration_and_lesson_duration_work_without_openai(self, answer):
-        response = self.client.post(
-            "/api/v1/assistant/",
-            {"message": "Hi, how do we register and how long are your lessons?"},
-            format="json",
-            secure=True,
+    @patch("content.assistant_views.PAGE_SIZE", 2)
+    def test_history_pagination_keeps_order(self):
+        self.assertEqual(self.onboard().status_code, 200)
+        profile = AssistantProfile.objects.get()
+        for i in range(5):
+            profile.turns.create(request_id=uuid.uuid4(), question=str(i), answer="Answer")
+        latest = self.history().json()
+        previous = self.history(before=latest["older"]).json()
+        oldest = self.history(before=previous["older"]).json()
+        self.assertEqual(
+            [[turn["question"] for turn in page["turns"]] for page in (latest, previous, oldest)],
+            [["3", "4"], ["1", "2"], ["0"]],
         )
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("/register", response.json()["answer"])
-        self.assertIn("per hour", response.json()["answer"])
-        self.assertIn("R250", response.json()["answer"])
-        answer.assert_not_called()
+        self.assertIsNone(oldest["older"])
 
-    @patch("content.views.answer_website_question", side_effect=RuntimeError("upstream failure"))
-    def test_known_facts_fallback_when_openai_fails(self, answer):
-        response = self.client.post(
-            "/api/v1/assistant/", {"message": "How long is a live class?"}, format="json", secure=True
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("per hour", response.json()["answer"])
-        answer.assert_called_once()
+    def test_postgresql_tables_have_row_security(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL-specific migration assertion")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT relname, relrowsecurity FROM pg_class WHERE relname IN "
+                "('content_assistantprofile', 'content_assistantturn') ORDER BY relname"
+            )
+            self.assertEqual(cursor.fetchall(), [("content_assistantprofile", True), ("content_assistantturn", True)])
 
-    @override_settings(OPENAI_API_KEY="")
-    @patch("content.views.answer_website_question")
-    def test_registration_and_course_selection_without_provider(self, answer):
-        response = self.client.post(
-            "/api/v1/assistant/",
-            {"message": "Hi, how to register and choose courses on your website?"},
-            format="json",
-            secure=True,
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("/register", response.json()["answer"])
-        self.assertIn("/courses", response.json()["answer"])
-        self.assertIn("Continue to enrol", response.json()["answer"])
-        self.assertIn("/dashboard", response.json()["answer"])
-        answer.assert_not_called()
-
-    @patch("content.views.answer_website_question", side_effect=RuntimeError("provider unavailable"))
-    def test_course_selection_fallback_during_provider_failure(self, answer):
-        response = self.client.post(
-            "/api/v1/assistant/", {"message": "How do I choose courses?"}, format="json", secure=True
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("/courses", response.json()["answer"])
-        answer.assert_called_once()
+    def test_postgresql_data_api_roles_cannot_read_assistant_tables(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL-specific migration assertion")
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')")
+            roles = [row[0] for row in cursor.fetchall()]
+            for role in roles:
+                for table in ("content_assistantprofile", "content_assistantturn"):
+                    cursor.execute(
+                        "SELECT has_table_privilege(%s, %s, 'SELECT, INSERT, UPDATE, DELETE')", [role, table]
+                    )
+                    self.assertFalse(cursor.fetchone()[0], (role, table))
 
     def test_fallback_fails_closed_for_private_course_access_status(self):
         self.assertIsNone(answer_published_website_question("Is my course access activated?"))
