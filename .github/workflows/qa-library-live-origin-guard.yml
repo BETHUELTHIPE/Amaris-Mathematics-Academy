@@ -1,0 +1,51 @@
+name: QA | anonymous live staging Library origin guard
+on:
+  push:
+    branches: [qa/aws-library-live-origin-readonly-20261210]
+    paths: [.github/workflows/qa-library-live-origin-guard.yml]
+permissions: {}
+jobs:
+  origin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read only rejection stage without cookies or credentials
+        run: |
+          python3 - <<'PY'
+          import json
+          import urllib.request
+          from urllib.error import HTTPError
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          origin="https://16.171.164.5"
+          opener=urllib.request.build_opener(NoRedirect())
+          for path, method, own in (
+              ("/api/library/upload","POST",True),
+              ("/api/library/ae487578-a932-4940-8778-fdb2a633631e","PATCH",True),
+              ("/api/library/upload","POST",False),
+          ):
+              request=urllib.request.Request(
+                  origin+path, data=b"{}", method=method,
+                  headers={"Content-Type":"application/json", "Origin":origin if own else "https://example.test"},
+              )
+              try:
+                  response=opener.open(request,timeout=15)
+              except HTTPError as rejected:
+                  response=rejected
+              with response:
+                  code=response.status
+                  try:
+                      message=json.loads(response.read(16000)).get("detail","")
+                  except (ValueError, AttributeError):
+                      message=""
+              signals={
+                "Submit documents from the Amaris website.":"origin",
+                "Use the Amaris website to update documents.":"origin",
+                "Sign in with a verified account to use the Library.":"session",
+                "Your session expired. Please sign in again.":"session",
+              }
+              print(method,"stage origin" if own else "foreign origin",f"HTTP {code}",signals.get(message,"other"))
+              assert code in {401,403,404,405}
+          print("No cookies, authorization, document or matching record was supplied; no data was changed.")
+          PY
