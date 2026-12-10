@@ -400,7 +400,7 @@ export type StudentRescheduleState = {
   booking_reference: string;
   current_slot_id: number;
   eligible: boolean;
-  pending: null | { status: "pending_provider_verification" | "review_window_closed"; starts_at: string; ends_at: string };
+  pending: null | { id: number; status: "pending_provider_verification" | "review_window_closed"; starts_at: string; ends_at: string };
   options: { id: number; starts_at: string; ends_at: string }[];
 };
 
