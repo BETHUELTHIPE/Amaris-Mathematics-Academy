@@ -1,3 +1,4 @@
+import type { LiveClassSlot } from "@/lib/live-classes";
 import { cache } from "react";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
@@ -209,6 +210,23 @@ async function studentFetch<T>(path: string, init: RequestInit = {}): Promise<T>
   return response.json() as Promise<T>;
 }
 
+export async function getVerifiedLiveClassSlots(filters: {
+  programme: string;
+  subject: string;
+}): Promise<{ slots: LiveClassSlot[]; unavailable: boolean }> {
+  const query = new URLSearchParams(filters);
+  try {
+    // This page has already verified the student. Use the authenticated,
+    // no-store API path, not the public catalogue's shared address quota.
+    const slots = await studentFetch<unknown>(`/live-classes/slots/?${query}`);
+    return Array.isArray(slots)
+      ? { slots: slots as LiveClassSlot[], unavailable: false }
+      : { slots: [], unavailable: true };
+  } catch {
+    return { slots: [], unavailable: true };
+  }
+}
+
 async function checkoutKey(courseSlug: string): Promise<string> {
   const student = await requireVerifiedStudent();
   const bytes = new TextEncoder().encode(`${student.id}:${courseSlug}`);
@@ -305,12 +323,16 @@ export async function getStudentVideoRequest(reference: string): Promise<Student
   );
 }
 
+// Django negotiates JSON errors before returning the PDF FileResponse. Keep
+// Accept broad on attachment requests so a protected PDF can reach the browser.
+const invoiceAccept = "*/*";
+
 export async function downloadStudentVideoRequestInvoice(reference: string): Promise<Response> {
   const token = await accessToken();
   return fetch(
     `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: invoiceAccept, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },
@@ -322,7 +344,8 @@ export async function streamStudentRequestedVideo(reference: string): Promise<Re
   return fetch(
     `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
     {
-      headers: { Accept: "video/mp4", Authorization: `Bearer ${token}` },
+      // DRF negotiates the request before Django can return its authenticated video FileResponse.
+      headers: { Accept: "*/*", Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(30_000),
     },
@@ -334,7 +357,7 @@ export async function downloadStudentLiveClassInvoice(reference: string): Promis
   return fetch(
     `${cmsBaseUrl()}/student/live-classes/bookings/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: invoiceAccept, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },
@@ -346,7 +369,7 @@ export async function downloadStudentCourseInvoice(reference: string): Promise<R
   return fetch(
     `${cmsBaseUrl()}/student/orders/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: invoiceAccept, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },

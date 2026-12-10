@@ -1,0 +1,26 @@
+name: Build and verify the combined student frontend candidate without deploying
+on:
+  push:
+    branches: [qa/student-web-core-combined-20261210]
+permissions: {contents: read}
+jobs:
+  native-frontend:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Booking, video retry and available-sign-in regressions
+        run: node --test tests/booking-availability-identity.test.mjs tests/video-checkout-attempts.test.mjs tests/google-signin-provider-gate.test.mjs
+        working-directory: frontend
+      - name: Build native production-style student frontend
+        run: docker build -f deploy/aws/frontend.Dockerfile --label org.opencontainers.image.revision=$GITHUB_SHA --build-arg NEXT_PUBLIC_SITE_URL=https://example.test -t amaris-student-core-qa frontend
+      - name: Smoke the packaged frontend with no external backends or credentials
+        run: |
+          trap 'docker rm -f amaris-student-core-qa >/dev/null 2>&1 || true' EXIT
+          docker run -d --name amaris-student-core-qa -p 127.0.0.1:3210:3000 amaris-student-core-qa
+          for i in {1..15}; do
+            if curl -fsS --max-time 3 http://127.0.0.1:3210/health/ready; then exit 0; fi
+            sleep 2
+          done
+          exit 1

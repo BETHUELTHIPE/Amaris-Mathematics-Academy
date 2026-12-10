@@ -1,34 +1,42 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { CurriculumFields } from "@/components/site/curriculum-fields";
 import { resolveCurriculumFields } from "@/lib/school-curriculum.mjs";
+import { createVideoCheckoutAttempts } from "@/lib/video-checkout-attempts.mjs";
 import { FileUp, LoaderCircle, ShieldCheck } from "lucide-react";
 import type { VideoRequestCheckoutSession } from "@/lib/student-api";
 import { PayFastHostedCheckout } from "@/components/site/payfast-hosted-checkout";
 import type { VideoRequestPackage } from "@/lib/video-requests";
 
+const subscribeToHydration = () => () => {};
+const hydratedSnapshot = () => true;
+const serverSnapshot = () => false;
+
 export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[] }) {
   const [checkout, setCheckout] = useState<VideoRequestCheckoutSession | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [attempts] = useState(createVideoCheckoutAttempts);
+  const inFlight = useRef(false);
+  const hydrated = useSyncExternalStore(subscribeToHydration, hydratedSnapshot, serverSnapshot);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!hydrated || inFlight.current) return;
+    inFlight.current = true;
     setSubmitting(true);
     setError("");
     setCheckout(null);
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    data.set("idempotency_key", `video-${crypto.randomUUID().replaceAll("-", "")}`);
-    const files = data.getAll("documents").filter((value) => value instanceof File && value.size > 0);
-    data.delete("documents");
-    for (const file of files) data.append("documents", file);
-
     try {
+      const data = new FormData(event.currentTarget);
+      const files = data.getAll("documents").filter((value) => value instanceof File && value.size > 0);
+      data.delete("documents");
+      for (const file of files) data.append("documents", file);
       const selection = resolveCurriculumFields(data);
       data.set("level", selection.level);
       data.set("topic", selection.topic);
+      data.set("idempotency_key", await attempts.keyFor(data, files));
       const response = await fetch("/api/video-requests/checkout", {
         method: "POST",
         body: data,
@@ -42,6 +50,7 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "We could not create the video request.");
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   }
@@ -71,7 +80,7 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
 
   return (
     <form onSubmit={submit} className="min-w-0 rounded-[2rem] border border-[#dce4ef] bg-white p-7 shadow-[0_25px_75px_rgba(7,21,45,.08)] sm:p-9">
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+      <fieldset disabled={!hydrated || submitting} className="min-w-0 grid grid-cols-1 gap-5 sm:grid-cols-2">
         <CurriculumFields />
         <label className="grid gap-2 text-sm font-semibold">
           Video package
@@ -102,13 +111,14 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
             <span className="mt-2 block text-xs font-normal text-[#60708a]">Maximum 10 MB per file and 25 MB total. Documents stay private.</span>
           </span>
         </label>
-      </div>
+      </fieldset>
+      <noscript><p className="mt-4 text-sm">Enable JavaScript to prepare your secure video request.</p></noscript>
 
       {error && <div role="alert" className="mt-5 rounded-xl border border-[#e7a5ab] bg-[#fff1f2] p-4 text-sm text-[#9f2330]">{error}</div>}
 
-      <button disabled={submitting} type="submit" className="mt-7 flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white disabled:cursor-wait disabled:opacity-70">
+      <button disabled={!hydrated || submitting} type="submit" className="mt-7 flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white disabled:cursor-wait disabled:opacity-70">
         {submitting ? <LoaderCircle className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-        {submitting ? "Securing request…" : "Review secure payment"}
+        {!hydrated ? "Loading secure form…" : submitting ? "Securing request…" : "Review secure payment"}
       </button>
       <p className="mt-4 text-center text-xs leading-6 text-[#60708a]">Server-priced · private documents · verified payment required · student-only delivery</p>
     </form>

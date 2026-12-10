@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
+import { getSiteUrl } from "@/lib/supabase/config";
 import { libraryToken, LibraryError } from "@/lib/library-api";
 import { boundedBody, libraryFailure, privateLibraryHeaders } from "@/lib/library-http";
 
@@ -23,7 +24,8 @@ async function backend(reference: string, role: "student" | "tutor", init: Reque
 export async function POST(request: Request, { params }: Context): Promise<Response> {
   const { reference } = await params;
   try {
-    if (request.headers.get("origin") !== new URL(request.url).origin) throw new LibraryError(403, "Submit homework from the academy website.");
+    const siteOrigin = new URL(getSiteUrl()).origin;
+    if (request.headers.get("origin") !== siteOrigin) throw new LibraryError(403, "Submit homework from the academy website.");
     const allowed = await backend(reference, "student");
     if (!allowed.ok) throw new LibraryError(allowed.status, "Homework is not available for this booking.");
     const state = await allowed.json() as { assigned: boolean; submitted: boolean };
@@ -37,7 +39,7 @@ export async function POST(request: Request, { params }: Context): Promise<Respo
     const upload = new FormData();
     upload.append("file", file);
     const response = await backend(reference, "student", { method: "POST", body: upload });
-    const target = new URL("/book-online-live-class/confirmation", request.url);
+    const target = new URL("/book-online-live-class/confirmation", siteOrigin);
     target.searchParams.set("reference", reference);
     target.searchParams.set("homework", response.ok ? "saved" : "failed");
     return NextResponse.redirect(target, { status: 303, headers: privateLibraryHeaders });

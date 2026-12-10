@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
+import { getSiteUrl } from "@/lib/supabase/config";
 import { libraryRequest, libraryToken, LibraryError } from "@/lib/library-api";
 import { boundedBody, libraryFailure, privateLibraryHeaders } from "@/lib/library-http";
 
 export const dynamic = "force-dynamic";
 export async function POST(request: Request): Promise<Response> {
   try {
-    if (request.headers.get("origin") !== new URL(request.url).origin) throw new LibraryError(403, "Submit documents from the Amaris website.");
+    // The public HTTPS origin may differ from the internal AWS proxy URL.
+    if (request.headers.get("origin") !== new URL(getSiteUrl()).origin) throw new LibraryError(403, "Submit documents from the Amaris website.");
     const token = await libraryToken();
     // Check the Django-approved tutor role before buffering a large request.
     const approved = await libraryRequest("tutor", "", {}, token);
