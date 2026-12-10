@@ -46,12 +46,12 @@ type CmsBootstrap = {
 
 const cmsBaseUrl = process.env.CMS_API_URL?.replace(/\/$/, "");
 
-async function cmsFetch<T>(path: string): Promise<T | null> {
+async function cmsFetch<T>(path: string): Promise<T | null | undefined> {
   return cmsBaseUrl ? fetchPublishedCms<T>(cmsBaseUrl, path) : null;
 }
 
 const getManagedBootstrap = cache(async (): Promise<CmsBootstrap | null> =>
-  cmsFetch<CmsBootstrap>("/bootstrap/"),
+  (await cmsFetch<CmsBootstrap>("/bootstrap/")) ?? null,
 );
 
 function phoneHref(phone: string): string {
@@ -163,10 +163,11 @@ function mapCourse(course: CmsCourse): Course {
 
 export async function getManagedCourses(): Promise<Course[]> {
   const response = await cmsFetch<Paginated<CmsCourse>>("/courses/?page_size=100");
-  return response?.results?.length ? response.results.map(mapCourse) : courses;
+  return Array.isArray(response?.results) ? response.results.map(mapCourse) : courses;
 }
 
 export async function getManagedCourse(slug: string): Promise<Course | undefined> {
   const course = await cmsFetch<CmsCourse>(`/courses/${encodeURIComponent(slug)}/`);
+  if (course === undefined) return undefined;
   return course ? mapCourse(course) : courses.find((item) => item.slug === slug);
 }
