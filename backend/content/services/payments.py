@@ -281,9 +281,11 @@ def _fulfill_verified_payment(payment: Payment) -> None:
         course=payment.course,
         defaults={"status": Enrollment.Status.ACTIVE},
     )
-    if enrollment.status not in {Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED}:
-        enrollment.status = Enrollment.Status.ACTIVE
-        enrollment.save(update_fields=["status", "updated_at"])
+    if enrollment.status not in {Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED} or enrollment.subscription_progress:
+        if enrollment.status not in {Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED}:
+            enrollment.status = Enrollment.Status.ACTIVE
+        enrollment.subscription_progress = False
+        enrollment.save(update_fields=["status", "subscription_progress", "updated_at"])
 
     if payment.enrollment_id != enrollment.pk:
         payment.enrollment = enrollment

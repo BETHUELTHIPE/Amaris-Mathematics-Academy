@@ -4,7 +4,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from django.core.files.storage import storages
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, Subquery
-from django.http import FileResponse
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -40,6 +40,7 @@ from .serializers import (
 from .services.course_media import lesson_playback_url
 from .services.invoices import InvoiceArchiveError, archive_invoice_pdf, invoice_storage_path
 from .services.payments import PaymentSecurityError, _payfast_mode, create_checkout, process_payfast_notification
+from .services.subscriptions import active_course_access
 
 
 class CheckoutRequestSerializer(serializers.Serializer):
@@ -103,45 +104,83 @@ def _paid_enrollments(student):
         amount__gt=0,
     )
     return Enrollment.objects.filter(
-        Exists(verified_purchase),
+        Q(Exists(verified_purchase)) | active_course_access(student, 'course__'),
         student=student,
         status__in=(Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED),
     )
 
 
+def _enrollment_for_access(student, course_slug, *, write=False):
+    existing = _paid_enrollments(student).select_related("course", "last_lesson", "last_lesson__module")
+    if write:
+        # Lock only Enrollment; related last-lesson records are nullable.
+        existing = existing.select_for_update(of=("self",))
+    row = existing.filter(course__slug=course_slug).first()
+    if row:
+        return row
+    course = get_object_or_404(Course.objects.filter(active_course_access(student)), slug=course_slug)
+    prior = Enrollment.objects.filter(student=student, course=course)
+    if write:
+        # Student-level serialization is shared with settlement and booking requests.
+        from .models import StudentRecord
+
+        StudentRecord.objects.select_for_update().get(pk=student.pk)
+        course = get_object_or_404(Course.objects.filter(active_course_access(student)), pk=course.pk)
+        row, _ = prior.select_for_update().get_or_create(
+            student=student, course=course,
+            defaults={"status": Enrollment.Status.ACTIVE, "subscription_progress": True}
+        )
+        if row.status != Enrollment.Status.ACTIVE and row.status != Enrollment.Status.COMPLETED:
+            raise Http404()
+        return row
+    if prior.exists():
+        raise Http404()
+    return Enrollment(student=student, course=course, status=Enrollment.Status.ACTIVE, subscription_progress=True)
+
+
 class StudentCoursesView(StudentAPIView):
     @extend_schema(responses=StudentCourseEnrollmentSerializer(many=True))
     def get(self, request):
+        first_lesson = Lesson.objects.filter(
+            Q(publish_at__isnull=True) | Q(publish_at__lte=timezone.now()),
+            module__is_published=True,
+            is_published=True,
+        ).order_by("module__order", "order", "id")
         enrollments = (
             _paid_enrollments(self.student)
             .select_related("course", "last_lesson", "last_lesson__module")
-            .annotate(
-                first_lesson_slug=Subquery(
-                    Lesson.objects.filter(
-                        Q(publish_at__isnull=True) | Q(publish_at__lte=timezone.now()),
-                        module__course_id=OuterRef("course_id"),
-                        module__is_published=True,
-                        is_published=True,
-                    )
-                    .order_by("module__order", "order", "id")
-                    .values("slug")[:1]
-                )
-            )
+            .annotate(first_lesson_slug=Subquery(
+                first_lesson.filter(module__course_id=OuterRef("course_id")).values("slug")[:1]
+            ))
             .order_by("-enrolled_at")
         )
-        return Response(
-            [
-                {
-                    "course": {
-                        "slug": enrollment.course.slug,
-                        "title": enrollment.course.title,
-                        "first_lesson_slug": enrollment.first_lesson_slug or "",
-                    },
-                    "resume": _resume_payload(enrollment),
-                }
-                for enrollment in enrollments
-            ]
+        rows = [
+            {
+                "course": {
+                    "slug": enrollment.course.slug, "title": enrollment.course.title,
+                    "first_lesson_slug": enrollment.first_lesson_slug or "",
+                },
+                "resume": _resume_payload(enrollment),
+            }
+            for enrollment in enrollments
+        ]
+        # Derive eligible courses without writing enrollment rows on a dashboard GET.
+        included = (
+            Course.objects.filter(active_course_access(self.student))
+            .exclude(enrollments__student=self.student)
+            .annotate(first_lesson_slug=Subquery(
+                first_lesson.filter(module__course_id=OuterRef("pk")).values("slug")[:1]
+            ))
+            .order_by("title", "pk")[:100]
         )
+        for course in included:
+            rows.append({
+                "course": {"slug": course.slug, "title": course.title, "first_lesson_slug": course.first_lesson_slug or ""},
+                "resume": _resume_payload(Enrollment(
+                    student=self.student, course=course, status=Enrollment.Status.ACTIVE, subscription_progress=True
+                )),
+            })
+        return Response(rows)
 
 
 class StudentOrdersView(StudentAPIView):
@@ -342,10 +381,7 @@ class StudentCourseInvoiceDownloadView(StudentAPIView):
 class StudentLessonView(StudentAPIView):
     @extend_schema(responses=StudentLessonResponseSerializer)
     def get(self, request, course_slug: str, lesson_slug: str):
-        enrollment = get_object_or_404(
-            _paid_enrollments(self.student).select_related("course"),
-            course__slug=course_slug,
-        )
+        enrollment = _enrollment_for_access(self.student, course_slug)
         lesson = get_object_or_404(
             Lesson.objects.select_related("module", "video"),
             Q(publish_at__isnull=True) | Q(publish_at__lte=timezone.now()),
@@ -579,10 +615,7 @@ class ProgressView(StudentAPIView):
         values = serializer.validated_data
 
         with transaction.atomic():
-            enrollment = get_object_or_404(
-                _paid_enrollments(self.student).select_for_update().select_related("course"),
-                course__slug=values["course_slug"],
-            )
+            enrollment = _enrollment_for_access(self.student, values["course_slug"], write=True)
             lesson = get_object_or_404(
                 Lesson.objects.select_related("module"),
                 Q(publish_at__isnull=True) | Q(publish_at__lte=timezone.now()),
@@ -606,10 +639,7 @@ class ProgressView(StudentAPIView):
 class ResumeView(StudentAPIView):
     @extend_schema(responses=ResumeSerializer)
     def get(self, request, course_slug: str):
-        enrollment = get_object_or_404(
-            _paid_enrollments(self.student).select_related("course", "last_lesson", "last_lesson__module"),
-            course__slug=course_slug,
-        )
+        enrollment = _enrollment_for_access(self.student, course_slug)
         return Response(_resume_payload(enrollment))
 
 

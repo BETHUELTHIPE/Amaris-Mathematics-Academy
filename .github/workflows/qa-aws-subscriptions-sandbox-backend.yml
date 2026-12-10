@@ -1,0 +1,67 @@
+name: AWS subscription Sandbox backend and migration contract
+on:
+  push:
+    branches: [feat/aws-subscriptions-sandbox-backend-20261210]
+    paths: ['backend/**', '.github/workflows/qa-aws-subscriptions-sandbox-backend.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    name: PostgreSQL and Valkey source tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: qa_amaris
+          POSTGRES_DB: qa_amaris
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qa_amaris -d qa_amaris"
+          --health-interval 5s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 4s --health-retries 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: 'false'
+      DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1,testserver'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      DATABASE_URL: 'postgresql://qa_amaris@127.0.0.1:5432/qa_amaris'
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      DJANGO_CACHE_URL: 'redis://127.0.0.1:6379/0'
+      DJANGO_PUBLIC_CACHE_URL: 'redis://127.0.0.1:6379/1'
+      CELERY_BROKER_URL: 'redis://127.0.0.1:6379/2'
+      CELERY_RESULT_BACKEND: 'redis://127.0.0.1:6379/3'
+      EMAIL_BACKEND: 'django.core.mail.backends.locmem.EmailBackend'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Run migration invariants and full source suite
+        run: |
+          set -euo pipefail
+          export DJANGO_SECRET_KEY="$(openssl rand -hex 48)"
+          python -m pip install -r requirements-dev.txt
+          python manage.py check --deploy --fail-level ERROR
+          python manage.py makemigrations --check --dry-run
+          python manage.py collectstatic --noinput
+          python manage.py test content.test_subscriptions_sandbox --noinput --verbosity 2
+          python manage.py test --noinput
+      - name: Enforce the existing release OpenAPI schema contract
+        run: |
+          export DJANGO_SECRET_KEY="$(openssl rand -hex 48)"
+          python manage.py spectacular --validate --fail-on-warn --file "$RUNNER_TEMP/backend-candidate-openapi.yml"
+

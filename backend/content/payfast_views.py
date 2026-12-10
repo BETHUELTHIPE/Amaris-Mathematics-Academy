@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from .serializers import ErrorDetailSerializer, PayFastITNRequestSerializer, PayFastITNStatusSerializer
 from .services.live_classes import process_live_class_notification
 from .services.payments import HttpPayFastVerificationGateway, process_payfast_notification
+from .services.subscriptions import process_subscription_notification
 from .services.video_requests import process_video_request_notification
 
 DEFAULT_PAYFAST_NETWORKS = (
@@ -68,6 +69,8 @@ class PayFastITNView(APIView):
         local_reference = str(payload.get("m_payment_id", ""))
         if local_reference.startswith("LCB-"):
             result = process_live_class_notification(payload, gateway=gateway)
+        elif local_reference.startswith("SUB-"):
+            result = process_subscription_notification(payload, gateway=gateway)
         elif local_reference.startswith("VRQ-"):
             result = process_video_request_notification(payload, gateway=gateway)
         else:
