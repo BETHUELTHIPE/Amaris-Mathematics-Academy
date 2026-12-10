@@ -258,7 +258,7 @@ jobs:
           assets=VideoAsset.objects.filter(title__startswith="Load fixture ")
           bookings=LiveClassBooking.objects.filter(reference__in=[ref for ref, token in refs])
           if len(refs)==20:
-              assert len(set(refs))==20 and LiveClassBooking.objects.count()==20 and assets.count()==20 and not assets.filter(is_live=True).exists()
+              assert len(set(refs))==20 and LiveClassBooking.objects.count()==20 and assets.count()==20 and not assets.filter(is_published=True).exists()
               assert bookings.filter(status="confirmed").count()==20
               deadline=time.monotonic()+95
               while time.monotonic()<deadline:
@@ -267,6 +267,7 @@ jobs:
                   if sent==20: break
                   time.sleep(2)
               assert sent==20,f"confirmed email markers complete for {sent}/20"
+          print("SMTP_MARKERS",sent,flush=True)
               def verify_receipt(pair):
                   ref,student=pair
                   path="/api/v1/student/live-classes/bookings/"+ref+"/invoice/"
