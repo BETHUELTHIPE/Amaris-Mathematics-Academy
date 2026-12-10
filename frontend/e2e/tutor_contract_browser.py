@@ -56,7 +56,7 @@ def accept_status(id_, payload, actor):
 
 
 def admin_log_in(page, username):
-    page.goto(DJANGO + "/admin/login/")
+    page.goto(DJANGO + "/admin/login/?next=/admin/")
     page.locator('[name="username"]').fill(username)
     page.locator('[name="password"]').fill(PASSWORD)
     page.locator('form :is(input, button)[type="submit"]').click()
@@ -171,7 +171,7 @@ def main():
                 print("PASS Beat → Valkey → Celery retried the failed backup; both archive copies and one branded admin email matched the PDF exactly.", flush=True)
 
                 page.goto(DJANGO + ADMIN_PATH + f"{row.id}/change/")
-                expect(page.locator(".field-signed_name")).to_contain_text(SIGNER)
+                expect(page.locator(".form-group.field-signed_name")).to_contain_text(SIGNER)
                 link = page.get_by_role("link", name="Download signed PDF", exact=False)
                 if link.count() == 0:
                     print("GAP: signed record is visible in Django Admin but there is no signed-PDF download link there.", flush=True)
