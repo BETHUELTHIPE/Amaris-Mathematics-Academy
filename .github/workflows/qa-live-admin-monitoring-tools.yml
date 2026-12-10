@@ -1,0 +1,158 @@
+name: Test each private monitoring tool through live staging Django Admin
+on:
+  push:
+    branches: [qa/aws-admin-monitoring-tools-e2e-20261210]
+    paths: [.github/workflows/qa-live-admin-monitoring-tools.yml]
+permissions: {}
+jobs:
+  admin-tool-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Walk the actual role-controlled tool routes on each staging replica
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/amaris-admin-live-monitor-tools.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          container="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web)"
+          [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
+          image="$(docker inspect --format '{{.Config.Image}}' "$container")"
+          [[ "$image" == *@sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1 ]]
+          docker exec -i "$container" python -c 'import os, sys; from pathlib import Path; runtime = dict(field.split(b"=", 1) for field in Path("/proc/1/environ").read_bytes().split(b"\0") if b"=" in field); os.execve(sys.executable, [sys.executable, "manage.py", "shell", "--interface", "python"], runtime)' <<'PYTHON'
+          import json, re, time
+          from secrets import token_urlsafe
+          from urllib.parse import urlencode, urlsplit
+          from django.conf import settings
+          from django.contrib.auth import get_user_model
+          from django.db import transaction
+          from django.test import Client
+          from django.urls import reverse
+
+          host="16.171.164.5"
+          assert settings.SUPABASE_PROJECT_REF=="atyhhjwwxgzeurnwayay" and host in settings.ALLOWED_HOSTS
+          origin="https://"+host
+          options={"secure":True,"HTTP_HOST":host}
+          root="/admin/monitoring/"
+          tool_names=("grafana","prometheus","flower")
+          prom=root+"prometheus/api/v1/query?"+urlencode({"query":"up"})
+          graf=root+"grafana/api/ds/query"
+          flower=root+"flower/api/workers?refresh=false"
+          checks=[]
+          def outcome(name, valid, extra=""):
+              checks.append(bool(valid))
+              print(("PASS" if valid else "FAIL")+": "+name+(" "+str(extra) if extra else ""),flush=True)
+          def json_data(response):
+              try:
+                  value=json.loads(response.content)
+                  return value if isinstance(value,dict) else {}
+              except (TypeError, ValueError):
+                  return {}
+          def private(response):
+              return "private" in response.get("Cache-Control","") and "no-store" in response.get("Cache-Control","")
+          def get(client,path):
+              return client.get(path,**options)
+          def signin(staff):
+              c=Client(enforce_csrf_checks=True,raise_request_exception=False)
+              password=token_urlsafe(40)
+              u=get_user_model().objects.create_user(username="monitor-tools-qa-"+token_urlsafe(12),
+                       password=password,is_active=True,is_staff=True,is_superuser=staff)
+              login=reverse("admin:login")
+              assert get(c,login).status_code==200
+              resp=c.post(login, data={"username":u.get_username(),"password":password,
+                     "csrfmiddlewaretoken":c.cookies["csrftoken"].value},HTTP_ORIGIN=origin,**options)
+              assert resp.status_code==302 and "_auth_user_id" in c.session
+              return c
+          def landing(c,name):
+              path=root+name+"/"
+              r=get(c,path)
+              for step in range(4):
+                  if r.status_code not in (301,302,303,307,308): break
+                  dest=r.get("Location","")
+                  if not dest.startswith(path) or urlsplit(dest).netloc: break
+                  r=get(c,dest)
+              outcome(name+" console HTML through Django",r.status_code==200 and "text/html" in r.get("Content-Type","") and private(r),f"HTTP {r.status_code}")
+              if r.status_code==200:
+                  refs=re.findall(rb'(?:src|href)=["\x27]([^"\x27 ]+\.(?:js|css)(?:\?[^"\x27 ]*)?)["\x27]',r.content,re.I)
+                  src=[item.decode() for item in refs if item.startswith(path.encode())]
+                  if src:
+                      asset=get(c,src[0])
+                      outcome(name+" linked asset through Django",asset.status_code==200 and private(asset),f"HTTP {asset.status_code}")
+                  else:
+                      print("INFO: no same-tool static asset found in "+name+" landing markup",flush=True)
+          paths=[root,*(root+t+"/" for t in tool_names),prom,graf,flower]
+          anon=Client(enforce_csrf_checks=True,raise_request_exception=False)
+          outcome("all anonymous direct tool URLs require login", all(get(anon,p).status_code==302 for p in paths))
+          with transaction.atomic():
+              try:
+                  staff=signin(False)
+                  outcome("all ordinary staff direct tool URLs denied",all(get(staff,p).status_code==403 for p in paths))
+                  outcome("ordinary staff Admin index omits monitoring link",root.encode() not in get(staff,"/admin/").content)
+                  c=signin(True)
+                  page=get(c,root)
+                  active={row.get("name",row.get("slug","")) for row in page.context_data.get("monitoring_services",[])}
+                  outcome("signed-in superuser links all three private tools",page.status_code==200 and all((root+t+"/").encode() in page.content for t in tool_names),f"HTTP {page.status_code}")
+                  for t in tool_names: landing(c,t)
+                  p=get(c,prom)
+                  d=json_data(p)
+                  rows=d.get("data",{}).get("result",[])
+                  outcome("Prometheus real up query",p.status_code==200 and private(p) and d.get("status")=="success" and isinstance(rows,list) and bool(rows),f"HTTP {p.status_code}; series={len(rows)}")
+                  h=get(c,root+"grafana/api/health")
+                  outcome("Grafana database health via Django",h.status_code==200 and private(h) and json_data(h).get("database")=="ok",f"HTTP {h.status_code}")
+                  now=int(time.time()*1000)
+                  payload={"from":str(now-300000),"to":str(now),"queries":[{"refId":"A","expr":"up","instant":True,"range":False,"intervalMs":1000,"maxDataPoints":60,"datasource":{"type":"prometheus","uid":"amaris-prometheus"}}]}
+                  gx=c.post(graf,json.dumps(payload),content_type="application/json",HTTP_ORIGIN=origin,**options)
+                  results=json_data(gx).get("results",{}).get("A",{})
+                  frames=results.get("frames",[])
+                  points=sum(len(column) for f in frames for column in f.get("data",{}).get("values",[]) if isinstance(column,list))
+                  outcome("Grafana same-origin datasource reads real Prometheus",gx.status_code==200 and private(gx) and not results.get("error") and points>0,f"HTTP {gx.status_code}; frames={len(frames)}; values={points}")
+                  cross=c.post(graf,json.dumps(payload),content_type="application/json",HTTP_ORIGIN="https://cross-origin.invalid",**options)
+                  outcome("Grafana cross-origin query rejected",cross.status_code==403)
+                  f=get(c,flower)
+                  workers=json_data(f)
+                  outcome("Flower live worker inventory via Django",f.status_code==200 and private(f) and bool(workers),f"HTTP {f.status_code}; workers={len(workers)}")
+                  outcome("tool mutation method blocked",c.post(root+"flower/workers",data={},**options).status_code in (403,405))
+              finally:
+                  transaction.set_rollback(True)
+          print("Synthetic staff credentials and sessions rolled back.",flush=True)
+          if not all(checks):
+              raise AssertionError(f"{checks.count(False)} monitoring checks failed")
+          PYTHON
+          HOST
+          failures=0
+          for host in i-02855f007d15af597 i-04918fba31c9802e5; do
+            if ! bash deploy/aws/ecs/run-on-host.sh "$host" "$script"; then failures=$((failures+1)); fi
+          done
+          for path in /admin/monitoring/ /admin/monitoring/grafana/ /admin/monitoring/prometheus/ /admin/monitoring/flower/; do
+            code="$(curl --max-time 12 -sS -o /dev/null -w '%{http_code}' "https://16.171.164.5$path")"
+            echo "Public unauthenticated $path: HTTP $code"
+            [[ "$code" == 302 ]] || failures=$((failures+1))
+          done
+          test "$failures" -eq 0
