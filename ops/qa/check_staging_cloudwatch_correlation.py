@@ -39,7 +39,15 @@ def collected(logs, request_id, start):
         PaginationConfig={"MaxItems": 100},
     ):
         for item in page.get("events", []):
-            for text in EVENT.findall(item.get("message", "")):
+            message = item.get("message", "")
+            payloads = [message]
+            try:
+                envelope = json.loads(message)
+                if isinstance(envelope, dict):
+                    payloads.extend(v for k, v in envelope.items() if k in ("log", "message") and isinstance(v, str))
+            except json.JSONDecodeError:
+                pass
+            for text in (text for payload in payloads for text in EVENT.findall(payload)):
                 try:
                     event = json.loads(text)
                 except json.JSONDecodeError:
