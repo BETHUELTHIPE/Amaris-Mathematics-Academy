@@ -3,7 +3,7 @@ name: Sealed Django student reschedule isolation and concurrency
 on:
   push:
     branches: [qa/aws-student-reschedule-sealed-20261210]
-    paths: [.github/workflows/aws-dec10-sealed-student-reschedule-isolated.yml]
+    paths: [.github/workflows/aws-dec10-sealed-student-reschedule-isolated.yml, backend/content/student_reschedule_candidate.py, backend/content/test_student_reschedule_candidate.py]
 
 permissions:
   contents: read
@@ -51,4 +51,4 @@ jobs:
         run: |
           python -m pip install --quiet -r requirements-dev.txt
           python manage.py makemigrations --check --dry-run
-          python manage.py test content.test_student_reschedule_candidate --verbosity 2 --noinput
+          python manage.py test content.test_student_reschedule_candidate content.test_live_classes --verbosity 2 --noinput
