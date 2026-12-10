@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { fetchDjango } from "@/lib/request-correlation";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
 import { getVerifiedStudentAccessToken, requireVerifiedStudent } from "@/lib/auth";
@@ -188,7 +189,7 @@ const accessToken = cache(async function accessToken(): Promise<string> {
 
 async function studentFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await accessToken();
-  const response = await fetch(`${cmsBaseUrl()}${path}`, {
+  const response = await fetchDjango(`${cmsBaseUrl()}${path}`, {
     ...init,
     headers: {
       Accept: "application/json",
@@ -274,7 +275,7 @@ export async function createStudentVideoRequestCheckout(
   formData: FormData,
 ): Promise<VideoRequestCheckoutSession> {
   const token = await accessToken();
-  const response = await fetch(`${cmsBaseUrl()}/student/video-requests/checkout/`, {
+  const response = await fetchDjango(`${cmsBaseUrl()}/student/video-requests/checkout/`, {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -304,7 +305,7 @@ export async function getStudentVideoRequest(reference: string): Promise<Student
 
 export async function downloadStudentVideoRequestInvoice(reference: string): Promise<Response> {
   const token = await accessToken();
-  return fetch(
+  return fetchDjango(
     `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/invoice/`,
     {
       headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
@@ -316,7 +317,7 @@ export async function downloadStudentVideoRequestInvoice(reference: string): Pro
 
 export async function streamStudentRequestedVideo(reference: string): Promise<Response> {
   const token = await accessToken();
-  return fetch(
+  return fetchDjango(
     `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
     {
       headers: { Accept: "video/mp4", Authorization: `Bearer ${token}` },
@@ -328,7 +329,7 @@ export async function streamStudentRequestedVideo(reference: string): Promise<Re
 
 export async function downloadStudentLiveClassInvoice(reference: string): Promise<Response> {
   const token = await accessToken();
-  return fetch(
+  return fetchDjango(
     `${cmsBaseUrl()}/student/live-classes/bookings/${encodeURIComponent(reference)}/invoice/`,
     {
       headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
@@ -340,7 +341,7 @@ export async function downloadStudentLiveClassInvoice(reference: string): Promis
 
 export async function downloadStudentCourseInvoice(reference: string): Promise<Response> {
   const token = await accessToken();
-  return fetch(
+  return fetchDjango(
     `${cmsBaseUrl()}/student/orders/${encodeURIComponent(reference)}/invoice/`,
     {
       headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
