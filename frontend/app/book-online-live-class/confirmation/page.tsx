@@ -103,6 +103,13 @@ export default async function LiveClassConfirmationPage({
                 {booking.invoice_number && <div><dt className="font-semibold">Invoice</dt><dd className="mt-1 text-[#60708a]">{booking.invoice_number}</dd></div>}
               </dl>
 
+              {booking.status === "confirmed" && (
+                <Link href={`/book-online-live-class/reschedule?reference=${encodeURIComponent(reference)}`}
+                  className="mt-4 flex min-h-11 w-full items-center justify-center rounded-full border border-[#b7c5d8] px-4 py-2 text-center text-sm font-bold text-[#0b2a5b]">
+                  Request a new class time
+                </Link>
+              )}
+
               {confirmed && booking.zoom_join_url && (
                 <a
                   href={booking.zoom_join_url}
