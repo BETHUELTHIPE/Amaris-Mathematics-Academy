@@ -1,4 +1,4 @@
-name: QA | exact staging Library tutor upload admin publication and student download
+name: QA | staged Library origin regression and candidate browser fulfilment
 on:
   push:
     branches: [qa/aws-student-library-fulfilment-20261210]
@@ -34,6 +34,17 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1377ad7bacd315f1e478b62bed4e7466962e0916
+          path: library-fix
+          persist-credentials: false
+      - name: Build exact Library origin-only frontend candidate
+        working-directory: library-fix
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1377ad7bacd315f1e478b62bed4e7466962e0916
+          docker build -f deploy/aws/frontend.Dockerfile --label 'org.opencontainers.image.revision=1377ad7bacd315f1e478b62bed4e7466962e0916' --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 -t amaris-library-candidate:front frontend
       - name: Pin actual current stage artifacts and prepare disposable verified test accounts
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN || secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
@@ -68,7 +79,7 @@ jobs:
           repo="${img%%:*}"; repo="${repo%%@*}"
           [[ "$repo" == "$registry/"* ]]
           frontend="$repo@sha256:9c168fd1861c84dcce5634d1f905b3fd0051f1227d8350d81119a5900bbad488"
-          trap 'docker rm -f student-e2e-{api,db,kv,front} >/dev/null 2>&1 || true; docker network rm student-e2e >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true; rm -f "$QA_SHARED_ENV"' EXIT
+          trap 'docker rm -f student-e2e-{api,db,kv,front,baseline} >/dev/null 2>&1 || true; docker network rm student-e2e >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true; rm -f "$QA_SHARED_ENV"' EXIT
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
           timeout 90s docker pull "$backend"
           timeout 90s docker pull "$frontend"
@@ -99,9 +110,11 @@ jobs:
             -v "$GITHUB_WORKSPACE/deploy/aws/qa-library/ledger.py:/tmp/qa-library-ledger.py:ro" \
             "$backend" gunicorn amaris_cms.asgi:application --config /app/gunicorn.conf.py
           docker exec student-e2e-api python manage.py migrate --noinput --verbosity 0
-          docker run -d --name student-e2e-front --network student-e2e -p 127.0.0.1:3101:3000 \
+          docker run -d --name student-e2e-baseline --network student-e2e -p 127.0.0.1:3102:3000 \
             --env-file "$QA_SHARED_ENV" -e CMS_API_URL=http://student-e2e-api:8000/api/v1 -e SITE_URL=https://16.171.164.5 "$frontend"
-          for endpoint in 8100/health/ready/ 3101/login; do
+          docker run -d --name student-e2e-front --network student-e2e -p 127.0.0.1:3101:3000 \
+            --env-file "$QA_SHARED_ENV" -e CMS_API_URL=http://student-e2e-api:8000/api/v1 -e SITE_URL=https://16.171.164.5 amaris-library-candidate:front
+          for endpoint in 8100/health/ready/ 3101/login 3102/login; do
             for attempt in {1..30}; do
               if curl -fsS --max-time 4 "http://localhost:$endpoint" >/dev/null; then break; fi
               [[ "$attempt" -lt 30 ]]

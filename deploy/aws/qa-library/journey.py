@@ -14,6 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 ORIGIN = "https://16.171.164.5"
 FRONT = "http://127.0.0.1:3101"
+BASELINE = "http://127.0.0.1:3102"
 BACK = "http://127.0.0.1:8100"
 FIXTURE = b"Amaris synthetic Library worksheet\nDifferentiate x^2.\n"
 TITLE = "QA FULFILLED ALGEBRA WORKSHEET"
@@ -52,10 +53,10 @@ def test():
             print(f"Isolated Django Library role {kind}: HTTP {error.code}.", flush=True)
             raise AssertionError("exact backend Library role probe failed") from None
 
-    def forward(route):
+    def forward(route, frontend):
         url = urlsplit(route.request.url)
         assert url.scheme == "https" and url.netloc == urlsplit(ORIGIN).netloc
-        host = BACK if url.path.startswith("/admin/") or url.path.startswith("/static/") else FRONT
+        host = BACK if url.path.startswith("/admin/") or url.path.startswith("/static/") else frontend
         headers = {
             **route.request.all_headers(),
             "host": url.netloc,
@@ -73,15 +74,15 @@ def test():
             print(f"Library {route.request.method}: HTTP {response.status}.", flush=True)
         route.fulfill(response=response)
 
-    def new_page(browser):
+    def new_page(browser, frontend=FRONT):
         context = browser.new_context(viewport={"width": 390, "height": 844}, service_workers="block", accept_downloads=True)
         context.route("**/*", lambda route: route.abort())
-        context.route(ORIGIN + "/**", forward)
+        context.route(ORIGIN + "/**", lambda route: forward(route, frontend))
         context.set_default_timeout(28_000)
         return context.new_page()
 
-    def signin(browser, role, tutor=False):
-        page = new_page(browser)
+    def signin(browser, role, tutor=False, frontend=FRONT):
+        page = new_page(browser, frontend)
         page.goto(ORIGIN + ("/tutor/login" if tutor else "/login?next=%2Fdashboard"), wait_until="domcontentloaded")
         form = page.locator('form:has(input[name="password"])')
         form.locator('input[name="email"]').fill(os.environ[f"{role}_QA_EMAIL"])
@@ -111,6 +112,25 @@ def test():
         browser = playwright.chromium.launch(
             env={k: os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL","TZ","TMPDIR") if k in os.environ}
         )
+        baseline = signin(browser, "TUTOR", tutor=True, frontend=BASELINE)
+        baseline.goto(ORIGIN+"/tutor/dashboard/library", wait_until="domcontentloaded")
+        rejection = baseline.evaluate("""async () => {
+            const response=await fetch('/api/library/upload',{method:'POST',body:new FormData()});
+            return [response.status, (await response.json()).detail];
+        }""")
+        assert rejection == [403, "Submit documents from the Amaris website."], "baseline 403 cause was not the proxy origin guard"
+        print("REPRODUCED: exact deployed frontend returned its cross-origin rejection for the real approved tutor public HTTPS origin.", flush=True)
+        baseline.context.close()
+        for tail, method in (("/upload","POST"),("/ae487578-a932-4940-8778-fdb2a633631e","PATCH")):
+            try:
+                request=Request(FRONT+"/api/library"+tail,method=method,data=b"{}",
+                                headers={"Origin":"https://example.test","Content-Type":"application/json"})
+                urlopen(request,timeout=10)
+            except HTTPError as blocked:
+                assert blocked.code==403
+            else:
+                raise AssertionError("foreign origin accepted a Library mutation")
+        print("PASS: patched upload and publication both deny a different public origin.",flush=True)
         student = signin(browser, "OWNER")
         tutor = signin(browser, "TUTOR", tutor=True)
         library(student, False)
