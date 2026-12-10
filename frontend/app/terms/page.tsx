@@ -10,6 +10,7 @@ const sections = [
   ["Courses and access", "Course access is personal and may not be shared, copied or redistributed. Access begins only after the applicable payment has been verified."],
   ["Learning materials", "Videos, notes, worked examples and assessments remain the intellectual property of Amaris Mathematics Academy or its licensors."],
   ["Payments and support", "Course prices are shown in South African rand. Payment, refund and access questions should be sent to the academy using the contact details below."],
+  ["Amaris Assistant", "The assistant explains published academy information and may make mistakes. Confirm important details directly with the academy. Use only your own account and do not enter passwords, card details or verification codes. See the privacy policy for how saved chats are handled."],
   ["Responsible use", "You may not attempt to bypass authentication, access another student's information or interfere with the website or its learning services."],
 ];
 
