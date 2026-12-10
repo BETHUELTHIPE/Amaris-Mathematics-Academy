@@ -1,0 +1,75 @@
+name: Observe live AWS staging frontend requests from Chromium
+on:
+  push:
+    branches: [qa/aws-staging-cloudwatch-trace-20261210]
+    paths: [.github/workflows/qa-aws-monitoring-browser.yml]
+permissions: {}
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Open website routes without signing in or submitting forms
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -q playwright==1.56.0
+          python -m playwright install --with-deps chromium
+          python -u - <<'PY'
+          import json,uuid,time
+          from urllib.parse import urlsplit
+          from collections import Counter
+          from playwright.sync_api import sync_playwright
+          BASE="https://16.171.164.5"
+          TAG="AMR-QA-BR-"+uuid.uuid4().hex[:10].upper()
+          paths=["/","/courses","/courses/university-calculus-foundations","/announcements","/book-online-live-class","/request-a-video",
+                 "/login","/register","/dashboard","/dashboard/orders","/dashboard/library","/tutor/dashboard","/tutor/dashboard/personnel",
+                 "/tutor/dashboard/library","/ai-guide","/admin/login/"]
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              ctx=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844})
+              def allow(route):
+                  req=route.request
+                  host=urlsplit(req.url).hostname
+                  if host!="16.171.164.5" or req.method not in ("GET","HEAD"):
+                      return route.abort()
+                  return route.continue_(headers={**req.headers,"X-Correlation-ID":TAG})
+              ctx.route("**/*",allow)
+              page=ctx.new_page()
+              events=[]
+              def observed(r):
+                  if urlsplit(r.url).hostname=="16.171.164.5":
+                      events.append({"kind":r.request.resource_type,"path":urlsplit(r.url).path,"status":r.status,
+                         "correlated":r.headers.get("x-correlation-id")==TAG})
+              page.on("response",observed)
+              outcomes=[]
+              for path in paths:
+                  events.clear()
+                  s=time.monotonic()
+                  try:
+                      r=page.goto(BASE+path,wait_until="domcontentloaded",timeout=14000)
+                      try: page.locator("h1").first.wait_for(state="attached", timeout=3000)
+                      except Exception:pass
+                      page.wait_for_timeout(350)
+                      d={"route":path,"final":urlsplit(page.url).path,"initial_status":r.status if r else 0,
+                          "dom_ms":round((time.monotonic()-s)*1000),"document_or_api_with_id":sum(e["correlated"] and e["kind"] in ("document","fetch","xhr") for e in events),
+                          "requests":dict(Counter(e["kind"] for e in events)),"same_origin_server_errors":[(e["kind"],e["path"],e["status"]) for e in events if 500<=e["status"]<=599]}
+                  except Exception as e:
+                      d={"route":path,"error":type(e).__name__}
+                  print("CHROMIUM",json.dumps(d),flush=True)
+                  outcomes.append(d)
+              browser.close()
+          with open("amaris-browser-trace.json","w") as fp:json.dump(outcomes,fp,indent=2)
+          print("CHROMIUM_TOTAL",sum(x.get("initial_status") in (200,302,303,307,308) for x in outcomes),len(outcomes),flush=True)
+          
+          PY
+      - name: Save sanitized browser request inventory
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: amaris-browser-request-evidence
+          path: amaris-browser-trace.json
+          retention-days: 30
