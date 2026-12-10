@@ -36,6 +36,17 @@ export async function POST(request: Request) {
     }
     const body = JSON.parse(raw + decoder.decode()) as Record<string, unknown> | null;
     const action = body?.action;
+    const multipart = typeof action === "string" ? /^(request-)?multipart-(start|sign-parts|complete|cancel)$/.exec(action) : null;
+    if (body && multipart) {
+      const segment = multipart[1] ? "requested-videos" : "videos";
+      const operation = multipart[2];
+      const payload = operation === "start" ? {
+        request_id: body.request_id, filename: body.filename, size: body.size, title: body.title,
+      } : { asset_id: body.asset_id, ticket: body.ticket, ...(operation === "sign-parts" ? { numbers: body.numbers } : {}) };
+      const timeoutMs = operation === "complete" ? 120_000 : 12_000;
+      return result(await tutorFetch(`/tutor/${segment}/multipart/${operation}/`, "POST", payload, timeoutMs),
+        operation === "start" ? 201 : 200);
+    }
     if (!body || (action !== "start" && action !== "finish" && action !== "request-start" && action !== "request-finish")) {
       return result({ detail: "Choose a valid upload action." }, 400);
     }

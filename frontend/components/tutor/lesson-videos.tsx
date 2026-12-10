@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import type { TutorVideo, TutorVideoLibrary } from "@/lib/tutor-api";
 import { sendS3, sendVimeo } from "./video-upload-transport";
+import { MULTIPART_THRESHOLD, useTutorVideoMultipart } from "./use-tutor-video-multipart";
 
 type Destination = TutorVideo["provider"];
 const names: Record<Destination, string> = { s3: "Private AWS S3", vimeo: "Vimeo" };
@@ -34,6 +35,7 @@ export function TutorLessonVideos({ library }: { library: TutorVideoLibrary }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const multipart = useTutorVideoMultipart(false);
 
   function resetUpload() {
     setPrepared(null);
@@ -45,32 +47,38 @@ export function TutorLessonVideos({ library }: { library: TutorVideoLibrary }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !file || !title.trim() || !library.providers[provider]) return;
+    if (busy || multipart.cancelling || !file || !title.trim() || !library.providers[provider]) return;
     const form = event.currentTarget;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const ticket = prepared ?? await uploadRequest<Ticket>({
-        action: "start", provider, filename: file.name, size: file.size, title: title.trim(),
-      });
-      setPrepared(ticket);
-      if (!transferred) {
-        setProgress(0);
-        try {
-          const progressUpload = (fraction: number) => setProgress(Math.round(fraction * 100));
-          if (provider === "s3") await sendS3(ticket.url, ticket.headers ?? {}, file, progressUpload);
-          else await sendVimeo(ticket.url, file, progressUpload);
-        } catch (error) {
-          if (provider === "s3") setPrepared(null);
-          throw error;
+      let video: TutorVideo;
+      if (provider === "s3" && file.size >= MULTIPART_THRESHOLD) {
+        video = await multipart.run<TutorVideo>(file, { filename: file.name, size: file.size, title: title.trim() },
+          fraction => setProgress(Math.floor(fraction * 100)));
+      } else {
+        const ticket = prepared ?? await uploadRequest<Ticket>({
+          action: "start", provider, filename: file.name, size: file.size, title: title.trim(),
+        });
+        setPrepared(ticket);
+        if (!transferred) {
+          setProgress(0);
+          try {
+            const progressUpload = (fraction: number) => setProgress(Math.round(fraction * 100));
+            if (provider === "s3") await sendS3(ticket.url, ticket.headers ?? {}, file, progressUpload);
+            else await sendVimeo(ticket.url, file, progressUpload);
+          } catch (error) {
+            if (provider === "s3") setPrepared(null);
+            throw error;
+          }
+          setTransferred(true);
+          setProgress(100);
         }
-        setTransferred(true);
-        setProgress(100);
+        video = await uploadRequest<TutorVideo>({
+          action: "finish", provider, submission: ticket.submission, ticket: ticket.ticket,
+        });
       }
-      const video = await uploadRequest<TutorVideo>({
-        action: "finish", provider, submission: ticket.submission, ticket: ticket.ticket,
-      });
       setVideos((current) => [video, ...current.filter((item) => item.id !== video.id)].slice(0, 25));
       setTitle("");
       setFile(null);
@@ -78,9 +86,21 @@ export function TutorLessonVideos({ library }: { library: TutorVideoLibrary }) {
       resetUpload();
       setNotice("Lesson video submitted for review.");
     } catch (error) {
-      setError(error instanceof Error ? error.message : "The connection was interrupted. Try again.");
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        setError(error instanceof Error ? error.message : "The connection was interrupted. Try again.");
+      }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function cancelLargeUpload() {
+    try {
+      await multipart.cancel();
+      resetUpload();
+      setNotice("Upload cancelled. You can select another file.");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not cancel the upload. Try again.");
     }
   }
 
@@ -91,7 +111,7 @@ export function TutorLessonVideos({ library }: { library: TutorVideoLibrary }) {
       <p className="mt-2 text-sm text-[#53647b]">Upload a lesson recording for the academy to review and link to a course.</p>
       {available.length ? (
         <form onSubmit={submit} className="mt-5 space-y-4">
-          <fieldset disabled={busy} className="grid min-w-0 gap-4 sm:grid-cols-2">
+          <fieldset disabled={busy || multipart.pending || multipart.cancelling} className="grid min-w-0 gap-4 sm:grid-cols-2">
             <label className="block min-w-0 text-sm font-semibold">Lesson title
               <input className={field} maxLength={180} required value={title}
                 onChange={(event) => { setTitle(event.target.value); resetUpload(); }} />
@@ -107,13 +127,17 @@ export function TutorLessonVideos({ library }: { library: TutorVideoLibrary }) {
                 onChange={(event) => { setFile(event.target.files?.[0] ?? null); resetUpload(); }} />
             </label>
           </fieldset>
-          <p className="text-sm text-[#53647b]">{provider === "s3" ? "MP4, M4V or WebM." : "Select a Vimeo-supported video format."} Maximum 4 GiB.</p>
+          <p className="text-sm text-[#53647b]">{provider === "s3" ? "MP4, M4V or WebM. Larger files upload in parts up to the S3 limit; keep this page open to retry." : "Select a Vimeo-supported video format. Maximum 4 GiB."}</p>
           {progress !== null && <progress aria-label="Upload progress" className="w-full" max={100} value={progress} />}
           {notice && <p role="status" className="text-sm text-[#136950]">{notice}</p>}
           {error && <p role="alert" className="text-sm text-[#9b2525]">{error}</p>}
-          <button disabled={busy} type="submit" className="min-h-12 rounded-full bg-[#0b2a5b] px-6 font-semibold text-white disabled:opacity-60">
-            {busy ? "Submitting…" : transferred ? "Retry submission" : "Upload for review"}
+          <button disabled={busy || multipart.cancelling} type="submit" className="min-h-12 rounded-full bg-[#0b2a5b] px-6 font-semibold text-white disabled:opacity-60">
+            {busy ? "Submitting…" : (transferred || multipart.pending) ? "Retry submission" : "Upload for review"}
           </button>
+          {multipart.pending && (progress ?? 0) < 100 && <button type="button" disabled={multipart.cancelling}
+            onClick={cancelLargeUpload} className="ml-3 min-h-12 rounded-full border border-[#b7c5d8] px-4 text-sm font-semibold">
+            {multipart.cancelling ? "Cancelling…" : "Cancel large upload"}
+          </button>}
         </form>
       ) : <p role="status" className="mt-5 text-sm text-[#53647b]">Video uploads are temporarily unavailable.</p>}
       {videos.length > 0 && (

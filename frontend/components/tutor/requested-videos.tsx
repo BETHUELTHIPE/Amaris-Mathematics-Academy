@@ -3,6 +3,7 @@
 import { useId, useState, type FormEvent } from "react";
 import type { AssignedTutorVideo, AssignedTutorVideoLibrary } from "@/lib/tutor-api";
 import { sendS3 } from "./video-upload-transport";
+import { MULTIPART_THRESHOLD, useTutorVideoMultipart } from "./use-tutor-video-multipart";
 
 type Ticket = { ticket: string; url: string; headers: Record<string, string> };
 
@@ -31,32 +32,39 @@ function RequestUpload({ item, enabled }: { item: AssignedTutorVideo; enabled: b
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const multipart = useTutorVideoMultipart(true);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!file || busy || !enabled || !entry.can_upload) return;
+    if (!file || busy || multipart.cancelling || !enabled || !entry.can_upload) return;
     const form = event.currentTarget;
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      const upload = ticket ?? await requestUpload<Ticket>({
-        action: "request-start", request_id: item.id, filename: file.name, size: file.size,
-      });
-      setTicket(upload);
-      if (!uploaded) {
-        setProgress(0);
-        try {
-          await sendS3(upload.url, upload.headers, file, fraction => setProgress(Math.round(fraction * 100)));
-        } catch (failure) {
-          setTicket(null);
-          throw failure;
+      let result: AssignedTutorVideo;
+      if (file.size >= MULTIPART_THRESHOLD) {
+        result = await multipart.run<AssignedTutorVideo>(file, { request_id: item.id, filename: file.name, size: file.size },
+          fraction => setProgress(Math.floor(fraction * 100)));
+      } else {
+        const upload = ticket ?? await requestUpload<Ticket>({
+          action: "request-start", request_id: item.id, filename: file.name, size: file.size,
+        });
+        setTicket(upload);
+        if (!uploaded) {
+          setProgress(0);
+          try {
+            await sendS3(upload.url, upload.headers, file, fraction => setProgress(Math.round(fraction * 100)));
+          } catch (failure) {
+            setTicket(null);
+            throw failure;
+          }
+          setUploaded(true);
         }
-        setUploaded(true);
+        result = await requestUpload<AssignedTutorVideo>({
+          action: "request-finish", request_id: item.id, ticket: upload.ticket,
+        });
       }
-      const result = await requestUpload<AssignedTutorVideo>({
-        action: "request-finish", request_id: item.id, ticket: upload.ticket,
-      });
       setEntry(result);
       setProgress(null);
       setTicket(null);
@@ -65,9 +73,22 @@ function RequestUpload({ item, enabled }: { item: AssignedTutorVideo; enabled: b
       form.reset();
       setMessage("Video sent to Amaris for review. The student cannot watch it until staff approve it.");
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The connection was interrupted. Try again.");
+      if (!(failure instanceof DOMException && failure.name === "AbortError")) {
+        setError(failure instanceof Error ? failure.message : "The connection was interrupted. Try again.");
+      }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function cancelLargeUpload() {
+    try {
+      await multipart.cancel();
+      setProgress(null);
+      setError("");
+      setMessage("Upload cancelled. You can select another file.");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not cancel the upload. Try again.");
     }
   }
 
@@ -76,16 +97,21 @@ function RequestUpload({ item, enabled }: { item: AssignedTutorVideo; enabled: b
     <p className="text-sm text-[#53647b]">{entry.programme} · {entry.subject} · {entry.level} · {entry.status_label}</p>
     {enabled && entry.can_upload && <form onSubmit={submit} className="mt-4 space-y-3">
       <label htmlFor={inputId} className="block text-sm font-semibold">Private MP4 for {entry.topic}</label>
-      <input id={inputId} type="file" accept=".mp4,video/mp4" required disabled={busy}
+      <input id={inputId} type="file" accept=".mp4,video/mp4" required disabled={busy || multipart.pending || multipart.cancelling}
         className="block w-full min-w-0 rounded-lg border border-[#b9c9df] p-2.5 text-sm"
         onChange={event => {
           setFile(event.target.files?.[0] ?? null);
           setTicket(null); setUploaded(false); setProgress(null); setError(""); setMessage("");
         }} />
       {progress !== null && <progress aria-label="Requested video upload progress" className="w-full" max={100} value={progress} />}
-      <button type="submit" disabled={busy} className="min-h-12 rounded-full bg-[#0b2a5b] px-6 font-semibold text-white disabled:opacity-60">
-        {busy ? "Submitting…" : uploaded ? "Retry review submission" : "Submit requested video for review"}
+      <button type="submit" disabled={busy || multipart.cancelling} className="min-h-12 rounded-full bg-[#0b2a5b] px-6 font-semibold text-white disabled:opacity-60">
+        {busy ? "Submitting…" : (uploaded || multipart.pending) ? "Retry review submission" : "Submit requested video for review"}
       </button>
+      {multipart.pending && (progress ?? 0) < 100 && <button type="button" disabled={multipart.cancelling}
+        onClick={cancelLargeUpload} className="ml-3 min-h-12 rounded-full border border-[#b7c5d8] px-4 text-sm font-semibold">
+        {multipart.cancelling ? "Cancelling…" : "Cancel large upload"}
+      </button>}
+      <p className="text-xs text-[#53647b]">Keep this page open to retry a large upload.</p>
     </form>}
     {message && <p role="status" className="mt-3 text-sm text-[#136950]">{message}</p>}
     {error && <p role="alert" className="mt-3 text-sm text-[#9b2525]">{error}</p>}
