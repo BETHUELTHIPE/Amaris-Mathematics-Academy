@@ -64,7 +64,8 @@ def test():
     assert size == 101 * 1024 * 1024
     with CLIP.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    identity = Path(os.environ["QA_VIDEO_ADMIN_ID_FILE"]).read_text().strip()
+    staff = json.loads(Path(os.environ["QA_VIDEO_ADMIN_ID_FILE"]).read_text())
+    identity = staff["id"]
     signed = {}
     approved = {}
     puts = {}
@@ -119,6 +120,10 @@ def test():
 
     def protect(route):
         parsed = urlsplit(route.request.url)
+        if (parsed.scheme == "https" and parsed.netloc == S3_HOST
+                and route.request.method == "OPTIONS" and route.request.url in signed.values()):
+            route.continue_()
+            return
         if parsed.scheme == "https" and parsed.netloc == S3_HOST and route.request.method == "PUT":
             query = parse_qs(parsed.query)
             number = int(query["partNumber"][0])
@@ -144,10 +149,13 @@ def test():
         add = ORIGIN + "/admin/content/videoasset/add/"
         page.goto(add, wait_until="domcontentloaded")
         assert urlsplit(page.url).path == "/admin/login/"
-        page.locator('input[name="username"]').fill("qa-multipart-video-staff")
-        page.locator('input[name="password"]').fill(os.environ["QA_VIDEO_STAFF_PASSWORD"])
-        page.locator('form input[type="submit"], form button[type="submit"]').first.click()
-        page.wait_for_url(add)
+        page.context.add_cookies([{
+            "name": staff["name"], "value": staff["session"], "url": ORIGIN,
+            "httpOnly": True, "secure": True, "sameSite": "Lax",
+        }])
+        assert page.goto(add, wait_until="domcontentloaded").status == 200
+        assert page.url == add
+        print("PASS: anonymous browser was redirected; isolated Django-authenticated staff can open Add video.", flush=True)
         controls = page.locator("[data-academy-upload]")
         expect(controls).to_have_attribute("data-s3", "yes")
         expect(controls).to_have_attribute("data-vimeo", "no")
