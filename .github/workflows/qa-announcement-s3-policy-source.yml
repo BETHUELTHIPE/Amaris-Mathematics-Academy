@@ -57,6 +57,13 @@ jobs:
                     "missing_context_keys":c.get("MissingContextValues",[]),
                     "matched_policy_sources":[{"type":m.get("SourcePolicyType"),"id":m.get("SourcePolicyId"),
                         "line":m.get("StartPosition",{}).get("Line")} for m in c.get("MatchedStatements",[])]}))
+              for item in c.get("ResourceSpecificResults",[]):
+                  print("EXACT_OBJECT_DECISION",json.dumps({
+                      "action":c["EvalActionName"],
+                      "scope":item.get("EvalResourceName","").split(bucket+"/")[-1],
+                      "decision":item.get("EvalResourceDecision"),
+                      "matched_policy_types":[d.get("SourcePolicyType") for d in item.get("MatchedStatements",[])]
+                  }))
           def summary(doc):
               t=doc.get("Statement",[])
               if isinstance(t,dict):t=[t]
