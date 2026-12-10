@@ -4,6 +4,8 @@ from django.core.files.storage import storages
 from django.db.models import Q
 from django.http import FileResponse
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status
@@ -46,6 +48,7 @@ class LiveClassSlotResponseSerializer(serializers.Serializer):
     currency = serializers.CharField()
 
 
+@method_decorator(never_cache, name="dispatch")
 class LiveClassSlotView(APIView):
     authentication_classes = ()
     permission_classes = (AllowAny,)
