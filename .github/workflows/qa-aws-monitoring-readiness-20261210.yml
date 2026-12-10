@@ -196,6 +196,25 @@ jobs:
               eb=session.client("events")
               rules=eb.list_rule_names_by_target(TargetArn=topic).get("RuleNames",[])
               print("Default EventBridge bus direct rules targeting topic:",len(rules))
+              trail=session.client("cloudtrail")
+              eligible=0
+              verified=0
+              for row in trail.list_trails().get("Trails",[]):
+                  if row.get("HomeRegion")!=region:
+                      continue
+                  eligible+=1
+                  config=trail.get_event_selectors(TrailName=row["TrailARN"])
+                  for selector in config.get("EventSelectors",[]):
+                      for dr in selector.get("DataResources",[]):
+                          if dr.get("Type")=="AWS::SNS::Topic" and any(topic.startswith(v) for v in dr.get("Values",[])):
+                              verified+=1
+                  for selector in config.get("AdvancedEventSelectors",[]):
+                      fields={it["Field"]:it for it in selector.get("FieldSelectors",[])}
+                      if ("Data" in fields.get("eventCategory",{}).get("Equals",[])
+                          and "AWS::SNS::Topic" in fields.get("resources.type",{}).get("Equals",[])):
+                          # An encompassing type selector is potential collection evidence, not proof of sender.
+                          verified+=1
+              print("Stockholm CloudTrail trails inspected and potential SNS-topic data selectors:",eligible,verified)
           except ClientError as exc:
               print("SNS publisher topology observation blocked:",exc.response["Error"]["Code"])
 
@@ -265,9 +284,9 @@ jobs:
                       count+=len(page.get("TraceSummaries",[]))
                   print("X-Ray traces observed in 90m (count capped 50):",name,count)
                   if not count:
-                      day = xray.get_trace_summaries(StartTime=now-timedelta(days=1),EndTime=now,
+                      day_traces = xray.get_trace_summaries(StartTime=now-timedelta(days=1),EndTime=now,
                           FilterExpression='service("'+name+'")')
-                      print("X-Ray at least one summary page over 24h:",name,len(day.get("TraceSummaries",[])))
+                      print("X-Ray at least one summary page over 24h:",name,len(day_traces.get("TraceSummaries",[])))
               except ClientError as exc:
                   print("X-Ray observation blocked:",name,exc.response["Error"]["Code"])
 
