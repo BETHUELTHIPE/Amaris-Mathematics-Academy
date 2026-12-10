@@ -173,7 +173,7 @@ class FAQViewSet(viewsets.ReadOnlyModelViewSet):
         return FAQ.objects.filter(live_filter()).order_by("order")
 
 
-@public_cache(settings.SITE_BOOTSTRAP_CACHE_SECONDS)
+@method_decorator(never_cache, name="dispatch")
 class AnnouncementViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = AnnouncementSerializer
     pagination_class = None
@@ -194,7 +194,7 @@ def public_marketing_media(request, pk):
         return HttpResponseNotAllowed(["GET"])
     now = timezone.now()
     asset = (
-        AnnouncementMedia.objects.filter(pk=pk, announcement__is_published=True)
+        AnnouncementMedia.objects.select_related("announcement").filter(pk=pk, announcement__is_published=True)
         .filter(Q(announcement__publish_at__isnull=True) | Q(announcement__publish_at__lte=now))
         .filter(Q(announcement__expires_at__isnull=True) | Q(announcement__expires_at__gt=now))
         .first()
@@ -205,11 +205,16 @@ def public_marketing_media(request, pk):
         raise Http404()
     if settings.STORAGES["default"]["BACKEND"] != "amaris_cms.storage.SupabaseS3Storage":
         raise Http404()
-    url = asset.file.storage.url(asset.file.name, expire=120)
+    seconds = 120
+    if asset.announcement.expires_at:
+        seconds = min(seconds, int((asset.announcement.expires_at - now).total_seconds()))
+    if seconds < 1:
+        raise Http404()
+    url = asset.file.storage.url(asset.file.name, expire=seconds)
     # S3 backend signs this URL. Do not accept untrusted arbitrary redirect hosts.
     parsed = urlparse(url)
     endpoint = urlparse(settings.SUPABASE_S3_ENDPOINT_URL)
-    if parsed.scheme != "https" or not endpoint.hostname or parsed.hostname != endpoint.hostname:
+    if parsed.scheme != "https" or not endpoint.hostname or parsed.netloc != endpoint.netloc:
         raise ImproperlyConfigured("Invalid CMS S3 storage endpoint for marketing media.")
     response = HttpResponseRedirect(url)
     response["Cache-Control"] = "private, no-store"
