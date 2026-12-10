@@ -24,6 +24,7 @@ from content.services.payments import (
     PaymentSecurityError,
     _payfast_credentials,
     _payfast_mode,
+    build_payfast_notify_url,
     generate_payfast_signature,
 )
 from content.subscription_models import CurriculumSubscription, IncludedSessionRequest
@@ -81,11 +82,12 @@ def active_course_access(student, prefix=""):
     )
 
 
-def sandbox_origin(value):
+def sandbox_origin(value, *, api_base=False):
     url = urlsplit(value)
+    allowed_paths = ('', '/', '/api/v1', '/api/v1/') if api_base else ('', '/')
     if (
         url.scheme != "https" or not url.hostname or url.username or url.password or
-        url.query or url.fragment or url.path not in ("", "/")
+        url.query or url.fragment or url.path not in allowed_paths
     ):
         raise PaymentSecurityError("Secure sandbox checkout URLs are not configured.")
     return value.rstrip("/")
@@ -99,7 +101,7 @@ def create_subscription_checkout(*, student, curriculum, months, idempotency_key
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", idempotency_key) or not student.is_active:
         raise PaymentSecurityError("Invalid subscription checkout.")
     site = sandbox_origin(settings.PUBLIC_SITE_URL)
-    api = sandbox_origin(os.getenv("PUBLIC_API_URL", "") or site)
+    api = sandbox_origin(os.getenv("PUBLIC_API_URL", "") or site, api_base=True)
     merchant, key, passphrase = _payfast_credentials()
     with transaction.atomic():
         StudentRecord.objects.select_for_update().get(pk=student.pk)
@@ -132,7 +134,7 @@ def create_subscription_checkout(*, student, curriculum, months, idempotency_key
         "merchant_key": key,
         "return_url": f"{site}/subscriptions/status?reference={item.reference}",
         "cancel_url": f"{site}/subscriptions/status?reference={item.reference}&cancelled=1",
-        "notify_url": f"{api}/api/v1/payfast/itn/",
+        "notify_url": build_payfast_notify_url(api),
         "name_first": student.first_name[:100],
         "name_last": student.last_name[:100],
         "email_address": student.email[:100],

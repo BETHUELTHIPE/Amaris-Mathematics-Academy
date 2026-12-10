@@ -316,3 +316,19 @@ class SubscriptionTests(TestCase):
         old.refresh_from_db()
         self.assertEqual(old.status, old.Status.REVIEW)
         self.assertIsNone(old.starts_at)
+
+    def test_verified_refund_revokes_derived_entitlement_and_replay_cannot_reopen(self):
+        item = self.paid()
+        path = reverse("student-lesson", args=[self.course.slug, self.lesson.slug])
+        self.assertEqual(self.api.get(path, secure=True).status_code, 200)
+        gateway = Mock(verify_notification=Mock(return_value=True))
+        refund = process_subscription_notification(self.payload(item, payment_status="REFUNDED"), gateway=gateway)
+        self.assertTrue(refund.accepted)
+        self.assertEqual(self.api.get(path, secure=True).status_code, 404)
+        self.assertTrue(process_subscription_notification(self.payload(item), gateway=gateway).duplicate)
+        self.assertEqual(self.api.get(path, secure=True).status_code, 404)
+
+    def test_callback_url_matches_existing_deployed_api_prefix_contract(self):
+        with patch.dict(os.environ, {"PUBLIC_API_URL": "https://api.example.test/api/v1/"}):
+            _, _, fields = self.checkout()
+        self.assertEqual(fields["notify_url"], "https://api.example.test/api/v1/payfast/itn/")
