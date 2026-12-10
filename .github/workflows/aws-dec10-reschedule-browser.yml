@@ -2,7 +2,7 @@ name: Student reschedule form over HTTPS with local Auth and PostgreSQL
 on:
   push:
     branches: [feat/aws-student-reschedule-request-20261210]
-    paths: [.github/workflows/aws-dec10-reschedule-browser.yml]
+    paths: ['.github/workflows/aws-dec10-reschedule-browser.yml', 'frontend/app/api/reschedule/**', 'frontend/app/book-online-live-class/reschedule/**', 'deploy/aws/qa-dec10-reschedule-*']
 permissions:
   contents: read
 jobs:
