@@ -394,3 +394,18 @@ export async function saveStudentProgress(input: {
 export function getStudentHomework(reference: string): Promise<{assigned: boolean; submitted: boolean; filename: string}> {
   return studentFetch(`/student/live-classes/bookings/${encodeURIComponent(reference)}/homework/`);
 }
+
+
+export type StudentRescheduleState = {
+  booking_reference: string;
+  current_slot_id: number;
+  eligible: boolean;
+  pending: null | { status: "pending_provider_verification" | "review_window_closed"; starts_at: string; ends_at: string };
+  options: { id: number; starts_at: string; ends_at: string }[];
+};
+
+export async function getStudentRescheduleState(reference: string): Promise<StudentRescheduleState> {
+  return studentFetch<StudentRescheduleState>(
+    `/student/live-classes/bookings/${encodeURIComponent(reference)}/reschedule/`,
+  );
+}
