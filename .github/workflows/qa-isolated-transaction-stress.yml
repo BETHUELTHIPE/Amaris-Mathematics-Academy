@@ -1,0 +1,300 @@
+name: Isolated Amaris signed-in transaction stress
+on:
+  push:
+    branches: [qa/isolated-transaction-stress-20261210]
+    paths: [.github/workflows/qa-isolated-transaction-stress.yml]
+permissions:
+  contents: read
+concurrency:
+  group: amaris-isolated-transactions-stress
+  cancel-in-progress: false
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: qa
+          POSTGRES_DB: qa
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U qa" --health-interval 3s --health-timeout 3s --health-retries 15
+      redis:
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+      mail:
+        image: axllent/mailpit:v1.27.4
+        ports: ["1025:1025", "8025:8025"]
+    env:
+      DJANGO_DEBUG: "true"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1"
+      DJANGO_SECRET_KEY: "isolated-fixtures-not-a-deployment-key"
+      DATABASE_URL: "postgresql://qa:qa@127.0.0.1:5432/qa"
+      DATABASE_CONN_MAX_AGE: "0"
+      SUPABASE_DATABASE_REQUIRED: "false"
+      SUPABASE_URL: "http://127.0.0.1:9081"
+      SUPABASE_PUBLISHABLE_KEY: "isolated-fixture"
+      SUPABASE_AUTH_CACHE_SECONDS: "0"
+      DJANGO_CACHE_URL: "redis://127.0.0.1:6379/2"
+      DJANGO_PUBLIC_CACHE_URL: "redis://127.0.0.1:6379/3"
+      CELERY_BROKER_URL: "redis://127.0.0.1:6379/0"
+      CELERY_RESULT_BACKEND: "redis://127.0.0.1:6379/1"
+      CELERY_NOTIFICATIONS_ONLY_BEAT: "true"
+      PAYFAST_MODE: sandbox
+      PAYFAST_ALLOWED_NETWORKS: "127.0.0.1/32"
+      PUBLIC_SITE_URL: "http://127.0.0.1:9080"
+      PUBLIC_API_URL: "http://127.0.0.1:9080/api/v1"
+      ACADEMY_MEDIA_BUCKET: "qa-private-isolated-media"
+      ACADEMY_MEDIA_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+      EMAIL_HOST: "127.0.0.1"
+      EMAIL_PORT: "1025"
+      EMAIL_USE_TLS: "false"
+      BOOKING_ADMIN_EMAIL: "fixtures-admin@example.test"
+      DEFAULT_FROM_EMAIL: "fixtures@example.test"
+      OTEL_SDK_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install app and local S3 fixture
+        run: python -m pip install -r backend/requirements.txt "moto[server]==5.1.15" "requests==2.32.5"
+      - name: Run migrations and prepare workers
+        working-directory: backend
+        run: |
+          python manage.py migrate --noinput --verbosity 0
+          python manage.py collectstatic --noinput --verbosity 0
+      - name: Drive shared isolated stack from HTTP to SMTP
+        shell: bash
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          moto_server -H 127.0.0.1 -p 9091 > "$RUNNER_TEMP/qa-s3.log" 2>&1 &
+          celery -A amaris_cms worker -Q notifications --pool=solo --loglevel=INFO > "$RUNNER_TEMP/qa-worker.log" 2>&1 &
+          celery -A amaris_cms beat --schedule "$RUNNER_TEMP/qa-beat.db" --loglevel=INFO > "$RUNNER_TEMP/qa-beat.log" 2>&1 &
+          trap 'kill $(jobs -pr) 2>/dev/null || true' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 --silent --fail http://127.0.0.1:9091/ >/dev/null
+          cat > .qa_transaction_stress.py <<'PY'
+          import concurrent.futures as cf
+          from collections import Counter, defaultdict
+          from datetime import timedelta
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          import json, math, os, re, threading, time, uuid
+          from urllib.parse import urlsplit
+          from socketserver import ThreadingMixIn
+          from wsgiref.simple_server import WSGIServer, WSGIRequestHandler, make_server
+          
+          import requests
+          import boto3
+          from botocore.config import Config
+          
+          assert os.environ["DATABASE_URL"].startswith("postgresql://qa:qa@127.0.0.1:")
+          assert os.environ["SUPABASE_URL"] == "http://127.0.0.1:9081"
+          assert os.environ["PAYFAST_MODE"] == "sandbox"
+          assert os.environ["EMAIL_HOST"] == "127.0.0.1"
+          assert os.environ["CELERY_BROKER_URL"].startswith("redis://127.0.0.1:")
+          
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          from django.core.wsgi import get_wsgi_application
+          app=get_wsgi_application()
+          from django.contrib.auth.models import Group, User
+          from django.utils import timezone
+          from content.models import TutorAvailabilitySlot, LiveClassBooking, VideoAsset
+          from content.services import payments, course_media
+          
+          payments.PAYFAST_SANDBOX_VALIDATE_URL="http://127.0.0.1:9081/validate"
+          def s3():
+              return boto3.client("s3", endpoint_url="http://127.0.0.1:9091",region_name="us-east-1",
+                  aws_access_key_id="local-fixture",aws_secret_access_key="local-fixture",
+                  config=Config(signature_version="s3v4",s3={"addressing_style":"path"},request_checksum_calculation="when_required"))
+          course_media.s3_client=s3
+          s3().create_bucket(Bucket=os.environ["ACADEMY_MEDIA_BUCKET"])
+          ids={}
+          actors={}
+          lock=threading.Lock()
+          stats=defaultdict(list)
+          failures=Counter()
+          
+          class Fixture(BaseHTTPRequestHandler):
+              def log_message(self,*args): pass
+              def send(self,status,data,content_type):
+                  self.send_response(status)
+                  self.send_header("Content-Type",content_type)
+                  self.send_header("Content-Length",str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+              def do_GET(self):
+                  info=actors.get(self.headers.get("Authorization","").removeprefix("Bearer "))
+                  if self.path=="/auth/v1/user" and info:
+                      self.send(200,json.dumps(info).encode(),"application/json")
+                  else:
+                      self.send(401,b'{}',"application/json")
+              def do_POST(self):
+                  if self.path != "/validate": return self.send(404,b"","text/plain")
+                  self.rfile.read(int(self.headers.get("Content-Length","0")))
+                  self.send(200,b"VALID","text/plain")
+          
+          class Threaded(ThreadingMixIn,WSGIServer):
+              daemon_threads=True
+          class Quiet(WSGIRequestHandler):
+              def log_message(self,*args): pass
+          for server in [ThreadingHTTPServer(("127.0.0.1",9081),Fixture),
+                         make_server("127.0.0.1",9080,app,server_class=Threaded,handler_class=Quiet)]:
+              threading.Thread(target=server.serve_forever,daemon=True).start()
+          
+          def actor(kind,i):
+              key=f"testing-{kind}-{i}"
+              info={"id":str(uuid.uuid4()),"email":f"{kind}-{i}@example.test",
+                    "email_confirmed_at":"2026-01-01T00:00:00Z","user_metadata":{"first_name":"Synthetic","last_name":"Learner"}}
+              actors[key]=info
+              return key,info
+          
+          def http(label,path,expected,method="GET",token=None,**kw):
+              url=path if path.startswith("http://") else "http://127.0.0.1:9080"+path
+              target=urlsplit(url)
+              assert target.hostname=="127.0.0.1" and target.port in {9080,9091,8025}
+              headers=kw.pop("headers",{}).copy()
+              if token: headers["Authorization"]="Bearer "+token
+              start=time.monotonic()
+              try:
+                  response=requests.request(method,url,headers=headers,allow_redirects=False,timeout=16,**kw)
+              except requests.RequestException:
+                  with lock: failures[label+":network"]+=1
+                  raise RuntimeError(label+":network") from None
+              with lock:
+                  stats[label].append(round((time.monotonic()-start)*1000,1))
+                  if response.status_code not in expected: failures[f"{label}:{response.status_code}"]+=1
+              if response.status_code not in expected:
+                  if response.status_code in (400,409,503):
+                      try:
+                          reason=response.json().get("detail","")
+                          if isinstance(reason,str) and re.fullmatch(r"[A-Za-z0-9_. -]{1,140}",reason): print("APP_REASON",label,reason,flush=True)
+                      except (ValueError,AttributeError): pass
+                  raise RuntimeError(f"{label}:{response.status_code}")
+              return response
+          
+          def data(resp): return resp.json()
+          group=Group.objects.get_or_create(name="Tutors")[0]
+          other,_=actor("other",0)
+          cases=[]
+          for i in range(20):
+              student,identity=actor("student",i)
+              tutor,tutor_identity=actor("tutor",i)
+              user=User.objects.create(username=f"fixture-tutor-{i}",email=tutor_identity["email"],first_name="Fixture",last_name="Tutor")
+              user.groups.add(group)
+              start=timezone.now()+timedelta(days=2)
+              slot=TutorAvailabilitySlot.objects.create(tutor=user,programme="caps",subject="mathematics",level="Grade 12",
+                  starts_at=start,ends_at=start+timedelta(hours=1),zoom_join_url="https://zoom.example.test/j/123456",
+                  is_active=True)
+              cases.append((i,student,identity,tutor,slot.pk))
+          
+          def journey(case):
+              i,student,identity,tutor,slot=case
+              p="/api/v1/"
+              http("student_orders",p+"student/orders/",{200},token=student)
+              http("tutor_dashboard",p+"tutor/dashboard/",{200},token=tutor)
+              content=(b"\x00\x00\x00\x18ftypmp42"+bytes([i]))*16000
+              def upload():
+                  ticket=data(http("upload_ticket",p+"tutor/videos/start/",{201},"POST",tutor,json={
+                      "provider":"s3","filename":"fixture.mp4","title":f"Load fixture {i}","size":len(content)}))
+                  http("object_put",ticket["url"],{200},"PUT",data=content,headers=ticket["headers"])
+                  body={"provider":"s3","submission":ticket["submission"],"ticket":ticket["ticket"]}
+                  got=data(http("upload_finalize",p+"tutor/videos/finish/",{201},"POST",tutor,json=body))
+                  assert got["ready"] is False
+                  idem=data(http("upload_replay",p+"tutor/videos/finish/",{200},"POST",tutor,json=body))
+                  assert idem["id"]==got["id"]
+                  http("wrong_tutor_ticket",p+"tutor/videos/finish/",{400,403},"POST",cases[(i+1)%20][3],json=body)
+              upload()
+              body={"slot_id":slot,"topic":"Synthetic calculus booking","idempotency_key":f"test-cohort-{i:04}"}
+              u=p+"student/live-classes/checkout/"
+              pay=data(http("booking_checkout",u,{200,201},"POST",student,json=body))
+              ref=pay["booking_reference"]
+              assert pay["test_mode"] and urlsplit(pay["gateway_url"]).hostname=="sandbox.payfast.co.za"
+              replay=data(http("booking_replay",u,{200,201},"POST",student,json=body))
+              assert ref==replay["booking_reference"]
+              detail=p+"student/live-classes/bookings/"+ref+"/"
+              http("private_booking",detail,{403,404},token=other)
+              f={"merchant_id":payments._payfast_credentials()[0],"m_payment_id":ref,"pf_payment_id":f"QA-STRESS-{i:04}",
+                 "payment_status":"COMPLETE","amount_gross":"250.00","custom_str1":identity["id"],"custom_str2":ref}
+              f["signature"]=payments.generate_payfast_signature(f,payments._payfast_credentials()[2])
+              itn=p+"payfast/itn/"
+              bad={**f,"signature":"0"*32}
+              if i==0:
+                  http("bad_callback_rejected",itn,{400},"POST",data=bad)
+                  pending=data(http("unpaid_status",detail,{200},token=student))
+                  assert pending["status"]=="pending_payment",pending["status"]
+              http("sandbox_callback",itn,{200},"POST",data=f)
+              http("callback_replay",itn,{200},"POST",data=f)
+              status=data(http("paid_status",detail,{200},token=student))
+              assert status["status"]=="confirmed",status["status"]
+              receipt=http("private_invoice",detail+"invoice/",{200},token=student)
+              assert receipt.content.startswith(b"%PDF-")
+              http("wrong_student_invoice",detail+"invoice/",{403,404},token=other)
+              return ref
+          
+          def metrics(values):
+              a=sorted(values)
+              return {"n":len(a),"p95_ms":a[math.ceil(len(a)*0.95)-1],"max_ms":a[-1]}
+          refs=[]
+          for start,n in ((0,2),(2,6),(8,12)):
+              ts=time.monotonic()
+              with cf.ThreadPoolExecutor(max_workers=n) as ex:
+                  jobs=[ex.submit(journey,c) for c in cases[start:start+n]]
+                  for f in jobs:
+                      try: refs.append(f.result())
+                      except Exception as e:
+                          msg=str(e)
+                          print("JOURNEY_FAILED",type(e).__name__,msg[:145] if isinstance(e,(RuntimeError,AssertionError)) else "",flush=True)
+              print("WAVE",json.dumps({"target_concurrency":n,"attempted":n,"completed_total":len(refs),"elapsed_s":round(time.monotonic()-ts,2)}),flush=True)
+              if len(refs)!=start+n: break
+          
+          for stage,value in stats.items(): print("STAGE",stage,json.dumps(metrics(value)),flush=True)
+          print("UNEXPECTED",json.dumps(failures),flush=True)
+          assets=VideoAsset.objects.filter(title__startswith="Load fixture ")
+          bookings=LiveClassBooking.objects.filter(reference__in=refs)
+          if len(refs)==20:
+              assert len(set(refs))==20 and LiveClassBooking.objects.count()==20 and assets.count()==20 and not assets.filter(is_live=True).exists()
+              assert bookings.filter(status="confirmed").count()==20
+              deadline=time.monotonic()+95
+              while time.monotonic()<deadline:
+                  sent=bookings.filter(confirmation_sent_at__isnull=False,
+                      tutor_confirmation_sent_at__isnull=False,admin_confirmation_sent_at__isnull=False).count()
+                  if sent==20: break
+                  time.sleep(2)
+              assert sent==20,f"confirmed email markers complete for {sent}/20"
+              def inbox():
+                  return data(http("mailpit","http://127.0.0.1:8025/api/v1/messages?limit=100",{200}))
+              messages=inbox()
+              x=messages["messages"]
+              assert messages["total"]==60,messages["total"]
+              observed=Counter(t["Address"].lower() for m in x for t in m["To"])
+              expected=Counter({"fixtures-admin@example.test":20})
+              expected.update(f"{role}-{i}@example.test" for role in ("student","tutor") for i in range(20))
+              assert observed==expected
+              assert all(m["Attachments"]>=1 for m in x)
+              # Wait through one more real scheduler scan and prove no repeat delivery.
+              time.sleep(34)
+              assert inbox()["total"]==60
+              print("VERIFIED 20 unique paid bookings, 20 private uploads, 60 PDF-bearing emails, no duplicate deliveries",flush=True)
+          assert len(refs)==20, f"completed {len(refs)}/20"
+          
+          PY
+          python -u .qa_transaction_stress.py | tee "$RUNNER_TEMP/qa-transaction-stress.txt"
+      - name: Publish test record
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-transaction-stress-record
+          path: |
+            ${{ runner.temp }}/qa-transaction-stress.txt
+            ${{ runner.temp }}/qa-worker.log
+            ${{ runner.temp }}/qa-beat.log
+          retention-days: 14
