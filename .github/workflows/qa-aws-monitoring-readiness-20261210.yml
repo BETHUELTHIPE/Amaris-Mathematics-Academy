@@ -131,16 +131,73 @@ jobs:
               # Count only this application's staging alarms, never log HistoryData or message text.
               action_rows=set()
               target_rows=0
+              any_matching_actions=0
+              other_relevant_names=set()
               for page in cw.get_paginator("describe_alarm_history").paginate(HistoryItemType="Action",
                       StartDate=day,EndDate=now,PaginationConfig={"MaxItems":5000}):
                   for entry in page.get("AlarmHistoryItems",[]):
+                      if topic in entry.get("HistoryData",""):
+                          any_matching_actions+=1
+                          if entry.get("AlarmName") not in known:
+                              other_relevant_names.add(entry.get("AlarmName"))
                       if entry.get("AlarmName") in known:
                           action_rows.add((entry["AlarmName"],entry["Timestamp"]))
                           if topic in entry.get("HistoryData",""):
                               target_rows+=1
               print("CloudWatch staging alarm actions 24h (scan capped 5000):",len(action_rows),"routes-to-topic=",target_rows)
+              print("All CloudWatch alarm actions referencing this SNS topic 24h:",any_matching_actions,
+                    "additional-alarm-count=",len(other_relevant_names))
           except ClientError as exc:
               print("CloudWatch alarm action history blocked:",exc.response["Error"]["Code"])
+
+          try:
+              attrs = sns.get_topic_attributes(TopicArn=topic)["Attributes"]
+              policy = json.loads(attrs.get("Policy","{}"))
+              publish_services=Counter()
+              publish_account_only=0
+              publish_other=0
+              bucket_refs=set()
+              for s in policy.get("Statement",[]):
+                  actions=s.get("Action",[])
+                  actions=[actions] if isinstance(actions,str) else actions
+                  if s.get("Effect")!="Allow" or not any(x.lower() in ("sns:publish","sns:*","*") for x in actions):
+                      continue
+                  principal=s.get("Principal",{})
+                  services=principal.get("Service",[]) if isinstance(principal,dict) else []
+                  services=[services] if isinstance(services,str) else services
+                  for name in services:
+                      if name in ("s3.amazonaws.com","events.amazonaws.com","cloudwatch.amazonaws.com",
+                                  "logs.amazonaws.com","lambda.amazonaws.com","budgets.amazonaws.com","sqs.amazonaws.com"):
+                          publish_services[name]+=1
+                      else:
+                          publish_services["other-service"]+=1
+                  conditions={str(k).lower():v for row in s.get("Condition",{}).values() for k,v in row.items()}
+                  if not services:
+                      if conditions.get("aws:sourceowner")==account or conditions.get("aws:sourceaccount")==account:
+                          publish_account_only+=1
+                      else:
+                          publish_other+=1
+                  arn=conditions.get("aws:sourcearn")
+                  for entry in (arn if isinstance(arn,list) else [arn]):
+                      if isinstance(entry,str) and entry.startswith("arn:aws:s3:::amaris-") and "*" not in entry:
+                          bucket_refs.add(entry.removeprefix("arn:aws:s3:::"))
+              print("SNS policy publish principals (not proofs of publishing):",dict(publish_services),
+                    "account-restricted=",publish_account_only,"other=",publish_other)
+              s3topics=Counter()
+              for bucket in sorted(bucket_refs):
+                  try:
+                      config=session.client("s3").get_bucket_notification_configuration(Bucket=bucket)
+                      for row in config.get("TopicConfigurations",[]):
+                          if row.get("TopicArn")==topic:
+                              s3topics.update(row.get("Events",[]))
+                  except ClientError as exc:
+                      print("Whitelisted SNS direct S3 event metadata unavailable:",exc.response["Error"]["Code"])
+              print("SNS topic direct S3 event types:",dict(s3topics))
+              eb=session.client("events")
+              rules=eb.list_rule_names_by_target(TargetArn=topic).get("RuleNames",[])
+              print("Default EventBridge bus direct rules targeting topic:",len(rules))
+          except ClientError as exc:
+              print("SNS publisher topology observation blocked:",exc.response["Error"]["Code"])
 
           function_name="amaris-file-storage-alerts"
           try:
@@ -148,7 +205,11 @@ jobs:
                   reply=cw.get_metric_statistics(Namespace="AWS/Lambda",MetricName=metric,
                       Dimensions=[{"Name":"FunctionName","Value":function_name}],StartTime=day,EndTime=now,Period=3600,Statistics=["Sum"])
                   print("File alert Lambda 24h:",metric,sum(p["Sum"] for p in reply.get("Datapoints",[])))
-              public = session.client("lambda").get_policy(FunctionName=function_name)
+              try:
+                  public = session.client("lambda").get_policy(FunctionName=function_name)
+              except ClientError as exc:
+                  print("File alert Lambda resource policy unreadable:",exc.response["Error"]["Code"])
+                  public={"Policy":"{}"}
               statements = json.loads(public["Policy"]).get("Statement",[])
               trigger_types=Counter()
               buckets=set()
@@ -232,6 +293,15 @@ jobs:
                               filterPattern=pattern,PaginationConfig={"MaxItems":100}):
                           count+=len(page.get("events",[]))
                   print("Recent Celery activity log marker count (90m, capped 100):",role,count)
+                  for reason in ("Tracing could not start","Tracing startup skipped","Trace export failed"):
+                      diagnostics=0
+                      if selected:
+                          matches=logs.filter_log_events(
+                              logGroupName="/amaris/mathematics-academy/staging",logStreamNames=selected,
+                              startTime=int(day.timestamp()*1000),endTime=int(now.timestamp()*1000),
+                              filterPattern='"'+reason+'"',limit=20)
+                          diagnostics=len(matches.get("events",[]))
+                      print("Celery known trace diagnostic marker, initial page:",role,reason,diagnostics)
           except ClientError as exc:
               print("Celery activity marker observation blocked:",exc.response["Error"]["Code"])
           print("Inventory complete. No alarm fired, no email sent, no deployment attempted.")
