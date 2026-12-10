@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: front
-          ref: 'd9e2d101d719b62a89288700ab06e535c91e9fc8'
+          ref: 'a1fdb4db034daa64a205f858404cc7c7f24e84e6'
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -125,7 +125,7 @@ jobs:
           (cd front/frontend && exec env CMS_API_URL=http://127.0.0.1:9080/api/v1 HOST=127.0.0.1 PORT=3000 node .output/server/index.mjs) > "$RUNNER_TEMP/frontend-correlation.log" 2>&1 &
           trap 'kill $(jobs -pr) 2>/dev/null || true' EXIT
           curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3000/ >/dev/null
-          python -u ops/qa/request_correlation_browser.py
+          python -u ops/qa/request_correlation_browser.py || { tail -35 "$RUNNER_TEMP/frontend-correlation.log" "$RUNNER_TEMP/django-correlation.log" "$RUNNER_TEMP/nginx-correlation.log"; exit 1; }
       - name: Preserve synthetic request evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
