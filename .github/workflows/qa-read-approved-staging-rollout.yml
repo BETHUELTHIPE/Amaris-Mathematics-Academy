@@ -1,0 +1,51 @@
+name: Read approved staging rollout and target health
+on:
+  push:
+    branches: [ops/aws-stage-backend-sealed-3c4ba053-20261210]
+    paths: [.github/workflows/qa-read-approved-staging-rollout.yml]
+permissions: {}
+jobs:
+  state:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read rollout lifecycle, service events and existing target health
+        run: |
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          job=amaris-staging-singleton-jobs
+          aws ecs describe-services --cluster "$cluster" --services "$web" "$job" --include TAGS > "$RUNNER_TEMP/status.json"
+          jq '.services[]|{name:.serviceName,desired:.desiredCount,running:.runningCount,pending:.pendingCount,task:(.taskDefinition|split("/")[-1]),pause:(.tags[]?|select(.key=="AmarisApprovedStagingBackendRollout").value),events:[.events[0:4][]|{createdAt,message}]}' "$RUNNER_TEMP/status.json"
+          aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 3 \
+            --query 'serviceDeployments[].{state:status,when:createdAt,arn:serviceDeploymentArn}'
+          ARN="$(aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 1 --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
+          if [[ "$ARN" != None ]]; then
+            aws ecs describe-service-deployments --service-deployment-arns "$ARN" \
+              --query 'serviceDeployments[0].{state:status,reason:statusReason,stage:lifecycleStage,baseline:sourceServiceRevisions[].{running:runningTaskCount,pending:pendingTaskCount},new:targetServiceRevision.{running:runningTaskCount,pending:pendingTaskCount}}'
+          fi
+          for tg in $(jq -r '.services[]|select(.serviceName=="amaris-web-staging-stateless")|.loadBalancers[]|.targetGroupArn, .advancedConfiguration.alternateTargetGroupArn // empty' "$RUNNER_TEMP/status.json"); do
+            aws elbv2 describe-target-health --target-group-arn "$tg" --query 'TargetHealthDescriptions[].{state:TargetHealth.State,reason:TargetHealth.Reason}'
+          done
