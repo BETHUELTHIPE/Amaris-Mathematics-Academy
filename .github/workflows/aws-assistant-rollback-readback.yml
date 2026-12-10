@@ -119,6 +119,25 @@ jobs:
               from django.db import connection
               from amaris_cms.database_policy import assert_supabase_database
               django.setup()
+              db = settings.DATABASES["default"]
+              host = str(db.get("HOST", "")).rstrip(".").lower()
+              user = str(db.get("USER", "")).lower()
+              actual_type = {
+                  True: "postgres",
+                  False: "not postgres",
+              }[db.get("ENGINE") == "django.db.backends.postgresql"]
+              backend = ("Supabase pooler" if host.endswith(".pooler.supabase.com") else
+                         "Supabase direct" if host.endswith(".supabase.co") else
+                         "AWS RDS" if host.endswith(".rds.amazonaws.com") else "another host")
+              print("SCHEMA_DIAGNOSTIC: Database engine " + actual_type + ", host type " + backend + ".")
+              print("SCHEMA_DIAGNOSTIC: Database target matches known stage ref = %s." %
+                    ("atyhhjwwxgzeurnwayay" in host or "atyhhjwwxgzeurnwayay" in user))
+              print("SCHEMA_DIAGNOSTIC: Database target matches other known project = %s." %
+                    ("epkcuseloinygkakxxdu" in host or "epkcuseloinygkakxxdu" in user))
+              print("SCHEMA_DIAGNOSTIC: Database role is postgres or matching pooler role = %s." %
+                    (user == "postgres" or user.startswith("postgres.")))
+              print("SCHEMA_DIAGNOSTIC: Runtime project enforcement enabled = %s." %
+                    bool(getattr(settings,"SUPABASE_DATABASE_REQUIRED",False)))
               try:
                   assert_supabase_database(settings.DATABASES["default"], "atyhhjwwxgzeurnwayay")
               except RuntimeError:
