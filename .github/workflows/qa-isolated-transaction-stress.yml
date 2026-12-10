@@ -235,10 +235,7 @@ jobs:
               http("callback_replay",itn,{200},"POST",data=f)
               status=data(http("paid_status",detail,{200},token=student))
               assert status["status"]=="confirmed",status["status"]
-              receipt=http("private_invoice",detail+"invoice/",{200},token=student)
-              assert receipt.content.startswith(b"%PDF-")
-              http("wrong_student_invoice",detail+"invoice/",{403,404},token=other)
-              return ref
+              return (ref,student)
           
           def metrics(values):
               a=sorted(values)
@@ -259,7 +256,7 @@ jobs:
           for stage,value in stats.items(): print("STAGE",stage,json.dumps(metrics(value)),flush=True)
           print("UNEXPECTED",json.dumps(failures),flush=True)
           assets=VideoAsset.objects.filter(title__startswith="Load fixture ")
-          bookings=LiveClassBooking.objects.filter(reference__in=refs)
+          bookings=LiveClassBooking.objects.filter(reference__in=[ref for ref, token in refs])
           if len(refs)==20:
               assert len(set(refs))==20 and LiveClassBooking.objects.count()==20 and assets.count()==20 and not assets.filter(is_live=True).exists()
               assert bookings.filter(status="confirmed").count()==20
@@ -270,6 +267,15 @@ jobs:
                   if sent==20: break
                   time.sleep(2)
               assert sent==20,f"confirmed email markers complete for {sent}/20"
+              def verify_receipt(pair):
+                  ref,student=pair
+                  path="/api/v1/student/live-classes/bookings/"+ref+"/invoice/"
+                  receipt=http("private_invoice",path,{200},token=student)
+                  assert receipt.content.startswith(b"%PDF-")
+                  http("wrong_student_invoice",path,{403,404},token=other)
+              with cf.ThreadPoolExecutor(max_workers=12) as pool:
+                  list(pool.map(verify_receipt,refs))
+              print("INVOICE_TIMINGS",json.dumps(metrics(stats["private_invoice"])),flush=True)
               def inbox():
                   return data(http("mailpit","http://127.0.0.1:8025/api/v1/messages?limit=100",{200}))
               messages=inbox()
