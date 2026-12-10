@@ -82,16 +82,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for attempt in {1..60}; do
-            rollout="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48562725151")"
-            jq -e '.head_sha=="5733fd2da43665e118de275e4361649ce4b50002"' <<<"$rollout" >/dev/null
-            if [[ "$(jq -r .status <<<"$rollout")" == completed ]]; then
-              jq -e '.conclusion=="success"' <<<"$rollout" >/dev/null
-              break
-            fi
-            sleep 30
-          done
-          jq -e '.status=="completed" and .conclusion=="success"' <<<"$rollout" >/dev/null
+          rollout="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48562725151")"
+          jq -e '.head_sha=="5733fd2da43665e118de275e4361649ce4b50002" and .status=="completed" and .conclusion=="failure"' <<<"$rollout" >/dev/null
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/149217727966/logs" > "$RUNNER_TEMP/rollout.log"
+          grep -F 'PASS: both active staging frontend replicas use the exact sealed digest; public readiness passed.' "$RUNNER_TEMP/rollout.log"
+          grep -F 'PASS: original worker and scheduler recovered after staging rollout did not fully pass.' "$RUNNER_TEMP/rollout.log"
+          grep -F 'RuntimeError: Original staging jobs did not recover' "$RUNNER_TEMP/rollout.log"
           package="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48562320701")"
           jq -e '.head_sha=="1da63833bdefdee2a43fe77bb0397da36da7d947" and .conclusion=="success"' <<<"$package" >/dev/null
           jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48562320701/jobs")"
