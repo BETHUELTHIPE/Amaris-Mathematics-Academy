@@ -40,6 +40,13 @@ jobs:
         with:
           ref: 7c1a2ef3c85e69e39d2ddbe592fced8d1442dd28
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b5b8a799f572da486845456aefd56201770bc14b
+          path: known-auth-harness
+          sparse-checkout: frontend/e2e/student-auth-journey.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13.15'
@@ -163,7 +170,7 @@ jobs:
             -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY -e SITE_URL -e CMS_API_URL \
             -e PASSWORD_RECOVERY_SIGNING_SECRET amaris-student-local
           curl -fsS --retry 15 --retry-all-errors --retry-delay 2 --max-time 10 http://localhost:3000/register >/dev/null
-          cp frontend/e2e/student-auth-journey.mjs "$RUNNER_TEMP/"
+          cp known-auth-harness/frontend/e2e/student-auth-journey.mjs "$RUNNER_TEMP/"
           cd "$RUNNER_TEMP"
           npm install --no-save --no-package-lock playwright@1.60.0
           export CHROME="$(command -v google-chrome || command -v chromium)"
