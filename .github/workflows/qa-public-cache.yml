@@ -92,6 +92,7 @@ jobs:
           set -euo pipefail
           python manage.py migrate --noinput --verbosity 0
           python manage.py collectstatic --noinput --verbosity 0
+          python manage.py test content.tests.PublicContentApiTests --noinput --verbosity 1
           python manage.py shell <<'PY'
           from content.models import Course,CourseCategory
           c=CourseCategory.objects.create(name="Cache QA",slug="cache-qa")
@@ -149,7 +150,14 @@ jobs:
           assert client.get("/api/v1/student/orders/").status_code in (401,403)
           slot_response=client.get("/api/v1/live-classes/slots/")
           assert slot_response.status_code==200 and "no-store" in slot_response.headers["Cache-Control"]
-          print("ROLLBACK_AND_AUTH_BOUNDARY PASS",flush=True)
+          from unittest.mock import patch
+          store=caches["public_content"]
+          with patch.object(store, "_redis_available_for_attempt", return_value=False):
+              with CaptureQueriesContext(connection) as fallback:
+                  uncached=client.get(API)
+              assert uncached.status_code==200 and len(fallback)>0
+              assert "no-store" in uncached.headers["Cache-Control"]
+          print("ROLLBACK_AUTH_AND_CACHE_OUTAGE PASS",flush=True)
           c.refresh_from_db()
           counts=collections.Counter()
           count_lock=threading.Lock()
@@ -232,6 +240,18 @@ jobs:
                       time.sleep(.6)
                   else: raise AssertionError("browser still serves unpublished fixture")
                   print("BROWSER_UNPUBLISH PASS",flush=True)
+                  from datetime import timedelta
+                  from django.utils import timezone
+                  from content.tasks import publish_scheduled_content
+                  c.status=Course.Status.REVIEW
+                  c.publish_at=timezone.now()-timedelta(seconds=1)
+                  c.save(update_fields=["status","publish_at"])
+                  before_scheduled=generation()
+                  result=publish_scheduled_content.run()
+                  assert result["Course"]==1 and generation()!=before_scheduled
+                  assert caches["public_content"].get("qa-unrelated")=="kept"
+                  assert requests.get("http://127.0.0.1:9080"+API,timeout=5).json()["title"]==UPDATED
+                  print("SCHEDULED_PUBLICATION PASS",flush=True)
                   browser.close()
           finally:
               frontend.terminate()
