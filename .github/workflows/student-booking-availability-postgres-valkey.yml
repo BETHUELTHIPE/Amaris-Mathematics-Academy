@@ -1,0 +1,73 @@
+name: Student booking availability PostgreSQL and Valkey acceptance
+
+on:
+  push:
+    branches: [fix/student-booking-private-slot-read-backend-20261210]
+
+permissions:
+  contents: read
+
+jobs:
+  catalogue-db-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: amaris_ci
+          POSTGRES_USER: amaris_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U amaris_ci -d amaris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DJANGO_DEBUG: "false"
+      DATABASE_URL: postgresql://amaris_ci@127.0.0.1:5432/amaris_ci
+      DATABASE_SSL_REQUIRED: "false"
+      SUPABASE_DATABASE_REQUIRED: "false"
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: "0"
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/2
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install candidate dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Generate a disposable Django key
+        run: |
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          printf 'DJANGO_SECRET_KEY=%s\n' "$secret" >> "$GITHUB_ENV"
+      - name: Run migrations and verify data services
+        run: |
+          python manage.py migrate --noinput
+          python manage.py shell -c 'from django.db import connection; assert connection.vendor == "postgresql"; from django.core.cache import caches; cache=caches["default"]; cache.set("catalogue-ci-probe", True, 15); assert cache.get("catalogue-ci-probe") is True; cache.delete("catalogue-ci-probe")'
+      - name: Test throttling, booking, video requests and payments
+        run: >
+          python manage.py test
+          content.test_booking_availability_identity
+          content.test_live_classes
+          content.test_live_class_paystack
+          content.test_video_requests
+          content.test_payments
