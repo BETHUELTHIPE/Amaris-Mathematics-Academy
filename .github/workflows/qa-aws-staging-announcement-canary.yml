@@ -1,0 +1,163 @@
+name: Real private S3 playback with the staging website role
+on:
+  push:
+    branches: [qa/announcement-aws-private-storage-20261210]
+    paths: [.github/workflows/qa-aws-staging-announcement-canary.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-real-canary
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Install bounded synthetic playback test tools
+        run: |
+          python -m pip install -q boto3==1.44.22 playwright==1.56.0 cryptography
+          python -m playwright install --with-deps chromium
+      - name: Run a small isolated task without deploying, and test verified cleanup
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          CLIP="GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAARtEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggRX7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAj0AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIkNoJQ5RHc5KcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JCwgYC6gWCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIkNoJQ5RHc5JnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1Qq7ngQCj0YEAAIBQBQCdASqAAGAAAEcIhYWIhYSIAgICdaoD+AIGoJkac5BDXVnOQQ11ZzkENdWc5BDXVgAA/v9NEv/8WFfxYV/FhX/xYV/8/M7txfzmAKOXgQAoAPEBAAUQrAAYABhYL/QACIGoYACjl4EAUADxAQAFEKwAGAAYWC/0AAiBqGAAo5eBAHgA8QEABRCsABgAGFgv9AAIgahgAKOXgQCgAPEBAAUQrAAYABhYL/QACIGoYACjl4EAyADxAQAFEKwAGAAYWC/0AAiBqGAAo5eBAPAA8QEABRCsABgAGFgv9AAIgahgAKOXgQEYAPEBAAUQEBRgAGFgv9AAIgahgACjl4EBQADxAQAFEKwAGAAYWC/0AAiBqGAAo5eBAWgA8QEABRCsABgAGFgv9AAIgahgAKOXgQGQAPEBAAUQrAAYABhYL/QACIGoYACjl4EBuADxAQAFEKwAGAAYWC/0AAiBqGAAo5eBAeAA8QEABRCsABgAGFgv9AAIgahgAKOXgQIIAPEBAAUQrAAYABhYL/QACIGoYACjl4ECMADxAQAFEKwAGAAYWC/0AAiBqGAAo5eBAlgA8QEABRCsABgAGFgv9AAIgahgAKOXgQKAAPEBAAUQrAAYABhYL/QACIGoYACjl4ECqADxAQAFEKwAGAAYWC/0AAiBqGAAo5eBAtAA8QEABRAQFGAAYWC/0AAiBqGAAKOXgQL4APEBAAUQrAAYABhYL/QACIGoYACjl4EDIADxAQAFEKwAGAAYWC/0AAiBqGAAo5eBA0gA8QEABRCsABgAGFgv9AAIgahgAKOXgQNwAPEBAAUQrAAYABhYL/QACIGoYACjl4EDmADxAQAFEKwAGAAYWC/0AAiBqGAAo5eBA8AA8QEABRCsABgAGFgv9AAIgahgABxTu2uRu4+zgQC3iveBAfGCAaPwgQM="
+          REMOTE="import base64,hashlib,json,os,urllib.request,urllib.error\nimport boto3\nfrom botocore.config import Config\nfrom cryptography.fernet import Fernet\nfrom cryptography.hazmat.primitives import hashes,serialization\nfrom cryptography.hazmat.primitives.asymmetric import padding\nregion=os.environ[\"QA_REGION\"]; bucket=os.environ[\"QA_BUCKET\"]; root=os.environ[\"QA_ROOT\"]\nassert region==\"eu-north-1\" and root.startswith(\"marketing/announcements/_verification/\")\nvideo=base64.b64decode(os.environ[\"QA_CLIP\"])\ns=boto3.client(\"s3\",region_name=region,config=Config(signature_version=\"s3v4\",s3={\"addressing_style\":\"virtual\"}))\nidentity=boto3.client(\"sts\",region_name=region).get_caller_identity()\nassert identity[\"Account\"]==os.environ[\"QA_ACCOUNT\"] and \":assumed-role/\"+os.environ[\"QA_ROLE\"]+\"/\" in identity[\"Arn\"]\nkey=root+\"test.webm\"\nsaved=s.put_object(Bucket=bucket,Key=key,Body=video,ContentType=\"video/webm\",ServerSideEncryption=\"AES256\",IfNoneMatch=\"*\")\nassert saved.get(\"VersionId\"),\"versioning must preserve exact cleanup\"\nsigned=s.generate_presigned_url(\"get_object\",Params={\"Bucket\":bucket,\"Key\":key},ExpiresIn=120)\ntry:\n    with urllib.request.urlopen(signed.split(\"?\",1)[0],timeout=8):raise RuntimeError(\"unsigned object was not private\")\nexcept urllib.error.HTTPError as e:\n    unsigned=e.code\nassert unsigned in (401,403)\nre=urllib.request.Request(signed,headers={\"Range\":\"bytes=0-63\"})\nwith urllib.request.urlopen(re,timeout=8) as f:\n    assert f.status==206 and f.read()==video[:64]\npublic=serialization.load_pem_public_key(base64.b64decode(os.environ[\"QA_PUBLIC_KEY\"]))\nkey=Fernet.generate_key()\nwrap=public.encrypt(key,padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()),algorithm=hashes.SHA256(),label=None))\nsealed=Fernet(key).encrypt(signed.encode())\nreport={\"wrapped\":base64.b64encode(wrap).decode(),\"sealed\":sealed.decode(),\"unsigned_status\":unsigned,\n        \"range_status\":206,\"sha256\":hashlib.sha256(video).hexdigest(),\"video_bytes\":len(video)}\ns.put_object(Bucket=bucket,Key=root+\"secure-test-result.json\",Body=json.dumps(report).encode(),\n             ServerSideEncryption=\"AES256\",ContentType=\"application/json\",IfNoneMatch=\"*\")\nprint(\"Private staging announcement file written by the exact staging role; signed range verified.\",flush=True)\n"
+          import base64,hashlib,json,os,re,time,uuid,boto3
+          from botocore.exceptions import ClientError
+          from cryptography.fernet import Fernet
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.asymmetric import padding,rsa
+          from playwright.sync_api import sync_playwright
+          region="eu-north-1";account="110156539003";cluster="amaris-ecs-staging";service_name="amaris-web-staging-stateless"
+          expected_role="amaris-staging-course-media-MediaTaskRole-H5dYl9GFCupC"
+          e=boto3.client("ecs");s=boto3.client("s3");sts=boto3.client("sts");iam=boto3.client("iam")
+          who=sts.get_caller_identity()
+          assert who["Account"]==account
+          service=e.describe_services(cluster=cluster,services=[service_name])["services"][0]
+          assert service["status"]=="ACTIVE" and service["runningCount"]==service["desiredCount"]==2 and service["pendingCount"]==0
+          task=e.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          assert task["family"]=="amaris-ecs-staging-alb-web" and task["revision"]==44
+          assert task["taskRoleArn"]==f"arn:aws:iam::{account}:role/{expected_role}"
+          back=next(c for c in task["containerDefinitions"] if c["name"]=="backend")
+          assert re.fullmatch(r"\d{12}\.dkr\.ecr\.eu-north-1\.amazonaws\.com/.+@sha256:[0-9a-f]{64}",back["image"])
+          bucket=next(v["value"] for v in back["environment"] if v["name"]=="ACADEMY_MEDIA_BUCKET")
+          assert bucket==f"amaris-mathematics-academy-media-stage-{account}-{region}"
+          assert s.get_bucket_versioning(Bucket=bucket).get("Status")=="Enabled"
+          assert not s.get_bucket_policy_status(Bucket=bucket)["PolicyStatus"]["IsPublic"]
+          assert all(s.get_public_access_block(Bucket=bucket)["PublicAccessBlockConfiguration"].values())
+          hosts=e.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          assert len(hosts)==2,"use only the two verified current hosts"
+          ready=[]
+          for h in e.describe_container_instances(cluster=cluster,containerInstances=hosts)["containerInstances"]:
+              res={x["name"]:x["integerValue"] for x in h["remainingResources"] if x["name"] in ("CPU","MEMORY")}
+              if h["agentConnected"] and res.get("CPU",0)>=128 and res.get("MEMORY",0)>=384:
+                  ready.append(h)
+          assert ready,"no registered host has safe free headroom for the one-off test"
+          root="marketing/announcements/_verification/"+os.environ["GITHUB_RUN_ID"]+"-"+uuid.uuid4().hex+"/"
+          files={root+"test.webm",root+"secure-test-result.json"}
+          def inventory():
+              pages=s.get_paginator("list_object_versions").paginate(Bucket=bucket,Prefix=root)
+              return [(v["Key"],v["VersionId"]) for result in pages for k in ("Versions","DeleteMarkers") for v in result.get(k,[]) if v["Key"] in files]
+          assert not inventory(),"a random test prefix must be empty"
+          assert not s.list_objects_v2(Bucket=bucket,Prefix=root,MaxKeys=1).get("Contents"),"test prefix is already populated"
+          whoarn=who["Arn"]
+          if ":assumed-role/" in whoarn:
+              role_name=whoarn.split(":assumed-role/",1)[1].split("/")[0]
+              whoarn=iam.get_role(RoleName=role_name)["Role"]["Arn"]
+          assert ":role/" in whoarn or ":user/" in whoarn
+          ctx=[{"ContextKeyName":"aws:RequestedRegion","ContextKeyType":"string","ContextKeyValues":[region]},
+               {"ContextKeyName":"aws:SecureTransport","ContextKeyType":"boolean","ContextKeyValues":["true"]}]
+          resources=["arn:aws:s3:::"+bucket+"/"+p for p in sorted(files)]
+          sim=iam.simulate_principal_policy(PolicySourceArn=whoarn,ActionNames=["s3:GetObject","s3:DeleteObjectVersion"],
+              ResourceArns=resources,ContextEntries=ctx)
+          perm=[x["EvalResourceDecision"] for row in sim["EvaluationResults"] for x in row.get("ResourceSpecificResults",[])]
+          assert len(perm)==4 and set(perm)=={"allowed"},"operator cannot guarantee exact-version cleanup; no object written"
+          private=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+          pub=private.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+          baseenv={"QA_ACCOUNT":account,"QA_REGION":region,"QA_BUCKET":bucket,"QA_ROLE":expected_role,"QA_ROOT":root,
+                   "QA_PUBLIC_KEY":base64.b64encode(pub).decode(),"QA_CLIP":CLIP}
+          definition=None;taskarn=None
+          try:
+              definition=e.register_task_definition(family="amaris-staging-announcement-media-qa",
+                 taskRoleArn=task["taskRoleArn"],executionRoleArn=task["executionRoleArn"],networkMode=task["networkMode"],
+                 requiresCompatibilities=["EC2"],runtimePlatform=task.get("runtimePlatform",{"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"}),
+                 containerDefinitions=[{"name":"announcement-qa","image":back["image"],"essential":True,
+                    "cpu":64,"memory":192,"memoryReservation":128,"entryPoint":["python","-u","-c"],"command":[REMOTE],
+                    "environment":[{"name":k,"value":v} for k,v in baseenv.items()],"logConfiguration":{"logDriver":"json-file"}}])["taskDefinition"]["taskDefinitionArn"]
+              args={"cluster":cluster,"taskDefinition":definition,"launchType":"EC2","count":1,
+                    "startedBy":"amaris-announcement-qa-"+os.environ["GITHUB_RUN_ID"][-12:]}
+              if task["networkMode"]=="awsvpc":args["networkConfiguration"]=service["networkConfiguration"]
+              started=e.run_task(**args)
+              if not started.get("tasks"):
+                  print("CANARY_PLACEMENT_BLOCKED",json.dumps([v.get("reason") for v in started.get("failures",[])]))
+                  raise RuntimeError("no task started")
+              taskarn=started["tasks"][0]["taskArn"]
+              print("ONE_OFF_STAGING_TASK_STARTED; no service deployment",flush=True)
+              result=None
+              for _ in range(60):
+                  try:
+                      raw=s.get_object(Bucket=bucket,Key=root+"secure-test-result.json")["Body"].read(20000)
+                      result=json.loads(raw)
+                      break
+                  except ClientError as err:
+                      if err.response["Error"]["Code"] not in ("NoSuchKey","404"):raise
+                  state=e.describe_tasks(cluster=cluster,tasks=[taskarn])["tasks"][0]
+                  if state["lastStatus"]=="STOPPED":
+                      reasons=[{"exit":c.get("exitCode"),"reason":c.get("reason")} for c in state["containers"]]
+                      print("CANARY_TASK_STOPPED",json.dumps({"stop_code":state.get("stopCode"),"containers":reasons}),flush=True)
+                      raise RuntimeError("task stopped before delivering encrypted playback evidence")
+                  time.sleep(2)
+              assert result,"AWS task did not report within 120 seconds"
+              key=private.decrypt(base64.b64decode(result["wrapped"]),padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+              url=Fernet(key).decrypt(result["sealed"].encode()).decode()
+              assert result["unsigned_status"] in (401,403) and result["range_status"]==206
+              assert result["sha256"]==hashlib.sha256(base64.b64decode(CLIP)).hexdigest()
+              print("AWS_ROLE_UPLOAD_AND_RANGE",json.dumps({"unsigned_status":result["unsigned_status"],"range_status":result["range_status"],"bytes":result["video_bytes"]}),flush=True)
+              with sync_playwright() as p:
+                  b=p.chromium.launch();page=b.new_page()
+                  page.set_content('<video id="clip" muted playsinline preload="auto" controls></video>')
+                  page.evaluate("(url)=>{const v=document.querySelector('#clip');v.src=url;v.play().catch(()=>{});}",url)
+                  page.wait_for_function("document.querySelector('#clip').currentTime > 0",timeout=12000)
+                  print("BROWSER_PLAYBACK_VERIFIED",json.dumps({"played":True,"provider":"private AWS S3","isolated":True}),flush=True)
+                  b.close()
+          finally:
+              if taskarn:
+                  st=e.describe_tasks(cluster=cluster,tasks=[taskarn])["tasks"][0]
+                  if st["lastStatus"]!="STOPPED":
+                      e.stop_task(cluster=cluster,task=taskarn,reason="Complete isolated announcement media QA")
+                      e.get_waiter("tasks_stopped").wait(cluster=cluster,tasks=[taskarn],WaiterConfig={"Delay":4,"MaxAttempts":20})
+              deleted=0
+              for key,version in inventory():
+                  s.delete_object(Bucket=bucket,Key=key,VersionId=version);deleted+=1
+              assert not inventory(),"temporary versions remain"
+              print("EXACT_VERSION_CLEANUP",json.dumps({"removed":deleted,"remaining":0}),flush=True)
+              if definition:e.deregister_task_definition(taskDefinition=definition)
+          PY
