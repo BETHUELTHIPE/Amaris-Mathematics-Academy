@@ -4,7 +4,7 @@ const MAX_LENGTH = 262_144;
 const FRESH_MS = 15_000;
 const values = new Map<string, Entry>();
 const active = new Map<string, Promise<unknown>>();
-const known = /^\/(?:bootstrap\/|courses\/(?:\?page_size=100|[a-z0-9_-]{1,120}\/)?)$/;
+const known = /^\/(?:bootstrap\/|announcements\/|courses\/(?:\?page_size=100|[a-z0-9_-]{1,120}\/)?)$/;
 
 export async function fetchPublishedCms<T>(base: string, path: string): Promise<T | null | undefined> {
   // No Authorization, cookies, account, form, invoice, payment or video URLs.
