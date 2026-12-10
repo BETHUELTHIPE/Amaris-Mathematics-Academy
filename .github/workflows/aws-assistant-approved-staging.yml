@@ -103,6 +103,7 @@ jobs:
             cfg="$(jq -er --arg digest "$digest" '.images | select(length==1) | .[0] | select(.imageId.imageDigest==$digest) | .imageManifest | fromjson | .config.digest' <<<"$observed")"
             [[ "$cfg" =~ ^sha256:[a-f0-9]{64}$ ]]
             printf '%s=%s\n' "$key" "$cfg" >> "$GITHUB_ENV"
+          done
       - name: Perform the approved staging pause and blue-green Assistant rollout
         id: rollout
         run: "$RUNNER_TEMP/rollout-python/bin/python -u deploy/aws/assistant-staging/release.py deploy"
