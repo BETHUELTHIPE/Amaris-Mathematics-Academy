@@ -1,0 +1,57 @@
+name: Read-only staging announcement storage preflight
+on:
+  push:
+    branches: [qa/aws-announcement-workflows-20261210]
+    paths: [.github/workflows/qa-announcement-storage-preflight.yml]
+permissions: {}
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check whether the currently running task declares required storage settings
+        run: |
+          set -euo pipefail
+          def="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          aws ecs describe-task-definition --task-definition "$def" --query 'taskDefinition.containerDefinitions[?name==`backend`].{environment:environment,secrets:secrets}' --output json > "$RUNNER_TEMP/qa-env.json"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          b=json.loads((Path(os.environ["RUNNER_TEMP"])/"qa-env.json").read_text())[0]
+          names={i["name"] for i in b.get("environment",[]) if i.get("value")} | {i["name"] for i in b.get("secrets",[]) if i.get("valueFrom")}
+          def present(*keys):return bool(names.intersection(keys))
+          checks={
+            "https_s3_endpoint_declared":present("SUPABASE_S3_ENDPOINT_URL","SUPABASE_STORAGE_S3_ENDPOINT","AWS_S3_ENDPOINT_URL"),
+            "s3_access_identity_declared":present("SUPABASE_S3_ACCESS_KEY_ID","SUPABASE_STORAGE_S3_ACCESS_KEY_ID","AWS_ACCESS_KEY_ID"),
+            "s3_secret_declared":present("SUPABASE_S3_SECRET_ACCESS_KEY","SUPABASE_STORAGE_S3_SECRET_ACCESS_KEY","AWS_SECRET_ACCESS_KEY"),
+            "cms_bucket_declared":present("SUPABASE_S3_ADMIN_BUCKET","SUPABASE_STORAGE_BUCKET_NAME","CMS_STORAGE_BUCKET_NAME"),
+            "student_bucket_declared":present("SUPABASE_S3_STUDENT_BUCKET","SUPABASE_STUDENT_DOCUMENTS_BUCKET_NAME","STUDENT_STORAGE_BUCKET_NAME"),
+            "database_url_declared":present("DATABASE_URL"),
+          }
+          print("ANNOUNCEMENT_STORAGE_PREFLIGHT",json.dumps(checks))
+          PY
+          rm -f "$RUNNER_TEMP/qa-env.json"
