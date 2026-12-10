@@ -3,6 +3,8 @@ from datetime import timedelta
 from threading import Barrier
 from uuid import uuid4
 
+from unittest.mock import Mock
+
 from django.contrib.auth import get_user_model
 from django.db import connections
 from django.test import TransactionTestCase, override_settings
@@ -13,7 +15,7 @@ from rest_framework.test import APIClient
 from amaris_cms.urls import urlpatterns as deployed_routes
 from content.authentication import SupabaseStudentPrincipal
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
-from content.services.live_classes import create_live_class_checkout
+from content.services.live_classes import create_live_class_checkout, process_live_class_notification
 from content.services.payments import PaymentSecurityError
 from content.student_reschedule_candidate import StudentRescheduleCandidateView
 
@@ -114,3 +116,44 @@ class StudentRescheduleCandidateTests(TransactionTestCase):
             slot=self.new_slot, status__in=(LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.PENDING_PAYMENT)
         )
         self.assertEqual(active.count(), 1)
+
+    def test_postgresql_competing_checkout_settlement_keeps_original_booking_in_place(self):
+        if connections["default"].vendor != "postgresql":
+            self.skipTest("Requires actual PostgreSQL row locking")
+        checkout = create_live_class_checkout(student=self.other, slot=self.new_slot, topic="Synthetic pending",
+                                              idempotency_key="qa-pending-payfast")
+        start = Barrier(2, timeout=15)
+        gateway = Mock()
+        gateway.verify_notification.return_value = True
+        callback = {
+            "m_payment_id": checkout.booking_reference,
+            "pf_payment_id": "QA-PAYFAST-PENDING-BOOKING",
+            "payment_status": "COMPLETE",
+            "amount_gross": "250.00",
+            "custom_str1": str(self.other.supabase_user_id),
+            "custom_str2": checkout.booking_reference,
+        }
+
+        def settle():
+            try:
+                start.wait()
+                return process_live_class_notification(callback, gateway=gateway)
+            finally:
+                connections.close_all()
+
+        def reschedule():
+            try:
+                start.wait()
+                return self.move(self.student).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            payment, move = pool.submit(settle), pool.submit(reschedule)
+            result, code = payment.result(timeout=22), move.result(timeout=22)
+        self.assertEqual(result.status, LiveClassBooking.Status.CONFIRMED)
+        gateway.verify_notification.assert_called_once_with(callback)
+        self.assertEqual(code, 409)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.slot_id, self.old_slot.pk)
+        self.assertEqual(LiveClassBooking.objects.get(reference=checkout.booking_reference).slot_id, self.new_slot.pk)
