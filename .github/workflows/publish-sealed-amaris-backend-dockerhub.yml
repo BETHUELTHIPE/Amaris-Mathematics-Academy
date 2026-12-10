@@ -1,0 +1,80 @@
+name: Publish the verified Amaris ARM64 backend to Docker Hub
+on:
+  push:
+    branches: [ops/dockerhub-sealed-amaris-backend-20261210]
+    paths: [.github/workflows/publish-sealed-amaris-backend-dockerhub.yml]
+permissions: {}
+concurrency:
+  group: amaris-dockerhub-sealed-backend
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions: {contents: read, actions: read}
+    env:
+      RELEASE_SHA: 3c4ba0533d57bb11d436b2b831b6ede009097812
+      IMAGE_ID: sha256:3fc8d7baea3d960e4c3b3440ed03be5ddb8ad188d754c530b3ba812513530100
+      DESTINATION: docker.io/bethuelm/amaris-mathematics-academy
+    steps:
+      - name: Verify provenance from the passed sealed backend build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16387170863" |
+            jq -e --arg sha "$RELEASE_SHA" '(.workflow_run.id==48511250928) and (.workflow_run.head_sha==$sha) and (.expired|not) and .digest=="sha256:c5bacbbb349afb029ab65cf2cde107968d6968d799fe2ca52e9679902c1c3efb"'
+          for run in 48511250928 48511511826; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion' | grep -Fx success
+          done
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: amaris-backend-arm64-3c4ba0533d57bb11d436b2b831b6ede009097812
+          github-token: ${{ github.token }}
+          run-id: 48511250928
+          path: ${{ runner.temp }}/sealed-backend
+      - name: Verify image identity and rule out baked deployment credentials
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/sealed-backend"
+          sha256sum -c SHA256SUMS
+          test "$(cat source-sha.txt)" = "$RELEASE_SHA"
+          docker load -i amaris-backend-arm64.tar.gz
+          test "$(docker image inspect --format '{{.Id}}:{{.Architecture}}' "$IMAGE_ID")" = "$IMAGE_ID:arm64"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_ID")" = "$RELEASE_SHA"
+          docker image inspect "$IMAGE_ID" | jq -e '
+            [.[0].Config.Env[]? | select(test("^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|DJANGO_SECRET_KEY|DATABASE_URL|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_SECRET_KEY|DOCKERHUB_TOKEN|ZOOM_CLIENT_SECRET|PAYFAST_MERCHANT_KEY|PAYFAST_PASSPHRASE|SMTP_PASSWORD)=.+"))] | length==0' >/dev/null
+          docker run --rm --network none --read-only --entrypoint python "$IMAGE_ID" -c '
+          from pathlib import Path
+          root=Path("/app")
+          blocked={".env",".env.local",".env.production",".env.staging","credentials.json","id_rsa","id_ed25519"}
+          assert not any(p.is_file() and (p.name in blocked or p.suffix in {".pem",".p12",".key"}) for p in root.rglob("*")), "Unexpected credential/configuration file in /app"
+          '
+          echo "PASS: image ID, ARM64 architecture, revision and deployment-credential allowlist checks."
+      - name: Publish and verify Docker Hub tag without changing latest
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$DOCKERHUB_TOKEN" || { echo "The protected GitHub DOCKERHUB_TOKEN secret is unavailable."; exit 1; }
+          export DOCKER_CONFIG="$RUNNER_TEMP/approved-dockerhub-auth"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          trap 'docker logout docker.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username bethuelm --password-stdin
+          unset DOCKERHUB_TOKEN
+          tag="backend-$RELEASE_SHA"
+          ref="$DESTINATION:$tag"
+          if docker manifest inspect "$ref" >"$RUNNER_TEMP/hub-image.json" 2>"$RUNNER_TEMP/hub-image-error"; then
+            jq -e --arg exact "$IMAGE_ID" '.config.digest==$exact' "$RUNNER_TEMP/hub-image.json" >/dev/null
+            echo "The exact versioned image is already present; no tag changed."
+          else
+            if ! grep -Eqi 'no such manifest|manifest unknown|not found' "$RUNNER_TEMP/hub-image-error"; then
+              echo "Docker Hub manifest lookup failed unexpectedly; no tag changed."
+              exit 1
+            fi
+            docker tag "$IMAGE_ID" "$ref"
+            docker push "$ref" | tee "$RUNNER_TEMP/hub-push.txt"
+          fi
+          docker manifest inspect "$ref" | jq -e --arg exact "$IMAGE_ID" '.config.digest==$exact' >/dev/null
+          docker buildx imagetools inspect "$ref" | awk '/^Digest:/ {print; found=1; exit} END {if(!found) exit 1}'
+          echo "PASS: Docker Hub served the exact tested ARM64 backend under $ref. The latest tag and AWS were untouched."
