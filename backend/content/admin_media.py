@@ -44,7 +44,8 @@ class MediaUploadWidget(forms.HiddenInput):
             '<button type="button" class="button" data-upload-cancel hidden>Cancel transfer</button> '
             '<progress data-upload-progress value="0" max="100" hidden></progress> '
             '<p data-upload-status aria-live="polite"></p>'
-            '<p class="help">Select S3 or Vimeo under Provider, upload, then save this record. Large S3 files are sent directly in parts. '
+            '<p class="help">Select S3 or Vimeo under Provider, upload, then save this record. '
+            'Large S3 files are sent directly in parts. '
             '<a href="{}" target="_blank" rel="noopener noreferrer">Open the academy Vimeo folder</a>.</p>'
             "{}</div>",
             (attrs or {}).get("data-asset", ""),
