@@ -1,0 +1,177 @@
+name: Check staging credentials and package the Assistant-only backend
+on:
+  push:
+    branches: [ops/aws-assistant-postgres-staging-package-20261210]
+    paths: [.github/workflows/aws-assistant-postgres-staging-package.yml]
+permissions: {}
+env:
+  FRONT: 2e1a3b6e23e4fb8a5f7ef5dafed0c2c7afc4e417
+  BACK: 7894d2bd9ff2a01b3ecb31e30a5df2b346072a95
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {actions: read}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require success for the exact paired browser and database build
+        run: |
+          set -euo pipefail
+          for attempt in {1..40}; do
+            r="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48606081112")"
+            jq -e --arg sha "$BACK" '.head_sha==$sha and .event=="push" and .path==".github/workflows/qa-assistant-separate-postgres.yml"' <<<"$r" >/dev/null
+            [[ "$(jq -r .status <<<"$r")" == completed ]] && break
+            sleep 18
+          done
+          jq -e '.conclusion=="success"' <<<"$r" >/dev/null
+  image:
+    needs: acceptance
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_ACCOUNT: '110156539003'
+      REPO: amaris-staging-frontend
+      COMPONENT: backend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 7894d2bd9ff2a01b3ecb31e30a5df2b346072a95
+      - name: Build exact staging ARM64 image
+        run: |
+          set -euo pipefail
+          if [[ "$COMPONENT" == frontend ]]; then
+            sha="$FRONT"
+            test "$(git rev-parse HEAD)" = "$sha"
+            docker build -f deploy/aws/frontend.Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 --label "org.opencontainers.image.revision=$sha" -t assistant:verified frontend
+          else
+            sha="$BACK"
+            test "$(git rev-parse HEAD)" = "$sha"
+            docker build -f backend/Dockerfile --label "org.opencontainers.image.revision=$sha" -t assistant:verified backend
+          fi
+          test "$(docker image inspect --format '{{.Architecture}}' assistant:verified)" = arm64
+          printf 'IMAGE_SOURCE=%s\n' "$sha" >> "$GITHUB_ENV"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: assistant:verified
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Seal the staging digest without updating ECS
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$AWS_ACCOUNT"
+          registry="$AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+          tag="assistant-db-$COMPONENT-$IMAGE_SOURCE"
+          config="$(docker image inspect --format '{{.Id}}' assistant:verified)"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          lookup() { aws ecr batch-get-image --registry-id "$AWS_ACCOUNT" --repository-name "$REPO" --image-ids "imageTag=$tag"; }
+          result="$(lookup)"
+          if jq -e '.images|length==0' <<<"$result" >/dev/null; then
+            jq -e '.failures[0].failureCode=="ImageNotFound"' <<<"$result" >/dev/null
+            aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+            docker tag assistant:verified "$registry/$REPO:$tag"
+            docker push "$registry/$REPO:$tag"
+            result="$(lookup)"
+          fi
+          jq -e --arg config "$config" '(.images[0].imageManifest|fromjson|.config.digest)==$config' <<<"$result" >/dev/null
+          digest="$(jq -er '.images[0].imageId.imageDigest|select(test("^sha256:[0-9a-f]{64}$"))' <<<"$result")"
+          printf 'SEALED_ASSISTANT %s %s %s\n' "$COMPONENT" "$IMAGE_SOURCE" "$digest"
+
+  credential-readiness:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check for a restricted runtime secret without decrypting it
+        run: |
+          set -euo pipefail
+          for name in /amaris/aws-staging/assistant/database-url /amaris/aws-staging/assistant/migration-database-url; do
+            if kind="$(aws ssm get-parameter --name "$name" --query Parameter.Type --output text 2>"$RUNNER_TEMP/lookup.err")"; then
+              printf '%s: %s\n' "$name" "$kind"
+            elif grep -q ParameterNotFound "$RUNNER_TEMP/lookup.err"; then
+              printf '%s: missing\n' "$name"
+            else
+              printf '%s: not readable by this role\n' "$name"
+            fi
+          done
+      - name: Test metadata access to only the verified staging PostgreSQL project
+        env:
+          STAGE_MIGRATION_URL: ${{ secrets.AMARIS_ASSISTANT_MIGRATION_DATABASE_URL || secrets.SUPABASE_STAGING_DATABASE_URL || secrets.STAGING_DATABASE_URL }}
+          STAGE_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+          has_dsn = bool(os.environ.get("STAGE_MIGRATION_URL"))
+          print("Protected staging migration connection:", "present" if has_dsn else "missing")
+          token = os.environ.get("STAGE_MANAGEMENT_TOKEN")
+          if not token:
+              print("Existing staging Supabase management token: missing")
+              raise SystemExit(0)
+          body = {"query": "SELECT current_database() = 'postgres' AS expected_db", "read_only": True}
+          endpoint = "https://api.supabase.com/v1/projects/atyhhjwwxgzeurnwayay/database/query/read-only"
+          request = Request(endpoint, data=json.dumps(body).encode(), method="POST", headers={
+              "Authorization": "Bearer " + token, "Content-Type": "application/json"})
+          try:
+              with urlopen(request, timeout=15) as response:
+                  data = json.load(response)
+              print("Existing staging Supabase management token: read-only SQL available" if data else "Existing staging Supabase management token: no probe rows")
+          except HTTPError as error:
+              print("Existing staging Supabase management token: probe HTTP", error.code)
+          except (URLError, TimeoutError, ValueError):
+              print("Existing staging Supabase management token: probe unavailable")
+          PY
