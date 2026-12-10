@@ -254,7 +254,9 @@ def instrument_asgi(application):
     async def correlate_response(scope, receive, send):
         async def send_with_trace(message):
             if log_xray and message["type"] == "http.response.start":
-                log_xray_status(trace.get_current_span(), message["status"])
+                response_headers = dict(message.get("headers", ()))
+                request_id = response_headers.get(b"x-correlation-id", b"").decode("ascii", errors="ignore")
+                log_xray_status(trace.get_current_span(), message["status"], request_id)
             await send(message)
 
         await application(scope, receive, send_with_trace)
@@ -282,10 +284,11 @@ def instrument_asgi(application):
 
 
 def log_xray_response(span, request, response):
-    log_xray_status(span, response.status_code)
+    log_xray_status(span, response.status_code, response.get("X-Correlation-ID", ""))
 
 
-def log_xray_status(span, status):
+def log_xray_status(span, status, request_id=""):
+    from .middleware import CORRELATION_PATTERN
     from .xray_exporter import xray_trace_id
 
     if span is not None and span.is_recording() and span.get_span_context().trace_flags.sampled:
@@ -295,6 +298,7 @@ def log_xray_status(span, status):
                     "event": "xray_request",
                     "xray_trace_id": xray_trace_id(span.get_span_context().trace_id),
                     "status": status,
+                    **({"request_id": request_id} if CORRELATION_PATTERN.fullmatch(request_id) else {}),
                 }
             )
         )
