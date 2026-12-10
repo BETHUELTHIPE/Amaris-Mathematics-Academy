@@ -50,9 +50,9 @@ jobs:
           assert re.fullmatch(r"amaris-mathematics-academy-media-stage-\d{12}-eu-north-1",bucket)
           role=task["taskRoleArn"];role_name=role.rsplit("/",1)[-1]
           path="arn:aws:s3:::"+bucket+"/marketing/announcements/permission-probe"
-          res=i.simulate_principal_policy(PolicySourceArn=role,ActionNames=["s3:GetObject","s3:PutObject"],ResourceArns=[path])
+          res=i.simulate_principal_policy(PolicySourceArn=role,ActionNames=["s3:GetObject","s3:PutObject"],ResourceArns=[path, f"arn:aws:s3:::{bucket}/academy-media/videos/permission-control", f"arn:aws:s3:::{bucket}/academy-media/announcements/permission-control"])
           for c in res["EvaluationResults"]:
-              print("DENY_PROVENANCE",json.dumps({"action":c["EvalActionName"],"decision":c["EvalDecision"],
+              print("DENY_PROVENANCE",json.dumps({"scope":c.get("EvalResourceName","").split(bucket+"/")[-1],"action":c["EvalActionName"],"decision":c["EvalDecision"],
                     "boundary":c.get("PermissionsBoundaryDecisionDetail"),"organizations":c.get("OrganizationsDecisionDetail"),
                     "missing_context_keys":c.get("MissingContextValues",[]),
                     "matched_policy_sources":[{"type":m.get("SourcePolicyType"),"id":m.get("SourcePolicyId"),
