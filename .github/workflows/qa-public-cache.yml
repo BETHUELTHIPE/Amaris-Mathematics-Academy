@@ -101,9 +101,19 @@ jobs:
               curriculum="CAPS",academic_level="Grade 12",price=950,is_published=True,status=Course.Status.PUBLISHED)
           
           PY
-          gunicorn amaris_cms.wsgi:application --workers 2 --threads 4 --bind 127.0.0.1:9080 > "$RUNNER_TEMP/cache-django.log" 2>&1 &
+          cat > "$RUNNER_TEMP/cache-wsgi.py" <<'PY'
+          import os
+          from wsgiref.simple_server import WSGIServer, make_server
+          from socketserver import ThreadingMixIn
+          from django.core.wsgi import get_wsgi_application
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          class Threaded(ThreadingMixIn, WSGIServer):
+              daemon_threads=True
+          make_server("127.0.0.1",9080,get_wsgi_application(),server_class=Threaded).serve_forever()
+          PY
+          PYTHONPATH=. python -u "$RUNNER_TEMP/cache-wsgi.py" > "$RUNNER_TEMP/cache-django.log" 2>&1 &
           trap 'kill $(jobs -pr) 2>/dev/null || true' EXIT
-          curl --retry 12 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:9080/health/live/
+          curl --retry 8 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:9080/api/v1/courses/ >/dev/null || { tail -70 "$RUNNER_TEMP/cache-django.log"; exit 1; }
           PYTHONPATH=. python -u - <<'PY' | tee "$RUNNER_TEMP/cache-e2e.txt"
           import collections, concurrent.futures as cf, json, os, threading, time
           from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -195,7 +205,7 @@ jobs:
           try:
               for _ in range(40):
                   try:
-                      if requests.get("http://127.0.0.1:3000/health/ready",timeout=2).status_code==200: break
+                      if requests.get("http://127.0.0.1:3000/",timeout=5).status_code==200: break
                   except requests.RequestException: pass
                   time.sleep(.5)
               else: raise RuntimeError("frontend not ready")
