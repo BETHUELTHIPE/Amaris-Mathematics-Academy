@@ -24,7 +24,8 @@ PROTO = "proxy_set_header X-Forwarded-Proto https;"
 
 
 def patch_command(command, host):
-    if len(command) != 3 or command[1] not in ("-c", "-ec"):
+    if (len(command) != 3 or command[0].rsplit("/", 1)[-1] not in ("sh", "bash")
+            or not re.fullmatch(r"-[eluc]*c[elu]*", command[1])):
         raise ValueError("Unexpected Nginx gateway command structure")
     text = command[2]
     if f"proxy_set_header Host {host};" not in text or "listen 8080 default_server;" not in text:
@@ -52,7 +53,13 @@ def patch_task(task):
     candidates = [c for c in task["containerDefinitions"] if c["name"] == "cms"]
     if len(candidates) != 1:
         raise ValueError("Expected exactly one gateway container")
-    candidates[0]["command"] = patch_command(candidates[0]["command"], "16.171.164.5")
+    gateway = candidates[0]
+    entry = gateway.get("entryPoint") or []
+    command = gateway.get("command") or []
+    if not command:
+        raise ValueError("Expected runtime command data")
+    patched = patch_command([*entry, *command], "16.171.164.5")
+    gateway["command"] = patched[len(entry):]
     return task
 
 
@@ -63,7 +70,7 @@ def main():
     t = patch_task(json.load(sys.stdin))
     if args.verify:
         gateway = next(c for c in t["containerDefinitions"] if c["name"] == "cms")
-        digest = hashlib.sha256(gateway["command"][2].encode()).hexdigest()
+        digest = hashlib.sha256(gateway["command"][-1].encode()).hexdigest()
         print(json.dumps({"family":t["family"],"revision":t["revision"],"candidate_proxy_sha256":digest}))
     else:
         json.dump(t, sys.stdout)
