@@ -1,0 +1,27 @@
+name: Check current staging homework Origin handling without authentication
+on:
+  push:
+    branches: [fix/student-homework-origin-20261210]
+    paths: [.github/workflows/qa-homework-stage-origin.yml]
+permissions: {}
+jobs:
+  stage-origin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Compare the legitimate and foreign origins using empty guest requests
+        run: |
+          python3 - <<'PY'
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+          stage="https://16.171.164.5"
+          target=stage+"/api/homework/AMARIS-QA-NONEXISTENT-ORIGIN"
+          for label, origin in (("canonical",stage),("foreign","https://qa-foreign.example.test")):
+              try:
+                  with urlopen(Request(target,method="POST",data=b"",headers={"Origin":origin}),timeout=14) as r:
+                      code,body=r.status,r.read(4096)
+              except HTTPError as exc:
+                  code,body=exc.code,exc.read(4096)
+              assert code in (401,403,503),f"Unexpected guest status {code}; see schema before further checks"
+              print(label,"Origin HTTP",code,"blocked by Origin gate:",b"Submit homework from the academy website" in body)
+          PY
