@@ -6,7 +6,9 @@ import subprocess
 import sys
 import traceback
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -35,6 +37,20 @@ def django(mode, resource=""):
 
 def test():
     staff = django("actors")
+    for actor, kind in (("OWNER", "student"), ("TUTOR", "tutor")):
+        key = os.environ["QA_PUBLIC_KEY"]
+        auth = Request("https://atyhhjwwxgzeurnwayay.supabase.co/auth/v1/token?grant_type=password",
+                       headers={"apikey": key, "Content-Type": "application/json"},
+                       data=json.dumps({"email": os.environ[f"{actor}_QA_EMAIL"], "password": os.environ[f"{actor}_QA_PASSWORD"]}).encode())
+        with urlopen(auth, timeout=20) as reply:
+            token = json.load(reply)["access_token"]
+        try:
+            with urlopen(Request(BACK + f"/api/v1/{kind}/library/", headers={"Authorization": "Bearer " + token}), timeout=20) as response:
+                print(f"Isolated Django Library role {kind}: HTTP {response.status}.", flush=True)
+                assert response.status == 200
+        except HTTPError as error:
+            print(f"Isolated Django Library role {kind}: HTTP {error.code}.", flush=True)
+            raise AssertionError("exact backend Library role probe failed") from None
 
     def forward(route):
         url = urlsplit(route.request.url)
@@ -99,7 +115,13 @@ def test():
         tutor = signin(browser, "TUTOR", tutor=True)
         library(student, False)
 
-        tutor.goto(ORIGIN+"/tutor/dashboard/library",wait_until="domcontentloaded")
+        response = tutor.goto(ORIGIN+"/tutor/dashboard/library", wait_until="domcontentloaded")
+        surface = urlsplit(tutor.url).path
+        raw = (tutor.get_by_role("alert").first.text_content(timeout=1000) if tutor.get_by_role("alert").count() else "") or ""
+        classification = ("approved-role" if "approved" in raw else "session" if "session" in raw or "Sign in" in raw
+                          else "unavailable" if "unavailable" in raw or "confirm" in raw else "none" if not raw else "other")
+        form_count = tutor.locator("form:has(input[type=file])").count()
+        print(f"Tutor Library HTTP {response.status}; exact route={surface=='/tutor/dashboard/library'}; error={classification}; upload form count={form_count}.", flush=True)
         form = tutor.locator('form:has(input[type="file"])')
         form.locator('[name="title"]').fill(TITLE)
         form.locator('[name="resource_type"]').select_option("worksheet")
