@@ -1,0 +1,83 @@
+name: Test exact staging replacements before continuing approved lifecycle hook
+on:
+  push:
+    branches: [ops/aws-stage-backend-sealed-3c4ba053-20261210]
+    paths: [.github/workflows/aws-stage-backend-continue-approved-retry.yml]
+permissions: {}
+jobs:
+  state:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 72f6534db21bd6de332712be876cd7e35a05b39e
+          persist-credentials: false
+      - name: Verify the paused approved stage and exact backend in both original host slots
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          web=amaris-web-staging-stateless
+          jobs=amaris-staging-singleton-jobs
+          aws ecs describe-services --cluster "$cluster" --services "$web" "$jobs" --include TAGS > "$RUNNER_TEMP/hook-svc.json"
+          jq -e '
+            ([.services[]|select(.serviceName=="amaris-staging-singleton-jobs" and .desiredCount==0 and any(.tags[]?;.key=="AmarisApprovedStagingBackendRetry" and .value=="48519622179-1"))]|length)==1 and
+            ([.services[]|select(.serviceName=="amaris-web-staging-stateless" and (.taskDefinition|endswith(":42")) and .deploymentConfiguration.alarms.rollback==true)]|length)==1
+          ' "$RUNNER_TEMP/hook-svc.json" >/dev/null
+          cluster_arn="$(aws ecs list-service-deployments --cluster "$cluster" --service "$web" --max-results 1 --query 'serviceDeployments[0].serviceDeploymentArn' --output text)"
+          aws ecs describe-service-deployments --service-deployment-arns "$cluster_arn" > "$RUNNER_TEMP/hook.json"
+          jq -e '.serviceDeployments[0] | .status=="IN_PROGRESS" and .lifecycleStage=="POST_TEST_TRAFFIC_SHIFT" and .targetServiceRevision.runningTaskCount==2' "$RUNNER_TEMP/hook.json" >/dev/null
+          hook="$(jq -er '[.serviceDeployments[0].lifecycleHookDetails | .. | objects | .hookId? | select(type=="string" and startswith("ecs-pause-"))] | unique | if length==1 then .[0] else error("No unique pause hook") end' "$RUNNER_TEMP/hook.json")"
+          script="$RUNNER_TEMP/verify-approved-replacement.sh"
+          cat > "$script" <<'HOST'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          id="$(docker ps -q --filter label=com.amazonaws.ecs.container-name=backend --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web --filter label=com.amazonaws.ecs.task-definition-version=42)"
+          [[ "$id" =~ ^[a-f0-9]{12,64}$ ]]
+          [[ "$(docker inspect --format '{{.Config.Image}}' "$id")" == *@sha256:950c4501a1ba8c62391275e589e442b53e837dfb024a7119bb129f1e8e072d58 ]]
+          docker exec "$id" python - <<'PY'
+          import http.client
+          c=http.client.HTTPConnection("127.0.0.1",8000,timeout=12)
+          headers={"Host":"16.171.164.5","X-Forwarded-Proto":"https"}
+          for path in ("/health/ready/","/api/v1/settings/","/api/schema/"):
+              c.request("GET",path,headers=headers)
+              r=c.getresponse()
+              assert r.status==200,(path,r.status)
+              value=r.read(3000000)
+              if path=="/api/schema/":
+                  assert b"tutor" in value and b"openapi" in value.lower()
+          print("PASS: exact replacement readiness, site settings and generated API schema.")
+          PY
+          HOST
+          sed -i 's/docker exec "$id" python -/docker exec -i "$id" python -/' "$script"
+          for host in i-02855f007d15af597 i-04918fba31c9802e5; do
+            bash deploy/aws/ecs/run-on-host.sh "$host" "$script"
+          done
+          aws ecs describe-service-deployments --service-deployment-arns "$cluster_arn" > "$RUNNER_TEMP/hook-current.json"
+          jq -e --arg hook "$hook" '.serviceDeployments[0] | .status=="IN_PROGRESS" and .lifecycleStage=="POST_TEST_TRAFFIC_SHIFT" and ([.lifecycleHookDetails | .. | objects | .hookId?] | index($hook)!=null)' "$RUNNER_TEMP/hook-current.json" >/dev/null
+          aws ecs continue-service-deployment --service-deployment-arn "$cluster_arn" --hook-id "$hook" --action CONTINUE >/dev/null
+          echo "PASS: continued only the approved staging lifecycle hook after both replacement canaries passed."
