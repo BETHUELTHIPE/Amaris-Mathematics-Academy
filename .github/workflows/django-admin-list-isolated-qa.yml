@@ -1,0 +1,89 @@
+name: Isolated Django Admin list before and after
+on:
+  push:
+    branches: [fix/django-admin-list-isolated-qa-20261210]
+    paths: [.github/workflows/django-admin-list-isolated-qa.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-valkey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_ci
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/2
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/3
+      REDIS_URL: redis://127.0.0.1:6379/0
+      PAYFAST_MODE: sandbox
+      PAYSTACK_MODE: test
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: eac38295d241c43d0d47d1eabb54e74804c60611
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: candidate/backend/requirements-dev.txt
+      - name: Install isolated test dependencies
+        run: python -m pip install --quiet -r candidate/backend/requirements-dev.txt
+      - name: Confirm PostgreSQL and Valkey, and collect the unchanged Admin static files
+        working-directory: candidate/backend
+        run: |
+          python manage.py shell -c 'from django.db import connection; from django.core.cache import cache; from redis import Redis; assert connection.vendor=="postgresql"; cache.set("qa-admin-performance", "ready", 60); assert cache.get("qa-admin-performance")=="ready"; assert Redis.from_url("redis://127.0.0.1:6379/0").exists(cache.make_key("qa-admin-performance")); print("Isolated PostgreSQL and Valkey available")'
+          python manage.py check
+          python manage.py collectstatic --noinput --verbosity 0
+      - name: Measure the exact baseline with the identical synthetic fixture
+        run: |
+          cp candidate/backend/content/test_admin_list_performance.py baseline/backend/content/
+          cp -R candidate/backend/staticfiles baseline/backend/
+          cd baseline/backend
+          set +e
+          python manage.py test content.test_admin_list_performance -v 2 --noinput 2>&1 | tee "$RUNNER_TEMP/admin-baseline.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" -eq 1
+          grep -F 'FAILED (failures=2)' "$RUNNER_TEMP/admin-baseline.log"
+          grep -E 'video admin: [0-9]+ SQL queries, 12 standalone tutor lookups' "$RUNNER_TEMP/admin-baseline.log"
+          grep -E 'payment admin: [0-9]+ SQL queries, 2 payment counts' "$RUNNER_TEMP/admin-baseline.log"
+      - name: Confirm candidate query reduction and existing staff authorization
+        working-directory: candidate/backend
+        run: |
+          python manage.py test content.test_admin_list_performance content.test_staff_admin_operations -v 2 --noinput 2>&1 | tee "$RUNNER_TEMP/admin-candidate.log"
+          grep -E 'video admin: [0-9]+ SQL queries, 0 standalone tutor lookups' "$RUNNER_TEMP/admin-candidate.log"
+          grep -E 'payment admin: [0-9]+ SQL queries, 1 payment counts' "$RUNNER_TEMP/admin-candidate.log"
+      - name: Preserve synthetic benchmark logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-admin-list-evidence
+          path: ${{ runner.temp }}/admin-*.log
+          if-no-files-found: ignore
+          retention-days: 7
