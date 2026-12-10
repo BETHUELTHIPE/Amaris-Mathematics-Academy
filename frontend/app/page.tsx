@@ -98,7 +98,14 @@ export default function Home() {
 
       <section className="home-deferred-cta px-5 pb-24 lg:px-8"><div className="mx-auto flex max-w-7xl flex-col justify-between gap-8 overflow-hidden rounded-[2rem] bg-[#ffcc66] p-8 sm:p-12 lg:flex-row lg:items-center"><div><p className="text-sm font-bold uppercase tracking-[.16em] text-[#0b2a5b]">Start where you are</p><h2 className="mt-3 max-w-2xl text-4xl font-semibold leading-tight tracking-[-.04em] text-[#07152d] sm:text-5xl">Your next mathematics breakthrough starts with one lesson.</h2></div><a href="/courses" className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#07152d] px-7 py-4 font-bold text-white">Explore courses <ArrowRight className="size-4" /></a></div></section>
       <AmarisAssistantLauncher />
-      <Footer />
+      {process.env.COURSE_SUBSCRIPTIONS_SANDBOX_ENABLED === "true" ? (
+          <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6" aria-labelledby="subscription-preview-title">
+            <h2 id="subscription-preview-title" className="text-2xl font-bold text-[#102745]">Curriculum subscription preview</h2>
+            <p className="mt-2">Compare four- and eight-month plans in the test environment. No real payment.</p>
+            <a href="/subscriptions" className="mt-4 inline-block font-semibold underline">Compare subscription plans</a>
+          </section>
+        ) : null}
+        <Footer />
     </main>
   );
 }

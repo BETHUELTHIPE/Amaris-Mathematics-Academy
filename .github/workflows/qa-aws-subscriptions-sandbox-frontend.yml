@@ -1,0 +1,28 @@
+name: AWS subscription Sandbox frontend
+on:
+  push:
+    branches: [feat/aws-curriculum-subscriptions-sandbox-web-20261210]
+    paths: ['frontend/**', '.github/workflows/qa-aws-subscriptions-sandbox-frontend.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check TypeScript and lint for subscription paths
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npx eslint app/subscriptions app/dashboard/subscriptions lib/subscription-api.ts lib/subscription-form.server.ts lib/subscription-plans.ts
+      - name: Build exact frontend image
+        run: >-
+          docker build -f deploy/aws/frontend.Dockerfile --label org.opencontainers.image.revision=$GITHUB_SHA
+          --build-arg NEXT_PUBLIC_SITE_URL=http://127.0.0.1:3000 -t amaris-subscriptions:qa frontend
