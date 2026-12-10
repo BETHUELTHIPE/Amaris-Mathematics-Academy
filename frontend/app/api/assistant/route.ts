@@ -1,3 +1,4 @@
+import { fetchDjango } from "@/lib/request-correlation";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
@@ -89,7 +90,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const response = await fetch(baseUrl + "/assistant/", {
+    const response = await fetchDjango(baseUrl + "/assistant/", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ message }),
