@@ -47,9 +47,13 @@ def owned_revision(ecs, state, service_arn, cluster_arn, task_definition):
     demand(rev.get("serviceRevisionArn") == ref and rev.get("serviceArn") == service_arn
            and rev.get("clusterArn") == cluster_arn and rev.get("taskDefinition") == task_definition,
            "Native target revision does not own the approved task definition")
+    return ref
+
+
+def ready_revision(state):
+    summary = state.get("targetServiceRevision") or {}
     demand(summary.get("requestedTaskCount") == 2 and summary.get("runningTaskCount") == 2
            and summary.get("pendingTaskCount") == 0, "Native target revision does not have two ready tasks")
-    return ref
 
 
 def owned_task(ecs, task_definition, image):
@@ -143,17 +147,19 @@ def decide(ecs, alb, *, arn, service_arn, cluster_arn, task_definition, image, d
     demand(isinstance(hook_id, str) and hook_id, "Native PAUSE hook ID unavailable")
     ref = owned_revision(ecs, state, service_arn, cluster_arn, task_definition)
     try:
-        budget = remaining(hook, now)
+        remaining(hook, now)
+        ready_revision(state)
         owned_task(ecs, task_definition, image)
         rows, ips = candidate_tasks(read_tasks(), original_hosts, task_definition, digest)
         routing(alb, public_rule, test_rule, old_group, green_group, port, ips)
-        smoke(rows, max(1, min(60, int(budget - 10))))
+        smoke(rows, max(1, min(60, int(remaining(hook, now) - 10))))
         fresh = deployment(ecs, arn)
         fresh_hooks = hooks_at_pause(fresh)
         demand(len(fresh_hooks) == 1 and fresh_hooks[0].get("hookId") == hook_id,
                "The approved PAUSE hook moved while smoke was running")
         demand(owned_revision(ecs, fresh, service_arn, cluster_arn, task_definition) == ref,
                "Candidate native service revision changed during smoke")
+        ready_revision(fresh)
         current, current_ips = candidate_tasks(read_tasks(), original_hosts, task_definition, digest)
         demand({x["taskArn"] for x in current} == {x["taskArn"] for x in rows} and current_ips == ips,
                "The smoked candidate tasks changed before continue")
