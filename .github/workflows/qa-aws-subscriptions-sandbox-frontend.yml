@@ -41,7 +41,7 @@ jobs:
           --build-arg NEXT_PUBLIC_SITE_URL=http://127.0.0.1:3000 -t amaris-subscriptions:qa frontend
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 0f134bb2b5da1614c79b6c3627e2336cd0e8d83a
+          ref: 266367d8ff0cf13f36442bea0be745a292c7aa82
           path: sealed-backend
           persist-credentials: false
       - uses: actions/setup-python@v5
