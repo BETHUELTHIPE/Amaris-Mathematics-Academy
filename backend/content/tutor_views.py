@@ -6,7 +6,9 @@ public session, Supabase role claim or browser-supplied tutor ID grants access.
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
+from uuid import UUID
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -60,7 +62,20 @@ class SupabaseTutorAuthentication(BaseAuthentication):
         )
         if len(users) != 1:
             raise AuthenticationFailed("Tutor access has not been approved for this account.")
-        return users[0], {"provider": "supabase", "role": "tutor"}
+        try:
+            subject = UUID(str(payload["id"]))
+        except (ValueError, TypeError):
+            subject = None
+        phone = payload.get("phone")
+        verified_phone = phone.strip() if payload.get("phone_confirmed_at") and isinstance(phone, str) else ""
+        if not re.fullmatch(r"\+?[0-9 ()-]{7,29}", verified_phone) or not any(c.isdecimal() for c in verified_phone):
+            verified_phone = ""
+        return users[0], {
+            "provider": "supabase",
+            "role": "tutor",
+            "supabase_subject": subject,
+            "verified_phone": verified_phone,
+        }
 
     def authenticate_header(self, request):
         return "Bearer"
@@ -157,6 +172,8 @@ class TutorBookingResponseSerializer(serializers.Serializer):
 class TutorIdentitySerializer(serializers.Serializer):
     name = serializers.CharField()
     email = serializers.EmailField()
+    full_name = serializers.CharField(allow_null=True)
+    mobile = serializers.CharField(allow_null=True)
 
 
 class TutorSummarySerializer(serializers.Serializer):
@@ -401,6 +418,31 @@ def _save_tutor_slot(tutor, attrs, *, slot=None):
         return slot
 
 
+def _dashboard_tutor_identity(request):
+    from .tutor_application_models import TutorApplication
+
+    user = request.user
+    auth = request.auth or {}
+    application = None
+    if subject := auth.get("supabase_subject"):
+        # The verified provider subject AND the approved tutor's verified address
+        # must match before any recruitment contact details are read or returned.
+        application = TutorApplication.objects.filter(
+            supabase_user_id=subject, email__iexact=user.email,
+        ).values("full_name", "phone").first()
+    application = application or {}
+    full_name = user.get_full_name().strip()
+    if not (user.first_name.strip() and user.last_name.strip()):
+        full_name = application.get("full_name", "").strip() or full_name
+    mobile = auth.get("verified_phone") or application.get("phone", "").strip()
+    return {
+        "name": full_name or user.username,
+        "email": user.email,
+        "full_name": full_name or None,
+        "mobile": mobile or None,
+    }
+
+
 class TutorDashboardView(TutorOnlyAPIView):
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
@@ -459,10 +501,7 @@ class TutorDashboardView(TutorOnlyAPIView):
             )
         return Response(
             {
-                "tutor": {
-                    "name": request.user.get_full_name().strip() or request.user.username,
-                    "email": request.user.email,
-                },
+                "tutor": _dashboard_tutor_identity(request),
                 "rate_per_hour": f"{LIVE_CLASS_PRICE:.2f}",
                 "max_hours": LIVE_CLASS_MAX_HOURS,
                 "slots": [_slot_data(s) for s in slots],

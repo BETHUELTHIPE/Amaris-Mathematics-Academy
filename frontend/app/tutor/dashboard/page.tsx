@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { BookOpen, CalendarDays, CheckCircle2, Clock3, LibraryBig, LogOut, Plus, ShieldCheck, Video } from "lucide-react";
 import { signOutAction } from "@/app/auth/actions";
 import { getStudentIdentity } from "@/lib/auth";
+import { PrivateContactDetails } from "@/components/site/private-contact-details";
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
 import { createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction, saveTutorAcademicAction } from "@/app/tutor/actions";
@@ -138,6 +139,14 @@ export default async function TutorDashboardPage({
       </section>
 
       <div className="mx-auto max-w-7xl space-y-8 px-5 py-10 lg:px-8 lg:py-14">
+        <section aria-labelledby="tutor-contact-heading" className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-6">
+          <h2 id="tutor-contact-heading" className="text-lg font-semibold text-[#0b2a5b]">Your details</h2>
+          <PrivateContactDetails contact={{
+            fullName: dashboard.tutor.full_name ?? null,
+            email: dashboard.tutor.email,
+            mobile: dashboard.tutor.mobile ?? null,
+          }} columns />
+        </section>
         <Link href="/tutor/dashboard/library" className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
         <Link href="/tutor/dashboard/personnel" className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
         <TutorDashboardTabs

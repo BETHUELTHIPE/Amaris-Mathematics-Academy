@@ -92,7 +92,7 @@ export type TutorTeachingActivity = {
 };
 
 export type TutorDashboard = {
-  tutor: { name: string; email: string };
+  tutor: { name: string; email: string; full_name?: string | null; mobile?: string | null };
   rate_per_hour: string;
   max_hours: number;
   slots: TutorSlot[];
