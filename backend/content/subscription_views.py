@@ -29,7 +29,7 @@ class SubscriptionOutput(serializers.ModelSerializer):
         model = CurriculumSubscription
         fields = (
             "reference", "curriculum", "curriculum_label", "months", "amount", "currency",
-            "status", "gateway_mode", "starts_at", "ends_at", "active",
+            "status", "gateway_mode", "checkout_expires_at", "starts_at", "ends_at", "active",
         )
 
     def get_active(self, obj) -> bool:

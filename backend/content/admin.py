@@ -502,7 +502,11 @@ class StudentRecordAdmin(TimeStampedAdmin):
 
 @admin.register(Enrollment)
 class EnrollmentAdmin(TimeStampedAdmin):
-    list_display = ("student", "course", "status", "progress_percent", "enrolled_at")
+    @admin.display(boolean=True, description="Subscription progress")
+    def included_subscription_progress(self, obj):
+        return obj.subscription_progress
+
+    list_display = ("included_subscription_progress", "student", "course", "status", "progress_percent", "enrolled_at")
     list_filter = ("status", "course", "enrolled_at")
     search_fields = ("student__email", "student__first_name", "student__last_name", "course__title")
     autocomplete_fields = ("student", "course")

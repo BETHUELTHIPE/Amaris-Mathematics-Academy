@@ -57,9 +57,11 @@ def reconcile_verified_payments() -> PaymentReconciliationRun:
                     continue
 
                 changed = created
-                if enrollment.status == Enrollment.Status.PENDING:
-                    enrollment.status = Enrollment.Status.ACTIVE
-                    enrollment.save(update_fields=["status", "updated_at"])
+                if enrollment.status == Enrollment.Status.PENDING or enrollment.subscription_progress:
+                    if enrollment.status == Enrollment.Status.PENDING:
+                        enrollment.status = Enrollment.Status.ACTIVE
+                    enrollment.subscription_progress = False
+                    enrollment.save(update_fields=["status", "subscription_progress", "updated_at"])
                     changed = True
 
                 if payment.enrollment_id != enrollment.pk:

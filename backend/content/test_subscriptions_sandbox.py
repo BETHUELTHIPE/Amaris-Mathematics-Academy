@@ -143,7 +143,9 @@ class SubscriptionTests(TestCase):
         item = self.paid()
         active_course_access(self.student)
         path = reverse("student-lesson", args=[self.course.slug, self.lesson.slug])
+        self.assertEqual(self.api.get(reverse("student-courses"), secure=True).status_code, 200)
         self.assertEqual(self.api.get(path, secure=True).status_code, 200)
+        self.assertFalse(Enrollment.objects.exists())  # List and lesson reads do not materialize progress.
         progress = self.api.patch(
             reverse("student-progress"),
             {
@@ -156,6 +158,7 @@ class SubscriptionTests(TestCase):
             secure=True,
         )
         self.assertEqual(progress.status_code, 200)
+        self.assertTrue(Enrollment.objects.get(student=self.student, course=self.course).subscription_progress)
         self.course.curriculum = "IEB"
         self.course.save()
         self.assertEqual(self.api.get(path, secure=True).status_code, 404)
@@ -200,6 +203,9 @@ class SubscriptionTests(TestCase):
     def test_separate_verified_course_purchase_survives_subscription_expiry(self):
         item = self.paid()
         active_course_access(self.student)
+        Enrollment.objects.create(
+            student=self.student, course=self.course, status=Enrollment.Status.ACTIVE, subscription_progress=True
+        )
         payment = Payment.objects.create(
             reference="synthetic-direct-course-purchase",
             student=self.student,
@@ -212,6 +218,7 @@ class SubscriptionTests(TestCase):
         )
         with self.captureOnCommitCallbacks(execute=False):
             _fulfill_verified_payment(payment)
+        self.assertFalse(Enrollment.objects.get(student=self.student, course=self.course).subscription_progress)
         item.ends_at = timezone.now() - timedelta(seconds=1)
         item.save()
         path = reverse("student-lesson", args=[self.course.slug, self.lesson.slug])
@@ -294,3 +301,18 @@ class SubscriptionTests(TestCase):
             )
         self.assertEqual(callback.status_code, 200, callback.data)
         self.assertTrue(self.api.get(private, secure=True).data["active"])
+
+    def test_closed_pending_checkout_allows_new_term_but_late_payment_requires_review(self):
+        old, _, _ = self.checkout()
+        cancelled_return = reverse("subscription-status", args=[old.reference]) + "?cancelled=1"
+        self.assertEqual(self.api.get(cancelled_return, secure=True).data["status"], "pending")
+        CurriculumSubscription.objects.filter(pk=old.pk).update(checkout_expires_at=timezone.now() - timedelta(minutes=1))
+        replacement, _, _ = self.checkout(months=8, key="replacement-8-month")
+        self.assertNotEqual(replacement.pk, old.pk)
+        old.refresh_from_db()
+        self.assertEqual(old.status, old.Status.EXPIRED)
+        payment = process_subscription_notification(self.payload(old), gateway=Mock(verify_notification=Mock(return_value=True)))
+        self.assertTrue(payment.accepted)
+        old.refresh_from_db()
+        self.assertEqual(old.status, old.Status.REVIEW)
+        self.assertIsNone(old.starts_at)

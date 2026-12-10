@@ -826,6 +826,7 @@ class Enrollment(TimeStampedModel):
     student = models.ForeignKey(StudentRecord, related_name="enrollments", on_delete=models.PROTECT)
     course = models.ForeignKey(Course, related_name="enrollments", on_delete=models.PROTECT)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    subscription_progress = models.BooleanField(default=False, db_default=False, editable=False)
     progress_percent = models.PositiveSmallIntegerField(default=0)
     last_lesson = models.ForeignKey(
         Lesson,

@@ -16,7 +16,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Exists, Q
 from django.utils import timezone
 
-from content.models import Course, Enrollment, StudentRecord
+from content.models import Course, StudentRecord
 from content.services.invoice_document import InvoiceDocument, InvoiceLine, render_document
 from content.services.payments import (
     PAYFAST_SANDBOX_URL,
@@ -64,41 +64,20 @@ def curriculum_filter(labels, prefix=""):
     return query
 
 
-def active_course_access(student, course_slug=None):
-    """Reuse progress rows, while only a live paid subscription can authorize access."""
+def active_course_access(student, prefix=""):
+    """Derive access from current verified entitlement; never write on a read."""
     invalid = Q(pk__isnull=True)
     if _payfast_mode() != "sandbox":
         return invalid
     now = timezone.now()
     live = live_subscriptions(student, now)
-    keys = set(live.values_list("curriculum", flat=True))
-    if not keys:
-        return invalid
-    labels = {label for key in keys for label in CURRICULUM_ALIASES.get(key, ())}
-    courses = Course.objects.filter(
-        curriculum_filter(labels), is_published=True, status=Course.Status.PUBLISHED
-    ).filter(Q(publish_at__isnull=True) | Q(publish_at__lte=now))
-    if course_slug:
-        courses = courses.filter(slug=course_slug)
-    courses = courses.exclude(enrollments__student=student)
-    # Preserve prior progress, any existing independent purchase, and cancellations.
-    Enrollment.objects.bulk_create(
-        [Enrollment(student=student, course_id=pk, status=Enrollment.Status.ACTIVE)
-         for pk in courses.values_list("pk", flat=True)],
-        ignore_conflicts=True,
-    )
     entitlement = invalid
-    for key in keys:
-        if key not in CURRICULUM_ALIASES:
-            continue
-        entitlement |= (
-            curriculum_filter(CURRICULUM_ALIASES[key], "course__")
-            & Q(Exists(live.filter(curriculum=key)))
-        )
+    for key, labels in CURRICULUM_ALIASES.items():
+        entitlement |= curriculum_filter(labels, prefix) & Q(Exists(live.filter(curriculum=key)))
     return (
         entitlement
-        & Q(course__is_published=True, course__status=Course.Status.PUBLISHED)
-        & (Q(course__publish_at__isnull=True) | Q(course__publish_at__lte=now))
+        & Q(**{prefix + "is_published": True, prefix + "status": Course.Status.PUBLISHED})
+        & (Q(**{prefix + "publish_at__isnull": True}) | Q(**{prefix + "publish_at__lte": now}))
     )
 
 
@@ -124,6 +103,11 @@ def create_subscription_checkout(*, student, curriculum, months, idempotency_key
     merchant, key, passphrase = _payfast_credentials()
     with transaction.atomic():
         StudentRecord.objects.select_for_update().get(pk=student.pk)
+        now = timezone.now()
+        CurriculumSubscription.objects.filter(
+            student=student, curriculum=curriculum, gateway_mode="sandbox",
+            status=CurriculumSubscription.Status.PENDING, checkout_expires_at__lte=now,
+        ).update(status=CurriculumSubscription.Status.EXPIRED, updated_at=now)
         reference = "SUB-" + hashlib.sha256(f"{student.pk}:{idempotency_key}".encode()).hexdigest()[:32].upper()
         item = CurriculumSubscription.objects.filter(reference=reference).first()
         if item and (item.curriculum != curriculum or item.months != months):
@@ -142,7 +126,7 @@ def create_subscription_checkout(*, student, curriculum, months, idempotency_key
                     months=months, amount=PRICES[months], gateway_mode="sandbox",
                 )
     if item.status != item.Status.PENDING or item.gateway_mode != "sandbox":
-        raise PaymentSecurityError("This order is already settled; view your subscriptions.")
+        raise PaymentSecurityError("This checkout is closed. Start a new checkout or view your subscriptions.")
     fields = {
         "merchant_id": merchant,
         "merchant_key": key,
@@ -201,11 +185,16 @@ def process_subscription_notification(payload, *, gateway):
                 return NotificationResult(True, item.status, duplicate=True)
             if state in {"REFUNDED", "REVERSED"}:
                 item.status = item.Status.REFUNDED
+            elif state == "CANCELLED" and item.status == item.Status.PENDING:
+                item.status = item.Status.CANCELLED
             elif state != "COMPLETE":
                 return NotificationResult(True, item.status)
-            elif item.status != item.Status.PENDING:
+            elif item.status in {item.Status.PAID, item.Status.REVIEW}:
                 return NotificationResult(True, item.status, duplicate=True)
-            elif not student.is_active or live_subscriptions(student, now).filter(curriculum=item.curriculum).exists():
+            elif (
+                item.status != item.Status.PENDING or now >= item.checkout_expires_at or not student.is_active
+                or live_subscriptions(student, now).filter(curriculum=item.curriculum).exists()
+            ):
                 item.status = item.Status.REVIEW
             else:
                 item.status = item.Status.PAID

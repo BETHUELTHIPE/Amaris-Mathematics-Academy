@@ -1,10 +1,16 @@
 """Fixed-term curriculum access; checkout never grants an entitlement."""
 
 import uuid
+from datetime import timedelta
 
 from django.db import models
+from django.utils import timezone
 
 from .models import StudentRecord, TimeStampedModel
+
+
+def subscription_checkout_expiry():
+    return timezone.now() + timedelta(minutes=45)
 
 
 class CurriculumSubscription(TimeStampedModel):
@@ -20,6 +26,8 @@ class CurriculumSubscription(TimeStampedModel):
         PAID = "paid", "Payment confirmed"
         REFUNDED = "refunded", "Refunded / reversed"
         REVIEW = "review", "Manual review"
+        EXPIRED = "expired", "Checkout expired"
+        CANCELLED = "cancelled", "Provider cancelled"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     student = models.ForeignKey(StudentRecord, on_delete=models.PROTECT, related_name="curriculum_subscriptions")
@@ -35,6 +43,7 @@ class CurriculumSubscription(TimeStampedModel):
     gateway_verified_at = models.DateTimeField(null=True, blank=True, editable=False)
     starts_at = models.DateTimeField(null=True, blank=True, editable=False)
     ends_at = models.DateTimeField(null=True, blank=True, editable=False)
+    checkout_expires_at = models.DateTimeField(default=subscription_checkout_expiry, editable=False)
     pdf_storage_path = models.CharField(max_length=512, blank=True, editable=False)
 
     class Meta:
