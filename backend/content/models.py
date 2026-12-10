@@ -816,6 +816,32 @@ class VideoRequestDocument(TimeStampedModel):
         return self.original_name
 
 
+class StudentRescheduleRequest(TimeStampedModel):
+    """Intent only: a request does not reserve a slot or update providers."""
+
+    booking = models.ForeignKey(
+        LiveClassBooking, on_delete=models.PROTECT, related_name="student_reschedule_requests",
+    )
+    original_slot = models.ForeignKey(
+        TutorAvailabilitySlot, on_delete=models.PROTECT, related_name="+",
+    )
+    requested_slot = models.ForeignKey(
+        TutorAvailabilitySlot, on_delete=models.PROTECT, related_name="+",
+    )
+
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        constraints = [
+            models.UniqueConstraint(fields=("booking",), condition=models.Q(cancelled_at__isnull=True),
+                                    name="student_reschedule_one_open"),
+        ]
+
+    def __str__(self):
+        return f"Reschedule request for {self.booking.reference}"
+
+
 class Enrollment(TimeStampedModel):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending payment"

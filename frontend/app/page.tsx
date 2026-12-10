@@ -1,4 +1,5 @@
 /* eslint-disable @next/next/no-html-link-for-pages -- public homepage CTAs intentionally use full-page anchors to avoid Link hydration and prefetch work */
+import Image from "next/image";
 import { Suspense } from "react";
 import { preload } from "react-dom";
 import { ArrowRight, BookOpenCheck, Check, CirclePlay, GraduationCap, ShieldCheck } from "lucide-react";
@@ -6,6 +7,7 @@ import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { AmarisAssistantLauncher } from "@/components/site/amaris-assistant-launcher";
 import { formatRand } from "@/lib/courses";
+import { academyBrand } from "@/lib/brand";
 import { getManagedCourses } from "@/lib/cms";
 
 function FeaturedCoursesPlaceholder() {
@@ -38,7 +40,15 @@ function InitialHeaderShell() {
     <div className="sticky top-0 z-50 bg-[#07152d] text-white" aria-hidden="true">
       <div className="h-9 border-b border-white/10 bg-[#041026]" />
       <div className="mx-auto flex h-20 max-w-7xl items-center gap-3 px-5 lg:px-8">
-        <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-[#ffcc66] font-black text-[#07152d] sm:size-14">A</span>
+        <Image
+          src={academyBrand.logoPath}
+          alt=""
+          width={56}
+          height={56}
+          loading="eager"
+          unoptimized
+          className="size-12 shrink-0 rounded-xl bg-white object-contain p-1 sm:size-14"
+        />
         <span className="font-semibold tracking-tight">Amaris <span className="hidden text-white/60 sm:inline">Mathematics Academy</span></span>
       </div>
     </div>
@@ -88,7 +98,14 @@ export default function Home() {
 
       <section className="home-deferred-cta px-5 pb-24 lg:px-8"><div className="mx-auto flex max-w-7xl flex-col justify-between gap-8 overflow-hidden rounded-[2rem] bg-[#ffcc66] p-8 sm:p-12 lg:flex-row lg:items-center"><div><p className="text-sm font-bold uppercase tracking-[.16em] text-[#0b2a5b]">Start where you are</p><h2 className="mt-3 max-w-2xl text-4xl font-semibold leading-tight tracking-[-.04em] text-[#07152d] sm:text-5xl">Your next mathematics breakthrough starts with one lesson.</h2></div><a href="/courses" className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#07152d] px-7 py-4 font-bold text-white">Explore courses <ArrowRight className="size-4" /></a></div></section>
       <AmarisAssistantLauncher />
-      <Footer />
+      {process.env.COURSE_SUBSCRIPTIONS_SANDBOX_ENABLED === "true" ? (
+          <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6" aria-labelledby="subscription-preview-title">
+            <h2 id="subscription-preview-title" className="text-2xl font-bold text-[#102745]">Curriculum subscription preview</h2>
+            <p className="mt-2">Compare four- and eight-month plans in the test environment. No real payment.</p>
+            <a href="/subscriptions" className="mt-4 inline-block font-semibold underline">Compare subscription plans</a>
+          </section>
+        ) : null}
+        <Footer />
     </main>
   );
 }

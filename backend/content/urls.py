@@ -35,6 +35,7 @@ from .tutor_application_views import (
     TutorApplicationDocumentView,
     TutorApplicationView,
 )
+from .student_reschedule_views import StudentRescheduleRequestView
 from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .zoom_attendance_views import ZoomAttendanceWebhook
@@ -117,6 +118,7 @@ urlpatterns = [
     path("assistant/", AmarisAssistantView.as_view(), name="amaris-assistant"),
     path("live-classes/slots/", LiveClassSlotView.as_view(), name="live-class-slots"),
     path("tutor/dashboard/", TutorDashboardView.as_view(), name="tutor-dashboard"),
+    path("student/live-classes/bookings/<str:reference>/reschedule/", StudentRescheduleRequestView.as_view(), name="student-reschedule-request"),
     path("student/live-classes/bookings/<str:reference>/homework/", StudentHomeworkView.as_view(), name="student-homework"),
     path("tutor/bookings/<str:reference>/homework/", TutorHomeworkDownloadView.as_view(), name="tutor-homework"),
     path("webhooks/zoom/attendance/", ZoomAttendanceWebhook.as_view(), name="zoom-attendance-webhook"),

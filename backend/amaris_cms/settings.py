@@ -684,3 +684,6 @@ MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
 
 # Explicit staging acceptance only; subscription orders can never use PayFast live mode.
 COURSE_SUBSCRIPTIONS_SANDBOX_ENABLED = env_bool("COURSE_SUBSCRIPTIONS_SANDBOX_ENABLED", False)
+
+# Stay closed until staff and providers can complete requests against the live timetable.
+STUDENT_RESCHEDULE_REQUESTS_ENABLED = env_bool("STUDENT_RESCHEDULE_REQUESTS_ENABLED", False)

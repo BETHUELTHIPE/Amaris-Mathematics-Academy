@@ -35,3 +35,23 @@ export function getSiteUrl(): string {
     "",
   );
 }
+
+export async function isGoogleSignInAvailable(): Promise<boolean> {
+  const config = getSupabaseConfig();
+  if (!config) return false;
+
+  try {
+    const response = await fetch(new URL("/auth/v1/settings", config.url), {
+      headers: { apikey: config.publishableKey },
+      redirect: "error",
+      signal: AbortSignal.timeout(2_000),
+      next: { revalidate: 60 },
+    });
+    if (!response.ok) return false;
+
+    const settings = (await response.json()) as { external?: { google?: unknown } } | null;
+    return settings?.external?.google === true;
+  } catch {
+    return false;
+  }
+}

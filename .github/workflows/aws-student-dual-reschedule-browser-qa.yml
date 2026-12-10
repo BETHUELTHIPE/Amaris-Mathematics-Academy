@@ -1,0 +1,127 @@
+name: Combined student QA / Student reschedule form over HTTPS with local Auth and PostgreSQL
+on:
+  push:
+    branches: [qa/student-subscriptions-and-rescheduling-20261210]
+    paths: [.github/workflows/aws-student-dual-reschedule-browser-qa.yml]
+permissions:
+  contents: read
+jobs:
+  auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_ci" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    env:
+      DJANGO_DEBUG: 'true'
+      DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DATABASE_URL: 'postgres://ci:ci@127.0.0.1:5432/amaris_ci'
+      REDIS_URL: 'redis://127.0.0.1:6379/0'
+      CELERY_BROKER_URL: 'redis://127.0.0.1:6379/0'
+      CELERY_RESULT_BACKEND: 'redis://127.0.0.1:6379/1'
+      PAYFAST_MODE: sandbox
+      STUDENT_RESCHEDULE_REQUESTS_ENABLED: 'true'
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      PAYSTACK_ENABLED: 'false'
+      DJANGO_CACHE_URL: 'redis://127.0.0.1:6379/2'
+      DJANGO_PUBLIC_CACHE_URL: 'redis://127.0.0.1:6379/3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - uses: supabase/setup-cli@1dedf2c611547ede7232d26866dd3c56ab903bbb
+        with:
+          version: 3.6.0
+      - name: Prepare real local Auth and isolated candidate databases
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/reschedule-auth"
+          mkdir "$root"
+          cd "$root"
+          supabase init
+          if [[ -f supabase/config.jsonc ]]; then
+            supabase config convert --to toml --reason ci-or-deploy
+            rm -f supabase/config.jsonc
+          fi
+          supabase start --ignore-health-check > "$RUNNER_TEMP/reschedule-auth-start.log" 2>&1 ||
+            { tail -n 20 "$RUNNER_TEMP/reschedule-auth-start.log"; exit 1; }
+          umask 077
+          supabase status -o env > "$RUNNER_TEMP/local-auth.env"
+          grep -q '^API_URL="http://127.0.0.1:54321"' "$RUNNER_TEMP/local-auth.env"
+          cd "$GITHUB_WORKSPACE"
+          python -m pip install --quiet -r backend/requirements.txt 'playwright==1.60.0'
+          python -m playwright install --with-deps chromium
+          python backend/manage.py migrate --noinput
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-reschedule-local \
+            --build-arg NEXT_PUBLIC_SITE_URL=https://localhost:3443 frontend
+      - name: Run real mobile and other-student journeys through HTTPS proxy
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/local-auth.env"
+          export PYTHONPATH="$GITHUB_WORKSPACE/backend"
+          export SUPABASE_URL="$API_URL" SUPABASE_PUBLISHABLE_KEY="${ANON_KEY:-${PUBLISHABLE_KEY:-}}"
+          export QA_AUTH_ADMIN_KEY="${SERVICE_ROLE_KEY:-${SECRET_KEY:-}}"
+          [[ -n "$SUPABASE_PUBLISHABLE_KEY" && -n "$QA_AUTH_ADMIN_KEY" ]]
+          export SITE_URL=https://localhost:3443 CMS_API_URL=http://127.0.0.1:8000/api/v1
+          export QA_RESCHEDULE_FIXTURE="$RUNNER_TEMP/reschedule-fixture.json"
+          export PASSWORD_RECOVERY_SIGNING_SECRET="$(openssl rand -hex 48)"
+          umask 077
+          python deploy/aws/qa-dec10-reschedule-local.py seed
+          unset QA_AUTH_ADMIN_KEY SERVICE_ROLE_KEY SECRET_KEY
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext 'subjectAltName=DNS:localhost' -keyout "$RUNNER_TEMP/reschedule.key" -out "$RUNNER_TEMP/reschedule.crt" >/dev/null 2>&1
+          cat > "$RUNNER_TEMP/reschedule-nginx.conf" <<'NGINX'
+          events {}
+          http {
+            server {
+              listen 3443 ssl;
+              ssl_certificate /qa/localhost.crt;
+              ssl_certificate_key /qa/localhost.key;
+              location / {
+                proxy_pass http://127.0.0.1:3000;
+                proxy_set_header Host localhost;
+                proxy_set_header X-Forwarded-Host localhost;
+                proxy_set_header X-Forwarded-Proto https;
+              }
+            }
+          }
+          NGINX
+          python backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/reschedule-django.log" 2>&1 &
+          backend=$!
+          cleanup() {
+            result=$?
+            if (( result != 0 )); then
+              docker logs --tail 30 amaris-reschedule-front 2>&1 | grep -Ei 'error|staging|unavailable' | grep -Eiv 'email=|token=|password=' || true
+              grep -E '(^[A-Za-z]+Error|HTTP/1.1" 5[0-9]{2})' "$RUNNER_TEMP/reschedule-django.log" | tail -10 || true
+            fi
+            docker rm -f amaris-reschedule-front amaris-reschedule-proxy >/dev/null 2>&1 || true
+            kill "$backend" 2>/dev/null || true
+            rm -f "$QA_RESCHEDULE_FIXTURE" "$RUNNER_TEMP/local-auth.env"
+          }
+          trap cleanup EXIT
+          docker run -d --network host --name amaris-reschedule-front \
+            -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY -e SITE_URL -e CMS_API_URL \
+            -e PASSWORD_RECOVERY_SIGNING_SECRET amaris-reschedule-local
+          docker run -d --network host --name amaris-reschedule-proxy \
+            -v "$RUNNER_TEMP/reschedule-nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$RUNNER_TEMP/reschedule.crt:/qa/localhost.crt:ro" \
+            -v "$RUNNER_TEMP/reschedule.key:/qa/localhost.key:ro" nginx:1.28-alpine
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 --max-time 10 http://127.0.0.1:8000/health/live/ >/dev/null
+          curl -fsS --cacert "$RUNNER_TEMP/reschedule.crt" --retry 20 --retry-all-errors --retry-delay 2 --max-time 10 https://localhost:3443/login >/dev/null
+          python deploy/aws/qa-dec10-reschedule-browser.py
+          python deploy/aws/qa-dec10-reschedule-local.py verify

@@ -58,7 +58,7 @@ async function TutorVideoDetails() {
 export default async function TutorDashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; success?: string; slots_page?: string; bookings_page?: string }>;
+  searchParams: Promise<{ error?: string; success?: string; slots_page?: string; bookings_page?: string; payments_page?: string }>;
 }) {
   // Authorize the verified identity before starting even a private tutor API fetch.
   // An anonymous or unverified visitor must not render the dashboard route,
@@ -72,7 +72,7 @@ export default async function TutorDashboardPage({
   const notices = await searchParams;
   // Start independently scoped financial read while loading the timetable.
   // Django still verifies tutor permissions on each no-store API request.
-  const pendingEarnings = getTutorEarnings().catch((): TutorEarnings | null => null);
+  const pendingEarnings = getTutorEarnings(notices.payments_page).catch((): TutorEarnings | null => null);
   let dashboard: Awaited<ReturnType<typeof getTutorDashboard>>;
   try {
     dashboard = await getTutorDashboard();
@@ -141,6 +141,7 @@ export default async function TutorDashboardPage({
         <Link href="/tutor/dashboard/library" className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
         <Link href="/tutor/dashboard/personnel" className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
         <TutorDashboardTabs
+          initialSection={notices.payments_page !== undefined ? "Earnings" : "Teaching"}
           teaching={<TutorTeachingDashboard activity={dashboard.teaching_activity} />}
           performance={<TutorTeachingDashboard activity={dashboard.teaching_activity} academic={dashboard.academic_activity} mode="performance" />}
           earnings={<div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense><TutorHistoryPanel history={dashboard.analytics} /></div>}

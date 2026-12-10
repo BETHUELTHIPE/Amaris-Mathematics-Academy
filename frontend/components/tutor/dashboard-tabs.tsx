@@ -5,8 +5,10 @@ import { useState, type ReactNode } from "react";
 const sections = ["Teaching", "Performance", "Earnings"] as const;
 type Section = typeof sections[number];
 
-export function TutorDashboardTabs({ teaching, performance, earnings }: { teaching: ReactNode; performance: ReactNode; earnings: ReactNode }) {
-  const [active, setActive] = useState<Section>("Teaching");
+export function TutorDashboardTabs({ teaching, performance, earnings, initialSection = "Teaching" }: {
+  teaching: ReactNode; performance: ReactNode; earnings: ReactNode; initialSection?: Section;
+}) {
+  const [active, setActive] = useState<Section>(initialSection);
   const panels = { Teaching: teaching, Performance: performance, Earnings: earnings };
   return <div className="min-w-0 space-y-4">
     <nav aria-label="Tutor dashboard sections" className="grid grid-cols-3 gap-1 rounded-2xl border border-[#dce4ef] bg-white p-1 sm:gap-2 sm:p-2">
