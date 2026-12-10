@@ -1,0 +1,55 @@
+name: Align Supabase Auth fallback with verified AWS staging site
+on:
+  push:
+    branches: [qa/aws-staging-auth-fallback-20261210]
+    paths: [.github/workflows/qa-stage-auth-fallback.yml]
+permissions: {contents: read}
+jobs:
+  staging-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Set only staging Site URL when its current fallback is localhost
+        env:
+          SUPABASE_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=build_opener(NoRedirect())
+          token=os.environ.get("SUPABASE_TOKEN")
+          if not token: raise SystemExit("Staging Auth management authorization unavailable.")
+          origin="https://16.171.164.5"
+          cfg="https://api.supabase.com/v1/projects/atyhhjwwxgzeurnwayay/config/auth"
+          def request(endpoint, method="GET", config=None):
+              hdr = {"Authorization":"Bearer "+token} if endpoint==cfg else {}
+              body=None
+              if config is not None:
+                  hdr["Content-Type"]="application/json"
+                  body=json.dumps(config).encode()
+              try:
+                  with opener.open(Request(endpoint,data=body,method=method,headers=hdr),timeout=18) as response:
+                      return json.load(response)
+              except HTTPError as exc:
+                  raise SystemExit(f"Guarded {method} request failed: HTTP {exc.code}; no broad config retry.") from None
+          readback=request(origin+"/api/v1/settings/")
+          assert readback.get("site_name")=="Amaris Mathematics Academy" and readback.get("website_url","").rstrip("/")==origin, "Expected existing Academy staging site and exact canonical URL."
+          before=request(cfg)
+          old=before.get("site_url","")
+          old_allowlist=before.get("uri_allow_list")
+          if old.rstrip("/")!=origin:
+              parsed=urlsplit(old)
+              assert parsed.hostname in ("localhost","127.0.0.1") and parsed.scheme in ("http","https"), "Refusing to replace a non-localhost Auth Site URL."
+              request(cfg,method="PATCH",config={"site_url":origin})
+          after=request(cfg)
+          assert after.get("site_url","").rstrip("/")==origin, "Canonical staging Auth URL was not verified."
+          assert after.get("uri_allow_list")==old_allowlist, "Existing redirect list changed unexpectedly."
+          print("PASS: staging Auth fallback uses verified AWS HTTPS URL; explicit redirect list unchanged. Production untouched and no emails sent.")
+          PY
