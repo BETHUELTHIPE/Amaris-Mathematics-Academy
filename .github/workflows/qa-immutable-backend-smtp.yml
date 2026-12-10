@@ -1,0 +1,108 @@
+name: Exact shipped ARM64 worker and Beat isolated mail acceptance
+on:
+  push:
+    branches: [qa/aws-immutable-video-mail-20261210]
+    paths: ['.github/workflows/qa-immutable-backend-smtp.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 17
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [lifecycle, storage]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      EXPECTED: 3c4ba0533d57bb11d436b2b831b6ede009097812
+      PACKAGE_RUN: '48511250928'
+    steps:
+      - name: Wait for source, schema, package and security checks to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch "$PACKAGE_RUN" --repo "$GITHUB_REPOSITORY" --interval 10 --exit-status
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 00b38b856661ca4cea5685de85309cec21e698df
+          persist-credentials: false
+          path: fixture
+      - uses: actions/download-artifact@v4
+        with:
+          name: amaris-backend-arm64-${{ env.EXPECTED }}
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed-backend
+      - name: Verify exact sealed image and exercise real Beat/Celery with disposable SMTP
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/sealed-backend"
+          exact=amaris-backend:candidate
+          (cd "$package"; sha256sum -c SHA256SUMS; test "$(cat source-sha.txt)" = "$EXPECTED"; docker load -i amaris-backend-arm64.tar.gz)
+          test "$(docker image inspect --format '{{.Id}}' "$exact")" = "$(cat "$package/image-id.txt")"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$exact")" = "$EXPECTED"
+          echo "Testing unchanged ARM64 image $(cat "$package/image-id.txt")"
+          cleanup() {
+            rc=$?
+            if ((rc)); then
+              docker logs --tail 60 video-qa-beat || true
+              docker logs --tail 60 video-qa-worker || true
+            fi
+            docker rm -f video-qa-{worker,beat,db,kv,mail} >/dev/null 2>&1 || true
+            docker network rm video-qa >/dev/null 2>&1 || true
+            docker volume rm video-qa-media >/dev/null 2>&1 || true
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          docker pull postgres:17-alpine
+          docker pull valkey/valkey:8-alpine
+          docker pull axllent/mailpit:v1.27.4
+          docker network create --internal video-qa
+          docker volume create video-qa-media
+          docker run -d --name video-qa-db --network video-qa -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa -e POSTGRES_DB=qa postgres:17-alpine
+          docker run -d --name video-qa-kv --network video-qa valkey/valkey:8-alpine
+          docker run -d --name video-qa-mail --network video-qa axllent/mailpit:v1.27.4
+          for attempt in $(seq 30); do
+            if docker exec video-qa-db pg_isready -U qa -d qa && docker exec video-qa-kv valkey-cli ping | grep -qx PONG; then break; fi
+            sleep 1
+          done
+          secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$secret"
+          options=(
+            --network video-qa -e SERVICE_ROLE=qa -e PYTHONPATH=/tmp:/app -e DJANGO_DEBUG=false -e DJANGO_SETTINGS_MODULE=qa_video_storage_settings
+            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,testserver -e DJANGO_SECRET_KEY="$secret"
+            -e DATABASE_URL=postgresql://qa:qa@video-qa-db:5432/qa -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
+            -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false
+            -e DJANGO_CACHE_URL=redis://video-qa-kv:6379/2 -e DJANGO_PUBLIC_CACHE_URL=redis://video-qa-kv:6379/3 -e CELERY_BROKER_URL=redis://video-qa-kv:6379/0
+            -e CELERY_RESULT_BACKEND=redis://video-qa-kv:6379/1
+            -e EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend -e EMAIL_HOST=video-qa-mail
+            -e EMAIL_PORT=1025 -e EMAIL_USE_TLS=false -e EMAIL_USE_SSL=false
+            -e 'DEFAULT_FROM_EMAIL=Amaris Administration <admin@example.test>'
+            -e PUBLIC_SITE_URL=https://academy.example.test
+            -v video-qa-media:/app/media
+            -v "$GITHUB_WORKSPACE/fixture/deploy/aws/qa-video-notification-smtp.py:/tmp/qa-video-notification-smtp.py:ro"
+            -v "$GITHUB_WORKSPACE/fixture/deploy/aws/qa_video_storage_settings.py:/tmp/qa_video_storage_settings.py:ro"
+          )
+          qa() { docker run --rm "${options[@]}" "$exact" python /tmp/qa-video-notification-smtp.py "$1"; }
+          docker run --rm "${options[@]}" "$exact" python manage.py migrate --noinput --verbosity 0
+          qa stage_pending
+          docker run -d --name video-qa-worker "${options[@]}" "$exact" celery -A amaris_cms worker -Q notifications --pool=solo --loglevel=INFO
+          docker run -d --name video-qa-beat "${options[@]}" "$exact" python /tmp/qa-video-notification-smtp.py beat
+          sleep 35
+          docker logs video-qa-worker 2>&1 | grep -E 'deliver_video_request_notifications\[.*succeeded.*: 0'
+          docker logs video-qa-worker 2>&1 | grep -E 'deliver_transactional_email\[.*succeeded.*: 0'
+          qa settle
+          if [[ "$SCENARIO" == storage ]]; then
+            qa seed_missing_and_healthy
+            qa verify_missing_and_inject_timeout
+            qa verify_timeout_and_restore
+            qa verify_storage_recovery
+          else
+            qa queue_then_record
+            qa recording_then_ready
+            qa verify_ready
+            qa confirm_bad_row_guard
+            qa verify_fast_fulfilment
+          fi
