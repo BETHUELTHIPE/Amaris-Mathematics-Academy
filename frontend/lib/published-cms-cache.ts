@@ -6,7 +6,7 @@ const values = new Map<string, Entry>();
 const active = new Map<string, Promise<unknown>>();
 const known = /^\/(?:bootstrap\/|announcements\/|courses\/(?:\?page_size=100|[a-z0-9_-]{1,120}\/)?)$/;
 
-export async function fetchPublishedCms<T>(base: string, path: string): Promise<T | null | undefined> {
+export async function fetchPublishedCms<T>(base: string, path: string, requestId?: string): Promise<T | null | undefined> {
   // No Authorization, cookies, account, form, invoice, payment or video URLs.
   if (!known.test(path)) return null;
   const url = base + path;
@@ -19,7 +19,7 @@ export async function fetchPublishedCms<T>(base: string, path: string): Promise<
   const request = async (): Promise<T | null> => {
     try {
       const response = await fetch(url, {
-        headers: { Accept: "application/json" },
+        headers: { Accept: "application/json", ...(requestId ? { "X-Correlation-ID": requestId } : {}) },
         cache: "no-store", // One explicit TTL instead of two layered caches.
         credentials: "omit",
         redirect: "error",
