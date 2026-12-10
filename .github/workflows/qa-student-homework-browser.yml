@@ -1,0 +1,121 @@
+name: Verify patched student homework through the real mobile browser
+on:
+  push:
+    branches: [qa/student-homework-browser-20261210]
+    paths: [.github/workflows/qa-student-homework-browser.yml, deploy/aws/qa-booking/homework.py]
+permissions: {}
+jobs:
+  mobile-booking:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/student-homework-browser-20261210'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Pin actual current stage artifacts and prepare disposable verified test accounts
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN || secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet 'boto3>=1.43.119,<2' playwright==1.57.0 'psycopg[binary]>=3.2,<4' 'python-dotenv>=1,<2'
+          python3 - <<'PY'
+          import os,re,runpy
+          from pathlib import Path
+          cfg=runpy.run_path("deploy/aws/qa-tutor-payments-staging-browser.py")["runtime"]()
+          token=cfg.get("SUPABASE_PUBLISHABLE_KEY") or cfg.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") or cfg.get("SUPABASE_ANON_KEY")
+          assert token and re.fullmatch(r"[A-Za-z0-9._-]{20,1000}",token)
+          print("::add-mask::"+token)
+          target=Path(os.environ["RUNNER_TEMP"])/"qa-library-auth.env"
+          target.touch(mode=0o600,exist_ok=False)
+          target.write_text("SUPABASE_URL=https://atyhhjwwxgzeurnwayay.supabase.co\nSUPABASE_PUBLISHABLE_KEY="+token+"\n")
+          with Path(os.environ["GITHUB_ENV"]).open("a") as out:
+              out.write("QA_PUBLIC_KEY="+token+"\nQA_SHARED_ENV="+str(target)+"\n")
+          PY
+          # The auth helper receives its public key through the environment, not shell output.
+          export QA_PUBLIC_KEY="$(sed -n 's/^SUPABASE_PUBLISHABLE_KEY=//p' "$RUNNER_TEMP/qa-library-auth.env")"
+          QA_ACTOR=owner python3 -u deploy/aws/qa-requested-tutor-auth.py create
+          QA_ACTOR=tutor python3 -u deploy/aws/qa-requested-tutor-auth.py create
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, ref: 'cc2e661a02ca9d41dd8ea9542c40e1a0dc737575', path: homework-frontend}
+      - name: Verify patched booking browser with isolated PostgreSQL and protected staging Auth fixtures
+        run: |
+          set -euo pipefail
+          timeout 125s python3 -m playwright install --with-deps chromium
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          backend="$registry/amaris-staging-frontend@sha256:950c4501a1ba8c62391275e589e442b53e837dfb024a7119bb129f1e8e072d58"
+          frontend="amaris-booking-qa:cc2e661"
+          trap 'docker rm -f student-e2e-{api,db,kv,front} >/dev/null 2>&1 || true; docker network rm student-e2e >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true; rm -f "$QA_SHARED_ENV"' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          timeout 90s docker pull "$backend"
+          docker build -f homework-frontend/deploy/aws/frontend.Dockerfile --label org.opencontainers.image.revision=cc2e661a02ca9d41dd8ea9542c40e1a0dc737575 --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 -t "$frontend" homework-frontend/frontend
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$backend")" = 3c4ba0533d57bb11d436b2b831b6ede009097812
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$frontend")" = cc2e661a02ca9d41dd8ea9542c40e1a0dc737575
+          docker network create student-e2e
+          docker run -d --name student-e2e-db --network student-e2e -e POSTGRES_DB=student_e2e -e POSTGRES_USER=qa -e POSTGRES_PASSWORD=qa postgres:17-alpine
+          docker run -d --name student-e2e-kv --network student-e2e valkey/valkey:8-alpine
+          for attempt in {1..30}; do
+            if docker exec student-e2e-db pg_isready -U qa -d student_e2e && docker exec student-e2e-kv valkey-cli ping | grep -qx PONG; then break; fi
+            [[ "$attempt" -lt 30 ]]
+            sleep 2
+          done
+          export QA_STAFF_PASSWORD="$(openssl rand -hex 40)"
+          django_secret="$(openssl rand -hex 64)"
+          echo "::add-mask::$QA_STAFF_PASSWORD"
+          echo "::add-mask::$django_secret"
+          docker run -d --name student-e2e-api --network student-e2e -p 127.0.0.1:8100:8000 \
+            --env-file "$QA_SHARED_ENV" -e DJANGO_SECRET_KEY="$django_secret" -e DJANGO_DEBUG=true \
+            -e DJANGO_SETTINGS_MODULE=qa_student_dashboard_settings -e PYTHONPATH=/tmp:/app \
+            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,student-e2e-api,16.171.164.5 \
+            -e DJANGO_CSRF_TRUSTED_ORIGINS=https://16.171.164.5 -e PUBLIC_SITE_URL=https://16.171.164.5 \
+            -e DATABASE_URL=postgres://qa:qa@student-e2e-db:5432/student_e2e -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
+            -e SUPABASE_DATABASE_REQUIRED=false -e AMARIS_OTEL_ENABLED=false \
+            -e DJANGO_CACHE_URL=redis://student-e2e-kv:6379/0 -e DJANGO_PUBLIC_CACHE_URL=redis://student-e2e-kv:6379/1 \
+            -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend \
+            -e PUBLIC_API_URL=https://video-checkout-qa.example.test -e PAYFAST_MODE=sandbox -e PAYFAST_ENV=sandbox \
+            -e PAYFAST_MERCHANT_ID=42424242 -e PAYFAST_MERCHANT_KEY=synthetic-checkout-fixture \
+            -e PAYFAST_PASSPHRASE=synthetic-qa-signing-fixture -e PAYFAST_NOTIFY_URL=https://video-checkout-qa.example.test/api/v1/payfast/itn/ \
+            -v "$GITHUB_WORKSPACE/deploy/aws/qa_student_dashboard_settings.py:/tmp/qa_student_dashboard_settings.py:ro" \
+            "$backend" gunicorn amaris_cms.asgi:application --config /app/gunicorn.conf.py
+          docker exec student-e2e-api python manage.py migrate --noinput --verbosity 0
+          docker run -d --name student-e2e-front --network student-e2e -p 127.0.0.1:3101:3000 \
+            --env-file "$QA_SHARED_ENV" -e CMS_API_URL=http://student-e2e-api:8000/api/v1 -e SITE_URL=https://16.171.164.5 "$frontend"
+          for endpoint in 8100/health/ready/ 3101/login; do
+            for attempt in {1..30}; do
+              if curl -fsS --max-time 4 "http://localhost:$endpoint" >/dev/null; then break; fi
+              [[ "$attempt" -lt 30 ]]
+              sleep 2
+            done
+          done
+          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN timeout 250s python3 -u deploy/aws/qa-booking/homework.py
+      - name: Remove both temporary verified Auth identities
+        if: always() && (env.OWNER_QA_ID != '' || env.TUTOR_QA_ID != '')
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN || secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -u
+          result=0
+          if [[ -n "${OWNER_QA_ID:-}" ]]; then QA_ACTOR=owner python3 -u deploy/aws/qa-requested-tutor-auth.py cleanup || result=1; fi
+          if [[ -n "${TUTOR_QA_ID:-}" ]]; then QA_ACTOR=tutor python3 -u deploy/aws/qa-requested-tutor-auth.py cleanup || result=1; fi
+          exit "$result"
