@@ -49,7 +49,7 @@ jobs:
           docker exec -i "$container" python -c 'import os, sys; from pathlib import Path; runtime = dict(field.split(b"=", 1) for field in Path("/proc/1/environ").read_bytes().split(b"\0") if b"=" in field); os.execve(sys.executable, [sys.executable, "manage.py", "shell", "--interface", "python"], runtime)' <<'PYTHON'
           import json, re, time
           from secrets import token_urlsafe
-          from urllib.parse import urlencode, urlsplit
+          from urllib.parse import urlencode, urljoin, urlsplit
           from django.conf import settings
           from django.contrib.auth import get_user_model
           from django.db import transaction
@@ -101,7 +101,13 @@ jobs:
               outcome(name+" console HTML through Django",r.status_code==200 and "text/html" in r.get("Content-Type","") and private(r),f"HTTP {r.status_code}")
               if r.status_code==200:
                   refs=re.findall(rb'(?:src|href)=["\x27]([^"\x27 ]+\.(?:js|css)(?:\?[^"\x27 ]*)?)["\x27]',r.content,re.I)
-                  src=[item.decode() for item in refs if item.startswith(path.encode())]
+                  base_match=re.search(rb'<base\s+href=["\x27]([^"\x27]+)["\x27]',r.content,re.I)
+                  base_url=urljoin(origin+path,base_match[1].decode()) if base_match else origin+path
+                  src=[]
+                  for item in refs:
+                      absolute=urlsplit(urljoin(base_url,item.decode()))
+                      if absolute.scheme=="https" and absolute.netloc==host and absolute.path.startswith(path):
+                          src.append(absolute.path+("?"+absolute.query if absolute.query else ""))
                   if src:
                       asset=get(c,src[0])
                       outcome(name+" linked asset through Django",asset.status_code==200 and private(asset),f"HTTP {asset.status_code}")
@@ -124,8 +130,24 @@ jobs:
                   d=json_data(p)
                   rows=d.get("data",{}).get("result",[])
                   outcome("Prometheus real up query",p.status_code==200 and private(p) and d.get("status")=="success" and isinstance(rows,list) and bool(rows),f"HTTP {p.status_code}; series={len(rows)}")
+                  targets=get(c,root+"prometheus/api/v1/targets?state=active")
+                  active_targets=json_data(targets).get("data",{}).get("activeTargets",[])
+                  healthy=sum(t.get("health")=="up" for t in active_targets)
+                  outcome("Prometheus live scrape inventory",targets.status_code==200 and private(targets) and bool(active_targets),f"healthy={healthy}/{len(active_targets)}")
+                  if active_targets and healthy!=len(active_targets):
+                      outcome("all active Prometheus scrapes healthy",False,f"healthy={healthy}/{len(active_targets)}")
                   h=get(c,root+"grafana/api/health")
                   outcome("Grafana database health via Django",h.status_code==200 and private(h) and json_data(h).get("database")=="ok",f"HTTP {h.status_code}")
+                  g=get(c,root+"grafana/api/search?type=dash-db")
+                  try:
+                      dashboards=[item for item in json.loads(g.content) if isinstance(item,dict) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}",str(item.get("uid","")))]
+                  except (ValueError,TypeError):
+                      dashboards=[]
+                  outcome("Grafana live dashboard catalogue",g.status_code==200 and private(g) and bool(dashboards),f"HTTP {g.status_code}; dashboards={len(dashboards)}")
+                  for item in dashboards[:8]:
+                      detail=get(c,root+"grafana/api/dashboards/uid/"+item["uid"])
+                      panels=json_data(detail).get("dashboard",{}).get("panels",[])
+                      outcome("Grafana dashboard opened by UID",detail.status_code==200 and private(detail) and bool(panels),f"HTTP {detail.status_code}; panels={len(panels)}")
                   now=int(time.time()*1000)
                   payload={"from":str(now-300000),"to":str(now),"queries":[{"refId":"A","expr":"up","instant":True,"range":False,"intervalMs":1000,"maxDataPoints":60,"datasource":{"type":"prometheus","uid":"amaris-prometheus"}}]}
                   gx=c.post(graf,json.dumps(payload),content_type="application/json",HTTP_ORIGIN=origin,**options)
