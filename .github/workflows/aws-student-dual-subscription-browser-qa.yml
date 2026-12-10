@@ -2,7 +2,6 @@ name: Combined student QA / AWS subscription Sandbox frontend
 on:
   push:
     branches: [qa/student-subscriptions-and-rescheduling-20261210]
-    paths: [.github/workflows/aws-student-dual-subscription-browser-qa.yml]
 permissions:
   contents: read
 jobs:

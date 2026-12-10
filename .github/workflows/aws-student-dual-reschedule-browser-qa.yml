@@ -2,7 +2,6 @@ name: Combined student QA / Student reschedule form over HTTPS with local Auth a
 on:
   push:
     branches: [qa/student-subscriptions-and-rescheduling-20261210]
-    paths: [.github/workflows/aws-student-dual-reschedule-browser-qa.yml]
 permissions:
   contents: read
 jobs:
