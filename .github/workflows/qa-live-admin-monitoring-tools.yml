@@ -171,6 +171,7 @@ jobs:
                   report=get(c,vitals_report)
                   outcome("Web Vitals Admin list and aggregate report",vitals_list.status_code==200 and report.status_code==200,f"HTTP {vitals_list.status_code}/{report.status_code}")
                   model=apps.get_model("content","WebVitalBucket")
+                  print("Web Vitals ingest persistence enabled:",settings.RUM_PERSIST_ENABLED,"private ingest token present:",bool(settings.RUM_INGEST_TOKEN),flush=True)
                   recent=model.objects.filter(day__gte=timezone.localdate()-timedelta(days=27))
                   print("Web Vitals last 28 days aggregate:",recent.count(),"buckets;",recent.aggregate(samples=Sum("count"))["samples"] or 0,"samples.",flush=True)
               finally:
