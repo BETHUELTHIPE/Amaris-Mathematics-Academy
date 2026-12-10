@@ -104,7 +104,25 @@ jobs:
                   group = "Academy Content Publishers" if name=="publisher" else "Academy Booking and Billing Reviewers"
                   user.groups.add(Group.objects.get(name=group))
           page = Page.objects.create(title="Disposable QA page", slug="disposable-qa-page")
-          SiteSettings.objects.create(site_name="Isolated QA")
+          from io import StringIO
+          from unittest.mock import patch
+          from django.core.management import call_command
+          from django.test import Client
+          local_probe = Client(HTTP_HOST="localhost")
+          assert local_probe.get("/api/v1/settings/", secure=True).status_code == 404
+          public_brand = {"managing_director": "Isolated Director", "phone": "012 000 0000",
+              "email":"academy@example.test", "address":"Isolated acceptance fixture", "business_hours":"QA only"}
+          with patch("content.management.commands.seed_aws_staging_site_settings.require_staging_database"):
+              with patch("sys.stdin", StringIO(json.dumps(public_brand))):
+                  call_command("seed_aws_staging_site_settings", apply=True)
+              with patch("sys.stdin", StringIO(json.dumps({**public_brand, "managing_director":"Must not replace"}))):
+                  call_command("seed_aws_staging_site_settings", apply=True)
+          settings_fixture = SiteSettings.objects.get(pk=1)
+          assert settings_fixture.managing_director == public_brand["managing_director"]
+          assert settings_fixture.website_url == "https://16.171.164.5"
+          public_settings = local_probe.get("/api/v1/settings/", secure=True)
+          assert public_settings.status_code == 200 and public_settings.json()["managing_director"] == public_brand["managing_director"]
+          print("PASS: guarded seed changed isolated settings from absent to configured and would not overwrite them.")
           announcement = Announcement.objects.create(title="Disposable announcement", message="Synthetic")
           from datetime import timedelta
           from uuid import uuid4
@@ -136,6 +154,7 @@ jobs:
           outbox = NotificationOutbox.objects.create(payment=payment, destination=learner.email,
               status=NotificationOutbox.Status.SENT, payload={"private_value":"QA-NOT-FOR-DELEGATES"})
           for document in (booking, invoice):
+              document.refresh_from_db()
               archive_invoice_pdf(document)
           worksheet = LibraryResource(title="Synthetic staff worksheet", description="Isolated acceptance",
               resource_type="worksheet", subject="Mathematics", level="QA", sharing_permitted=True, is_published=False)
@@ -296,7 +315,7 @@ jobs:
           print("PASS: superuser could read exact private worksheet bytes; billing reviewer and anonymous client could not.")
           for route in ("/api/v1/settings/", "/api/v1/bootstrap/"):
               code, _, body = visitor(route)
-              assert code == 200 and b"Isolated QA" in body, f"Public settings {route} returned HTTP {code}"
+              assert code == 200 and b"Isolated Director" in body, f"Public settings {route} returned HTTP {code}"
           ann = paths["content_announcement"]
           ann_api = f"/api/v1/announcements/{data['announcement']}/"
           assert visitor(ann_api)[0] == 404
@@ -321,4 +340,4 @@ jobs:
         run: >-
           python manage.py test
           content.test_staff_admin_operations content.test_contact_validation
-          content.test_enquiry_autoreply content.test_announcement_media content.test_library --verbosity 2
+          content.test_enquiry_autoreply content.test_announcement_media content.test_library content.test_aws_staging_site_settings --verbosity 2
