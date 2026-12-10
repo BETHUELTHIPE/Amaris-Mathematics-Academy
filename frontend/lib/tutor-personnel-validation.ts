@@ -3,7 +3,10 @@ export type PersonnelField = "signed_name" | "consent" | "start_date" | "end_dat
 export type PersonnelErrors = Partial<Record<PersonnelField, string>>;
 
 export function readPersonnelValues(form: FormData) {
-  const read = (key: string) => String(form.get(key) ?? "").trim();
+  const read = (key: string) => {
+    const value = form.get(key);
+    return typeof value === "string" ? value.trim() : "";
+  };
   return {
     signed_name: read("signed_name").replace(/\s+/g, " "),
     consent: form.get("consent") === "on",
@@ -39,8 +42,9 @@ export function personnelErrors(kind: PersonnelKind, form: FormData, today = per
         errors.end_date = "The end date cannot be before the start date.";
       }
     }
-    if (input.body.length < 5) errors.body = "Enter at least 5 characters of request details.";
-    else if (input.body.length > 2000) errors.body = "Keep the request details under 2,001 characters.";
+    const detailsLength = [...input.body].length;
+    if (detailsLength < 5) errors.body = "Enter at least 5 characters of request details.";
+    else if (detailsLength > 2000) errors.body = "Keep the request details under 2,001 characters.";
   }
   if ((input.signed_name.match(/\p{L}/gu) ?? []).length < 2) {
     errors.signed_name = "Type your full name as your signature.";

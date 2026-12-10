@@ -14,6 +14,10 @@ test("contract acceptance needs a real typed signature and explicit consent", ()
     const result = personnelErrors("contract", form({ signed_name: signature }), today);
     assert.deepEqual(Object.keys(result), ["signed_name", "consent"]);
   }
+  const uploaded = new FormData();
+  uploaded.set("signed_name", new Blob(["not a typed signature"]), "signature.txt");
+  assert.equal(readPersonnelValues(uploaded).signed_name, "");
+  assert.match(personnelErrors("contract", uploaded, today).signed_name, /signature/);
   const ready = form({ signed_name: "  Zoë   Ndlovu  ", consent: "on" });
   assert.deepEqual(personnelErrors("contract", ready, today), {});
   assert.equal(readPersonnelValues(ready).signed_name, "Zoë Ndlovu");
