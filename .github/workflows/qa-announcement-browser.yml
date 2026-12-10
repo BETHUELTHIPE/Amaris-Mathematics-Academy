@@ -1,0 +1,337 @@
+name: Verify Announcements from Django Admin to Chromium
+on:
+  push:
+    branches: [qa/aws-announcement-workflows-20261210]
+    paths: [.github/workflows/qa-announcement-browser.yml]
+permissions:
+  contents: read
+jobs:
+  staging-readonly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check the current AWS staging page without changing it
+        run: |
+          python -u - <<'PY'
+          import json, ssl, urllib.request
+          base="https://16.171.164.5"
+          ctx=ssl._create_unverified_context()
+          for path in ("/announcements","/api/v1/announcements/"):
+              with urllib.request.urlopen(base+path,context=ctx,timeout=10) as r:
+                  body=r.read(2000000)
+                  check={"route":path,"status":r.status}
+                  if path.endswith("/"):
+                      notices=json.loads(body)
+                      check["public_notices"]=len(notices)
+                      check["public_media_descriptors"]=sum(len(v.get("media",[])) for v in notices)
+                  else:
+                      check["has_announcements_title"]=b"Announcements" in body
+                  print("STAGING_BASELINE",json.dumps(check))
+          PY
+  isolated-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_USER: qa, POSTGRES_PASSWORD: qa, POSTGRES_DB: qa}
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U qa" --health-interval 3s --health-timeout 3s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+    env:
+      DJANGO_DEBUG: "true"
+      DJANGO_ALLOWED_HOSTS: "127.0.0.1,localhost"
+      DJANGO_SECRET_KEY: "isolated-announcement-fixture-only"
+      DATABASE_URL: "postgresql://qa:qa@127.0.0.1:5432/qa"
+      DATABASE_CONN_MAX_AGE: "0"
+      SUPABASE_DATABASE_REQUIRED: "false"
+      DJANGO_CACHE_URL: "redis://127.0.0.1:6379/2"
+      DJANGO_PUBLIC_CACHE_URL: "redis://127.0.0.1:6379/3"
+      OTEL_SDK_DISABLED: "true"
+      NEXT_PUBLIC_SITE_URL: "http://127.0.0.1:3000"
+      AWS_EC2_METADATA_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: front
+          ref: '1507362be67689085cd496d287f28f2c73db6fae'
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: front/frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install test environments
+        run: |
+          set -euo pipefail
+          pip install -q -r backend/requirements.txt playwright==1.56.0 requests==2.32.5
+          python -m playwright install --with-deps chromium
+          docker pull quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+      - name: Build the announcement frontend and accompanying validation
+        working-directory: front/frontend
+        run: |
+          npm ci --include=dev --no-audit --no-fund
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          for f in tests/*announcement*.test.mjs; do [[ ! -f "$f" ]] || node --test "$f"; done
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+      - name: Test announcement publishing, expiry and private assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python backend/manage.py migrate --noinput --verbosity 0
+          python backend/manage.py collectstatic --noinput --verbosity 0
+          python backend/manage.py test content.test_announcement_media --noinput
+          mkdir -p "$RUNNER_TEMP/announce-tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$RUNNER_TEMP/announce-tls/private.key" -out "$RUNNER_TEMP/announce-tls/public.crt" 2>/dev/null
+          docker run -d --rm --name amaris-announcement-minio -p 127.0.0.1:9444:9000 -v "$RUNNER_TEMP/announce-tls:/certs:ro" -e MINIO_ROOT_USER=fixture-admin -e MINIO_ROOT_PASSWORD=fixture-password-8831 quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z server --certs-dir /certs /data
+          trap 'kill $(jobs -pr) 2>/dev/null || true; docker rm -f amaris-announcement-minio >/dev/null 2>&1 || true' EXIT
+          export AWS_CA_BUNDLE="$RUNNER_TEMP/announce-tls/public.crt"
+          export NODE_EXTRA_CA_CERTS="$AWS_CA_BUNDLE"
+          export SUPABASE_S3_ENDPOINT_URL=https://127.0.0.1:9444
+          export SUPABASE_S3_ACCESS_KEY_ID=fixture-admin
+          export SUPABASE_S3_SECRET_ACCESS_KEY=fixture-password-8831
+          export SUPABASE_S3_ADMIN_BUCKET=qa-private-cms
+          export SUPABASE_S3_STUDENT_BUCKET=qa-private-students
+          export SUPABASE_STORAGE_ENABLED=true
+          curl --cacert "$AWS_CA_BUNDLE" --retry 12 --retry-delay 1 --retry-connrefused -fsS "$SUPABASE_S3_ENDPOINT_URL/minio/health/ready"
+          python backend/manage.py shell <<'PY'
+          from django.contrib.auth import get_user_model
+          from django.core.files.storage import storages
+          s=storages["default"]
+          for name in ("qa-private-cms","qa-private-students"):
+              s.connection.meta.client.create_bucket(Bucket=name)
+          U=get_user_model()
+          U.objects.create_superuser("announcement-admin","ann-admin@example.test","isolated-fixture-password-7854")
+          U.objects.create_user("announcement-staff",email="ann-staff@example.test",password="isolated-fixture-password-7854",is_staff=True)
+          PY
+          cat > "$RUNNER_TEMP/announcement-tls.py" <<'PY'
+          import os,ssl
+          from django.core.wsgi import get_wsgi_application
+          from socketserver import ThreadingMixIn
+          from wsgiref.simple_server import make_server,WSGIServer,WSGIRequestHandler
+          class Threaded(ThreadingMixIn,WSGIServer):
+              daemon_threads=True
+          class HTTPS(WSGIRequestHandler):
+              def get_environ(self):
+                  env=super().get_environ()
+                  env["HTTPS"]="on"
+                  return env
+          p=os.environ["RUNNER_TEMP"]+"/announce-tls/"
+          ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain(p+"public.crt",p+"private.key")
+          server=make_server("127.0.0.1",9443,get_wsgi_application(),server_class=Threaded,handler_class=HTTPS)
+          server.socket=ctx.wrap_socket(server.socket,server_side=True)
+          server.serve_forever()
+          PY
+          DJANGO_SETTINGS_MODULE=amaris_cms.settings PYTHONPATH=backend python -u "$RUNNER_TEMP/announcement-tls.py" > "$RUNNER_TEMP/announcement-django.log" 2>&1 &
+          (cd front/frontend && exec env CMS_API_URL=https://127.0.0.1:9443/api/v1 HOST=127.0.0.1 PORT=3000 node .output/server/index.mjs) > "$RUNNER_TEMP/announcement-frontend.log" 2>&1 &
+          curl --cacert "$AWS_CA_BUNDLE" --retry 10 --retry-delay 1 --retry-connrefused -fsS https://127.0.0.1:9443/api/v1/announcements/ >/dev/null
+          curl --retry 10 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3000/announcements >/dev/null
+          PYTHONPATH=backend python -u - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import timedelta
+          import json, os, pathlib, ssl, subprocess, time
+          from urllib.parse import parse_qs,urlsplit
+          import requests
+          from playwright.sync_api import sync_playwright
+          from django.utils import timezone
+          
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          import django
+          django.setup()
+          from content.models import Announcement,AnnouncementMedia
+          from content.tasks import publish_scheduled_content
+          from PIL import Image
+          from reportlab.pdfgen import canvas
+          
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          api="https://127.0.0.1:9443"
+          front="http://127.0.0.1:3000"
+          cert=str(tmp/"announce-tls/public.crt")
+          add=api+"/admin/content/announcement/add/"
+          lookup=api+"/api/v1/announcements/"
+          title="Priority algebra notice - synthetic"
+          regular="Ordinary arithmetic notice - synthetic"
+          planned="Scheduled trigonometry notice - synthetic"
+          file_png=tmp/"qa-announcement.png"; Image.new("RGB",(24,24),"blue").save(file_png)
+          file_pdf=tmp/"qa-announcement.pdf"; pdf=canvas.Canvas(str(file_pdf)); pdf.drawString(60,200,"Synthetic Announcements fixture");pdf.save()
+          file_video=tmp/"qa-announcement.webm"
+          subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=c=blue:s=128x96:d=1","-c:v","libvpx","-pix_fmt","yuv420p","-y",str(file_video)],check=True)
+          evidence={}
+          def mark(k,v=True):
+              evidence[k]=v
+              (tmp/"announcement-evidence.json").write_text(json.dumps(evidence,indent=2))
+              print("ANNOUNCEMENT_E2E",k,json.dumps(v),flush=True)
+          def load():
+              response=requests.get(lookup,verify=cert,timeout=8)
+              assert response.status_code==200 and "no-store" in response.headers["Cache-Control"]
+              return response.json()
+          def media_rows():
+              return list(AnnouncementMedia.objects.filter(announcement__title__in=(title,title+" updated")).values("id","title","kind"))
+          def notice():
+              return Announcement.objects.get(title__in=(title,title+" updated"))
+          def save_announcement(page):
+              with page.expect_navigation(wait_until="domcontentloaded"):
+                  page.locator('[name="_save"]').first.click()
+              errs=[x.strip() for x in page.locator(".errorlist, .invalid-feedback").all_inner_texts() if x.strip()]
+              assert not errs,errs
+          def sign(page,username):
+              page.goto(api+"/admin/login/?next=/admin/")
+              page.locator("#id_username").fill(username)
+              page.locator("#id_password").fill("isolated-fixture-password-7854")
+              with page.expect_navigation(wait_until="domcontentloaded"):
+                  page.locator('button[type="submit"],input[type="submit"]').first.click()
+              assert urlsplit(page.url).path=="/admin/",page.url
+          def assert_browser(page,text,present=True):
+              page.get_by_text(text,exact=True).first.wait_for(state="visible" if present else "hidden",timeout=8000)
+          def valid_https_redirect(row, expected=None):
+              url=api+f"/api/v1/marketing-media/{row['id']}/"
+              resp=requests.get(url,allow_redirects=False,verify=cert,timeout=8)
+              assert resp.status_code==302 and "no-store" in resp.headers["Cache-Control"],(resp.status_code,row["kind"])
+              assert resp.headers.get("Referrer-Policy")=="no-referrer"
+              signed=resp.headers["Location"]
+              link=urlsplit(signed)
+              assert link.scheme=="https" and link.netloc=="127.0.0.1:9444"
+              ttl=int(parse_qs(link.query)["X-Amz-Expires"][0])
+              assert 1<=ttl<=120
+              if expected: assert ttl<=expected,ttl
+              unsigned=requests.get(link._replace(query="").geturl(),verify=cert,timeout=8)
+              assert unsigned.status_code in (401,403),unsigned.status_code
+              return url,signed
+          with ThreadPoolExecutor(max_workers=1) as orm, sync_playwright() as p:
+              browser=p.chromium.launch()
+              admin=browser.new_context(ignore_https_errors=True)
+              page=admin.new_page()
+              staff=browser.new_context(ignore_https_errors=True).new_page()
+              public=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844})
+              visitor=public.new_page()
+              public.route("**/*",lambda route: route.continue_() if urlsplit(route.request.url).hostname=="127.0.0.1" else route.abort())
+              sign(staff,"announcement-staff")
+              assert staff.goto(add).status==403
+              assert staff.goto(api+"/admin/content/announcementmedia/add/").status==403
+              assert visitor.goto(add).status in (200,302) and "/login/" in visitor.url
+              mark("staff_and_anonymous_denied")
+              sign(page,"announcement-admin")
+              assert page.goto(add).status==200
+              page.locator("#id_title").fill(title)
+              page.locator("#id_message").fill("Synthetic text for the algebra study session.")
+              page.locator("#id_priority").fill("9")
+              page.locator("#id_link_label").fill("Watch public YouTube example")
+              page.locator("#id_link_url").fill("https://www.youtube.com/watch?v=M7lc1UVf-VE")
+              page.locator("#id_is_published").uncheck()
+              for n,(kind,name,data) in enumerate([("pdf","Study guide",file_pdf),("image","Study image",file_png),("video","Study video",file_video)]):
+                  page.locator(".add-row a").first.click()
+                  page.locator(f"#id_media-{n}-kind").select_option(kind)
+                  page.locator(f"#id_media-{n}-title").fill(name)
+                  page.locator(f"#id_media-{n}-file").set_input_files(data)
+              save_announcement(page)
+              rows=orm.submit(media_rows).result()
+              assert set(x["kind"] for x in rows)=={"image","video","pdf"},rows
+              assert not any(a["title"]==title for a in load())
+              visitor.goto(front+"/announcements")
+              assert_browser(visitor,title,False)
+              for row in rows:
+                  assert requests.get(api+f"/api/v1/marketing-media/{row['id']}/",verify=cert,timeout=8).status_code==404
+              mark("draft_saved_in_admin_and_hidden",{"inline_attachments":3})
+              id=orm.submit(lambda:notice().pk).result()
+              edit=api+f"/admin/content/announcement/{id}/change/"
+              page.goto(edit)
+              page.locator("#id_is_published").check()
+              save_announcement(page)
+              orm.submit(Announcement.objects.create,title=regular,message="Synthetic ordinary notice",is_published=True,priority=0).result()
+              visitor.goto(front+"/announcements")
+              assert_browser(visitor,title)
+              assert_browser(visitor,regular)
+              assert visitor.get_by_role("link",name="Watch public YouTube example").get_attribute("href").startswith("https://www.youtube.com/watch")
+              visitor.goto(front+"/announcements?filter=priority")
+              assert_browser(visitor,title)
+              assert_browser(visitor,regular,False)
+              visitor.goto(front+"/announcements?q=arithmetic")
+              assert_browser(visitor,regular)
+              assert_browser(visitor,title,False)
+              visitor.goto(front+"/announcements")
+              assert visitor.get_by_role("link",name="View PDF: Study guide",exact=False).count()==1
+              image=visitor.get_by_role("img",name="Study image")
+              image.scroll_into_view_if_needed()
+              visitor.wait_for_function("el => el.complete && el.naturalWidth > 0",arg=image.element_handle(),timeout=8000)
+              video=visitor.locator('video[aria-label="Study video"]')
+              video.scroll_into_view_if_needed()
+              video.evaluate("v => {v.muted = true; v.play().catch(() => {});}")
+              visitor.wait_for_function("v => v.currentTime > 0",arg=video.element_handle(),timeout=10000)
+              payload={"pdf":file_pdf.read_bytes(),"image":file_png.read_bytes(),"video":file_video.read_bytes()}
+              for row in rows:
+                  _,signed=valid_https_redirect(row)
+                  if row["kind"]=="video":
+                      rr=requests.get(signed,verify=cert,headers={"Range":"bytes=0-63"},timeout=8)
+                      assert rr.status_code==206 and rr.content==payload["video"][:64],rr.status_code
+                  else:
+                      rr=requests.get(signed,verify=cert,timeout=8)
+                      assert rr.status_code==200 and rr.content==payload[row["kind"]]
+              mark("publish_search_priority_pdf_image_video",{"unsigned_denied":3,"video_range_status":206,"video_played_in_chromium":True,"youtube_link_rendered_not_opened":True})
+              page.goto(edit)
+              page.locator("#id_title").fill(title+" updated")
+              save_announcement(page)
+              visitor.reload(wait_until="domcontentloaded")
+              assert_browser(visitor,title+" updated")
+              assert_browser(visitor,title,False)
+              mark("staff_update_visible_on_next_reload")
+              # A future published_at is not yet visible; the real scheduled-publish task releases a due draft.
+              def schedule():
+                  return Announcement.objects.create(title=planned,message="Synthetic schedule",is_published=False,
+                      publish_at=timezone.now()+timedelta(seconds=4)).pk
+              scheduled_id=orm.submit(schedule).result()
+              assert not any(a["title"]==planned for a in load())
+              time.sleep(4.2)
+              assert orm.submit(publish_scheduled_content.run).result()["Announcement"]>=1
+              visitor.reload(wait_until="domcontentloaded")
+              assert_browser(visitor,planned)
+              mark("due_scheduler_job_released_notice")
+              def expire():
+                  n=notice()
+                  n.expires_at=timezone.now()+timedelta(seconds=6)
+                  n.save(update_fields=["expires_at"])
+              orm.submit(expire).result()
+              valid_https_redirect(next(x for x in rows if x["kind"]=="pdf"),expected=6)
+              time.sleep(6.2)
+              visitor.reload(wait_until="domcontentloaded")
+              assert_browser(visitor,title+" updated",False)
+              assert not any(a["title"]==title+" updated" for a in load())
+              for row in rows:
+                  assert requests.get(api+f"/api/v1/marketing-media/{row['id']}/",verify=cert,timeout=8).status_code==404
+              mark("expiry_removed_notice_and_blocked_new_media_links")
+              def clear_expiry():
+                  n=notice();n.expires_at=None;n.save(update_fields=["expires_at"])
+              orm.submit(clear_expiry).result()
+              visitor.reload(wait_until="domcontentloaded")
+              assert_browser(visitor,title+" updated")
+              page.goto(edit)
+              page.locator("#id_is_published").uncheck()
+              save_announcement(page)
+              visitor.reload(wait_until="domcontentloaded")
+              assert_browser(visitor,title+" updated",False)
+              for row in rows:
+                  assert requests.get(api+f"/api/v1/marketing-media/{row['id']}/",verify=cert,timeout=8).status_code==404
+              mark("manual_unpublish_removed_notice_and_blocked_new_media_links")
+              browser.close()
+          
+          PY
+      - name: Save synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: announcement-e2e-evidence
+          path: |
+            ${{ runner.temp }}/announcement-evidence.json
+            ${{ runner.temp }}/announcement-django.log
+            ${{ runner.temp }}/announcement-frontend.log
+          retention-days: 30
