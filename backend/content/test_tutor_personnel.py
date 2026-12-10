@@ -55,6 +55,27 @@ class PersonnelTests(TestCase):
         self.assertEqual(self.req("get","tutor-personnel-download",[row.id],user=self.other).status_code,404)
         self.assertEqual(self.req("get","tutor-personnel-download",[row.id]).status_code,200)
 
+    def test_admin_downloads_only_accepted_hash_verified_contracts(self):
+        user_model = get_user_model()
+        staff = user_model.objects.create_user(username="contract-review-staff", email="staff@example.test", is_staff=True)
+        row = Record.objects.create(tutor=self.tutor, kind="contract", body="Synthetic agreement text for the admin PDF test.", issued_by=self.admin)
+        route = reverse("admin:content_tutorpersonnelrecord_signed_pdf", args=(row.pk,))
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(route, secure=True).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(route, secure=True).status_code, 404)
+        payload = {"signed_name": "QA Tutor", "consent": True, "version": agreement_version(row)}
+        self.assertEqual(self.req("post", "tutor-personnel-accept", [row.pk], payload).status_code, 200)
+        row.refresh_from_db()
+        change = self.client.get(reverse("admin:content_tutorpersonnelrecord_change", args=(row.pk,)), secure=True)
+        self.assertContains(change, "Download signed PDF")
+        result = self.client.get(route, secure=True)
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("no-store", result["Cache-Control"])
+        self.assertEqual(b"".join(result.streaming_content), bytes(row.pdf))
+        Record.objects.filter(pk=row.pk).update(pdf=b"%PDF-tampered")
+        self.assertEqual(self.client.get(route, secure=True).status_code, 503)
+
     def test_leave_retry_and_dual_archive(self):
         today=timezone.localdate()+timedelta(days=1)
         data={"id":str(uuid.uuid4()),"kind":"leave","body":"Synthetic leave request","start_date":str(today),"end_date":str(today),"signed_name":"QA Tutor","consent":True}
