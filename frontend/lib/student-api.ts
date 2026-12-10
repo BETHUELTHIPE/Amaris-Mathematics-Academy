@@ -101,6 +101,7 @@ export type LiveClassBookingStatus = {
   invoice_number: string | null;
   invoice_ready: boolean;
   zoom_join_url: string;
+  reschedule_requests_enabled?: boolean;
 };
 
 export type VideoRequestCheckoutSession = {
