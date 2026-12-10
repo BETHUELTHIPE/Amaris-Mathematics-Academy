@@ -1,0 +1,75 @@
+name: Verify staging Auth fallback on generated confirmation and recovery links
+on:
+  push:
+    branches: [qa/aws-staging-auth-fallback-20261210]
+    paths: [.github/workflows/qa-stage-auth-link-readback.yml]
+permissions: {contents: read}
+jobs:
+  staging-links:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Verify the managed Auth service emits the expected HTTPS fallback without mail
+        env:
+          SUPABASE_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, secrets, uuid
+          from urllib.error import HTTPError
+          from urllib.parse import parse_qs, urlsplit
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=build_opener(NoRedirect())
+          project="atyhhjwwxgzeurnwayay"
+          auth=f"https://{project}.supabase.co/auth/v1"
+          stage="https://16.171.164.5"
+          email=f"auth-fallback-{int(os.environ['GITHUB_RUN_ID'])}-{int(os.environ['GITHUB_RUN_ATTEMPT'])}@amaris-qa.invalid"
+          token=os.environ["SUPABASE_TOKEN"]
+          assert token
+          def request(url, method="GET", payload=None, headers=None):
+              hdr=dict(headers or {})
+              body=None
+              if payload is not None:
+                  body=json.dumps(payload).encode()
+                  hdr["Content-Type"]="application/json"
+              try:
+                  with opener.open(Request(url,method=method,data=body,headers=hdr),timeout=15) as response:
+                      data=response.read(262144)
+                      return response.status,json.loads(data) if data else {}
+              except HTTPError as exc:
+                  return exc.code,{}
+          code,keys=request(f"https://api.supabase.com/v1/projects/{project}/api-keys?reveal=true",headers={"Authorization":"Bearer "+token})
+          assert code==200
+          role=next(a["api_key"] for a in keys if a.get("name")=="service_role" and a.get("api_key","").startswith("eyJ"))
+          hdr={"apikey":role,"Authorization":"Bearer "+role}
+          uid=None
+          def verify(link):
+              parts=urlsplit(link)
+              assert parts.scheme=="https" and parts.hostname==f"{project}.supabase.co" and parts.path=="/auth/v1/verify", "Link is outside staging Auth."
+              query=parse_qs(parts.query)
+              redirect=query.get("redirect_to",[""])[0]
+              assert redirect.rstrip("/")==stage,"Generated link does not use verified AWS HTTPS fallback."
+          try:
+              code,raw=request(auth+"/admin/generate_link",method="POST",payload={"type":"signup","email":email,"password":secrets.token_urlsafe(35)+"!9aA"},headers=hdr)
+              assert code in (200,201),f"Authorized confirmation link generation failed: HTTP {code}."
+              user=raw.get("user") or raw
+              assert user.get("email","").lower()==email
+              uid=str(uuid.UUID(user["id"]))
+              verify((raw.get("properties") or raw)["action_link"])
+              print("PASS: generated confirmation link points back to AWS staging HTTPS; no email sent.")
+              code,_=request(auth+"/admin/users/"+uid,method="PUT",payload={"email_confirm":True},headers=hdr)
+              assert code==200,f"Fixture verification failed: HTTP {code}."
+              code,raw=request(auth+"/admin/generate_link",method="POST",payload={"type":"recovery","email":email},headers=hdr)
+              assert code==200,f"Authorized recovery link generation failed: HTTP {code}."
+              verify((raw.get("properties") or raw)["action_link"])
+              print("PASS: generated recovery link points back to AWS staging HTTPS; no email sent.")
+          finally:
+              if uid:
+                  code,_=request(auth+"/admin/users/"+uid,method="DELETE",headers=hdr)
+                  assert code in (200,204),f"Disposable Auth user cleanup failed: HTTP {code}."
+                  print("PASS: exact synthetic Auth account removed.")
+          PY
