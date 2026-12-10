@@ -2,7 +2,7 @@ name: QA | authorized Admin Chromium direct private S3 multipart
 on:
   push:
     branches: [qa/aws-admin-s3-multipart-combined-20261210]
-    paths: [.github/workflows/qa-aws-admin-s3-multipart-real.yml, deploy/aws/qa-admin-multipart-real-browser.py]
+    paths: [.github/workflows/qa-aws-admin-s3-multipart-real.yml]
 permissions: {}
 jobs:
   admin:
@@ -93,8 +93,27 @@ jobs:
             "$backend" gunicorn amaris_cms.asgi:application --config /app/gunicorn.conf.py
           docker exec admin-video-api python manage.py migrate --noinput --verbosity 0
           docker exec admin-video-api python manage.py collectstatic --noinput --verbosity 0
-          docker exec -e QA_VIDEO_STAFF_PASSWORD admin-video-api python manage.py shell -c 'import os; from django.db import connection; from django.contrib.auth import get_user_model; from django.contrib.auth.models import Permission; assert connection.settings_dict["NAME"]=="admin_video_e2e"; u=get_user_model().objects.create_user(username="qa-multipart-video-staff", password=os.environ["QA_VIDEO_STAFF_PASSWORD"], is_staff=True); assert not u.is_superuser; u.user_permissions.add(*Permission.objects.filter(content_type__app_label="content", codename__in=("add_videoasset","view_videoasset"))); print("QA_ACTOR",u.pk)' | awk '/^QA_ACTOR / {print $2}' > "$QA_VIDEO_ADMIN_ID_FILE"
-          grep -Eq '^[0-9]+$' "$QA_VIDEO_ADMIN_ID_FILE"
+          docker exec -i -e QA_VIDEO_STAFF_PASSWORD admin-video-api python manage.py shell -c 'import sys;exec(sys.stdin.read())' <<'PY' | awk '/^QA_ACTOR / {sub(/^QA_ACTOR /,"");print}' > "$QA_VIDEO_ADMIN_ID_FILE"
+          import json, os
+          from django.conf import settings
+          from django.contrib.auth import get_user_model
+          from django.contrib.auth.models import Permission
+          from django.db import connection
+          from django.test import Client
+          assert connection.settings_dict["NAME"] == "admin_video_e2e"
+          password = os.environ["QA_VIDEO_STAFF_PASSWORD"]
+          actor = get_user_model().objects.create_user(username="qa-multipart-video-staff", password=password, is_staff=True)
+          assert not actor.is_superuser
+          actor.user_permissions.add(*Permission.objects.filter(
+              content_type__app_label="content", codename__in=("add_videoasset","view_videoasset")
+          ))
+          client = Client()
+          assert client.login(username=actor.username, password=password)
+          name = settings.SESSION_COOKIE_NAME
+          print("QA_ACTOR "+json.dumps({"id":str(actor.pk), "name":name, "session":client.cookies[name].value}))
+          PY
+          chmod 600 "$QA_VIDEO_ADMIN_ID_FILE"
+          jq -e '.id | test("^[0-9]+$")' "$QA_VIDEO_ADMIN_ID_FILE" >/dev/null
           for attempt in {1..30}; do
             if curl -fsS --max-time 4 "http://localhost:8100/admin/login/" >/dev/null; then break; fi
             [[ "$attempt" -lt 30 ]]
