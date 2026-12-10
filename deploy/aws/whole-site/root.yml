@@ -168,7 +168,7 @@ Resources:
     Properties: {Type: application, Scheme: internal, SecurityGroups: [!Ref AlbSecurityGroup], Subnets: [!Ref PrivateA, !Ref PrivateB]}
   FrontendTargets:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
-    Properties: {VpcId: !Ref Vpc, TargetType: ip, Protocol: HTTP, Port: 3000, HealthCheckPath: '/', Matcher: {HttpCode: '200-399'}}
+    Properties: {VpcId: !Ref Vpc, TargetType: ip, Protocol: HTTP, Port: 3000, HealthCheckPath: '/health/ready', Matcher: {HttpCode: '200'}}
   BackendTargets:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
     Properties: {VpcId: !Ref Vpc, TargetType: ip, Protocol: HTTP, Port: 8000, HealthCheckPath: '/health/ready/', Matcher: {HttpCode: '200'}}
@@ -186,7 +186,7 @@ Resources:
       Priority: 10
       Conditions:
         - Field: path-pattern
-          Values: ['/api/v1/*', '/admin*', '/health/*', '/static/*']
+          Values: ['/api/v1/*', '/admin', '/admin/*', '/health/*', '/static/*']
       Actions: [{Type: forward, TargetGroupArn: !Ref BackendTargets}]
   BackendDocs:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
