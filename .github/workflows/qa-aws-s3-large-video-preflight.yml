@@ -70,3 +70,59 @@ jobs:
           enc = read("get-bucket-encryption").get("ServerSideEncryptionConfiguration", {}).get("Rules", [])
           print("Configured encryption algorithms:", sorted({r.get("ApplyServerSideEncryptionByDefault", {}).get("SSEAlgorithm", "unknown") for r in enc}))
           PY
+
+      - name: Verify private multipart transport with a disposable 11 MiB object
+        env:
+          STAGE_ORIGIN: https://16.171.164.5
+        run: |
+          python3 -m pip install --quiet boto3
+          python3 - <<'PY'
+          import hashlib, json, os
+          from urllib.request import Request, urlopen
+          import boto3
+          from botocore.config import Config
+          account = "110156539003"
+          bucket = f"amaris-mathematics-academy-media-stage-{account}-eu-north-1"
+          ident = str(int(os.environ["GITHUB_RUN_ID"])) + "-" + str(int(os.environ["GITHUB_RUN_ATTEMPT"]))
+          key = f"academy-media/videos/qa-multipart-only/{ident}.mp4"
+          args = {"Bucket":bucket,"Key":key,"ExpectedBucketOwner":account}
+          s3 = boto3.client("s3", region_name="eu-north-1", config=Config(signature_version="s3v4"))
+          mib = 1024*1024
+          parts = [b"A"*(5*mib),b"B"*(6*mib),b"last"]
+          expected = hashlib.sha256()
+          for part in parts:
+              expected.update(part)
+          upload = None
+          version = None
+          try:
+              assert not s3.list_object_versions(Bucket=bucket,Prefix=key,ExpectedBucketOwner=account).get("Versions")
+              upload = s3.create_multipart_upload(**args, ContentType="video/mp4", ServerSideEncryption="AES256")["UploadId"]
+              for number, data in enumerate(parts, 1):
+                  headers = {"Origin":os.environ["STAGE_ORIGIN"],"Content-Length":str(len(data))}
+                  url = s3.generate_presigned_url("upload_part", Params={"Bucket":bucket,"Key":key,"UploadId":upload,"PartNumber":number,"ContentLength":len(data)},ExpiresIn=90)
+                  for attempt in range(2 if number == 2 else 1):
+                      with urlopen(Request(url, data=data, headers=headers, method="PUT"), timeout=30) as response:
+                          assert response.status == 200
+                          assert response.headers.get("Access-Control-Allow-Origin") == os.environ["STAGE_ORIGIN"]
+              listed = s3.list_parts(**args, UploadId=upload)["Parts"]
+              assert [(p["PartNumber"],p["Size"]) for p in listed] == list(enumerate(map(len,parts),1))
+              result = s3.complete_multipart_upload(**args, UploadId=upload, MultipartUpload={"Parts":[
+                  {"PartNumber":p["PartNumber"],"ETag":p["ETag"]} for p in listed]}, IfNoneMatch="*")
+              version = result["VersionId"]
+              upload = None
+              obj = s3.get_object(**args, VersionId=version)
+              assert obj["ServerSideEncryption"] == "AES256"
+              actual = hashlib.sha256()
+              with obj["Body"] as body:
+                  for piece in body.iter_chunks(chunk_size=mib):
+                      actual.update(piece)
+              assert actual.hexdigest() == expected.hexdigest()
+              print("PASS: private AWS S3 accepted all parts, including a retry; correct CORS, length, encrypted data and SHA-256.")
+          finally:
+              if upload:
+                  s3.abort_multipart_upload(**args, UploadId=upload)
+              if version:
+                  s3.delete_object(**args,VersionId=version)
+                  assert not s3.list_object_versions(Bucket=bucket,Prefix=key,ExpectedBucketOwner=account).get("Versions")
+                  print("PASS: removed the exact disposable object version.")
+          PY
