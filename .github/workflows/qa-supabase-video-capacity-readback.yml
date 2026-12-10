@@ -1,4 +1,4 @@
-name: Read the effective Supabase staging storage ceiling
+name: Read Supabase release storage caps and classify fallback Auth host
 on:
   push:
     branches: [qa/supabase-video-capacity-readback-20261210]
@@ -34,4 +34,42 @@ jobs:
           if not isinstance(limit, int) or isinstance(limit,bool) or limit <= 0:
               raise SystemExit("No positive project file limit returned; treat the limit as unverified.")
           print("Staging Supabase project file limit bytes:", limit)
+          PY
+
+      - name: Audit staging and production Auth fallback hostname and production storage ceiling
+        env:
+          SUPABASE_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
+          from urllib.request import Request, urlopen
+          token=os.environ.get("SUPABASE_TOKEN")
+          def get(ref, config):
+              url=f"https://api.supabase.com/v1/projects/{ref}/config/{config}"
+              req=Request(url,headers={"Authorization":"Bearer "+token})
+              try:
+                  with urlopen(req,timeout=15) as result:
+                      return json.load(result)
+              except HTTPError as err:
+                  print(f"{config} read unavailable: HTTP {err.code}",flush=True)
+                  return {}
+          def host_kind(value):
+              host=(urlsplit(value).hostname or "").lower()
+              if host.endswith(".onrender.com"): return "Render"
+              if host.endswith(".cloudfront.net"): return "AWS CloudFront"
+              if host=="16.171.164.5": return "AWS staging address"
+              return "other" if host else "not set"
+          for label, ref in (("staging","atyhhjwwxgzeurnwayay"),("production","epkcuseloinygkakxxdu")):
+              a=get(ref,"auth")
+              print(label,"Auth fallback type:",host_kind(a.get("site_url","")),flush=True)
+              entries=a.get("uri_allow_list") or ""
+              if isinstance(entries,str):
+                  entries=entries.split(",")
+              print(label,"allowed redirects include Render:",any(host_kind(e.strip())=="Render" for e in entries),flush=True)
+          storage=get("epkcuseloinygkakxxdu","storage")
+          limit=storage.get("fileSizeLimit")
+          if isinstance(limit,int) and limit>0:
+              print("Production Supabase project file limit bytes:",limit,flush=True)
           PY
