@@ -267,7 +267,7 @@ jobs:
                   if sent==20: break
                   time.sleep(2)
               assert sent==20,f"confirmed email markers complete for {sent}/20"
-          print("SMTP_MARKERS",sent,flush=True)
+              print("SMTP_MARKERS",sent,flush=True)
               def verify_receipt(pair):
                   ref,student=pair
                   path="/api/v1/student/live-classes/bookings/"+ref+"/invoice/"
