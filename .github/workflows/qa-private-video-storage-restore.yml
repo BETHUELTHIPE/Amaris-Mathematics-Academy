@@ -1,0 +1,126 @@
+name: Rehearse private staging video storage recovery with synthetic bytes
+on:
+  push:
+    branches: [qa/private-video-storage-restore-20261210]
+    paths: [.github/workflows/qa-private-video-storage-restore.yml]
+permissions: {}
+jobs:
+  restore-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      SUPABASE_MANAGEMENT_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify byte-matched private secondary and restore; remove all disposable objects
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa-video-restore"
+          "$RUNNER_TEMP/qa-video-restore/bin/python" -m pip install --quiet boto3==1.40.43
+          "$RUNNER_TEMP/qa-video-restore/bin/python" - <<'PY'
+          import hashlib, json, os, struct, sys
+          import boto3
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+          from urllib.error import HTTPError
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          from botocore.exceptions import ClientError
+          project="atyhhjwwxgzeurnwayay"
+          token=os.environ["SUPABASE_MANAGEMENT_TOKEN"]
+          assert token
+          identity="110156539003"
+          region="eu-north-1"
+          bucket=f"amaris-mathematics-academy-media-stage-{identity}-{region}"
+          suffix=f'{int(os.environ["GITHUB_RUN_ID"])}-{int(os.environ["GITHUB_RUN_ATTEMPT"])}'
+          folder=f"academy-media/videos/qa-backup-restore/{suffix}/"
+          root=f"https://{project}.supabase.co/storage/v1"
+          s3=boto3.client("s3",region_name=region)
+          opener=build_opener(NoRedirect())
+          def http(url, method="GET", data=None, headers=None):
+              try:
+                  with opener.open(Request(url,method=method,data=data,headers=headers or {}),timeout=24) as x:
+                      return x.status,x.read(3*1024*1024)
+              except HTTPError as e:
+                  return e.code,b""
+          def step(check, msg):
+              if not check:
+                  raise AssertionError(msg)
+          status,body=http(f"https://api.supabase.com/v1/projects/{project}/api-keys?reveal=true",headers={"Authorization":"Bearer "+token})
+          step(status==200,"Staging Storage authorization lookup failed.")
+          role=next(a["api_key"] for a in json.loads(body) if a.get("name")=="service_role" and a.get("api_key","").startswith("eyJ"))
+          hdr={"Authorization":"Bearer "+role,"apikey":role}
+          src=struct.pack(">I4s8s",16,b"ftyp",b"isom\x00\x00\x00\x01")+struct.pack(">I4s",1048584,b"free")+b"R"*1048576
+          expected=hashlib.sha256(src).hexdigest()
+          args={"Bucket":bucket,"ExpectedBucketOwner":identity}
+          step(s3.get_bucket_versioning(**args).get("Status")=="Enabled","Staging bucket versioning must be enabled.")
+          step(not s3.list_object_versions(**args,Prefix=folder).get("Versions"),"Disposable S3 prefix was already used.")
+          versions={}
+          secondary=[]
+          def put(key, data):
+              result=s3.put_object(**args,Key=key,Body=data,ContentType="video/mp4",ServerSideEncryption="AES256",IfNoneMatch="*")
+              versions[key]=result["VersionId"]
+          def read(key):
+              obj=s3.get_object(**args,Key=key,VersionId=versions[key])
+              step(obj["ServerSideEncryption"]=="AES256","Recovered fixture was not encrypted.")
+              body=obj["Body"]
+              try: return body.read(3*1024*1024)
+              finally: body.close()
+          try:
+              primary=folder+"primary.mp4"
+              put(primary,src)
+              original=read(primary)
+              step(hashlib.sha256(original).hexdigest()==expected,"Primary S3 checksum did not match.")
+              for index, mirror in enumerate(("amaris-staging-students","amaris-tutor-files")):
+                  path=f"{mirror}/qa-backup-restore/{suffix}/video.mp4"
+                  status,_=http(root+"/object/"+path,method="POST",data=original,
+                    headers={**hdr,"Content-Type":"video/mp4","x-upsert":"false"})
+                  step(status in (200,201),f"Private secondary upload failed with HTTP {status}.")
+                  secondary.append((mirror,f"qa-backup-restore/{suffix}/video.mp4"))
+                  status,data=http(root+"/object/authenticated/"+path,headers=hdr)
+                  step(status==200 and hashlib.sha256(data).hexdigest()==expected,"Secondary authenticated checksum did not match.")
+                  status,_=http(root+"/object/public/"+path)
+                  step(status in (400,401,403,404),"Unsigned secondary object was unexpectedly readable.")
+                  key=folder+f"restored-{index}.mp4"
+                  put(key,data)
+                  step(hashlib.sha256(read(key)).hexdigest()==expected,"Recovered private S3 object checksum did not match.")
+                  print("PASS: private secondary copy, unsigned denial and checksum restore to a different encrypted S3 key.",flush=True)
+          finally:
+              errors=0
+              for mirror,path in secondary:
+                  try:
+                      status,_=http(root+"/object/"+mirror,method="DELETE",data=json.dumps({"prefixes":[path]}).encode(),
+                                    headers={**hdr,"Content-Type":"application/json"})
+                      status_after,_=http(root+"/object/authenticated/"+mirror+"/"+path,headers=hdr)
+                      step(status in (200,204) and status_after in (400,404),"Secondary object removal not confirmed.")
+                  except Exception:
+                      errors+=1
+              for key,version in versions.items():
+                  try:
+                      s3.delete_object(**args,Key=key,VersionId=version)
+                  except ClientError:
+                      errors+=1
+              step(not errors and not s3.list_object_versions(**args,Prefix=folder).get("Versions"),"Exact test-object cleanup failed.")
+              print("PASS: removed only disposable QA copies; no release or customer data changed.",flush=True)
+          PY
