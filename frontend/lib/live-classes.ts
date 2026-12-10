@@ -1,3 +1,4 @@
+import { fetchDjango } from "@/lib/request-correlation";
 export type LiveClassSlot = {
   id: number;
   programme: "caps" | "ieb" | "tvet" | "university";
@@ -28,11 +29,11 @@ export async function getLiveClassSlots(filters: {
   if (filters.level) query.set("level", filters.level);
 
   try {
-    const response = await fetch(
+    const response = await fetchDjango(
       `${cmsBaseUrl}/live-classes/slots/?${query.toString()}`,
       {
         headers: { Accept: "application/json" },
-        next: { revalidate: 30 },
+        cache: "no-store",
         signal: AbortSignal.timeout(4_000),
       },
     );
