@@ -109,11 +109,11 @@ print("QA_CHECKSUM:PASS")
     print("Homework receipt surface:",{ "confirmed":owner.get_by_role("heading",name="Your Zoom class is confirmed.").count(),
           "homework":owner.get_by_role("heading",name="Your homework").count(),
           "saved":owner.get_by_text("Homework uploaded successfully.").count(),
-          "filename":owner.get_by_text(re.compile(r"Submitted:\\s+synthetic-algebra\\.txt")).count(),
+          "filename":owner.get_by_text(re.compile(r"Submitted:\s+synthetic-algebra\.txt")).count(),
           "upload_button":owner.get_by_role("button",name="Submit homework privately").count()},flush=True)
-    expect(owner.get_by_text(re.compile(r"Submitted:\\s+synthetic-algebra\\.txt"))).to_be_visible(timeout=20000)
+    expect(owner.get_by_text(re.compile(r"Submitted:\s+synthetic-algebra\.txt"))).to_be_visible(timeout=20000)
     other.goto(details,wait_until="domcontentloaded")
     expect(other.get_by_role("button",name="Submit homework privately")).to_have_count(0)
-    expect(other.get_by_text(re.compile(r"synthetic-algebra\\.txt"))).to_have_count(0)
+    expect(other.get_by_text(re.compile(r"synthetic-algebra\.txt"))).to_have_count(0)
     print("PASS: verified student submitted homework through the public HTTPS browser, saw the saved filename, and private storage matched the upload byte for byte; another user had no submission access.",flush=True)
     b.close()
