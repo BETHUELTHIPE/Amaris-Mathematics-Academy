@@ -74,9 +74,8 @@ jobs:
       - name: Install test environments
         run: |
           set -euo pipefail
-          pip install -q -r backend/requirements.txt playwright==1.56.0 requests==2.32.5
+          pip install -q -r backend/requirements.txt playwright==1.56.0 requests==2.32.5 "moto[server]==5.1.15"
           python -m playwright install --with-deps chromium
-          docker pull quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
       - name: Build the announcement frontend and accompanying validation
         working-directory: front/frontend
         run: |
@@ -93,8 +92,74 @@ jobs:
           python backend/manage.py test content.test_announcement_media --noinput
           mkdir -p "$RUNNER_TEMP/announce-tls"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$RUNNER_TEMP/announce-tls/private.key" -out "$RUNNER_TEMP/announce-tls/public.crt" 2>/dev/null
-          docker run -d --rm --name amaris-announcement-minio -p 127.0.0.1:9444:9000 -v "$RUNNER_TEMP/announce-tls:/certs:ro" -e MINIO_ROOT_USER=fixture-admin -e MINIO_ROOT_PASSWORD=fixture-password-8831 quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z server --certs-dir /certs /data
-          trap 'kill $(jobs -pr) 2>/dev/null || true; docker rm -f amaris-announcement-minio >/dev/null 2>&1 || true' EXIT
+          moto_server -H 127.0.0.1 -p 9445 > "$RUNNER_TEMP/announcement-s3.log" 2>&1 &
+          cat > "$RUNNER_TEMP/announcement-s3-tls.py" <<'PY'
+          """Isolated TLS fixture: validate Django's S3 presigned GETs before Moto."""
+          import datetime as dt
+          import hashlib,hmac,http.client,json,os,ssl
+          from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+          from urllib.parse import parse_qsl,quote,urlsplit
+          
+          def digest(key,value): return hmac.new(key,value.encode(),hashlib.sha256).digest()
+          def signed(path,host):
+              u=urlsplit(path); pairs=parse_qsl(u.query,keep_blank_values=True); data=dict(pairs)
+              try:
+                  identifier,day,region,service,end=data["X-Amz-Credential"].split("/")
+                  ts=data["X-Amz-Date"]; stamp=dt.datetime.strptime(ts,"%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+                  expiry=int(data["X-Amz-Expires"]); elapsed=(dt.datetime.now(dt.timezone.utc)-stamp).total_seconds()
+                  if not (identifier=="fixture-admin" and region=="us-east-1" and service=="s3" and end=="aws4_request"
+                          and data["X-Amz-SignedHeaders"]=="host" and 0<expiry<=120 and -2<=elapsed<expiry
+                          and day==ts[:8] and data["X-Amz-Algorithm"]=="AWS4-HMAC-SHA256"): return False
+                  encode=lambda s:quote(s,safe="-._~")
+                  canonical_query="&".join(k+"="+v for k,v in sorted((encode(a),encode(b)) for a,b in pairs if a!="X-Amz-Signature"))
+                  canonical="GET\n"+u.path+"\n"+canonical_query+"\nhost:"+host+"\n\nhost\nUNSIGNED-PAYLOAD"
+                  scope="/".join([day,region,service,end])
+                  text="AWS4-HMAC-SHA256\n"+ts+"\n"+scope+"\n"+hashlib.sha256(canonical.encode()).hexdigest()
+                  key=digest(digest(digest(digest(b"AWS4fixture-password-8831",day),region),service),end)
+                  expected=hmac.new(key,text.encode(),hashlib.sha256).hexdigest()
+                  return hmac.compare_digest(expected,data.get("X-Amz-Signature",""))
+              except (KeyError,TypeError,ValueError):
+                  return False
+          
+          class S3TLS(BaseHTTPRequestHandler):
+              protocol_version="HTTP/1.1"
+              def result(self,code,b=b"",headers=()):
+                  self.send_response(code)
+                  supplied=False
+                  for k,v in headers:
+                      if k.lower() not in {"transfer-encoding","connection","server","date"}:
+                          if k.lower()=="content-length":supplied=True
+                          self.send_header(k,v)
+                  if not supplied:self.send_header("Content-Length",str(len(b)))
+                  self.end_headers()
+                  if b and self.command!="HEAD":self.wfile.write(b)
+              def proxy(self):
+                  if self.path=="/healthz":return self.result(200)
+                  auth=self.headers.get("Authorization","")
+                  app=auth.startswith("AWS4-HMAC-SHA256 Credential=fixture-admin/")
+                  if not app and not (self.command=="GET" and signed(self.path,self.headers.get("Host",""))):
+                      return self.result(403)
+                  n=int(self.headers.get("Content-Length","0"))
+                  body=self.rfile.read(n) if n else None
+                  hdr={k:v for k,v in self.headers.items() if k.lower() not in {"host","expect","transfer-encoding","connection"}}
+                  c=http.client.HTTPConnection("127.0.0.1",9445,timeout=10)
+                  try:
+                      c.request(self.command,self.path,body=body,headers=hdr)
+                      res=c.getresponse();self.result(res.status,res.read(),res.getheaders())
+                  finally:c.close()
+              do_GET=do_HEAD=do_POST=do_PUT=do_DELETE=proxy
+          
+          p=os.environ["RUNNER_TEMP"]+"/announce-tls/"
+          ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain(p+"public.crt",p+"private.key")
+          srv=ThreadingHTTPServer(("127.0.0.1",9444),S3TLS)
+          srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
+          srv.serve_forever()
+          PY
+          python -u "$RUNNER_TEMP/announcement-s3-tls.py" >> "$RUNNER_TEMP/announcement-s3.log" 2>&1 &
+          trap 'kill $(jobs -pr) 2>/dev/null || true' EXIT
+          export AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED
+          export AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED
           export AWS_CA_BUNDLE="$RUNNER_TEMP/announce-tls/public.crt"
           export NODE_EXTRA_CA_CERTS="$AWS_CA_BUNDLE"
           export SUPABASE_S3_ENDPOINT_URL=https://127.0.0.1:9444
@@ -103,7 +168,7 @@ jobs:
           export SUPABASE_S3_ADMIN_BUCKET=qa-private-cms
           export SUPABASE_S3_STUDENT_BUCKET=qa-private-students
           export SUPABASE_STORAGE_ENABLED=true
-          curl --cacert "$AWS_CA_BUNDLE" --retry 12 --retry-delay 1 --retry-connrefused -fsS "$SUPABASE_S3_ENDPOINT_URL/minio/health/ready"
+          curl --cacert "$AWS_CA_BUNDLE" --retry 12 --retry-delay 1 --retry-connrefused -fsS "$SUPABASE_S3_ENDPOINT_URL/healthz"
           python backend/manage.py shell <<'PY'
           from django.contrib.auth import get_user_model
           from django.core.files.storage import storages
@@ -137,7 +202,7 @@ jobs:
           (cd front/frontend && exec env CMS_API_URL=https://127.0.0.1:9443/api/v1 HOST=127.0.0.1 PORT=3000 node .output/server/index.mjs) > "$RUNNER_TEMP/announcement-frontend.log" 2>&1 &
           curl --cacert "$AWS_CA_BUNDLE" --retry 10 --retry-delay 1 --retry-connrefused -fsS https://127.0.0.1:9443/api/v1/announcements/ >/dev/null
           curl --retry 10 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3000/announcements >/dev/null
-          PYTHONPATH=backend python -u - <<'PY'
+          PYTHONPATH=backend python -u - <<'PY' || { tail -30 "$RUNNER_TEMP/announcement-django.log" "$RUNNER_TEMP/announcement-frontend.log" "$RUNNER_TEMP/announcement-s3.log" | sed -E "s/\?X-Amz-[^ ]*/?[redacted-signature]/g"; exit 1; }
           from concurrent.futures import ThreadPoolExecutor
           from datetime import timedelta
           import json, os, pathlib, ssl, subprocess, time
