@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from playwright.sync_api import Error as BrowserError, sync_playwright
+from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
 PROJECT = "atyhhjwwxgzeurnwayay"
 AUTH = f"https://{PROJECT}.supabase.co/auth/v1"
@@ -94,10 +94,12 @@ def signed_in(browser, student, width=320):
         return route.continue_()
     context.route("**/*", allowed)
     page = context.new_page()
+    print("CHECK: opening the staging login page.", flush=True)
     page.goto(SITE + "/login?next=" + quote("/courses/" + SLUG, safe=""), wait_until="domcontentloaded")
     page.locator('input[name="email"]').fill(email)
     page.locator('input[name="password"]').fill(password)
     page.get_by_role("button", name="Log in securely").click()
+    print("CHECK: submitted the login form.", flush=True)
     page.wait_for_url(lambda url: urlsplit(url).path == "/courses/" + SLUG, timeout=35000)
     page.get_by_role("heading", name="Amaris staging sandbox test " + RUN).wait_for()
     return page
@@ -147,13 +149,20 @@ def course_journey(browser, buyer, outsider):
     course_title = "Amaris staging sandbox test " + RUN
     lesson_path = API + "/student/lessons/" + SLUG + "/fixture-lesson/"
     anonymous = browser.new_page(viewport={"width": 320, "height": 850})
-    anonymous.goto(details, wait_until="domcontentloaded")
-    anonymous.get_by_role("link", name="Register to enrol").wait_for()
+    public_api = request(API + "/courses/" + SLUG + "/")
+    print("CHECK: public fixture API HTTP", public_api[0], flush=True)
+    response = anonymous.goto(details, wait_until="domcontentloaded")
+    print("CHECK: initial course detail HTTP", response.status if response else None,
+          "expected heading", anonymous.get_by_role("heading", name=course_title).count(), flush=True)
+    anonymous.get_by_role("link", name="Register to enrol", exact=True).wait_for()
+    print("PASS: anonymous browser opened the course with register-to-enrol access control.", flush=True)
     assert request(lesson_path)[0] in (401, 403, 404)
     anonymous.close()
     page = signed_in(browser, buyer)
     assert request(lesson_path, headers=owner)[0] == 404
-    page.get_by_role("link", name="Continue to enrol").click()
+    print("CHECK: authenticated course detail opened.", flush=True)
+    page.get_by_role("link", name="Continue to enrol", exact=True).click()
+    print("CHECK: storefront checkout navigation requested.", flush=True)
     form = payment_fields(page)
     form.wait_for(timeout=30000)
     assert form.get_attribute("action") == GATEWAY and form.get_attribute("method").lower() == "post"
@@ -250,6 +259,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except (BrowserTimeout, BrowserError) as browser_error:
+        marker = next((kind for kind in ("net::ERR_CERT_AUTHORITY_INVALID", "strict mode violation", "ERR_HTTP_RESPONSE_CODE_FAILURE", "ERR_CONNECTION", "NS_ERROR", "ERR_ABORTED", "Timeout") if kind in str(browser_error)), "unexpected browser error")
+        print("Acceptance browser stopped:", marker, flush=True)
+        sys.exit(1)
     except Exception as error:
         print("Acceptance stopped:", str(error) if isinstance(error,(AssertionError,RuntimeError)) else type(error).__name__, flush=True)
         sys.exit(1)
