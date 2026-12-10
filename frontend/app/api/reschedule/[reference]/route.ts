@@ -26,7 +26,7 @@ export async function POST(request: Request, { params }: Context): Promise<Respo
     if (!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded")) {
       throw new LibraryError(400, "Invalid request.");
     }
-    const form = new URLSearchParams(new TextDecoder().decode(await boundedBody(request, 1024)));
+    const form = new URLSearchParams(await (await boundedBody(request, 1024)).text());
     const cancel = form.get("intent") === "cancel";
     if (!cancel && form.get("intent") !== "request") throw new LibraryError(400, "Invalid request.");
     const result = cancel ? JSON.stringify({ request_id: slot(form.get("request_id")) }) : JSON.stringify({
