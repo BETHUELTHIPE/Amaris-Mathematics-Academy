@@ -22,6 +22,12 @@ Resources:
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortUnfinishedPrivateVideoUploads
+            Status: Enabled
+            Prefix: academy-media/videos/
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 14}
       CorsConfiguration:
         CorsRules:
           - AllowedMethods: [PUT]
@@ -65,6 +71,9 @@ Resources:
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload]
                 Resource: !Sub '${MediaBucket.Arn}/academy-media/*'
+              - Effect: Allow
+                Action: s3:ListMultipartUploadParts
+                Resource: !Sub '${MediaBucket.Arn}/academy-media/videos/*'
 Outputs:
   BucketName: {Value: !Ref MediaBucket}
   TaskRoleArn: {Value: !GetAtt MediaTaskRole.Arn}
