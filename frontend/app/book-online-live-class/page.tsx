@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
-import { getLiveClassSlots } from "@/lib/live-classes";
+import { getVerifiedLiveClassSlots } from "@/lib/student-api";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { getVerifiedStudentBookingName } from "@/lib/registered-booking-name";
 import { getGradeLevels, programmes, subjects } from "@/lib/booking-grade-levels.mjs";
@@ -69,7 +69,7 @@ export default async function BookOnlineLiveClassPage({
 
   const availability =
     validProgramme && validSubject
-      ? await getLiveClassSlots({
+      ? await getVerifiedLiveClassSlots({
           programme: validProgramme,
           subject: validSubject,
         })
