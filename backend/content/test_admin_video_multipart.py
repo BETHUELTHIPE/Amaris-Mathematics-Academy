@@ -32,7 +32,9 @@ class AdminVideoMultipartTests(TestCase):
         cls.edit_staff = User.objects.create_user(username="video-editor", is_staff=True)
         for actor, codename in ((cls.add_staff, "add_videoasset"), (cls.edit_staff, "change_videoasset")):
             actor.user_permissions.add(Permission.objects.get(content_type__app_label="content", codename=codename))
-        cls.old = VideoAsset.objects.create(title="Existing", provider="s3", aws_media_key="academy-media/videos/old.mp4")
+        cls.old = VideoAsset.objects.create(
+            title="Existing", provider="s3", aws_media_key="academy-media/videos/old.mp4"
+        )
 
     def setUp(self):
         self.endpoint = reverse("admin:content_videoasset_begin_upload")
@@ -63,7 +65,9 @@ class AdminVideoMultipartTests(TestCase):
         asset = str(self.old.pk)
         service = ModuleType("content.services.video_multipart")
         service.begin_multipart = Mock(return_value={"ticket": "session", "part_size": 67108864, "part_count": 2})
-        service.sign_multipart_parts = Mock(return_value=[{"part_number": 2, "url": "https://example.invalid/signed-part"}])
+        service.sign_multipart_parts = Mock(
+            return_value=[{"part_number": 2, "url": "https://example.invalid/signed-part"}]
+        )
         service.complete_multipart = Mock(return_value={"key": "private-internal", "video_ticket": "save-this"})
         service.cancel_multipart = Mock(return_value=None)
         identity = {"user_id": self.edit_staff.pk, "asset_id": asset, "scope": "admin"}
