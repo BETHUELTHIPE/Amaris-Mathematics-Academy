@@ -3,29 +3,39 @@
 import django.db.models.deletion
 from django.db import migrations, models
 
+from assistant_history.database import MIGRATION_ALIAS, RUNTIME_ROLE, SCHEMA
+
 
 def restrict_assistant_data_api(apps, schema_editor):
-    if schema_editor.connection.vendor != "postgresql":
-        return
+    if schema_editor.connection.vendor != "postgresql" or schema_editor.connection.alias != MIGRATION_ALIAS:
+        raise RuntimeError("Assistant migrations require the dedicated PostgreSQL migration connection.")
+    role = schema_editor.quote_name(RUNTIME_ROLE)
     with schema_editor.connection.cursor() as cursor:
+        cursor.execute("SELECT current_schema()")
+        if cursor.fetchone()[0] != SCHEMA:
+            raise RuntimeError("Assistant migrations require the dedicated schema.")
         cursor.execute("SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')")
         roles = ["PUBLIC", *(schema_editor.quote_name(role) for (role,) in cursor.fetchall())]
         for name in ("AssistantProfile", "AssistantTurn"):
-            table = apps.get_model("content", name)._meta.db_table
+            table = apps.get_model("assistant_history", name)._meta.db_table
             quoted = schema_editor.quote_name(table)
             cursor.execute(f"ALTER TABLE {quoted} ENABLE ROW LEVEL SECURITY")
-            cursor.execute(f"REVOKE ALL ON TABLE {quoted} FROM {', '.join(roles)}")
-        cursor.execute("SELECT pg_get_serial_sequence('content_assistantturn', 'id')")
+            cursor.execute(f"REVOKE ALL ON TABLE {quoted} FROM {', '.join(roles)}, {role}")
+            cursor.execute(f"GRANT SELECT, INSERT, UPDATE ON TABLE {quoted} TO {role}")
+            cursor.execute(
+                f"CREATE POLICY assistant_backend_access ON {quoted} TO {role} USING (true) WITH CHECK (true)"
+            )
+        cursor.execute("SELECT pg_get_serial_sequence('assistant_history_assistantturn', 'id')")
         qualified_sequence = cursor.fetchone()[0]
         if qualified_sequence:
             # Actual Django-generated identity sequence, returned quoted by PostgreSQL.
-            cursor.execute(f"REVOKE ALL ON SEQUENCE {qualified_sequence} FROM {', '.join(roles)}")
+            cursor.execute(f"REVOKE ALL ON SEQUENCE {qualified_sequence} FROM {', '.join(roles)}, {role}")
+            cursor.execute(f"GRANT USAGE ON SEQUENCE {qualified_sequence} TO {role}")
 
 
 class Migration(migrations.Migration):
-    dependencies = [
-        ("content", "0032_tutor_manual_eft_audit"),
-    ]
+    initial = True
+    dependencies = []
 
     operations = [
         migrations.CreateModel(
@@ -52,7 +62,7 @@ class Migration(migrations.Migration):
                 (
                     "profile",
                     models.ForeignKey(
-                        on_delete=django.db.models.deletion.CASCADE, related_name="turns", to="content.assistantprofile"
+                        on_delete=django.db.models.deletion.CASCADE, related_name="turns", to="assistant_history.assistantprofile"
                     ),
                 ),
             ],

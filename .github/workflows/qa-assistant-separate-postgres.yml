@@ -1,0 +1,89 @@
+name: Test Assistant-only PostgreSQL and unchanged default database
+on:
+  push:
+    branches: [qa/assistant-staging-postgres-only-20261210]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  assistant-storage:
+    if: github.ref == 'refs/heads/qa/assistant-staging-postgres-only-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: isolated-admin-only
+          POSTGRES_DB: amaris_assistant_isolated
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DJANGO_SETTINGS_MODULE: isolated_assistant_settings
+      DJANGO_DEBUG: '1'
+      QA_ASSISTANT_SCHEMA_URL: postgresql://postgres:isolated-admin-only@127.0.0.1:5432/amaris_assistant_isolated
+      QA_ASSISTANT_URL: postgresql://amaris_assistant_app:isolated-app-only@127.0.0.1:5432/amaris_assistant_isolated
+      OPENAI_API_KEY: ''
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: fixture-publishable-key
+      CMS_API_URL: http://127.0.0.1:8000/api/v1
+      SITE_URL: http://127.0.0.1:3000
+      NEXT_PUBLIC_SITE_URL: http://127.0.0.1:3000
+      HOST: 127.0.0.1
+      PORT: '3000'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 2e1a3b6e23e4fb8a5f7ef5dafed0c2c7afc4e417
+          path: paired-frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify isolated migration and limited runtime permissions
+        run: |
+          set -euo pipefail
+          export ASSISTANT_QA_DIR="$RUNNER_TEMP/assistant-isolated-qa"
+          export PYTHONPATH="$PWD/backend:$PWD/acceptance/assistant-db"
+          mkdir "$ASSISTANT_QA_DIR"
+          python -m pip install -r backend/requirements-dev.txt playwright==1.60.0
+          ruff check backend/assistant_history backend/content/assistant_views.py backend/content/test_assistant.py
+          python backend/manage.py migrate --noinput
+          python acceptance/assistant-db/prep_fixture.py
+          python backend/manage.py test content.test_assistant assistant_history.tests --noinput
+          python backend/manage.py makemigrations --check --dry-run
+          printf 'ASSISTANT_QA_DIR=%s\nPYTHONPATH=%s\n' "$ASSISTANT_QA_DIR" "$PYTHONPATH" >> "$GITHUB_ENV"
+      - name: Build exact paired frontend
+        working-directory: paired-frontend/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+      - name: Verify a returning user resumes saved chat with the separate runtime role
+        run: |
+          set -euo pipefail
+          python -m playwright install --with-deps chromium
+          python backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/assistant-separate-django.log" 2>&1 &
+          django_pid=$!
+          NODE_ENV=production node paired-frontend/frontend/.output/server/index.mjs > "$RUNNER_TEMP/assistant-separate-frontend.log" 2>&1 &
+          frontend_pid=$!
+          trap 'kill "$django_pid" "$frontend_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/ai-guide >/dev/null
+          python paired-frontend/frontend/e2e/assistant_history_browser.py
+      - name: Print isolated service diagnostics
+        if: failure()
+        run: |
+          for log in "$RUNNER_TEMP/assistant-separate-django.log" "$RUNNER_TEMP/assistant-separate-frontend.log"; do
+            test ! -f "$log" || tail -40 "$log"
+          done
