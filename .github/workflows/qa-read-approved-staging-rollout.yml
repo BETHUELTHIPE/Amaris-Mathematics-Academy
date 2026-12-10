@@ -63,3 +63,9 @@ jobs:
             --query 'taskDefinition.{compat:compatibilities,requires:requiresCompatibilities,net:networkMode,ports:containerDefinitions[].{name:name,ports:portMappings[].{host:hostPort,container:containerPort}}}'
           aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:40 \
             --query 'taskDefinition.{compat:compatibilities,requires:requiresCompatibilities,net:networkMode,ports:containerDefinitions[].{name:name,ports:portMappings[].{host:hostPort,container:containerPort}}}'
+
+          jq '.services[]|{name:.serviceName,bakeMinutes:.deploymentConfiguration.bakeTimeInMinutes,rollback:.deploymentConfiguration.alarms.rollback,hooks:[.deploymentConfiguration.lifecycleHooks[]?.lifecycleStages[]?],placement:.placementConstraints}' "$RUNNER_TEMP/status.json"
+          if [[ "$ARN" != None ]]; then
+            aws ecs describe-service-deployments --service-deployment-arns "$ARN" \
+              --query 'serviceDeployments[0].{state:status,stage:lifecycleStage,stageState:startedAt,lastUpdated:updatedAt,finished:finishedAt,loadBalancer:targetServiceRevision.requestedTaskCount}'
+          fi
