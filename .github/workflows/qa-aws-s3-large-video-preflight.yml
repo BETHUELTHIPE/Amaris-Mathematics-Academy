@@ -75,8 +75,9 @@ jobs:
         env:
           STAGE_ORIGIN: https://16.171.164.5
         run: |
-          python3 -m pip install --quiet boto3
-          python3 - <<'PY'
+          python3 -m venv "$RUNNER_TEMP/multipart-qa"
+          "$RUNNER_TEMP/multipart-qa/bin/python" -m pip install --quiet boto3==1.40.43
+          "$RUNNER_TEMP/multipart-qa/bin/python" - <<'PY'
           import hashlib, json, os
           from urllib.request import Request, urlopen
           import boto3
