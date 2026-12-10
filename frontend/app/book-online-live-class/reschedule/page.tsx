@@ -52,6 +52,7 @@ export default async function ReschedulePage({ searchParams }: {
             <p className="mt-2 text-sm">Your class has not moved. Please attend at the original time unless you receive a new confirmation.</p>
             <form method="post" action={action} className="mt-4">
               <input type="hidden" name="intent" value="cancel" />
+              <input type="hidden" name="request_id" value={state.pending.id} />
               <button type="submit" className="min-h-11 w-full rounded-full border border-[#b7c5d8] px-4 text-sm font-semibold sm:w-auto">
                 Cancel this request
               </button>
