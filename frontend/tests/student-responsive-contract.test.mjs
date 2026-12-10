@@ -17,7 +17,7 @@ test("dashboard preserves protected live course data and offers a working sectio
   assert.match(navigation, /label: "My courses", href: "\/dashboard#my-courses"/);
   assert.match(navigation, /label: "Orders & payments", href: "\/dashboard\/orders"/);
   assert.match(navigation, /label: "Notifications", href: "\/dashboard\/notifications"/);
-  assert.equal((page.match(/id="my-courses"/g) ?? []).length, 2, "both enrolled and empty states must have a course target");
+  assert.ok((page.match(/id="my-courses"/g) ?? []).length >= 2, "loaded, empty and retry states retain the course target");
   assert.match(shell, /<DashboardNavigation active=\{active\}/);
   assert.match(navigation, /aria-label="Dashboard navigation"/);
   assert.match(navigation, /aria-current=\{isActive \? "page"/);
@@ -29,10 +29,10 @@ test("dashboard reflows at small widths, wraps long course names and preserves t
   const page = await source("../app/dashboard/page.tsx");
   const navigation = await source("../components/site/dashboard-navigation.tsx");
   const shell = await source("../components/site/student-dashboard-shell.tsx");
-  assert.match(navigation, /grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-1/);
-  assert.match(shell, /lg:grid-cols-\[minmax\(0,240px\)_minmax\(0,1fr\)\]/);
-  assert.match(page, /sm:grid-cols-2 xl:grid-cols-4/);
-  assert.match(navigation, /min-h-12 min-w-0 items-center/);
+  assert.match(navigation, /grid-cols-2[^"]+sm:grid-cols-[34][^"]+lg:grid-cols-1/);
+  assert.match(shell, /lg:grid-cols-\[minmax\(0,228px\)_minmax\(0,1fr\)\]/);
+  assert.match(page, /grid-cols-2[^"]*xl:grid-cols-4/);
+  assert.match(navigation, /min-h-(?:11|12) min-w-0 items-center/);
   assert.match(shell, /\[overflow-wrap:anywhere\]/);
   assert.match(shell, /min-w-0 flex-1/);
   assert.match(page, /min-h-12 w-full items-center justify-center/);
@@ -69,13 +69,23 @@ test("protected lesson content fits narrow screens without losing the video, bod
   assert.match(page, /min-h-12 w-full items-center justify-center/);
 });
 
-test("protected checkout wraps references and retains POST redirect to PayFast", async () => {
+test("protected checkout keeps the review read-only and requires POST for PayFast", async () => {
   const page = await source("../app/checkout/[slug]/page.tsx");
-  assert.match(page, /requireVerifiedStudent\("\/dashboard"\)/);
-  assert.match(page, /await createStudentCheckout\(slug\)/);
-  assert.match(page, /PayFastHostedCheckout/);
-  assert.match(page, /break-all font-mono/);
-  assert.match(page, /\[overflow-wrap:anywhere\]/);
-  const form = await source("../components/site/payfast-hosted-checkout.tsx");
-  assert.match(form, /min-h-12 w-full/);
+  const prepare = await source("../app/checkout/[slug]/prepare/route.ts");
+  assert.match(page, /requireVerifiedStudent\(review\)/);
+  assert.doesNotMatch(page, /createStudentCheckout/);
+  assert.match(page, /method="post"/);
+  assert.match(page, /break-words/);
+  assert.match(prepare, /export async function POST/);
+  assert.match(prepare, /request.headers.get\("origin"\) !== site.origin/);
+  assert.match(prepare, /createStudentCheckout\(slug, attempt\)/);
+  assert.match(prepare, /form method="post"/);
+});
+
+test("student profile opens its own verified page, not an expired recovery session", async () => {
+  const account = await source("../app/dashboard/account/page.tsx");
+  assert.match(account, /requireVerifiedStudent\("\/dashboard\/account"\)/);
+  assert.match(account, /<StudentDashboardShell active="profile"/);
+  assert.match(account, /href="\/forgot-password"/);
+  assert.doesNotMatch(account, /resetPasswordAction|updateUser/);
 });

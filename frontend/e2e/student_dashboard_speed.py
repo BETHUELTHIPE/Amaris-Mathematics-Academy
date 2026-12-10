@@ -239,6 +239,8 @@ def screenshot_layout(browser, origin):
             page = ctx.new_page()
             for route, heading, content in ALL_ROUTES:
                 initial_view(page, origin, route, heading, content)
+                animation = page.locator("[data-dashboard-decor]").evaluate("(node) => getComputedStyle(node).animationName")
+                assert animation != "none", f"Missing standard decorative animation on {route}"
                 if width in (390, 1440):
                     filename = route.replace("/", "-").strip("-") + f"-{width}.png"
                     page.screenshot(path=str(ARTIFACTS / filename), animations="disabled")
@@ -249,9 +251,10 @@ def screenshot_layout(browser, origin):
         try:
             page = ctx.new_page()
             initial_view(page, origin, route, heading, content)
-            assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
+            decor = page.locator("[data-dashboard-decor]")
+            assert decor.evaluate("(node) => getComputedStyle(node).animationName") == "none"
             page.keyboard.press("Tab")
-            assert page.evaluate("document.activeElement !== document.body")
+            expect(page.get_by_role("link", name="Skip to dashboard content")).to_be_focused()
         finally:
             ctx.close()
 
