@@ -76,6 +76,7 @@ jobs:
       - name: Confirm candidate query reduction and existing staff authorization
         working-directory: candidate/backend
         run: |
+          set -o pipefail
           python manage.py test content.test_admin_list_performance content.test_staff_admin_operations -v 2 --noinput 2>&1 | tee "$RUNNER_TEMP/admin-candidate.log"
           grep -E 'video admin: [0-9]+ SQL queries, 0 standalone tutor lookups' "$RUNNER_TEMP/admin-candidate.log"
           grep -E 'payment admin: [0-9]+ SQL queries, 1 payment counts' "$RUNNER_TEMP/admin-candidate.log"
