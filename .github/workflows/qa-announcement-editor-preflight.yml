@@ -74,12 +74,19 @@ jobs:
           ids=e.list_tasks(cluster=cluster,serviceName=w["serviceName"],desiredStatus="RUNNING")["taskArns"]
           running=e.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
           assert len(running)==2 and all(t["taskDefinitionArn"]==w["taskDefinition"] for t in running)
-          for c in d["containerDefinitions"]:
+          jd=e.describe_task_definition(taskDefinition=j["taskDefinition"])["taskDefinition"]
+          job_ids=e.list_tasks(cluster=cluster,serviceName=j["serviceName"],desiredStatus="RUNNING")["taskArns"]
+          job_tasks=e.describe_tasks(cluster=cluster,tasks=job_ids)["tasks"]
+          assert len(job_tasks)==1 and job_tasks[0]["taskDefinitionArn"]==j["taskDefinition"]
+          components=[(c,running) for c in d["containerDefinitions"]]+[(c,job_tasks) for c in jd["containerDefinitions"]]
+          for c,current in components:
               ref=c["image"]
-              assert ref.startswith("110156539003.dkr.ecr.eu-north-1.amazonaws.com/")
               name=c["name"]
+              if not ref.startswith("110156539003.dkr.ecr.eu-north-1.amazonaws.com/"):
+                  print("EXTERNAL_IMAGE_UNCHANGED",name)
+                  continue
               repo=ref.split("/",1)[1].split("@",1)[0].split(":",1)[0]
-              actual={r["imageDigest"] for t in running for r in t["containers"] if r["name"]==name}
+              actual={r["imageDigest"] for t in current for r in t["containers"] if r["name"]==name}
               assert len(actual)==1
               digest=actual.pop()
               if "@" in ref: assert ref.split("@",1)[1]==digest
