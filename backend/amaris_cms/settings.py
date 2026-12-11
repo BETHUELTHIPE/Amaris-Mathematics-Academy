@@ -678,3 +678,16 @@ MONITORING_GRAFANA_URL = os.getenv("MONITORING_GRAFANA_URL", "").rstrip("/")
 MONITORING_PROMETHEUS_URL = os.getenv("MONITORING_PROMETHEUS_URL", "").rstrip("/")
 MONITORING_FLOWER_URL = os.getenv("MONITORING_FLOWER_URL", "").rstrip("/")
 MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
+# Private AI tutoring is deliberately opt-in and separately credentialed.
+AMARIS_MATH_TUTOR_ENABLED = os.getenv("AMARIS_MATH_TUTOR_ENABLED", "").lower() == "true"
+AMARIS_MATH_TUTOR_API_KEY = os.getenv("AMARIS_MATH_TUTOR_API_KEY", "")
+AMARIS_MATH_TUTOR_MODEL = os.getenv("AMARIS_MATH_TUTOR_MODEL", "gpt-5-mini")
+AMARIS_MATH_TUTOR_SPEECH_MODEL = os.getenv("AMARIS_MATH_TUTOR_SPEECH_MODEL", "")
+AMARIS_MATH_TUTOR_VOICE = os.getenv("AMARIS_MATH_TUTOR_VOICE", "marin")
+
+CACHES["math_tutor_quota"] = {
+    "BACKEND": "django.core.cache.backends.redis.RedisCache",
+    "LOCATION": os.getenv("DJANGO_CACHE_URL", "redis://redis_cache:6379/0"),
+    "KEY_PREFIX": CACHES["default"]["KEY_PREFIX"] + "-private-ai",
+    "OPTIONS": {"socket_connect_timeout": 1, "socket_timeout": 1, "max_connections": 8},
+}
