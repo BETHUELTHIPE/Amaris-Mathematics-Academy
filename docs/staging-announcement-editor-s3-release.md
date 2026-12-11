@@ -1,0 +1,8 @@
+# Staging Announcements editor: private AWS S3
+
+- Enable `AMARIS_ANNOUNCEMENT_AWS_STORAGE_ENABLED=true` only in the staging **web backend** task. Keep the existing stage bucket, region, and task role. Do not change public-access blocks, bucket policy, or worker task settings.
+- New objects go under `marketing/announcements/aws-v1/` with private, encrypted, conditional uploads. The adapter neither lists the bucket nor adds ACL/delete permissions. Existing unversioned-in-path keys still use the prior Supabase-compatible storage. The Django change is a migration-state change only: no columns or table data are changed.
+- The live-process check confirmed both running replicas share the intended staging PostgreSQL database. A task-definition-only check cannot detect the database injected at startup.
+- ECS blue-green needs two additional network slots. Only one is currently free on the two hosts with the staging jobs task running. Obtain separate approval for a short worker/scheduler pause, and do not pause it before confirming its existing image can restart.
+- Block the rollout until the existing backend rollback image is pullable or another reviewed rollback artifact has been restored and verified. Leave both current web replicas running in the meantime. Do not change the placement or AWS alarm safeguards.
+- Require the ARM64 image scan and the real S3 browser run. Run a final synthetic admin fixture through the staged website, verify the exact uploaded object and signed playback, then remove only the fixture records and exact S3 versions. No student or staff records should be used in the test.

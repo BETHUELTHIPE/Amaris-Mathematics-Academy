@@ -42,7 +42,6 @@ jobs:
           mask-aws-account-id: true
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: '82e289c3f2d227833d734db355bf0d1fa25b894e'
           persist-credentials: false
       - name: Build the exact candidate from source without the retired base manifest
         id: base
