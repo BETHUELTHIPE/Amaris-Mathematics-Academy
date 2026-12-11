@@ -5,7 +5,7 @@ import { ArrowDown, ArrowRight, Bell, BookOpen, CalendarDays, Check, Clock3, Gra
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { getManagedAnnouncements } from "@/lib/cms";
-import { announcementDeadline, filterAnnouncements, safeAnnouncementLink, safeCmsMediaUrl, type Announcement } from "@/lib/announcements";
+import { announcementDeadline, filterAnnouncements, safeAnnouncementLink, announcementMediaPath, type Announcement } from "@/lib/announcements";
 
 export const metadata: Metadata = {
   title: "Announcements",
@@ -28,7 +28,7 @@ function NoticeLink({ notice, light = false }: { notice: Announcement; light?: b
 
 function NoticeMedia({ notice, light = false }: { notice: Announcement; light?: boolean }) {
   const media = (notice.media ?? []).flatMap((asset) => {
-    const url = safeCmsMediaUrl(asset.download_url, process.env.CMS_API_URL);
+    const url = announcementMediaPath(asset.id);
     return url ? [{ asset, url }] : [];
   });
   if (!media.length) return null;
