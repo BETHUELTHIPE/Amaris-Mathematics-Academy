@@ -1141,3 +1141,28 @@ class TutorAcademicRecordAdmin(admin.ModelAdmin):
         return False
 
 from . import tutor_personnel_admin  # noqa: E402,F401
+
+from .tutor_academic_models import TutorZoomPresence  # noqa: E402
+
+
+@admin.register(TutorZoomPresence)
+class TutorZoomPresenceAdmin(admin.ModelAdmin):
+    list_display = ("booking", "tutor", "changed_at", "present")
+    list_select_related = ("booking", "tutor")
+    readonly_fields = list_display
+    actions = None
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

@@ -1,0 +1,81 @@
+<p class="text-muted small">Last checked: <time datetime="{{ last_checked|date:'c' }}">{{ last_checked|date:"j M Y, H:i:s T" }}</time></p>
+{% if not presence_enabled %}
+<p class="alert alert-info">Zoom host evidence is not enabled. The roster can show current verified bookings, but cannot confirm who is in Zoom.</p>
+{% endif %}
+<div class="tutor-chart-grid mb-3">
+  <figure class="card p-3 mb-0">
+    <figcaption class="h5">Teaching status · {{ total_tutors }} active tutor{{ total_tutors|pluralize }}</figcaption>
+    <ul class="list-unstyled mb-1">
+      {% for key,label,count in status_bars %}
+      <li class="tutor-bar">
+        <span>{{ label }}</span><strong>{{ count }}</strong>
+        <meter class="tutor-meter tutor-meter-{{ key }}" value="{{ count }}" min="0" max="{{ status_max }}" aria-label="{{ label }}"></meter>
+      </li>
+      {% endfor %}
+    </ul>
+    <small class="text-muted">A matched host join is the last Zoom signal inside the booked time, not proof that teaching is ongoing. No current booking does not mean the tutor is off duty.</small>
+  </figure>
+  <figure class="card p-3 mb-0">
+    <figcaption class="h5">Lesson video uploads · {{ uploads_total }} in 7 days</figcaption>
+    <ol class="list-unstyled mb-0">
+      {% for day,count in daily_uploads %}
+      <li class="tutor-bar tutor-day-bar">
+        <time datetime="{{ day|date:'Y-m-d' }}">{{ day|date:"D j M" }}</time><strong>{{ count }}</strong>
+        <meter class="tutor-meter tutor-meter-upload" value="{{ count }}" min="0" max="{{ uploads_max }}" aria-label="Uploads on {{ day|date:'D j M' }}"></meter>
+      </li>
+      {% endfor %}
+    </ol>
+  </figure>
+</div>
+<section class="card mb-3" aria-labelledby="tutor-roster">
+  <div class="card-body">
+    <h2 class="h5" id="tutor-roster">Tutor roster</h2>
+    <nav aria-label="Filter tutor roster" class="mb-3">
+      <a class="btn btn-sm btn-outline-primary mb-1" href="?"{% if not status_filter %} aria-current="page"{% endif %}>All tutors</a>
+      {% for key,label,count in status_bars %}
+      <a class="btn btn-sm btn-outline-primary mb-1" href="?status={{ key }}"{% if key == status_filter %} aria-current="page"{% endif %}>{{ label }} ({{ count }})</a>
+      {% endfor %}
+    </nav>
+    <ul class="list-unstyled tutor-roster-grid mb-0">
+      {% for tutor in page_obj %}
+      <li class="tutor-roster-item">
+        <strong>{{ tutor.get_full_name|default:tutor.username }}</strong>
+        {% if tutor.host_present %}<span class="badge badge-success">Zoom host join recorded</span>
+        {% elif tutor.has_booking %}<span class="badge badge-info">Scheduled, presence not confirmed</span>
+        {% else %}<span class="badge badge-secondary">No current booked session</span>{% endif %}
+      </li>
+      {% empty %}<li>No tutors in this view.</li>{% endfor %}
+    </ul>
+    {% if page_obj.has_other_pages %}
+    <nav aria-label="Tutor roster pages" class="mt-3">
+      {% if page_obj.has_previous %}<a href="?status={{ status_filter }}&amp;page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+      <span class="mx-2">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+      {% if page_obj.has_next %}<a href="?status={{ status_filter }}&amp;page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+    </nav>
+    {% endif %}
+  </div>
+</section>
+<section aria-labelledby="tutor-recent">
+  <h2 class="h5" id="tutor-recent">Recent tutor activity</h2>
+  <div class="tutor-stream-grid">
+    {% for section in sections %}
+    <section class="card mb-0">
+      <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-baseline">
+          <h3 class="h6">{{ section.title }}</h3>
+          <a href="{{ section.url }}" aria-label="Open {{ section.title }}">Open</a>
+        </div>
+        <ul class="list-unstyled mb-0">
+          {% for row in section.rows %}
+          <li class="border-top py-2">
+            <a class="text-break" href="{{ row.url }}">{{ row.label }}</a><br>
+            <strong class="text-break">{{ row.tutor }}</strong> · {{ row.state }}<br>
+            <small class="text-muted"><time datetime="{{ row.at|date:'c' }}">{{ row.at|date:"j M, H:i T" }}</time></small>
+          </li>
+          {% empty %}<li class="text-muted">No records yet.</li>{% endfor %}
+        </ul>
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+</section>
