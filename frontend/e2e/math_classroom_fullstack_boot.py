@@ -71,7 +71,7 @@ class Auth(BaseHTTPRequestHandler):
             token = self.headers.get("Authorization","").removeprefix("Bearer ")
             for s in sessions:
                 if token == s["access_token"] and self.headers.get("apikey") == PUBLISH:
-                    print("Fixture auth validated", flush=True)
+                    print("Fixture auth validated", "django" if "Python-urllib" in self.headers.get("User-Agent","") else "browser-server", flush=True)
                     self.send_json(200, s["user"])
                     return
             print("Fixture auth denied; bearer/header present:", bool(token), bool(self.headers.get("apikey")), flush=True)
@@ -154,7 +154,7 @@ def serve():
     math_activity_views.s3=lambda:store
     math_tutor_vault.s3=lambda:store
     try:
-        uvicorn.run(app,host="127.0.0.1",port=3001,access_log=False,log_level="warning")
+        uvicorn.run(app,host="127.0.0.1",port=3001,access_log=True,log_level="info")
     finally:
         auth.shutdown()
         moto.stop()
