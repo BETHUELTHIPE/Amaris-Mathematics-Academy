@@ -1,0 +1,78 @@
+name: Read-only AI classroom AWS staging preflight
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-math-classroom-aws-readback.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check staging task health and classroom configuration names only
+        run: |
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          assert boto3.client("sts").get_caller_identity()["Account"] == "110156539003"
+          ecs = boto3.client("ecs")
+          cluster = "amaris-ecs-staging"
+          web, jobs = "amaris-web-staging-stateless", "amaris-staging-singleton-jobs"
+          detail = ecs.describe_services(cluster=cluster, services=[web, jobs])
+          assert not detail["failures"]
+          rows = {row["serviceName"]: row for row in detail["services"]}
+          check = ["AMARIS_MATH_TUTOR_ENABLED", "AMARIS_MATH_TUTOR_API_KEY",
+                   "AMARIS_MATH_TUTOR_SPEECH_MODEL", "AMARIS_MATH_TUTOR_S3_BUCKET",
+                   "AMARIS_MATH_ACTIVITY_ENABLED", "AMARIS_MATH_REFERENCE_DB",
+                   "AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED", "AMARIS_MATH_GUARDIAN_REPORTS_ENABLED",
+                   "AMARIS_MATH_TUTOR_REPORT_ARCHIVE", "AMARIS_MATH_TUTOR_REPORT_BUCKET"]
+          for row in rows.values():
+              revision = row["taskDefinition"].rsplit("/", 1)[-1]
+              print("SERVICE", row["serviceName"], revision, f'{row["runningCount"]}/{row["desiredCount"]}', "pending", row["pendingCount"])
+              d = ecs.describe_task_definition(taskDefinition=row["taskDefinition"])["taskDefinition"]
+              for container in d["containerDefinitions"]:
+                  if container["name"] not in {"backend", "django", "celery-worker", "celery-beat"}:
+                      continue
+                  inline = {x["name"]: x["value"] for x in container.get("environment", [])}
+                  refs = {x["name"] for x in container.get("secrets", [])}
+                  for key in check:
+                      state = "secret reference configured" if key in refs else "configured" if inline.get(key) else "missing"
+                      if key.endswith("_ENABLED") and key not in refs and inline.get(key):
+                          state = "enabled" if inline[key].lower() == "true" else "disabled"
+                      print("SETTING", container["name"], key, state)
+          pages = ecs.get_paginator("list_services").paginate(cluster=cluster)
+          print("AIRFLOW_NAMED_SERVICES", sum("airflow" in x.lower() for p in pages for x in p["serviceArns"]))
+          try:
+              instances = list(ecs.get_paginator("list_container_instances").paginate(cluster=cluster))
+              ids = [v for p in instances for v in p["containerInstanceArns"]]
+              rows = ecs.describe_container_instances(cluster=cluster, containerInstances=ids)["containerInstances"] if ids else []
+              free = sorted(item["integerValue"] for row in rows for item in row["remainingResources"] if item["name"] == "MEMORY")
+              print("STAGING_FREE_REGISTERED_MEMORY_MIB", free)
+          except ClientError as exc:
+              print("STAGING_CAPACITY_NOT_READABLE", exc.response["Error"]["Code"])
+          print("READ_ONLY_NO_CHANGES")
+          PY
