@@ -145,11 +145,14 @@ jobs:
           PYTHONPATH=backend python -u - <<'PY'
           from concurrent.futures import ThreadPoolExecutor
           from datetime import timedelta
-          import json, os, pathlib, re, ssl, subprocess, time
+          import json, os, pathlib, re, ssl, subprocess, sys, time
+          from traceback import extract_tb
+          sys.excepthook = lambda exc, value, trace: print('Browser scenario failed:', exc.__name__, [(x.name,x.lineno) for x in extract_tb(trace)], flush=True)
           from urllib.parse import parse_qs,urlsplit
           import requests
           from playwright.sync_api import sync_playwright
           from django.utils import timezone
+          import boto3
           
           os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
           import django
@@ -184,7 +187,7 @@ jobs:
               assert response.status_code==200 and "no-store" in response.headers["Cache-Control"]
               return response.json()
           def media_rows():
-              return list(AnnouncementMedia.objects.filter(announcement__title__in=(title,title+" updated")).values("id","title","kind"))
+              return list(AnnouncementMedia.objects.filter(announcement__title__in=(title,title+" updated")).values("id","title","kind","file"))
           def notice():
               return Announcement.objects.get(title__in=(title,title+" updated"))
           def save_announcement(page):
@@ -255,7 +258,12 @@ jobs:
               assert_browser(visitor,title,False)
               for row in rows:
                   assert requests.get(api+f"/api/v1/marketing-media/{row['id']}/",verify=cert,timeout=8).status_code==404
-              mark("draft_saved_in_admin_and_hidden",{"inline_attachments":3})
+              storage=boto3.client("s3")
+              for row in rows:
+                  assert row["file"].startswith(os.environ["QA_ROOT"])
+                  obj=storage.head_object(Bucket=os.environ["ACADEMY_MEDIA_BUCKET"],Key=row["file"])
+                  assert obj.get("ServerSideEncryption")=="AES256" and obj.get("VersionId")
+              mark("draft_saved_in_admin_and_hidden",{"inline_attachments":3,"private_versioned_encrypted_s3":True})
               id=orm.submit(lambda:notice().pk).result()
               edit=api+f"/admin/content/announcement/{id}/change/"
               page.goto(edit)
@@ -288,7 +296,7 @@ jobs:
                       rr=requests.get(signed,headers={"Range":"bytes=0-63"},timeout=8)
                       assert rr.status_code==206 and rr.content==payload["video"][:64],rr.status_code
                   else:
-                      rr=requests.get(signed,verify=cert,timeout=8)
+                      rr=requests.get(signed,timeout=8)
                       assert rr.status_code==200 and rr.content==payload[row["kind"]]
               mark("publish_search_priority_pdf_image_video",{"unsigned_denied":3,"video_range_status":206,"video_played_in_chromium":True,"youtube_link_rendered_not_opened":True})
               page.goto(edit)
@@ -345,6 +353,4 @@ jobs:
           name: announcement-e2e-evidence
           path: |
             ${{ runner.temp }}/announcement-evidence.json
-            ${{ runner.temp }}/announcement-django.log
-            ${{ runner.temp }}/announcement-frontend.log
           retention-days: 30
