@@ -15,6 +15,7 @@ from .authentication import SupabaseStudentAuthentication
 from .models import TutorAvailabilitySlot, VideoRequest
 from .services.invoices import archive_invoice_pdf, student_invoice_key
 from .services.payments import PaymentSecurityError
+from .services.video_request_access import playback_is_enabled
 from .services.video_requests import (
     VIDEO_REQUEST_PRICES,
     create_video_request_checkout,
@@ -91,12 +92,7 @@ def _status_payload(request: VideoRequest) -> dict:
     position = video_request_queue_position(request)
     eta_from, eta_to = video_request_eta(request)
     video = None
-    if (
-        request.status == VideoRequest.Status.READY
-        and request.gateway_verified_at
-        and request.amount > 0
-        and request.video_external_id
-    ):
+    if playback_is_enabled(request):
         video = {
             "provider": request.video_provider,
             "youtube_video_id": (
@@ -291,7 +287,7 @@ class VideoRequestVideoDownloadView(VideoRequestStudentAPIView):
             amount__gt=0,
             video_provider=VideoRequest.VideoProvider.DIRECT,
         ).first()
-        if item is None or not item.video_external_id:
+        if item is None or not playback_is_enabled(item):
             return Response({"detail": "Completed video not found."}, status=status.HTTP_404_NOT_FOUND)
         try:
             video = storages["student_private"].open(item.video_external_id, "rb")

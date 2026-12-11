@@ -84,6 +84,11 @@ class AmarisAdminSite(AdminSite):
     def get_urls(self):
         extra = [
             path(
+                "monitoring/video-requests/",
+                self.admin_view(self.video_workflow),
+                name="amaris_video_workflow",
+            ),
+            path(
                 "monitoring/grafana/api/ds/query",
                 self.admin_view(self.monitoring_query),
                 name="amaris_monitoring_query",
@@ -111,6 +116,12 @@ class AmarisAdminSite(AdminSite):
         user = request.user
         if not (user.is_authenticated and user.is_active and user.is_staff and user.is_superuser):
             raise PermissionDenied("Monitoring is reserved for Django superusers.")
+
+    def video_workflow(self, request):
+        self._require_superuser(request)
+        from content.video_workflow_admin import render_video_workflow
+
+        return render_video_workflow(self, request)
 
     def monitoring_home(self, request):
         self._require_superuser(request)
