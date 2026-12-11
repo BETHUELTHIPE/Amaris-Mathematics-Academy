@@ -1,4 +1,6 @@
 """Synthetic mobile/desktop walkthrough for timed classroom practice."""
+import os
+import re
 from datetime import datetime, timedelta, timezone
 from playwright.sync_api import sync_playwright
 
@@ -9,7 +11,7 @@ PHOTO = "10000000-0000-4000-8000-000000000025"
 
 def main():
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        browser = pw.chromium.launch(headless=True, executable_path=os.getenv('CHROMIUM_EXECUTABLE'))
         for width in (320, 1440):
             page = browser.new_page(viewport={"width": width, "height": 900}, reduced_motion="reduce")
             created = {}
@@ -46,7 +48,7 @@ def main():
                 assert route.request.post_data_json["kind"] == "source"
                 route.fulfill(status=201, json={"id": PHOTO, "storage_status": "ready"})
 
-            page.route("**/ai-math-tutor/activities**", route_activity)
+            page.route(re.compile(r"/ai-math-tutor/activities(?:$|/)"), route_activity)
             page.route("**/ai-math-tutor/vault", route_vault)
             assert page.goto(BASE, wait_until="domcontentloaded").status == 200
             page.get_by_label("Which subject are you studying?").select_option("caps-mathematics")
