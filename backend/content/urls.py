@@ -75,6 +75,7 @@ router.register("faqs", FAQViewSet, basename="faqs")
 router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
+from .math_tutor_guardians import GuardianContactView
 from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
 from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
 
@@ -126,6 +127,7 @@ urlpatterns = [
         AcceptancePaymentCompleteView.as_view(),
         name="student-acceptance-payment-complete",
     ),
+    path("student/math-tutor/guardian/", GuardianContactView.as_view(), name="student-math-guardian"),
     path("student/math-tutor/", MathTutorView.as_view(), name="student-math-tutor"),
     path("student/math-tutor/vault/", MathVaultView.as_view(), name="student-math-vault"),
     path("student/math-tutor/vault/<uuid:asset_id>/parts/<int:part>/", MathVaultPartView.as_view(), name="student-math-vault-part"),
