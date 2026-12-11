@@ -1,0 +1,98 @@
+name: Read-only classroom live storage canary preflight
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-math-classroom-live-canary-preflight.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      STAGING_ACTIONS_AI_KEY_PRESENT: ${{ secrets.AMARIS_MATH_TUTOR_API_KEY != '' }}
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check the dedicated key metadata and safe standalone canary prerequisites
+        run: |
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, os
+          from botocore.exceptions import ClientError
+          account, region, cluster="110156539003","eu-north-1","amaris-ecs-staging"
+          ident=boto3.client("sts").get_caller_identity()
+          assert ident["Account"]==account
+          ecs,iam,s3,sm,ssm=[boto3.client(x) for x in ("ecs","iam","s3","secretsmanager","ssm")]
+          web=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"][0]
+          d=ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          c=next(i for i in d["containerDefinitions"] if i["name"]=="backend")
+          stageenv={v["name"]:v["value"] for v in c["environment"]}
+          bucket=stageenv["AMARIS_HOMEWORK_S3_BUCKET"]
+          registered=iam.get_role_policy(RoleName=d["taskRoleArn"].rsplit("/",1)[-1],
+                        PolicyName="AmarisStagingMathTutorClassroomS3")["PolicyDocument"]["Statement"][0]
+          pfx=f"arn:aws:s3:::{bucket}/students/math-tutor/v1/"
+          assert registered["Resource"]==pfx+"*"
+          print("STAGING_WEB",d["revision"],web["runningCount"],web["desiredCount"],"active deploys",
+                sum(k["rolloutState"]=="IN_PROGRESS" for k in web["deployments"] if "rolloutState" in k))
+          print("DEDICATED_KEY_RUNTIME_METADATA", bool(stageenv.get("AMARIS_MATH_TUTOR_API_KEY")) or
+                any(k["name"]=="AMARIS_MATH_TUTOR_API_KEY" for k in c.get("secrets",[])))
+          print("DEDICATED_KEY_STAGING_ACTIONS_NAME_PRESENT",os.environ.get("STAGING_ACTIONS_AI_KEY_PRESENT","false"))
+          def match(n):
+              n=n.lower().replace("_","-").replace("/","-")
+              return ("stag" in n or "qa" in n) and "math" in n and "tutor" in n and (
+                  "key" in n or "openai" in n or "provider" in n)
+          try:
+              names={x["Name"] for y in sm.get_paginator("list_secrets").paginate(Filters=[{"Key":"name",
+                     "Values":["amaris","/amaris","AMARIS","staging"]}]) for x in y["SecretList"] if not x.get("DeletedDate")}
+              print("DEDICATED_KEY_SECRETS_MANAGER_METADATA_MATCHES",sum(match(x) for x in names))
+          except ClientError as ex:
+              print("DEDICATED_KEY_SECRETS_MANAGER_METADATA",ex.response["Error"]["Code"])
+          try:
+              names={x["Name"] for y in ssm.get_paginator("describe_parameters").paginate(
+                     ParameterFilters=[{"Key":"Name","Option":"Contains","Values":["math"]}]) for x in y["Parameters"]}
+              print("DEDICATED_KEY_SSM_METADATA_MATCHES",sum(match(x) for x in names))
+          except ClientError as ex:
+              print("DEDICATED_KEY_SSM_METADATA",ex.response["Error"]["Code"])
+          ids=[x for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster) for x in p["containerInstanceArns"]]
+          machines=ecs.describe_container_instances(cluster=cluster,containerInstances=ids)["containerInstances"]
+          for item in sorted(machines,key=lambda m:m["remainingResources"][0]["integerValue"]):
+              left={x["name"]:x["integerValue"] for x in item["remainingResources"] if x["type"]=="INTEGER"}
+              print("EXISTING_HOST",item["status"], item["agentConnected"],"remaining CPU/memory/ENI",
+                    [left.get(k) for k in ("CPU","MEMORY","ENI")])
+          print("TASK_NETWORK_MODE",d["networkMode"],"BACKEND_LOG_DRIVER",c.get("logConfiguration",{}).get("logDriver"))
+          print("BUCKET_VERSIONING",s3.get_bucket_versioning(Bucket=bucket,ExpectedBucketOwner=account).get("Status","unversioned"))
+          if ":assumed-role/" not in ident["Arn"]:
+              try:
+                  action=["s3:GetObject","s3:DeleteObject","s3:DeleteObjectVersion","s3:ListMultipartUploadParts","s3:AbortMultipartUpload"]
+                  context=[{"ContextKeyName":name,"ContextKeyType":typ,"ContextKeyValues":[v]} for name,typ,v in [
+                       ("aws:SecureTransport","boolean","true"),("aws:RequestedRegion","string",region),
+                       ("aws:PrincipalArn","string",ident["Arn"]),("aws:PrincipalAccount","string",account),
+                       ("aws:ResourceAccount","string",account)]]
+                  out=iam.simulate_principal_policy(PolicySourceArn=ident["Arn"],ResourceArns=[pfx+"qa-canary/identity-probe.mp4"],
+                                   ActionNames=action,ContextEntries=context)
+                  for x in out["EvaluationResults"]:
+                      print("OPERATOR_CLEANUP_SIM",x["EvalActionName"],x["EvalDecision"])
+              except ClientError as ex:
+                  print("OPERATOR_CLEANUP_SIM",ex.response["Error"]["Code"])
+          print("NO_SECRET_VALUES; NO_WRITES")
+          PY
