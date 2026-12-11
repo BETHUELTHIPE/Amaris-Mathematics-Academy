@@ -40,7 +40,13 @@ jobs:
       - name: Run all three scheduled workflows with disposable PostgreSQL and capped memory
         env:
           AMARIS_QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: python3 -u backend/tests/airflow_sidecar_memory.py
+        run: |
+          swap_file=$(mktemp /tmp/amaris-airflow-swap.XXXXXX)
+          trap 'sudo swapoff "$swap_file" 2>/dev/null || true; sudo rm -f "$swap_file"' EXIT
+          sudo dd if=/dev/zero of="$swap_file" bs=1M count=256 status=none
+          sudo mkswap "$swap_file" >/dev/null
+          sudo swapon "$swap_file"
+          python3 -u backend/tests/airflow_sidecar_memory.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

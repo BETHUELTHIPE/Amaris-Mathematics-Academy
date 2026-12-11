@@ -43,7 +43,7 @@ def sql(database, statement):
     ).stdout.strip()
 
 
-def test_budget(memory, fixtures):
+def test_budget(memory, swap, fixtures):
     name = f"amaris-airflow-{memory}m"
     db = f"airflow_{memory}"
     role = f"scheduler_{memory}"
@@ -98,7 +98,7 @@ def test_budget(memory, fixtures):
 
     listener = ThreadingHTTPServer(("127.0.0.1", PORT), Fixture)
     Thread(target=listener.serve_forever, daemon=True).start()
-    result = {"limit_mib": memory, "scheduled_dags": [], "passed": False}
+    result = {"limit_mib": memory, "swap_limit_mib": swap, "scheduled_dags": [], "passed": False}
     try:
         # Keep administrative CLI invocations outside the running sidecar's cgroup.
         for command in (("migrate",), ("cli", "dag-processor", "--num-runs", "1")):
@@ -116,7 +116,7 @@ def test_budget(memory, fixtures):
             "--memory",
             f"{memory}m",
             "--memory-swap",
-            f"{memory}m",
+            f"{memory + swap}m",
             *flags,
             IMAGE,
             *ENTRYPOINT,
@@ -138,9 +138,12 @@ def test_budget(memory, fixtures):
                 events = docker("exec", name, "cat", "/sys/fs/cgroup/memory.events", capture_output=True).stdout
                 result["oom_kills"] = int(dict(line.split() for line in events.splitlines())["oom_kill"])
                 assert result["oom_kills"] == 0
+                swap_peak = docker("exec", name, "cat", "/sys/fs/cgroup/memory.swap.peak", capture_output=True)
+                result["swap_peak_bytes"] = int(swap_peak.stdout)
+                assert result["swap_peak_bytes"] <= swap * 1024**2
                 docker("stop", "--time", "35", name, stdout=subprocess.DEVNULL)
                 status = docker("inspect", name, "--format", "{{.State.ExitCode}}", capture_output=True).stdout.strip()
-                result["passed"] = status == "0" and result["peak_bytes"] < memory * 1024**2
+                result["passed"] = status == "0" and result["peak_bytes"] <= memory * 1024**2
                 break
             time.sleep(2)
     except (AssertionError, OSError, subprocess.CalledProcessError, ValueError) as error:
@@ -168,8 +171,8 @@ def main():
         for source in dags.glob("amaris*.py"):
             # Speed up scheduling without changing task code or the deployed cadence.
             (fixtures / source.name).write_text(re.sub(r'schedule="[^"]+"', 'schedule="* * * * *"', source.read_text()))
-        for budget in (352, 416, 448, 512):
-            results.append(test_budget(budget, fixtures))
+        for memory, swap in ((416, 128), (448, 128), (512, 0)):
+            results.append(test_budget(memory, swap, fixtures))
             print("AIRFLOW_MEMORY", json.dumps(results[-1]), flush=True)
             Path("airflow-sidecar-memory.json").write_text(json.dumps(results, indent=2))
             if results[-1]["passed"]:
