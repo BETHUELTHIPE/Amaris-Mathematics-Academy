@@ -1166,3 +1166,6 @@ class TutorZoomPresenceAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+from . import math_activity_review_admin  # noqa: E402,F401
