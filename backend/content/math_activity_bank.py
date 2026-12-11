@@ -1,6 +1,8 @@
 """Deterministic, original practice items; published curriculum sources are not bundled."""
 from random import Random
 
+from .math_activity_ncv import PRACTICE as NCV_PRACTICE, make_ncv_items
+
 _CAPS_PRACTICE = {
     "caps-mathematics": {
         "7": "rectangle-perimeter",
@@ -36,6 +38,8 @@ def topics(track, level):
         core = ["number-patterns", "linear-equations"]
     else:
         core = ["linear-equations", "quadratic-roots"]
+    if (ncv := NCV_PRACTICE.get((track, level))) is not None:
+        return [*core, ncv[0]]
     extra = _CAPS_PRACTICE.get(track, {}).get(level)
     return core + [extra] if extra else core
 
@@ -45,6 +49,8 @@ def make_items(track, level, topic, attempt_id):
         raise ValueError("Unsupported activity topic for this level")
     rng = Random(attempt_id.int)
     band = (int(level) - 7) if track.startswith("caps") else (int(level) - 2)
+    if (ncv := NCV_PRACTICE.get((track, level))) is not None and topic == ncv[0]:
+        return make_ncv_items(rng, band, ncv[1])
     items = []
     distinct_x = None
     if _CAPS_PRACTICE.get(track, {}).get(level) == topic:
