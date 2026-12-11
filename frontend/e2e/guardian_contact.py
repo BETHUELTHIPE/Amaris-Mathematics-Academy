@@ -57,8 +57,14 @@ def main():
         foreign = playwright.request.new_context(extra_http_headers={"Origin": "https://foreign.example.test"})
         for response in (foreign.put(PATH, data={"email": "parent@example.test"}), foreign.delete(PATH)):
             assert response.status == 403
-            assert response.json()["detail"] == "Cross-site requests are not allowed."
-            assert response.headers["cache-control"] == "private, no-store"
+        # Exercise the route's guard independently of Vite's outer Origin denial.
+        same_origin = playwright.request.new_context(extra_http_headers={
+            "Origin": "http://127.0.0.1:3000", "Sec-Fetch-Site": "cross-site",
+        })
+        forbidden = same_origin.delete(PATH)
+        assert forbidden.status == 403
+        assert forbidden.json()["detail"] == "Cross-site requests are not allowed."
+        assert forbidden.headers["cache-control"] == "private, no-store"
         anonymous = playwright.request.new_context()
         response = anonymous.get(PATH)
         assert response.status == 401
