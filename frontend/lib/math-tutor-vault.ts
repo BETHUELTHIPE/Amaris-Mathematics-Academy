@@ -25,13 +25,14 @@ function error(response: Response) {
   return new Error("The file could not be saved to your private library. Try again.");
 }
 export async function uploadVaultFile(
-  file: Blob, metadata: { kind: VaultItem["kind"]; grade: string; topic: string; mime: string; solution_token?: string },
+  file: Blob, metadata: { kind: VaultItem["kind"]; grade: string; topic: string; mime: string; solution_token?: string; generation_id?: string },
   signal: AbortSignal, onProgress: (text: string) => void,
 ): Promise<VaultItem> {
   const start = await fetch(base, { method: "POST", headers: { "Content-Type": "application/json" },
     signal, body: JSON.stringify({ ...metadata, size: file.size }), cache: "no-store" });
   if (!start.ok) throw error(start);
-  const result = await start.json() as { id: string; part_size: number };
+  const result = await start.json() as VaultItem & { part_size: number; storage_status?: string };
+  if (result.storage_status === "ready") return result;
   if (result.part_size !== 5 * 1024 * 1024 || !/^[0-9a-f-]{36}$/i.test(result.id)) throw new Error("Invalid private upload session.");
   for (let offset = 0, part = 1; offset < file.size; offset += result.part_size, part++) {
     const content = file.slice(offset, offset + result.part_size);

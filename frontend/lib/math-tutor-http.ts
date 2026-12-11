@@ -6,7 +6,7 @@ import { requestStudentMathTutor } from "@/lib/student-api";
 const HEADERS = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 const error = (detail: string, status: number) => Response.json({ detail }, { status, headers: HEADERS });
 
-export async function mathTutorPost(request: Request, action: "solve" | "narration") {
+export async function mathTutorPost(request: Request, action: "solve" | "narration" | "generation") {
   const expected = new URL(request.url);
   const protocol = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
   if (protocol === "http" || protocol === "https") expected.protocol = `${protocol}:`;
@@ -38,5 +38,18 @@ export async function mathTutorPost(request: Request, action: "solve" | "narrati
   } catch (caught) {
     if (caught instanceof LibraryError) return error(caught.message, caught.status);
     return error("AI Mathematics Tutor is temporarily unavailable.", 503);
+  }
+}
+
+
+export async function mathTutorQuota() {
+  try {
+    const student = await getStudentIdentity();
+    if (!student?.emailVerified) return error("Sign in with a verified student account.", 401);
+    const upstream = await requestStudentMathTutor("access");
+    if (!upstream.ok) return error("Video lesson quota is unavailable.", upstream.status);
+    return new Response(upstream.body, { headers: { ...HEADERS, "Content-Type": "application/json" } });
+  } catch {
+    return error("Video lesson quota is unavailable.", 503);
   }
 }

@@ -392,12 +392,12 @@ export function getStudentHomework(reference: string): Promise<{assigned: boolea
   return studentFetch(`/student/live-classes/bookings/${encodeURIComponent(reference)}/homework/`);
 }
 
-export async function requestStudentMathTutor(action: "access" | "solve" | "narration", body?: Blob, contentType?: string) {
+export async function requestStudentMathTutor(action: "access" | "solve" | "narration" | "generation", body?: Blob, contentType?: string) {
   if (__E2E_SYNTHETIC_STUDENT__ && action === "access") {
-    return Response.json({ eligible: true, narration: true });
+    return Response.json({ eligible: true, narration: true, videos_limit: 5, videos_remaining: 5, videos_reset_at: "2100-01-01T00:00:00+02:00" });
   }
   const token = await accessToken();
-  const endpoint = action === "narration" ? "/student/math-tutor/narration/" : "/student/math-tutor/";
+  const endpoint = action === "narration" || action === "generation" ? `/student/math-tutor/${action}/` : "/student/math-tutor/";
   return fetch(`${cmsBaseUrl()}${endpoint}`, {
     method: action === "access" ? "GET" : "POST",
     headers: {

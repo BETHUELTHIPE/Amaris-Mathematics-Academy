@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { createWhiteboardVideo, type WhiteboardStep } from "@/lib/math-whiteboard";
+import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
 import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/math-tutor-vault";
 
 type Step = WhiteboardStep & { latex: string };
@@ -35,8 +35,12 @@ function problemError(status: number, payload: Record<string, unknown>) {
   return "The tutor couldn’t solve this question right now. Please try again.";
 }
 
-export function MathTutorWorkspace({ canNarrate, saved, initialOffset, owner }: {
+type Quota = { limit: number; remaining: number; resetAt: string | null };
+type Attempt = { key: string; generationId?: string; recording?: { blob: Blob; extension: string } };
+
+export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOffset, owner }: {
   canNarrate: boolean;
+  initialQuota: Quota;
   saved: VaultItem[];
   initialOffset: number | null;
   owner: { name: string; email: string; mobile: string | null };
@@ -53,7 +57,26 @@ export function MathTutorWorkspace({ canNarrate, saved, initialOffset, owner }: 
   const [grade, setGrade] = useState("");
   const [topic, setTopic] = useState("");
   const [video, setVideo] = useState<VaultItem | null>(null);
+  const [quota, setQuota] = useState(initialQuota);
+  const [canRetry, setCanRetry] = useState(false);
+  const attempt = useRef<Attempt | null>(null);
   const action = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!quota.resetAt) return;
+    const refresh = async () => {
+      try {
+        const response = await fetch("/dashboard/ai-math-tutor/generation", { cache: "no-store" });
+        if (!response.ok) return;
+        const data = await response.json() as { videos_limit: number; videos_remaining: number; videos_reset_at: string };
+        attempt.current = null;
+        setCanRetry(false);
+        setQuota({ limit: data.videos_limit, remaining: data.videos_remaining, resetAt: data.videos_reset_at });
+      } catch { /* The server will still enforce the cap and a refresh can retry. */ }
+    };
+    const delay = new Date(quota.resetAt).getTime() - Date.now();
+    const timer = window.setTimeout(() => void refresh(), Math.min(2_147_483_647, Math.max(250, delay + 500)));
+    return () => window.clearTimeout(timer);
+  }, [quota.resetAt]);
   const workspace = useRef<HTMLDivElement>(null);
   const player = useRef<HTMLDivElement>(null);
   useEffect(() => { if (video) player.current?.scrollIntoView({ block: "nearest" }); }, [video]);
@@ -71,6 +94,7 @@ export function MathTutorWorkspace({ canNarrate, saved, initialOffset, owner }: 
     if (!selectedFile && !source && !question) { setError("Type a question or choose your work first."); return; }
     const controller = new AbortController();
     action.current = controller;
+    attempt.current = null; setCanRetry(false);
     setBusy("solve"); setAnswer(null); setVideo(null); setError("");
     try {
       let asset = source;
@@ -110,16 +134,57 @@ export function MathTutorWorkspace({ canNarrate, saved, initialOffset, owner }: 
     const controller = new AbortController();
     action.current = controller;
     setBusy("video"); setError(""); setVideo(null);
+    let audio: AudioContext | undefined;
     try {
-      const result = await createWhiteboardVideo(answer.steps, answer.solution_token, setNotice, controller.signal);
+      let current = attempt.current ?? { key: crypto.randomUUID() };
+      if (!current.recording) {
+        if (!supportedWhiteboardFormat()) throw new Error("This browser can’t make a lesson video. Try a current Chrome or Edge browser.");
+        // Start audio while the browser still recognizes the user's click.
+        audio = new AudioContext();
+        await audio.resume();
+      }
+      attempt.current = current;
+      setCanRetry(true);
+      if (!current.generationId) {
+        setNotice("Checking today’s lesson allowance…");
+        const response = await fetch("/dashboard/ai-math-tutor/generation", { method: "POST", cache: "no-store", signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ attempt: current.key, solution_token: answer.solution_token }),
+        });
+        const payload = await response.json() as {
+          detail?: string; generation_id?: string; videos_limit?: number; videos_remaining?: number; videos_reset_at?: string;
+        };
+        if (!response.ok || !payload.generation_id) {
+          if (response.status === 429 || response.status === 403) {
+            attempt.current = null;
+            setCanRetry(false);
+          }
+          if (response.status === 429) setQuota(old => ({ ...old, remaining: 0 }));
+          throw new Error(payload.detail || "Could not start this lesson. Try again.");
+        }
+        current = { ...current, generationId: payload.generation_id };
+        attempt.current = current;
+        setQuota({ limit: payload.videos_limit ?? quota.limit,
+          remaining: payload.videos_remaining ?? quota.remaining, resetAt: payload.videos_reset_at ?? quota.resetAt });
+      }
+      const generationId = current.generationId;
+      if (!generationId) throw new Error("Missing lesson attempt. Please try again.");
+      const result = current.recording ?? await createWhiteboardVideo(
+        answer.steps, answer.solution_token, generationId, setNotice, controller.signal, audio,
+      );
+      attempt.current = { ...current, recording: result };
       const item = await uploadVaultFile(result.blob, { kind: "lesson", grade, topic: topic.trim(),
-        mime: result.extension === "mp4" ? "video/mp4" : "video/webm", solution_token: answer.solution_token },
+        mime: result.extension === "mp4" ? "video/mp4" : "video/webm", solution_token: answer.solution_token,
+        generation_id: generationId },
         controller.signal, setNotice);
+      attempt.current = null;
+      setCanRetry(false);
       setArchive(old => [item, ...old.filter(entry => entry.id !== item.id)]);
       setVideo(item);
     } catch (caught) {
       if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "The lesson video is unavailable.");
     } finally {
+      if (audio && audio.state !== "closed") await audio.close().catch(() => undefined);
       action.current = null; setBusy(null); setNotice("");
     }
   }
@@ -206,7 +271,12 @@ export function MathTutorWorkspace({ canNarrate, saved, initialOffset, owner }: 
         <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">03 · Whiteboard lesson</p>
         <h3 id="math-video-title" className="mt-2 text-xl font-bold">Watch these same steps explained</h3>
         <p className="my-3 text-sm text-[#455775]">The voice is AI-generated. Your written steps above are the lesson transcript. The video is saved to your private library and is available for signed-in playback only.</p>
-        <button className={button} type="button" disabled={Boolean(busy)} onClick={makeVideo}>{video ? "Make the lesson again" : "Create and save narrated lesson"}</button>
+        <p className="mb-3 text-sm font-semibold text-[#0b2347]" aria-live="polite">
+          {quota.remaining} of {quota.limit} new video lessons left today. Resets at midnight South African time.
+        </p>
+        <button className={button} type="button" disabled={Boolean(busy) || (quota.remaining === 0 && !canRetry)} onClick={makeVideo}>
+          {canRetry ? "Retry this lesson" : quota.remaining === 0 ? "Daily video limit reached" : "Create and save narrated lesson"}
+        </button>
       </section>}
     </section>}
     <section aria-labelledby="private-math-library" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6">

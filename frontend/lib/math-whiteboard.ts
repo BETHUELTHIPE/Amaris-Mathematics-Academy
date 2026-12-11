@@ -48,18 +48,21 @@ function draw(canvas: HTMLCanvasElement, step: WhiteboardStep, index: number, to
   lines(ctx, step.narration, 1050).slice(0, 3).forEach((part, i) => ctx.fillText(part, 100, 591 + i * 25, 1050));
 }
 
+export function supportedWhiteboardFormat() {
+  if (typeof MediaRecorder === "undefined" || typeof AudioContext === "undefined" ||
+    typeof HTMLCanvasElement === "undefined" || !HTMLCanvasElement.prototype.captureStream) return undefined;
+  return ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/mp4"].find(type => MediaRecorder.isTypeSupported(type));
+}
+
 export async function createWhiteboardVideo(
-  steps: WhiteboardStep[], token: string, onProgress: Progress, signal: AbortSignal,
+  steps: WhiteboardStep[], token: string, generationId: string, onProgress: Progress, signal: AbortSignal, preparedAudio?: AudioContext,
 ): Promise<{ blob: Blob; extension: string }> {
   const canvas = document.createElement("canvas");
   canvas.width = 1280;
   canvas.height = 720;
-  if (typeof MediaRecorder === "undefined" || !canvas.captureStream || typeof AudioContext === "undefined") {
-    throw new Error("This browser cannot make a lesson video. Try a current Chrome or Edge browser.");
-  }
-  const mime = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/mp4"].find(type => MediaRecorder.isTypeSupported(type));
+  const mime = supportedWhiteboardFormat();
   if (!mime) throw new Error("No supported video recording format was found in this browser.");
-  const audio = new AudioContext();
+  const audio = preparedAudio ?? new AudioContext();
   const buffers: AudioBuffer[] = [];
   const playback = new AbortController();
   let video: MediaStream | undefined;
@@ -75,7 +78,7 @@ export async function createWhiteboardVideo(
       const response = await fetch("/dashboard/ai-math-tutor/narration", {
         method: "POST", cache: "no-store", signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ solution_token: token, step: index + 1 }),
+        body: JSON.stringify({ solution_token: token, generation_id: generationId, step: index + 1 }),
       });
       if (!response.ok || !response.headers.get("content-type")?.startsWith("audio/mpeg")) {
         if (response.status === 429) throw new Error("The narration limit has been reached. Try again later.");

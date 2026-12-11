@@ -26,6 +26,8 @@ def main():
             requested = []
             source_id = "10000000-0000-4000-8000-000000000001"
             lesson_id = "10000000-0000-4000-8000-000000000002"
+            generation_id = "10000000-0000-4000-8000-000000000003"
+            chip = "0 of 5 new video lessons left today."
             uploaded = {source_id: b"", lesson_id: b""}
             records = {}
             context = browser.new_context(viewport={"width": width, "height": height}, reduced_motion="reduce")
@@ -41,9 +43,15 @@ def main():
                 assert body["grade"] == "grade-12"
                 route.fulfill(json=payload)
 
+            def allocate(route):
+                assert route.request.post_data_json["solution_token"] == payload["solution_token"]
+                route.fulfill(status=201, json={"generation_id":generation_id, "videos_limit":5, "videos_remaining":0,
+                                                "videos_reset_at":"2100-01-01T00:00:00+02:00"})
+
             def narrate(route):
                 request = route.request.post_data_json
                 assert request["solution_token"] == payload["solution_token"]
+                assert request["generation_id"] == generation_id
                 requested.append(request["step"])
                 route.fulfill(content_type="audio/mpeg", body=mp3)
 
@@ -54,6 +62,7 @@ def main():
                     aid = lesson_id if data["kind"] == "lesson" else source_id
                     if aid == lesson_id:
                         assert data["solution_token"] == payload["solution_token"]
+                        assert data["generation_id"] == generation_id
                     records[aid] = {**data, "id": aid, "created_at": "2026-12-11T21:00:00Z", "part_size": 5 * 1024 * 1024}
                     route.fulfill(status=201, json=records[aid])
                 elif "/parts/" in path:
@@ -70,6 +79,7 @@ def main():
                                   headers={"Accept-Ranges":"bytes","Cache-Control":"private, no-store"})
 
             page.route("**/dashboard/ai-math-tutor/solve", solve)
+            page.route("**/dashboard/ai-math-tutor/generation", allocate)
             page.route("**/dashboard/ai-math-tutor/narration", narrate)
             page.route(re.compile(r"/dashboard/ai-math-tutor/vault(?:/|$)"), vault)
             response = page.goto("http://127.0.0.1:3000/dashboard/ai-math-tutor", wait_until="domcontentloaded")
@@ -94,6 +104,9 @@ def main():
             page.wait_for_function("document.querySelector('video')?.readyState >= 2")
             assert requested == [1, 2]
             assert uploaded[lesson_id]
+            assert page.get_by_role("button", name="Daily video limit reached").is_disabled()
+            assert page.get_by_text(chip, exact=False).is_visible()
+            assert page.get_by_role("button", name="Watch privately").is_enabled()
             assert player.get_attribute("src") == f"/dashboard/ai-math-tutor/vault/{lesson_id}/watch"
             assert "nodownload" in player.get_attribute("controlslist")
             assert page.get_by_role("link", name="Download lesson", exact=True).count() == 0
