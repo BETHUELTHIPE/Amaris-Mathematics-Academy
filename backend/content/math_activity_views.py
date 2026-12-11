@@ -25,6 +25,7 @@ from rest_framework.response import Response
 
 from .math_activity_bank import grade_items, make_items, passes, topics, tracks
 from .math_activity_models import MathTutorActivity as Activity
+from .math_activity_review import MathActivityReview, mark_on_hold
 from .math_tutor_quota import _clock
 from .math_tutor_vault import assets_bucket, aws_storage, build_key, private_source, s3
 from .math_tutor_views import MathTutorBase, SALT, Unavailable, prepare_document, provider, reserve_usage
@@ -53,6 +54,10 @@ class MarkInput(serializers.Serializer):
 
 class ActivityInput(serializers.Serializer):
     activity = serializers.UUIDField()
+
+
+class ReviewInput(ActivityInput):
+    reason = serializers.CharField(min_length=5, max_length=600)
 
 
 def _read_photo(items, image):
@@ -102,6 +107,11 @@ def _summary(row, *, show_questions=False):
             "earned_marks": row.earned_marks, "possible_marks": row.possible_marks,
             "marked_at": row.marked_at and row.marked_at.isoformat(),
             "passed": None if row.marked_at is None else passes(row.earned_marks, row.possible_marks)}
+    review = getattr(row, "mark_review", None)
+    if review is not None:
+        item["review"] = {"status": review.status, "staff_note": review.staff_note}
+        if mark_on_hold(row):
+            item["passed"] = None
     if show_questions:
         item["questions"] = [{"number": item["number"], "question": item["question"]} for item in row.rubric]
     return item
@@ -171,7 +181,7 @@ class ActivityBase(MathTutorBase):
             raise Unavailable("Class activities are not enabled.")
 
     def lookup(self, activity):
-        return get_object_or_404(Activity.objects.select_related("student").filter(student=self.student), pk=activity)
+        return get_object_or_404(Activity.objects.select_related("student", "mark_review").filter(student=self.student), pk=activity)
 
 
 @extend_schema(exclude=True)
@@ -179,7 +189,7 @@ class ActivityView(ActivityBase):
     def get(self, request):
         self.allow_feature()
         now, day, reset = _clock()
-        rows = Activity.objects.filter(student=self.student)
+        rows = Activity.objects.filter(student=self.student).select_related("mark_review")
         return Response({"limit": LIMIT, "remaining": LIMIT - rows.filter(day=day).count(), "reset_at": reset.isoformat(),
                          "options": {track: {level: topics(track, level) for level in levels} for track, levels in tracks().items()},
                          "history": [_summary(row, show_questions=row.status == "open" and row.deadline_at > now)
@@ -209,7 +219,9 @@ class ActivityView(ActivityBase):
             raise Throttled(wait=max(1, math.ceil((reset-now).total_seconds())),
                             detail="You’ve started five activities today. You can start again after midnight South African time.")
         slot = next(i for i in range(1, LIMIT + 1) if i not in slots)
-        last = rows.filter(status=Activity.Status.FINAL, track=track, level=level).order_by("-marked_at").first()
+        last = rows.filter(status=Activity.Status.FINAL, track=track, level=level).exclude(
+            mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED)
+        ).order_by("-marked_at").first()
         if last is not None and not passes(last.earned_marks, last.possible_marks):
             if not last.corrections_at:
                 raise ValidationError("Review the corrections for your last activity first.")
@@ -262,6 +274,25 @@ class ActivityMarkView(ActivityBase):
 
 
 @extend_schema(exclude=True)
+class ActivityReviewView(ActivityBase):
+    @transaction.atomic
+    def post(self, request):
+        self.allow_feature()
+        form = ReviewInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        row = get_object_or_404(Activity.objects.select_for_update(), student=self.student,
+                               pk=form.validated_data["activity"])
+        if row.status != Activity.Status.FINAL or not row.photo_id:
+            raise ValidationError("Only a marked photo submission can be reviewed.")
+        review = MathActivityReview.objects.filter(activity=row).first()
+        if review is not None:
+            row.mark_review = review
+            return Response(_summary(row))
+        row.mark_review = MathActivityReview.objects.create(activity=row, reason=form.validated_data["reason"])
+        return Response(_summary(row), status=201)
+
+
+@extend_schema(exclude=True)
 class ActivityCorrectionsView(ActivityBase):
     def post(self, request):
         self.allow_feature()
@@ -270,12 +301,14 @@ class ActivityCorrectionsView(ActivityBase):
         row = self.lookup(form.validated_data["activity"])
         if not row.marked_at:
             raise ValidationError("Finish the activity before opening corrections.")
+        if mark_on_hold(row):
+            raise ValidationError("New corrections are unavailable for a mark under review or withdrawn.")
         Activity.objects.filter(pk=row.pk, corrections_at__isnull=True).update(corrections_at=timezone.now())
         mistakes = _mistakes(row)
         grade = "grade-" + row.level if row.track.startswith("caps") else "tvet"
         narration = [f"Question {item['number']}. {item['question']} {' '.join(item['steps'])}" for item in mistakes]
         token = signing.dumps({"student": self.student.pk, "narration": narration, "grade": grade, "topic": row.topic,
-                               "source": str(row.photo_id)}, salt=SALT, compress=True) if narration else None
+                               "source": str(row.photo_id), "activity": str(row.pk)}, salt=SALT, compress=True) if narration else None
         return Response({"mistakes": mistakes, "solution_token": token})
 
 
@@ -286,6 +319,8 @@ class ActivityPdfView(ActivityBase):
         row = self.lookup(pk)
         if row.status != Activity.Status.FINAL or not row.corrections_at:
             raise ValidationError("Open the corrections before opening your marked PDF.")
+        if mark_on_hold(row):
+            raise ValidationError("This marked PDF is unavailable while the mark is under review or withdrawn.")
         with aws_storage():
             data = s3().get_object(Bucket=assets_bucket(), Key=_key(row, ".corrections.pdf"))
             with data["Body"] as body:
