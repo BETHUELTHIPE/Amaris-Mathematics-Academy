@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlparse
 
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
 from django.db import transaction
@@ -125,10 +126,18 @@ def validate_documents(documents: Iterable[object]) -> list[ValidatedDocument]:
     return validated
 
 
-def video_request_document_key(request: VideoRequest, document: ValidatedDocument) -> str:
+AWS_DOCUMENT_PREFIX = "students/video-request/v1/"
+
+
+def video_request_document_storage(path):
+    return storages["video_request_documents_aws" if path.startswith(AWS_DOCUMENT_PREFIX) else "student_private"]
+
+
+def video_request_document_key(request: VideoRequest, document: ValidatedDocument, *, use_aws=False) -> str:
     token = uuid.uuid4().hex[:12]
     return (
-        f"{request.student.supabase_user_id}/video-requests/{request.pk}/documents/"
+        (AWS_DOCUMENT_PREFIX if use_aws else "")
+        + f"{request.student.supabase_user_id}/video-requests/{request.pk}/documents/"
         f"{document.sha256[:16]}-{token}{document.extension}"
     )
 
@@ -211,7 +220,8 @@ def create_video_request_checkout(
     validated_documents = validate_documents(documents)
     amount = VIDEO_REQUEST_PRICES[request_type]
     reference = f"VRQ-{key}"
-    storage = storages["student_private"]
+    use_aws = getattr(settings, "AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS", False)
+    storage = video_request_document_storage(AWS_DOCUMENT_PREFIX if use_aws else "")
     saved_paths: list[str] = []
 
     try:
@@ -252,7 +262,7 @@ def create_video_request_checkout(
 
             if validated_documents and not request.documents.exists():
                 for document in validated_documents:
-                    path = video_request_document_key(request, document)
+                    path = video_request_document_key(request, document, use_aws=use_aws)
                     saved = storage.save(path, ContentFile(document.data, name=Path(path).name))
                     if saved != path:
                         storage.delete(saved)
