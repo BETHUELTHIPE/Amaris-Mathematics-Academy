@@ -314,6 +314,14 @@ def read_solution_token(student, token):
         result = signing.loads(token, salt=SALT, max_age=1800)
         if result["student"] != student.pk:
             raise signing.BadSignature
+        if result.get("activity"):
+            from .math_activity_models import MathTutorActivity
+            from .math_activity_review import MathActivityReview
+            visible = MathTutorActivity.objects.filter(
+                pk=result["activity"], student=student, status=MathTutorActivity.Status.FINAL,
+            ).exclude(mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED)).exists()
+            if not visible:
+                raise PermissionDenied("This correction is unavailable while its mark is under review or withdrawn.")
         return result
     except (signing.BadSignature, KeyError, TypeError):
         raise PermissionDenied("This lesson is unavailable or has expired. Solve the question again.") from None
