@@ -1,0 +1,76 @@
+name: Read the active Announcements gateway origin and health
+on:
+  push:
+    branches: [fix/aws-staging-announcement-editor-s3-20261211]
+    paths: [.github/workflows/qa-announcement-gateway-origin-readback.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-origin-readback
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Observe the exact staging service
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,json
+          e=boto3.client("ecs"); alb=boto3.client("elbv2"); cluster="amaris-ecs-staging"
+          w="amaris-web-staging-stateless"; j="amaris-staging-singleton-jobs"
+          assert boto3.client("sts").get_caller_identity()["Account"]=="110156539003"
+          rows={x["serviceName"]:x for x in e.describe_services(cluster=cluster,services=[w,j])["services"]}
+          assert set(rows)=={w,j}
+          for name,x in rows.items():
+              print("STAGING_SERVICE",name,x["taskDefinition"].rsplit("/",1)[-1],[x[k] for k in ("desiredCount","runningCount","pendingCount")])
+              print("SERVICE_DEPLOYMENTS",[(d.get("status"),d.get("rolloutState"),d.get("runningCount"),d.get("pendingCount")) for d in x.get("deployments",[])])
+          from urllib.parse import urlsplit
+          import ipaddress
+          task=e.describe_task_definition(taskDefinition=rows[w]["taskDefinition"])["taskDefinition"]
+          front=next(v for v in task["containerDefinitions"] if v["name"]=="frontend")
+          value=next((v["value"] for v in front.get("environment",[]) if v["name"]=="CMS_API_URL"),"")
+          endpoint=urlsplit(value)
+          try: kind="private-or-loopback" if ipaddress.ip_address(endpoint.hostname or "").is_private else "public-literal"
+          except ValueError: kind="named-host"
+          print("FRONTEND_CMS_ORIGIN",endpoint.scheme,kind,endpoint.path=="/api/v1")
+          items=e.list_service_deployments(cluster=cluster,service=w,maxResults=10)["serviceDeployments"]
+          latest=max(items,key=lambda x:x.get("createdAt"))
+          d=e.describe_service_deployments(serviceDeploymentArns=[latest["serviceDeploymentArn"]])["serviceDeployments"][0]
+          print("NATIVE_STAGE",d.get("status"),d.get("lifecycleStage"),[(h.get("status"),h.get("timeoutAction")) for h in d.get("lifecycleHookDetails",[])])
+          lb,=rows[w]["loadBalancers"]; c=lb["advancedConfiguration"]
+          for key in ("productionListenerRule","testListenerRule"):
+              rule=alb.describe_rules(RuleArns=[c[key]])["Rules"][0]
+              action=next(a for a in rule["Actions"] if a["Type"]=="forward")
+              groups=[g["TargetGroupArn"] for g in action.get("ForwardConfig",{}).get("TargetGroups",[]) if g.get("Weight",0)>0]
+              if not groups and "TargetGroupArn" in action: groups=[action["TargetGroupArn"]]
+              print("TARGET_HEALTH",key,[[r["TargetHealth"]["State"] for r in alb.describe_target_health(TargetGroupArn=g)["TargetHealthDescriptions"]] for g in groups])
+          PY
