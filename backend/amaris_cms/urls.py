@@ -9,6 +9,8 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from redis import Redis
 
+from content.churn_refresh import churn_refresh
+
 from . import error_views
 
 
@@ -69,6 +71,7 @@ urlpatterns = [
     path("api/v1/", include("content.urls")),
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="api-docs"),
+    path("internal/airflow/refresh-churn/", churn_refresh, name="airflow-churn-refresh"),
     path("health/", health_live, name="health"),
     path("health/live/", health_live, name="health-live"),
     path("health/ready/", health_ready, name="health-ready"),

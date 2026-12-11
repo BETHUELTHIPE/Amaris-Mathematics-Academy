@@ -9,6 +9,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from .churn_models import ChurnAssessment, ChurnSnapshot
 from .models import (
     Course,
     CourseCategory,
@@ -24,11 +25,15 @@ from .services.reconciliation import reconcile_verified_payments
 
 
 class AdminRegistrationTests(TestCase):
-    def test_every_content_model_is_registered(self):
+    def test_every_editable_content_model_is_registered(self):
+        dashboard_models = {ChurnAssessment, ChurnSnapshot}
         unregistered = [
-            model.__name__ for model in apps.get_app_config("content").get_models() if model not in admin.site._registry
+            model.__name__
+            for model in apps.get_app_config("content").get_models()
+            if model not in admin.site._registry and model not in dashboard_models
         ]
         self.assertEqual(unregistered, [])
+        self.assertTrue(dashboard_models.isdisjoint(admin.site._registry))
 
     def test_jazzmin_admin_index_loads(self):
         user = get_user_model().objects.create_superuser(

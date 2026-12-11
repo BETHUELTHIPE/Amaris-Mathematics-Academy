@@ -1,0 +1,130 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'content/churn-dashboard.css' %}">
+{% endblock %}
+{% block breadcrumbs %}
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'admin:index' %}">Home</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ title }}</li>
+  </ol>
+{% endblock %}
+{% block content %}
+  <div class="churn-dashboard">
+    <section class="card churn-intro">
+      <div class="card-body">
+        <div>
+          <h2>{{ title }}</h2>
+          <p>{{ description }}</p>
+          {% if snapshot %}
+            <p class="churn-meta">Refreshed {{ snapshot.captured_at|date:"j M Y, H:i T" }} · Scheduled every {{ refresh_hours }} hours</p>
+          {% endif %}
+        </div>
+        <a class="btn btn-outline-primary" href="{{ other_url }}">{{ other_title }}</a>
+      </div>
+    </section>
+    {% if snapshot %}
+      {% if stale %}
+        <p class="alert alert-warning" role="status">The latest snapshot is more than eight hours old. Check the Amaris churn run in Airflow.</p>
+      {% endif %}
+      <div class="churn-kpis" aria-label="Risk summary">
+        <section class="card churn-kpi">
+          <div class="card-body"><h3>Accounts monitored</h3><strong>{{ total }}</strong></div>
+        </section>
+        {% for value, label, count in distribution %}
+          <section class="card churn-kpi churn-{{ value }}">
+            <div class="card-body"><h3>{{ label }}</h3><strong>{{ count }}</strong></div>
+          </section>
+        {% endfor %}
+      </div>
+      <div class="churn-charts">
+        <section class="card" aria-labelledby="churn-distribution">
+          <div class="card-body">
+            <h3 id="churn-distribution">Risk distribution</h3>
+            {% for value, label, count in distribution %}
+              <div class="churn-bar churn-{{ value }}">
+                <div><span>{{ label }}</span><strong>{{ count }}</strong></div>
+                <meter min="0" max="{{ chart_max }}" value="{{ count }}" aria-label="{{ label }}">{{ count }} of {{ total }}</meter>
+              </div>
+            {% endfor %}
+            <p class="churn-meta">High risk starts at 60 points. Scores reflect recorded indicators and help prioritise follow-up.</p>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="churn-signals">
+          <div class="card-body">
+            <h3 id="churn-signals">Signals to investigate</h3>
+            {% for label, explanation, count in signals %}
+              <div class="churn-bar churn-signal">
+                <div><span>{{ label }}</span><strong>{{ count }}</strong></div>
+                <meter min="0" max="{{ chart_max }}" value="{{ count }}" aria-label="{{ label }}">{{ count }} of {{ total }}</meter>
+                <small>{{ explanation }}</small>
+              </div>
+            {% endfor %}
+            <p class="churn-meta">An account can have more than one signal.</p>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="churn-trend">
+          <div class="card-body">
+            <h3 id="churn-trend">High-risk share over time</h3>
+            <p class="churn-meta">Latest snapshot per day, up to 14 days.</p>
+            {% for day, percent in trend %}
+              <div class="churn-bar churn-high">
+                <div><time datetime="{{ day|date:'Y-m-d' }}">{{ day|date:"j M" }}</time><strong>{{ percent }}%</strong></div>
+                <meter min="0" max="100" value="{{ percent }}" aria-label="{{ day|date:'j M' }} high-risk share">{{ percent }}%</meter>
+              </div>
+            {% empty %}
+              <p>Trend data will appear when a snapshot has accounts to monitor.</p>
+            {% endfor %}
+          </div>
+        </section>
+      </div>
+      <section class="card" aria-labelledby="churn-follow-up">
+        <div class="card-body">
+          <div class="churn-table-header">
+            <h3 id="churn-follow-up">Account follow-up</h3>
+            <form method="get" class="churn-filter">
+              <label for="churn-band">Risk level</label>
+              <select id="churn-band" name="band" class="form-control">
+                <option value="">All levels</option>
+                {% for value, label in band_choices %}
+                  <option value="{{ value }}"{% if value == band %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              <button type="submit" class="btn btn-outline-primary">Filter</button>
+            </form>
+          </div>
+          <div class="table-responsive" tabindex="0" role="region" aria-label="Accounts and churn signals">
+            <table class="table churn-table">
+              <thead><tr><th scope="col">Account</th><th scope="col">Risk level</th><th scope="col">Score</th><th scope="col">Recorded signals</th></tr></thead>
+              <tbody>
+                {% for row in rows %}
+                  <tr>
+                    <th scope="row"><a href="{{ row.url }}">{{ row.name }}</a></th>
+                    <td><span class="churn-pill churn-{{ row.band }}">{{ row.label }}</span></td>
+                    <td>{{ row.score }}/100</td>
+                    <td>{% if row.signals %}{{ row.signals|join:", " }}{% else %}None recorded{% endif %}</td>
+                  </tr>
+                {% empty %}
+                  <tr><td colspan="4">No accounts match this view.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% if page.paginator.num_pages > 1 %}
+            <nav class="churn-pages" aria-label="Account pages">
+              {% if previous_url %}<a href="{{ previous_url }}">Previous</a>{% endif %}
+              <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+              {% if next_url %}<a href="{{ next_url }}">Next</a>{% endif %}
+            </nav>
+          {% endif %}
+        </div>
+      </section>
+    {% else %}
+      <section class="card"><div class="card-body">
+        <h3>Waiting for the first snapshot</h3>
+        <p>Account risks and trends will appear after Airflow completes its first churn refresh.</p>
+      </div></section>
+    {% endif %}
+  </div>
+{% endblock %}
