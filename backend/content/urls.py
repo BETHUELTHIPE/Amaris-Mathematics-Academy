@@ -76,6 +76,7 @@ router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
 from .math_tutor_views import MathTutorNarrationView, MathTutorView
+from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
 
 urlpatterns = [
     path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
@@ -126,6 +127,10 @@ urlpatterns = [
         name="student-acceptance-payment-complete",
     ),
     path("student/math-tutor/", MathTutorView.as_view(), name="student-math-tutor"),
+    path("student/math-tutor/vault/", MathVaultView.as_view(), name="student-math-vault"),
+    path("student/math-tutor/vault/<uuid:asset_id>/parts/<int:part>/", MathVaultPartView.as_view(), name="student-math-vault-part"),
+    path("student/math-tutor/vault/<uuid:asset_id>/finish/", MathVaultFinishView.as_view(), name="student-math-vault-finish"),
+    path("student/math-tutor/vault/<uuid:asset_id>/watch/", MathVaultPlaybackView.as_view(), name="student-math-vault-watch"),
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),

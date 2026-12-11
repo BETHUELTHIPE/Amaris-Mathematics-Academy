@@ -13,8 +13,7 @@ launch if those sales can be refunded outside the app.
 ## Student experience
 - Type one question, attach handwriting or a photo (JPEG/PNG/WebP, 8 MiB), or
   choose a textbook, worksheet or exam PDF (up to 60 MiB). Select up to six
-  pages per question. For PDFs over 12 MiB the browser extracts the selection
-  locally; Django always validates and extracts the supplied PDF again. Only
+  pages per question. The full original is archived to private S3. Django validates the document and extracts the specified pages. Only
   the selected pages are passed to the model. Images are resized and
   re-encoded without their original metadata. A larger scan that still exceeds
   12 MiB after extracting its pages needs fewer pages or a compressed copy.
@@ -22,10 +21,9 @@ launch if those sales can be refunded outside the app.
   clarification from a completed solution. It includes a final-answer check;
   this is an AI check, not an assurance of correctness or a symbolic proof.
 - Optional lesson recording presents the same ordered explanations on a
-  whiteboard with synthetic narration and downloadable captions. Video is
-  generated in the student’s browser and downloaded locally, not posted to S3
-  or shared. Browser recording support is required. Amaris doesn’t save the
-  original file, transcript, or video as a permanent student record.
+  whiteboard with synthetic narration and built-in captions. The browser records
+  the video then saves it to the private S3 vault. Browser recording support is
+  required. The generated lesson and original upload are retained privately.
  
 ## Activation and release hold
 - Keep `AMARIS_MATH_TUTOR_ENABLED=false` until explicitly approved. Use a
@@ -52,3 +50,37 @@ launch if those sales can be refunded outside the app.
 - No live AI charges or real documents are needed for the CI suites. The
   browser fixture exercises actual video encoding with synthetic audio; it
   does not prove OCR, provider voice, or maths accuracy.
+
+## Private AWS vault update
+- This section supersedes the earlier browser-only recording/retention notes.
+  Originals and successfully generated lessons now use the private AWS bucket
+  configured by `AMARIS_MATH_TUTOR_S3_BUCKET` and `AMARIS_MATH_TUTOR_S3_REGION`.
+  The browser sends same-origin 5 MiB multipart chunks. Verify the real ECS
+  role can upload, list parts, abort, and read the exact restricted prefix.
+  Keep S3 Block Public Access enabled, enforce TLS and principal/prefix scoping,
+  and configure an incomplete-multipart lifecycle rule restricted to the
+  tutor prefix. No browser S3 CORS exception or signed read URLs are required.
+- Each asset is associated to its verified owner. The folder view shows the
+  owner's account details privately and groups materials by grade and topic.
+  S3 keys use an opaque student ID, grade, hashed topic and opaque asset ID.
+  Do not grant Data API access to the private vault table.
+- Private playback requires the same signed-in paid account on every request
+  and streams bytes with no shared caching. There is no share or video download
+  button, and the player shows an owner watermark. Browser capture, recording
+  and a user saving playable bytes with other tools cannot be prevented by
+  these controls. New videos are retained in S3 and the player does not
+  expose a direct S3 link. Students can retrieve their own original documents.
+- Confirm privacy with sign-out, a different paid account, seeking and
+  revocation checks before release. Verify retention, support deletion, stale
+  incomplete-upload metadata cleanup, ECS/ALB capacity and backup restore.
+  Nothing here enables or provisions AWS resources automatically.
+- Outside the AI vault: homework already uses an AWS S3 primary and optional
+  Supabase backup when configured. New requested-video supporting attachments
+  switch to the separate private AWS path when
+  `AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS=true` and the scoped
+  `AMARIS_VIDEO_REQUEST_DOCUMENTS_S3_BUCKET` is set and verified. Existing
+  attachments are not automatically moved. First use
+  `python manage.py copy_student_request_uploads_to_aws` for a count. After
+  explicit migration approval, the bounded `--apply --limit N` path verifies
+  size and SHA-256 before changing each pointer and retains the original
+  copy. Reconcile fixture reads and locks before a real migration.

@@ -2,7 +2,9 @@ import base64
 import io
 import json
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from botocore.response import StreamingBody
+from content.math_tutor_assets import MathTutorAsset
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
@@ -35,7 +37,7 @@ def provider_answer(status="solved"):
 
 
 @override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="synthetic",
-                   AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture-speech")
+                   AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture-speech", AMARIS_MATH_TUTOR_S3_BUCKET="fixture-bucket")
 class MathTutorTests(APITestCase):
     def setUp(self):
         category = CourseCategory.objects.create(name="Maths", slug="maths")
@@ -82,8 +84,19 @@ class MathTutorTests(APITestCase):
         self.sign_in(self.student)
         buf = io.BytesIO()
         Image.new("RGB", (20, 20), "white").save(buf, "PNG")
-        response = self.client.post(self.solve, {"question": "2x+3=11", "file": SimpleUploadedFile("signed-work.png", buf.getvalue())},
-                                    format="multipart", secure=True)
+        saved = MathTutorAsset.objects.create(
+            student=self.student, kind="source", status="ready", grade="grade-12", topic="Algebra",
+            mime="image/png", byte_count=len(buf.getvalue()), key="private/test-photo",
+        )
+        store = Mock()
+        store.get_object.return_value = {
+            "Body": StreamingBody(io.BytesIO(buf.getvalue()), len(buf.getvalue())),
+            "ContentLength": len(buf.getvalue()),
+        }
+        with patch("content.math_tutor_vault.s3", return_value=store):
+            response = self.client.post(self.solve, {"question": "2x+3=11", "asset": str(saved.pk),
+                                       "grade": "grade-12", "topic": "Algebra"}, format="json", secure=True)
+        store.get_object.assert_called_once_with(Bucket="fixture-bucket", Key="private/test-photo")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Cache-Control"], "private, no-store")
         self.assertEqual(response.data["answer_latex"], "x=4")
@@ -110,7 +123,7 @@ class MathTutorTests(APITestCase):
     def test_unclear_questions_do_not_receive_a_solution_or_video_token(self, provider, quota):
         self.pay(self.student)
         self.sign_in(self.student)
-        result = self.client.post(self.solve, {"question": "blurred example"}, format="multipart", secure=True)
+        result = self.client.post(self.solve, {"question": "blurred example", "grade": "grade-12", "topic": "Algebra"}, format="json", secure=True)
         self.assertEqual(result.data, {"status": "clarify", "clarification": "Is the coefficient two?"})
 
     def test_large_pdf_is_sent_to_provider_only_as_selected_pages(self):
@@ -138,6 +151,6 @@ class MathTutorTests(APITestCase):
         self.sign_in(self.student)
         with patch("content.math_tutor_views.caches") as caches:
             caches.__getitem__.return_value.add.side_effect = ConnectionError()
-            result = self.client.post(self.solve, {"question":"2x=8"}, format="multipart", secure=True)
+            result = self.client.post(self.solve, {"question":"2x=8", "grade":"grade-12", "topic":"Algebra"}, format="json", secure=True)
         self.assertEqual(result.status_code, 503)
         provider.assert_not_called()
