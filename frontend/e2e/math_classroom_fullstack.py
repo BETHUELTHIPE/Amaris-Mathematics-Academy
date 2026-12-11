@@ -7,7 +7,8 @@ import json
 import re
 from pathlib import Path
 from urllib.parse import urljoin
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import boto3
 from botocore.config import Config
@@ -35,6 +36,14 @@ def authenticate(context, session):
 def main():
     with urlopen("http://127.0.0.1:3002/fixture/sessions",timeout=3) as f:
         auth=json.load(f)
+    direct=Request("http://127.0.0.1:3001/api/v1/student/math-tutor/activities/", headers={
+        "Authorization":"Bearer "+auth[2]["access_token"],"Accept":"application/json"})
+    try:
+        with urlopen(direct,timeout=3) as r:
+            assert False, ("Unpaid Django unexpectedly permitted",r.status)
+    except HTTPError as e:
+        assert e.code==403, (e.code,e.read(180).decode(errors="replace"))
+        print("PASS unpaid denied directly by Django")
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
         owner=browser.new_context(viewport={"width":390,"height":850},accept_downloads=True)
