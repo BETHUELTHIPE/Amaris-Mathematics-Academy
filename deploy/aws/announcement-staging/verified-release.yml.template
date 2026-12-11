@@ -1,0 +1,73 @@
+# Copy to .github/workflows/aws-announcement-approved-staging.yml only after
+# verifying the disposable rollback/restart job and the owner's staging approval.
+name: Deploy the approved staging Announcements editor
+on:
+  push:
+    branches: [fix/aws-staging-announcement-editor-s3-20261211]
+    paths: [.github/workflows/aws-announcement-approved-staging.yml]
+permissions: {}
+concurrency:
+  group: amaris-aws-staging-web-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 43
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Check the tested editor, ECR candidate and pre-approved exact rollback boot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pass() {
+            local run="$1" sha="$2" path="$3"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg sha "$sha" --arg path "$path" '.head_sha==$sha and .path==$path and .event=="push" and .status=="completed" and .conclusion=="success"' >/dev/null
+          }
+          pass 48730513509 29bf85a6384dc176adb18c568059e8f83ff2d7da .github/workflows/qa-announcement-editor-real-s3.yml
+          pass 48730731382 fee51ad746b995ff8a52e71a88ef8858108e175c .github/workflows/qa-announcement-editor-image.yml
+          pass 48733166392 4268069d24849621fb0652615a0bea853358d446 .github/workflows/qa-announcement-rollback-restart.yml
+          python -m pip install -q boto3==1.44.22
+          python -m py_compile deploy/aws/announcement-staging/*.py ops/qa/staging_announcement_editor_upload.py
+          (cd deploy/aws/announcement-staging && python -m unittest -v test_staging_post_test_gate)
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Resolve immutable image configurations
+        run: |
+          set -euo pipefail
+          cfg() {
+            local value="$1" digest="$2"
+            aws ecr batch-get-image --repository-name amaris-staging-frontend --image-ids "$value" |
+              jq -er --arg digest "$digest" '.images | select(length==1) | .[0] | select(.imageId.imageDigest==$digest) | .imageManifest | fromjson | .config.digest'
+          }
+          printf 'STAGING_FRONTEND_CONFIG=%s\n' "$(cfg imageDigest=sha256:6e78dbaac62ab9ef86cf62a0a9fe41ddcb67bb7063180c9d1247c6a66783e58c sha256:6e78dbaac62ab9ef86cf62a0a9fe41ddcb67bb7063180c9d1247c6a66783e58c)" >> "$GITHUB_ENV"
+          printf 'STAGING_ANNOUNCEMENT_BACK_CONFIG=%s\n' "$(cfg imageTag=announcement-editor-fee51ad746b995ff8a52e71a88ef8858108e175c sha256:734656cf08b0c1c6a08933c4fce68333570113583f9c2972587a1edd35d74903)" >> "$GITHUB_ENV"
+      - name: Roll out only on the existing AWS staging hosts
+        id: rollout
+        run: python -u deploy/aws/announcement-staging/release.py deploy
+      - name: Restore only this run's worker pause if still owned
+        if: always() && steps.rollout.outcome != 'skipped'
+        run: python -u deploy/aws/announcement-staging/release.py restore-owned-pause
