@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, type WhiteboardStep } from "@/lib/math-whiteboard";
+import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/math-tutor-vault";
 
 type Step = WhiteboardStep & { latex: string };
 type Answer = {
@@ -34,75 +35,69 @@ function problemError(status: number, payload: Record<string, unknown>) {
   return "The tutor couldn’t solve this question right now. Please try again.";
 }
 
-export function MathTutorWorkspace({ canNarrate }: { canNarrate: boolean }) {
+export function MathTutorWorkspace({ canNarrate, saved, initialOffset, owner }: {
+  canNarrate: boolean;
+  saved: VaultItem[];
+  initialOffset: number | null;
+  owner: { name: string; email: string; mobile: string | null };
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"solve" | "video" | null>(null);
-  const [video, setVideo] = useState<{ url: string; captions: string; extension: string } | null>(null);
+  const [archive, setArchive] = useState(saved);
+  const [nextOffset, setNextOffset] = useState(initialOffset);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [source, setSource] = useState<VaultItem | null>(null);
+  const [grade, setGrade] = useState("");
+  const [topic, setTopic] = useState("");
+  const [video, setVideo] = useState<VaultItem | null>(null);
   const action = useRef<AbortController | null>(null);
   const workspace = useRef<HTMLDivElement>(null);
+  const player = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (video) player.current?.scrollIntoView({ block: "nearest" }); }, [video]);
   useEffect(() => { workspace.current?.setAttribute("data-ready", "true"); }, []);
   useEffect(() => () => action.current?.abort(), []);
-  useEffect(() => () => { if (video) { URL.revokeObjectURL(video.url); URL.revokeObjectURL(video.captions); } }, [video]);
 
   async function solve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (action.current) return;
-    const body = new FormData(event.currentTarget);
-    const chosen = body.get("file");
-    const submittedFile = chosen instanceof File && chosen.size > 0 ? chosen : null;
-    if (!submittedFile) body.delete("file");
-    if (!body.get("page_from")) body.delete("page_from");
-    if (!body.get("page_to")) body.delete("page_to");
-    if (!submittedFile && !String(body.get("question") || "").trim()) {
-      setError("Type a question or choose a file first.");
-      return;
-    }
-    const isPdf = submittedFile?.name.toLowerCase().endsWith(".pdf");
-    const maximum = (isPdf ? 60 : 8) * 1024 * 1024;
-    if (submittedFile && submittedFile.size > maximum) {
-      setError("Choose a PDF up to 60 MB or an image up to 8 MB.");
-      return;
-    }
+    const form = new FormData(event.currentTarget);
+    const selected = form.get("file");
+    const selectedFile = selected instanceof File && selected.size > 0 ? selected : null;
+    const question = String(form.get("question") || "").trim();
+    if (!grade || !topic.trim()) { setError("Choose the grade and enter a topic."); return; }
+    if (!selectedFile && !source && !question) { setError("Type a question or choose your work first."); return; }
     const controller = new AbortController();
     action.current = controller;
-    setBusy("solve"); setAnswer(null); setVideo(null); setError(""); setNotice("Reading your question and checking the solution…");
+    setBusy("solve"); setAnswer(null); setVideo(null); setError("");
     try {
-      let localPages: [number, number, number] | undefined;
-      if (submittedFile && isPdf && submittedFile.size > 12 * 1024 * 1024) {
-        const { PDFDocument } = await import("pdf-lib");
-        setNotice("Preparing the selected pages on your device…");
-        let original;
-        try {
-          original = await PDFDocument.load(await submittedFile.arrayBuffer(), { updateMetadata: false, throwOnInvalidObject: true });
-        } catch {
-          throw new Error("This PDF could not be opened. Unlock it or upload a smaller exported copy.");
-        }
-        const total = original.getPageCount();
-        const first = Number(body.get("page_from") || 1);
-        const last = Number(body.get("page_to") || Math.min(first + 5, total));
-        if (!(first >= 1 && last <= total && last >= first && last - first < 6)) throw new Error("Choose up to six pages within your PDF.");
-        const extract = await PDFDocument.create();
-        const pages = await extract.copyPages(original, Array.from({ length: last - first + 1 }, (_, n) => first + n - 1));
-        pages.forEach(page => extract.addPage(page));
-        const bytes = await extract.save();
-        if (bytes.byteLength > 12 * 1024 * 1024) throw new Error("These pages are too large to send. Choose fewer pages or compress the PDF.");
-        body.set("file", new File([new Uint8Array(bytes)], "selected-pages.pdf", { type: "application/pdf" }));
-        body.delete("page_from");
-        body.delete("page_to");
-        body.set("source_page_from", String(first));
-        localPages = [first, last, total];
+      let asset = source;
+      if (selectedFile && !asset) {
+        const mime = selectedFile.type || (/\.pdf$/i.test(selectedFile.name) ? "application/pdf"
+          : /\.jpe?g$/i.test(selectedFile.name) ? "image/jpeg"
+          : /\.png$/i.test(selectedFile.name) ? "image/png" : "image/webp");
+        const limit = mime === "application/pdf" ? 60 : 8;
+        if (selectedFile.size > limit * 1024 * 1024) throw new Error(`This file exceeds ${limit} MB.`);
+        asset = await uploadVaultFile(selectedFile, { kind: "source", grade, topic: topic.trim(), mime }, controller.signal, setNotice);
+        setSource(asset);
+        setArchive(old => [asset!, ...old.filter(item => item.id !== asset!.id)]);
       }
       setNotice("Reading your question and checking the solution…");
-      const response = await fetch("/dashboard/ai-math-tutor/solve", { method: "POST", body, signal: controller.signal, cache: "no-store" });
+      const response = await fetch("/dashboard/ai-math-tutor/solve", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, grade, topic: topic.trim(), ...(asset ? { asset: asset.id } : {}),
+          ...(form.get("page_from") ? { page_from: Number(form.get("page_from")) } : {}),
+          ...(form.get("page_to") ? { page_to: Number(form.get("page_to")) } : {}),
+        }), signal: controller.signal, cache: "no-store",
+      });
       const parsed = await response.json();
       if (!parsed || typeof parsed !== "object") throw new Error("The tutor returned an unreadable answer.");
       const payload = parsed as Record<string, unknown>;
       if (!response.ok) throw new Error(problemError(response.status, payload));
       if (payload.status !== "solved" && payload.status !== "clarify") throw new Error("The tutor returned an unreadable answer.");
-      setAnswer({ ...(payload as Answer), ...(localPages ? { pages: localPages } : {}) });
+      setAnswer(payload as Answer);
     } catch (caught) {
       if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "The tutor is unavailable.");
     } finally {
@@ -117,7 +112,11 @@ export function MathTutorWorkspace({ canNarrate }: { canNarrate: boolean }) {
     setBusy("video"); setError(""); setVideo(null);
     try {
       const result = await createWhiteboardVideo(answer.steps, answer.solution_token, setNotice, controller.signal);
-      if (!controller.signal.aborted) setVideo({ url: URL.createObjectURL(result.blob), captions: URL.createObjectURL(result.captions), extension: result.extension });
+      const item = await uploadVaultFile(result.blob, { kind: "lesson", grade, topic: topic.trim(),
+        mime: result.extension === "mp4" ? "video/mp4" : "video/webm", solution_token: answer.solution_token },
+        controller.signal, setNotice);
+      setArchive(old => [item, ...old.filter(entry => entry.id !== item.id)]);
+      setVideo(item);
     } catch (caught) {
       if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "The lesson video is unavailable.");
     } finally {
@@ -125,20 +124,58 @@ export function MathTutorWorkspace({ canNarrate }: { canNarrate: boolean }) {
     }
   }
 
-  const pdf = file?.name.toLowerCase().endsWith(".pdf");
+  async function loadOlderFiles() {
+    if (loadingMore || nextOffset === null) return;
+    setLoadingMore(true);
+    try {
+      const response = await fetch(`/dashboard/ai-math-tutor/vault?offset=${nextOffset}`, { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load older files.");
+      const payload = await response.json() as { items: VaultItem[]; next_offset: number | null };
+      setArchive(old => [...old, ...payload.items.filter(item => !old.some(entry => entry.id === item.id))]);
+      setNextOffset(payload.next_offset);
+    } catch {
+      setError("Could not load older files. Please try again.");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  const pdf = source ? source.mime === "application/pdf" : file?.name.toLowerCase().endsWith(".pdf");
   return <div ref={workspace} className="space-y-5">
     <section className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-input">
       <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">01 · Your question</p>
       <h2 id="math-input" className="mt-2 text-2xl font-bold text-[#0b2347]">What are you working on?</h2>
       <form onSubmit={solve} className="mt-4 space-y-4">
         <fieldset disabled={Boolean(busy)} className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="font-semibold">Grade or level
+              <select required value={grade} onChange={event => { setGrade(event.target.value); setSource(null); }} className={input}>
+                <option value="">Choose a grade or level</option>
+                {grades.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            <label className="font-semibold">Topic
+              <input required maxLength={100} value={topic} onChange={event => { setTopic(event.target.value); setSource(null); }} placeholder="e.g. Quadratic equations" className={input} />
+            </label>
+          </div>
+          {archive.some(item => item.kind === "source") && <label className="block font-semibold">Use work from my private library
+            <select value={source?.id ?? ""} className={input} onChange={event => {
+              const item = archive.find(entry => entry.id === event.target.value && entry.kind === "source");
+              setSource(item ?? null);
+              if (item) { setGrade(item.grade); setTopic(item.topic); }
+            }}>
+              <option value="">Choose saved work or upload below</option>
+              {archive.filter(item => item.kind === "source").map(item =>
+                <option value={item.id} key={item.id}>{item.topic} · {new Date(item.created_at).toLocaleDateString("en-ZA")}</option>)}
+            </select>
+          </label>}
           <label className="block font-semibold">Question or instructions
             <textarea name="question" maxLength={1400} rows={4} className={input} placeholder="Example: On page 12, explain where I went wrong in question 4." />
           </label>
           <label className="block font-semibold">Upload handwritten work, a photo or a PDF
-            <input name="file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,application/pdf,image/jpeg,image/png,image/webp" onChange={event => setFile(event.target.files?.[0] ?? null)} className={input} aria-describedby="math-file-help" />
+            <input name="file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,application/pdf,image/jpeg,image/png,image/webp" onChange={event => { setFile(event.target.files?.[0] ?? null); setSource(null); }} className={input} aria-describedby="math-file-help" />
           </label>
-          <p id="math-file-help" className="text-sm text-[#455775]">JPEG, PNG or WebP up to 8 MB; textbook, exam paper or worksheet PDF up to 60 MB. Choose up to six pages at a time. Larger PDFs are split on your device before upload.</p>
+          <p id="math-file-help" className="text-sm text-[#455775]">JPEG, PNG or WebP up to 8 MB; textbook, exam paper or worksheet PDF up to 60 MB. Choose up to six pages at a time. Your original is stored privately in S3; only the selected pages go to the AI.</p>
           {pdf && <div className="grid gap-3 sm:grid-cols-2">
             <label className="font-semibold">First page<input type="number" name="page_from" min={1} max={2000} placeholder="1" className={input} /></label>
             <label className="font-semibold">Last page<input type="number" name="page_to" min={1} max={2000} placeholder="Up to six pages" className={input} /></label>
@@ -168,16 +205,48 @@ export function MathTutorWorkspace({ canNarrate }: { canNarrate: boolean }) {
       {canNarrate && answer.solution_token && <section aria-labelledby="math-video-title" className="mt-6 border-t border-[#dce4ef] pt-5">
         <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">03 · Whiteboard lesson</p>
         <h3 id="math-video-title" className="mt-2 text-xl font-bold">Watch these same steps explained</h3>
-        <p className="my-3 text-sm text-[#455775]">The voice is AI-generated. Your written steps above are the lesson transcript. Save the video before closing this tab.</p>
-        <button className={button} type="button" disabled={Boolean(busy)} onClick={makeVideo}>{video ? "Make the lesson again" : "Create narrated lesson video"}</button>
-        {video && <div className="mt-4 space-y-3">
-          <video controls playsInline aria-label="AI-narrated whiteboard lesson" src={video.url} className="w-full rounded-xl bg-[#0b2247]">
-            <track kind="captions" src={video.captions} srcLang="en" label="English" />
-          </video>
-          <a href={video.url} download={`amaris-whiteboard-lesson.${video.extension}`} className={button}>Download lesson</a>
-          <a href={video.captions} download="amaris-whiteboard-lesson.vtt" className="ml-3 underline">Download captions</a>
-        </div>}
+        <p className="my-3 text-sm text-[#455775]">The voice is AI-generated. Your written steps above are the lesson transcript. The video is saved to your private library and is available for signed-in playback only.</p>
+        <button className={button} type="button" disabled={Boolean(busy)} onClick={makeVideo}>{video ? "Make the lesson again" : "Create and save narrated lesson"}</button>
       </section>}
     </section>}
+    <section aria-labelledby="private-math-library" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6">
+      <div>
+        <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">My private files and lessons</p>
+        <h2 id="private-math-library" className="mt-2 text-2xl font-bold text-[#0b2347]">My Maths Library</h2>
+        <dl className="mt-3 grid gap-2 break-words text-sm sm:grid-cols-3">
+          <div><dt className="font-bold">Full name</dt><dd>{owner.name}</dd></div>
+          <div><dt className="font-bold">Email</dt><dd className="[overflow-wrap:anywhere]">{owner.email}</dd></div>
+          <div><dt className="font-bold">Cell number</dt><dd>{owner.mobile || "Not on file"}</dd></div>
+        </dl>
+      </div>
+      {video && <div ref={player} className="space-y-2">
+        <h3 className="font-bold">{video.topic} · Private lesson</h3>
+        <div className="relative">
+          <video key={video.id} controls playsInline preload="metadata" disablePictureInPicture disableRemotePlayback
+            controlsList="nodownload noremoteplayback nofullscreen" aria-label="Private AI whiteboard lesson"
+            onContextMenu={event => event.preventDefault()} src={vaultWatchUrl(video.id)} className="w-full rounded-xl bg-[#0b2247]" />
+          <span aria-hidden="true" className="pointer-events-none absolute right-2 top-2 max-w-[80%] break-words rounded bg-[#0b2247] px-2 py-1 text-xs text-white">Private · {owner.name}</span>
+        </div>
+      </div>}
+      {archive.length === 0 && <p className="text-sm text-[#455775]">Your uploaded work and completed videos will appear here.</p>}
+      {grades.map(([code, label]) => {
+        const items = archive.filter(item => item.grade === code);
+        const topics = [...new Set(items.map(item => item.topic))].sort((a, b) => a.localeCompare(b));
+        return topics.length > 0 && <section key={code} className="rounded-xl border border-[#dce4ef] p-3">
+          <h3 className="font-bold text-[#0b2347]">{label}</h3>
+          {topics.map(text => <div key={text} className="mt-3 rounded-lg bg-[#f2f6fb] p-3">
+            <h4 className="font-semibold [overflow-wrap:anywhere]">{text}</h4>
+            <ul className="mt-2 space-y-2">{items.filter(item => item.topic === text).map(item => <li key={item.id}
+              className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span>{item.kind === "lesson" ? "Whiteboard lesson" : "Uploaded work"} · {new Date(item.created_at).toLocaleDateString("en-ZA")}</span>
+              {item.kind === "lesson"
+                ? <button type="button" className={button} onClick={() => setVideo(item)}>Watch privately</button>
+                : <a className="font-semibold underline" href={vaultWatchUrl(item.id)}>Open my original</a>}
+            </li>)}</ul>
+          </div>)}
+        </section>;
+      })}
+      {nextOffset !== null && <button className={button} type="button" onClick={loadOlderFiles} disabled={loadingMore}>{loadingMore ? "Loading…" : "Load older files"}</button>}
+    </section>
   </div>;
 }

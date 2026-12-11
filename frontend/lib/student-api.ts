@@ -411,3 +411,20 @@ export async function requestStudentMathTutor(action: "access" | "solve" | "narr
     signal: AbortSignal.timeout(action === "access" ? 4_000 : 52_000),
   });
 }
+
+export async function requestStudentMathVault(path: string, method: "GET" | "POST" | "PUT", options: { body?: Blob; contentType?: string; range?: string; signal?: AbortSignal } = {}) {
+  const token = await accessToken();
+  return fetch(`${cmsBaseUrl()}/student/math-tutor/vault/${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options.contentType ? { "Content-Type": options.contentType } : {}),
+      ...(options.range ? { Range: options.range } : {}),
+    },
+    body: options.body,
+    cache: "no-store",
+    redirect: "error",
+    // Do not cut off a legitimate long-lived video stream after a wall-clock timeout.
+    signal: method === "GET" && path.endsWith("/watch/") ? options.signal : AbortSignal.timeout(39_000),
+  });
+}

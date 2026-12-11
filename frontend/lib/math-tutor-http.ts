@@ -22,10 +22,10 @@ export async function mathTutorPost(request: Request, action: "solve" | "narrati
       ? error("AI Mathematics Tutor requires a verified Amaris payment.", 403)
       : error("AI Mathematics Tutor is temporarily unavailable.", 503);
     const contentType = request.headers.get("content-type") || "";
-    if (action === "solve" ? !/^multipart\/form-data;\s*boundary=.+/i.test(contentType) : !/^application\/json(?:;|$)/i.test(contentType)) {
+    if (!/^application\/json(?:;|$)/i.test(contentType)) {
       return error("Unsupported input format.", 415);
     }
-    const body = await boundedBody(request, action === "solve" ? 13 * 1024 * 1024 : 20_000);
+    const body = await boundedBody(request, 20_000);
     const response = await requestStudentMathTutor(action, body, contentType);
     const mime = response.headers.get("content-type")?.split(";")[0];
     if (mime !== "application/json" && !(action === "narration" && response.ok && mime === "audio/mpeg")) {
