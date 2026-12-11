@@ -1,4 +1,4 @@
-import { getStudentIdentity } from "@/lib/auth";
+import { getVerifiedStudentAccessToken } from "@/lib/auth";
 import { boundedBody } from "@/lib/library-http";
 import { LibraryError } from "@/lib/library-api";
 import { requestStudentMathActivity } from "@/lib/student-api";
@@ -23,9 +23,10 @@ async function forward(request: Request, context: Context) {
       if (request.headers.get("origin") !== expected.origin || (site && site !== "same-origin")) return error("Cross-site requests are not allowed.", 403);
       if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) return error("Unsupported format.", 415);
     }
-    if (!(await getStudentIdentity())?.emailVerified) return error("Sign in with a verified student account.", 401);
+    const token = await getVerifiedStudentAccessToken();
+    if (!token) return error("Sign in with a verified student account.", 401);
     const body = method === "POST" ? await boundedBody(request, tail === "review" ? 3072 : 1000) : undefined;
-    const result = await requestStudentMathActivity(tail, method === "POST" ? "POST" : "GET", body);
+    const result = await requestStudentMathActivity(tail, method === "POST" ? "POST" : "GET", body, token);
     const mime = result.headers.get("content-type")?.split(";")[0];
     if (mime !== "application/json" && !(pdf && mime === "application/pdf" && result.ok)) return error("Class activities are temporarily unavailable.", 503);
     const retry = result.headers.get("retry-after");
