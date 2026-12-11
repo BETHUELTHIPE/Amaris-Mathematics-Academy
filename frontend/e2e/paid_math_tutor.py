@@ -1,5 +1,6 @@
 """Synthetic browser fixture; no live student, provider call, or payment."""
 import base64
+import re
 
 from playwright.sync_api import sync_playwright
 
@@ -23,29 +24,70 @@ def main():
         browser = playwright.chromium.launch(headless=True)
         for width, height in ((320, 740), (1440, 950)):
             requested = []
+            source_id = "10000000-0000-4000-8000-000000000001"
+            lesson_id = "10000000-0000-4000-8000-000000000002"
+            generation_id = "10000000-0000-4000-8000-000000000003"
+            chip = "0 of 5 new video lessons left today."
+            uploaded = {source_id: b"", lesson_id: b""}
+            records = {}
             context = browser.new_context(viewport={"width": width, "height": height}, reduced_motion="reduce")
             page = context.new_page()
             page.set_default_timeout(30_000)
 
             def solve(route):
                 request = route.request
+                body = request.post_data_json
                 assert request.method == "POST"
-                assert "multipart/form-data" in request.headers["content-type"]
-                assert b"handwritten-fixture.png" in request.post_data_buffer
+                assert body["asset"] == source_id
+                assert uploaded[source_id] == image
+                assert body["grade"] == "grade-12"
                 route.fulfill(json=payload)
+
+            def allocate(route):
+                assert route.request.post_data_json["solution_token"] == payload["solution_token"]
+                route.fulfill(status=201, json={"generation_id":generation_id, "videos_limit":5, "videos_remaining":0,
+                                                "videos_reset_at":"2100-01-01T00:00:00+02:00"})
 
             def narrate(route):
                 request = route.request.post_data_json
                 assert request["solution_token"] == payload["solution_token"]
+                assert request["generation_id"] == generation_id
                 requested.append(request["step"])
                 route.fulfill(content_type="audio/mpeg", body=mp3)
 
+            def vault(route):
+                path = route.request.url.split("/vault")[1].rstrip("/")
+                if not path:
+                    data = route.request.post_data_json
+                    aid = lesson_id if data["kind"] == "lesson" else source_id
+                    if aid == lesson_id:
+                        assert data["solution_token"] == payload["solution_token"]
+                        assert data["generation_id"] == generation_id
+                    records[aid] = {**data, "id": aid, "created_at": "2026-12-11T21:00:00Z", "part_size": 5 * 1024 * 1024}
+                    route.fulfill(status=201, json=records[aid])
+                elif "/parts/" in path:
+                    aid = path.split("/")[1]
+                    uploaded[aid] += route.request.post_data_buffer
+                    route.fulfill(status=204)
+                elif path.endswith("/finish"):
+                    aid = path.split("/")[1]
+                    assert len(uploaded[aid]) == records[aid]["size"]
+                    route.fulfill(json=records[aid])
+                else:
+                    assert path == "/" + lesson_id + "/watch"
+                    route.fulfill(body=uploaded[lesson_id], content_type=records[lesson_id]["mime"],
+                                  headers={"Accept-Ranges":"bytes","Cache-Control":"private, no-store"})
+
             page.route("**/dashboard/ai-math-tutor/solve", solve)
+            page.route("**/dashboard/ai-math-tutor/generation", allocate)
             page.route("**/dashboard/ai-math-tutor/narration", narrate)
+            page.route(re.compile(r"/dashboard/ai-math-tutor/vault(?:/|$)"), vault)
             response = page.goto("http://127.0.0.1:3000/dashboard/ai-math-tutor", wait_until="domcontentloaded")
             assert response.status == 200
             page.get_by_role("heading", name="What are you working on?").wait_for()
             page.locator('[data-ready="true"]').wait_for()
+            page.get_by_label("Grade or level").select_option("grade-12")
+            page.get_by_label("Topic", exact=True).fill("Quadratic functions")
             select = page.get_by_label("Upload handwritten work, a photo or a PDF")
             select.set_input_files({"name":"handwritten-fixture.png", "mimeType":"image/png", "buffer":image})
             page.get_by_role("button", name="Solve step by step").click()
@@ -55,16 +97,23 @@ def main():
             assert final_answer.is_visible(), failure.inner_text() if failure.count() else "Missing solution"
             assert page.get_by_text("x is four.").is_visible()
             assert page.locator(".katex math").count() == 3
-            page.get_by_role("button", name="Create narrated lesson video").click()
+            page.get_by_role("button", name="Create and save narrated lesson").click()
             player = page.locator("video")
             player.or_(failure).first.wait_for()
             assert player.is_visible(), (failure.inner_text() if failure.count() else "") or "Missing player"
             page.wait_for_function("document.querySelector('video')?.readyState >= 2")
             assert requested == [1, 2]
-            assert player.locator("track[kind=captions]").count() == 1
-            assert page.get_by_role("link", name="Download lesson", exact=True).get_attribute("download").endswith((".mp4", ".webm"))
+            assert uploaded[lesson_id]
+            assert page.get_by_role("button", name="Daily video limit reached").is_disabled()
+            assert page.get_by_text(chip, exact=False).is_visible()
+            assert page.get_by_role("button", name="Watch privately").is_enabled()
+            assert player.get_attribute("src") == f"/dashboard/ai-math-tutor/vault/{lesson_id}/watch"
+            assert "nodownload" in player.get_attribute("controlslist")
+            assert page.get_by_role("link", name="Download lesson", exact=True).count() == 0
+            assert page.get_by_role("heading", name="Grade 12", exact=True).is_visible()
+            assert page.get_by_role("heading", name="Quadratic functions", exact=True).is_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
-            print(f"PASS {width}px upload control, typeset maths, ordered narration requests and playable recorded video")
+            print(f"PASS {width}px private upload, typeset maths, saved video and authenticated-route playback UI")
             context.close()
         browser.close()
 

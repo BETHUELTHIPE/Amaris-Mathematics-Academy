@@ -1,7 +1,7 @@
 name: Paid maths tutor browser acceptance (synthetic)
 on:
   push:
-    branches: [feat/aws-paid-math-tutor-student-20261211]
+    branches: [feat/aws-private-student-vault-web-20261211]
 permissions: {contents: read}
 jobs:
   browser:
@@ -26,7 +26,7 @@ jobs:
           npx eslint components/site/math-tutor-workspace.tsx lib/math-whiteboard.ts app/dashboard/ai-math-tutor lib/math-tutor-http.ts
           python -m pip install -r e2e/requirements.txt
           python -m playwright install --with-deps chromium
-      - name: Verify a synthetic photo solution and playable narrated video on desktop and phone
+      - name: Verify private source upload and saved lesson playback on desktop and phone
         env:
           NODE_ENV: development
           E2E_SYNTHETIC_STUDENT: 'true'
