@@ -1,3 +1,4 @@
+import { isMathNarrationMime } from "@/lib/math-narration-content";
 import { getStudentIdentity } from "@/lib/auth";
 import { boundedBody } from "@/lib/library-http";
 import { LibraryError } from "@/lib/library-api";
@@ -28,7 +29,7 @@ export async function mathTutorPost(request: Request, action: "solve" | "narrati
     const body = await boundedBody(request, 20_000);
     const response = await requestStudentMathTutor(action, body, contentType);
     const mime = response.headers.get("content-type")?.split(";")[0];
-    if (mime !== "application/json" && !(action === "narration" && response.ok && mime === "audio/mpeg")) {
+    if (mime !== "application/json" && !(action === "narration" && response.ok && mime && isMathNarrationMime(mime))) {
       return error("AI Mathematics Tutor is temporarily unavailable.", 503);
     }
     const retryAfter = response.headers.get("retry-after");
