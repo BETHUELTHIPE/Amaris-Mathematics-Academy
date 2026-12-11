@@ -45,7 +45,7 @@ jobs:
           python -m pip install -q boto3==1.44.22
           python - <<'PY'
           import boto3, json
-          e=boto3.client('ecs'); b=boto3.client('s3')
+          e=boto3.client('ecs'); b=boto3.client('s3'); ec2=boto3.client('ec2')
           cluster='amaris-ecs-staging'
           w,j=e.describe_services(cluster=cluster,services=['amaris-web-staging-stateless','amaris-staging-singleton-jobs'])['services']
           if w['serviceName']!='amaris-web-staging-stateless': w,j=j,w
@@ -65,7 +65,10 @@ jobs:
           hosts=e.list_container_instances(cluster=cluster,status='ACTIVE')['containerInstanceArns']
           for h in e.describe_container_instances(cluster=cluster,containerInstances=hosts)['containerInstances']:
               r={x['name']:x['integerValue'] for x in h['remainingResources'] if x['name'] in ('CPU','MEMORY')}
-              print('spare',h['agentConnected'],json.dumps(r))
+              instance=ec2.describe_instances(InstanceIds=[h['ec2InstanceId']])['Reservations'][0]['Instances'][0]
+              max_nics=ec2.describe_instance_types(InstanceTypes=[instance['InstanceType']])['InstanceTypes'][0]['NetworkInfo']['MaximumNetworkInterfaces']
+              print('spare',h['agentConnected'],json.dumps(r),'attached_ENI_headroom',max_nics-len(instance['NetworkInterfaces']))
+          print('network_mode',d['networkMode'],'deploy_strategy',w['deploymentConfiguration'].get('strategy'),'rollback_alarm',w['deploymentConfiguration'].get('alarms',{}).get('rollback',False))
           print('web reservation',sum(c.get('cpu',0) for c in d['containerDefinitions']),sum(c.get('memoryReservation',c.get('memory',0)) for c in d['containerDefinitions']))
           print('read-only preflight passed; no resources changed')
           PY
