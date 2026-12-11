@@ -52,7 +52,7 @@ def need(call, status, operation):
 
 def fixture(action, *args):
     run = subprocess.run(
-        ["bash", "deploy/aws/ecs/run-on-host.sh", "i-02855f007d15af597", FIXTURE, action, RUN, *args],
+        ["bash", "deploy/aws/ecs/run-on-host.sh", os.environ["QA_HOST"], FIXTURE, action, RUN, *args],
         text=True, capture_output=True, timeout=155,
     )
     for line in run.stdout.splitlines():
@@ -82,21 +82,36 @@ def provision(admin, alias, created):
     session = need(request(AUTH + "/token?grant_type=password", method="POST", headers={"apikey": PUBLIC},
                            payload={"email": email, "password": password}), 200, "Test password login")
     assert session["user"]["email_confirmed_at"] and session["user"]["id"] == uid
-    return {"Authorization": "Bearer " + session["access_token"]}
+    return {"Authorization": "Bearer " + session["access_token"]}, email, password
 
 
-def hosted_payment(browser, checkout, amount):
-    assert checkout["gateway_url"] == GATEWAY
-    fields = checkout["fields"]
-    assert fields["notify_url"] == API + "/payfast/itn/"
-    assert fields["email_address"].endswith("@" + DOMAIN), "Checkout recipient is not a reserved test address."
-    assert fields["amount"] == amount and re.fullmatch(r"[0-9a-f]{32}", fields["signature"])
-    page = browser.new_page()
+def browser_checkout(page, email, password):
+    from urllib.parse import quote
+    continue_to = "/courses/" + SLUG
+    page.goto(SITE + "/login?next=" + quote(continue_to, safe=""), wait_until="domcontentloaded")
+    page.locator('input[name="email"]').first.fill(email)
+    page.locator('input[name="password"]').fill(password)
+    page.get_by_role("button", name="Log in securely").click()
+    page.wait_for_url(lambda url: urlsplit(url).path == continue_to, timeout=30000)
+    page.get_by_role("link", name="Continue to enrol").click()
+    page.wait_for_url(lambda url: urlsplit(url).path == "/checkout/" + SLUG, timeout=30000)
+    button = page.get_by_role("button", name="Continue to PayFast")
+    button.wait_for()
+    form = button.locator("xpath=ancestor::form")
+    assert form.get_attribute("action") == GATEWAY
+    fields = lambda name: form.locator(f'input[name="{name}"]').input_value()
+    assert fields("notify_url") == API + "/payfast/itn/"
+    assert fields("email_address") == email and email.endswith("@" + DOMAIN)
+    assert fields("amount") == "5.00" and re.fullmatch(r"[0-9a-f]{32}", fields("signature"))
+    reference = fields("m_payment_id")
+    assert re.fullmatch(r"PF-[a-z0-9-]+", reference)
+    print("PASS: verified student signed in through Amaris and opened a signed R5.00 sandbox checkout.", flush=True)
+    return reference, button
+
+
+def hosted_payment(page, button):
     try:
-        form = "".join(f'<input type="hidden" name="{html.escape(name)}" value="{html.escape(value)}">'
-                       for name, value in fields.items())
-        page.set_content('<form method="post" action="' + GATEWAY + '">' + form + '<button>Open test checkout</button></form>')
-        page.get_by_role("button", name="Open test checkout").click(no_wait_after=True, timeout=30000)
+        button.click(no_wait_after=True, timeout=30000)
         page.wait_for_url(lambda url: urlsplit(url).hostname == "sandbox.payfast.co.za", wait_until="domcontentloaded", timeout=75000)
         page.get_by_text("Complete Payment", exact=True).wait_for(timeout=25000)
         print("PASS: reached the official PayFast Sandbox completion screen.", flush=True)
@@ -107,8 +122,6 @@ def hosted_payment(browser, checkout, amount):
         print("PayFast Sandbox browser checkpoint:", urlsplit(page.url).hostname or "local",
               urlsplit(page.url).path, flush=True)
         raise RuntimeError("PayFast Sandbox completion could not be reached with the expected UI.") from None
-    finally:
-        page.close()
 
 
 def poll(read, accepted, description, seconds=190):
@@ -130,26 +143,42 @@ def invoice(path, owner, other):
     print("PASS: a private invoice PDF was issued and another verified student was denied access.", flush=True)
 
 
-def course_journey(browser, owner, other):
+def course_journey(browser, account, other_account):
+    owner, email, password = account
+    other = other_account[0]
     lesson_path = API + "/student/lessons/" + SLUG + "/fixture-lesson/"
     assert request(lesson_path, headers=owner)[0] == 404
-    checkout = need(request(API + "/student/checkout/", method="POST", headers=owner,
-                            payload={"course_slug": SLUG, "idempotency_key": "course-" + RUN}), 201, "Course checkout")
-    reference = checkout["payment_reference"]
-    assert re.fullmatch(r"PF-[a-z0-9-]+", reference) and checkout["status"] == "pending"
-    print("Sandbox checkout created one pending test course order.", flush=True)
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    reference = None
     try:
-        hosted_payment(browser, checkout, "5.00")
+        reference, button = browser_checkout(page, email, password)
+        fixture("tracker-pending", reference)
+        hosted_payment(page, button)
         paid = poll(lambda: request(f"{API}/student/payments/{reference}/", headers=owner),
                     lambda result: result["status"] == "paid" and result["paid_at"] and result["enrollment_status"] == "active",
                     "PayFast course ITN and enrollment")
         assert paid["course_slug"] == SLUG
         print("PASS: PayFast Sandbox ITN settled the course and activated enrollment.", flush=True)
         invoice(f"/student/orders/{reference}/invoice/", owner, other)
-        assert "QA_SETTLED:yes" in fixture("payment-state", reference), "Signed Sandbox ITN was not found in the staging ledger."
-    except Exception:
-        fixture("payment-state", reference, "diagnostic")
-        raise
+        assert need(request(lesson_path, headers=owner), 200, "Paid lesson")["lesson"]["title"] == "Acceptance lesson"
+        assert request(lesson_path, headers=other)[0] == 404
+        print("PASS: the buying student received lesson access and another verified student was denied.", flush=True)
+        assert "QA_SETTLED:yes" in fixture("payment-state", reference)
+        fixture("tracker-paid", reference)
+        page.goto(SITE + "/dashboard", wait_until="domcontentloaded")
+        section = page.locator("#my-courses")
+        section.get_by_text("Amaris staging sandbox test " + RUN, exact=True).wait_for(timeout=20000)
+        section.get_by_role("link", name=re.compile("Amaris staging sandbox test")).click()
+        page.get_by_role("heading", name="Acceptance lesson", exact=True).wait_for(timeout=20000)
+        page.goto(SITE + "/dashboard/orders", wait_until="domcontentloaded")
+        article = page.locator("article").filter(has_text=reference)
+        article.get_by_role("link", name=re.compile("invoice", re.I)).wait_for(timeout=15000)
+        print("PASS: same signed-in student opened paid lesson from My Courses and saw the private invoice in Orders.", flush=True)
+    except BrowserError as exc:
+        print("Browser checkpoint:", urlsplit(page.url).hostname, urlsplit(page.url).path, type(exc).__name__, flush=True)
+        raise RuntimeError("Browser course journey did not reach the expected page.") from None
+    finally:
+        page.close()
 
 
 def main():

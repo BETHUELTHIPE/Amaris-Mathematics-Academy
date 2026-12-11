@@ -1,13 +1,13 @@
-name: Verify one genuine PayFast Sandbox settlement on AWS staging
+name: Track real sandbox course purchase on AWS staging
 on:
   push:
-    branches: [qa/aws-payfast-sandbox-settlement-20261209]
+    branches: [qa/aws-stage-course-tracker-20261211]
     paths: [.github/workflows/aws-student-full-live.yml]
 permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 18
     environment:
       name: staging
       deployment: false
@@ -40,6 +40,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Confirm stable ECS staging dashboard revision and select only an active staging host
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          aws ecs describe-services --cluster "$cluster" --services "$service" |
+            jq -e '.services[0] | .runningCount==2 and .desiredCount==2 and .pendingCount==0 and (.taskDefinition|endswith("/amaris-ecs-staging-alb-web:48"))' >/dev/null
+          ids="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query taskArns --output text)"
+          aws ecs describe-tasks --cluster "$cluster" --tasks $ids > "$RUNNER_TEMP/staging-dashboard-runtime.json"
+          jq -e '.tasks|length==2 and all(.[]; .healthStatus=="HEALTHY" and (.taskDefinitionArn|endswith("/amaris-ecs-staging-alb-web:48")) and any(.containers[]; .name=="backend" and .imageDigest=="sha256:ce28a7b176e2858e2919ceed5690ccda30990236d0591d59d87348779994071c"))' "$RUNNER_TEMP/staging-dashboard-runtime.json" >/dev/null
+          container="$(jq -r '.tasks[0].containerInstanceArn' "$RUNNER_TEMP/staging-dashboard-runtime.json")"
+          host="$(aws ecs describe-container-instances --cluster "$cluster" --container-instances "$container" --query containerInstances[0].ec2InstanceId --output text)"
+          [[ "$host" =~ ^i-[a-f0-9]{17}$ ]]
+          echo "QA_HOST=$host" >> "$GITHUB_ENV"
+          echo "PASS: both healthy ECS staging replicas run the deployed :48 dashboard backend."
       - name: Confirm Sandbox wallet, genuine ITN, staging ledger, enrollment and private invoice
         run: |
           set -euo pipefail
