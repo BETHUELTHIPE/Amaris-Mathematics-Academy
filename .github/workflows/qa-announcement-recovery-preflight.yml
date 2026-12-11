@@ -1,0 +1,82 @@
+name: Read-only staging artifact recovery preflight
+on:
+  push:
+    branches: [fix/aws-staging-announcement-editor-s3-20261211]
+    paths: [.github/workflows/qa-announcement-recovery-preflight.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-recovery
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check whether the existing host identity can recover the exact cached images
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,re,shlex,time
+          e=boto3.client("ecs"); ec2=boto3.client("ec2"); s=boto3.client("ssm"); iam=boto3.client("iam")
+          cluster="amaris-ecs-staging"; repo="amaris-staging-frontend"; region="eu-north-1"
+          target="arn:aws:ecr:eu-north-1:110156539003:repository/"+repo
+          allow=["ecr:BatchCheckLayerAvailability","ecr:InitiateLayerUpload","ecr:UploadLayerPart","ecr:CompleteLayerUpload","ecr:PutImage"]
+          ctx=[{"ContextKeyName":"aws:RequestedRegion","ContextKeyType":"string","ContextKeyValues":[region]},
+               {"ContextKeyName":"aws:SecureTransport","ContextKeyType":"boolean","ContextKeyValues":["true"]}]
+          for name,definition,components in (("amaris-web-staging-stateless","amaris-ecs-staging-alb-web:44",("backend",)),
+                                                  ("amaris-staging-singleton-jobs","amaris-ecs-staging-singleton-jobs:15",("celery-worker","celery-beat"))):
+              service=e.describe_services(cluster=cluster,services=[name])["services"][0]
+              declared=service["taskDefinition"]
+              assert declared.rsplit("/",1)[-1]==definition
+              tasks=e.describe_tasks(cluster=cluster,tasks=e.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"])["tasks"]
+              for t in tasks:
+                  host=e.describe_container_instances(cluster=cluster,containerInstances=[t["containerInstanceArn"]])["containerInstances"][0]["ec2InstanceId"]
+                  assert re.fullmatch(r"i-[0-9a-f]+",host)
+                  instance=ec2.describe_instances(InstanceIds=[host])["Reservations"][0]["Instances"][0]
+                  profile=instance["IamInstanceProfile"]["Arn"].rsplit("/",1)[-1]
+                  role,=iam.get_instance_profile(InstanceProfileName=profile)["InstanceProfile"]["Roles"]
+                  host_can_push=all(x["EvalDecision"]=="allowed" for x in iam.simulate_principal_policy(PolicySourceArn=role["Arn"],
+                     ActionNames=allow,ResourceArns=[target],ContextEntries=ctx)["EvaluationResults"])
+                  selected=[c for c in t["containers"] if c["name"] in components]
+                  assert len(selected)==len(components)
+                  refs=[c["image"].split("@",1)[0].split(":")[0]+"@"+c["imageDigest"] for c in selected]
+                  assert all(re.fullmatch(r"110156539003\.dkr\.ecr\.eu-north-1\.amazonaws\.com/amaris-staging-frontend@sha256:[0-9a-f]{64}",r) for r in refs)
+                  shell="docker image inspect --format '{{.Architecture}}' "+" ".join(shlex.quote(r) for r in refs)
+                  cmd=s.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",Comment="Read-only ECS Docker image cache check",
+                           Parameters={"commands":[shell],"executionTimeout":["15"]},TimeoutSeconds=30)["Command"]["CommandId"]
+                  for _ in range(16):
+                      time.sleep(2)
+                      try: result=s.get_command_invocation(CommandId=cmd,InstanceId=host)
+                      except s.exceptions.InvocationDoesNotExist: continue
+                      if result["Status"] not in ("Pending","InProgress","Delayed"): break
+                  cached=result["Status"]=="Success" and result["StandardOutputContent"].split()==["arm64"]*len(refs)
+                  print("CACHE_RECOVERY",name,"exact_local_image",cached,"existing_host_can_push_to_staging_repo",host_can_push,flush=True)
+          PY
