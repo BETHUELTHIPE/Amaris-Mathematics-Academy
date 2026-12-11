@@ -41,7 +41,6 @@ jobs:
         working-directory: backend
     env:
       DATABASE_URL: postgresql://postgres:disposable@localhost:5432/postgres
-      DATABASE_CONN_MAX_AGE: '0'
       DJANGO_DEBUG: 'true'
       REDIS_URL: redis://localhost:6379/0
     steps:

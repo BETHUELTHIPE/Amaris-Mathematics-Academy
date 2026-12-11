@@ -168,7 +168,6 @@ class VideoRequestWorkflowTests(TestCase):
         outcome = student.get(download_url, secure=True)
         self.assertEqual(outcome.status_code, 200)
         self.assertEqual(b"".join(outcome.streaming_content), b"synthetic original video")
-        outcome.close()
         self.assertEqual(self.authenticated_client(self.other_student).get(download_url, secure=True).status_code, 404)
 
         item.status = VideoRequest.Status.CANCELLED
