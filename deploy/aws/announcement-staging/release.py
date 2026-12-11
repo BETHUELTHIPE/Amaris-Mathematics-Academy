@@ -130,6 +130,7 @@ def wait(check, seconds, message):
 
 
 def frontend_task_definition(task, keep):
+    need(task["taskRoleArn"] == f"arn:aws:iam::{ACCOUNT}:role/amaris-staging-course-media-MediaTaskRole-H5dYl9GFCupC", "Unexpected staging website task role")
     new = {key: copy.deepcopy(value) for key, value in task.items() if key in keep and key != "tags"}
     containers = new["containerDefinitions"]
     need(set(BASE_DIGESTS) == {c["name"] for c in containers} and len(containers) == len(BASE_DIGESTS),
@@ -261,7 +262,7 @@ def smoke_candidates(rows, seconds):
     versions=[json.loads(line.split(" ",1)[1]) for line in lines if line.startswith("ANNOUNCEMENT_UPLOAD_VERSION ")]
     for item in versions:
         key, version=item["key"],item["version"]
-        need(re.fullmatch(r"marketing/announcements/aws-v1/[0-9a-f]{32}\\.pdf",key) and version,"Unexpected private test object")
+        need(re.fullmatch(r"marketing/announcements/aws-v1/[0-9a-f]{32}\.pdf",key) and version,"Unexpected private test object")
         actual=storage.get_object(Bucket=bucket,Key=key,VersionId=version)["Body"].read(len(fixture)+1)
         need(actual == fixture, "Do not delete a private file that is not the exact fixture")
         storage.delete_object(Bucket=bucket,Key=key,VersionId=version)
