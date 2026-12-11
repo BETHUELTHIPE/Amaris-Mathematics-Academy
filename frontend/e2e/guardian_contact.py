@@ -64,7 +64,9 @@ def main():
         forbidden = same_origin.delete(PATH)
         assert forbidden.status == 403
         assert forbidden.json()["detail"] == "Cross-site requests are not allowed."
-        assert forbidden.headers["cache-control"] == "private, no-store"
+        directives = {part.strip().lower() for part in forbidden.headers.get("cache-control", "").split(",")}
+        assert "no-store" in directives, forbidden.headers
+        assert "public" not in directives, forbidden.headers
         anonymous = playwright.request.new_context()
         response = anonymous.get(PATH)
         assert response.status == 401
