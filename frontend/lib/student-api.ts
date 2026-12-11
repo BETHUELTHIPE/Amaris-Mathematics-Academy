@@ -391,3 +391,23 @@ export async function saveStudentProgress(input: {
 export function getStudentHomework(reference: string): Promise<{assigned: boolean; submitted: boolean; filename: string}> {
   return studentFetch(`/student/live-classes/bookings/${encodeURIComponent(reference)}/homework/`);
 }
+
+export async function requestStudentMathTutor(action: "access" | "solve" | "narration", body?: Blob, contentType?: string) {
+  if (__E2E_SYNTHETIC_STUDENT__ && action === "access") {
+    return Response.json({ eligible: true, narration: true });
+  }
+  const token = await accessToken();
+  const endpoint = action === "narration" ? "/student/math-tutor/narration/" : "/student/math-tutor/";
+  return fetch(`${cmsBaseUrl()}${endpoint}`, {
+    method: action === "access" ? "GET" : "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: action === "narration" ? "audio/mpeg, application/json" : "application/json",
+      ...(contentType ? { "Content-Type": contentType } : {}),
+    },
+    body,
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(action === "access" ? 4_000 : 52_000),
+  });
+}
