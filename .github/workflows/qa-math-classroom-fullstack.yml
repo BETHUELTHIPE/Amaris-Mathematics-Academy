@@ -68,6 +68,8 @@ jobs:
           python api/backend/manage.py migrate --noinput
           export PYTHONPATH="$PWD/api/backend"
           python -u web/frontend/e2e/math_classroom_fullstack_boot.py >/tmp/amaris-classroom-api.log 2>&1 & api=$!
+          # The local workerd runtime does not inherit arbitrary host process.env values.
+          printf 'SUPABASE_URL=%s\nSUPABASE_PUBLISHABLE_KEY=%s\nSITE_URL=%s\nCMS_API_URL=%s\n' "$SUPABASE_URL" "$SUPABASE_PUBLISHABLE_KEY" "$SITE_URL" "$CMS_API_URL" > web/frontend/.dev.vars
           (cd web/frontend && exec npm run dev:ci) >/tmp/amaris-classroom-web.log 2>&1 & web=$!
           trap 'rc=$?; if [ "$rc" != 0 ]; then tail -100 /tmp/amaris-classroom-api.log; tail -100 /tmp/amaris-classroom-web.log; fi; kill "$api" "$web" 2>/dev/null || true' EXIT
           for p in 3001 3000; do
