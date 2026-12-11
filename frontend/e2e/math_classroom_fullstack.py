@@ -33,6 +33,14 @@ def authenticate(context, session):
     token="base64-"+base64.urlsafe_b64encode(json.dumps(session,separators=(",",":")).encode()).decode().rstrip("=")
     context.add_cookies([{"name":"sb-127-auth-token","value":token,"url":BASE,"httpOnly":True,"sameSite":"Lax"}])
 
+def open_history(page):
+    summary = page.locator("summary").filter(has_text="Your recent activities and marks")
+    retry = page.get_by_role("button",name="Retry loading activities")
+    summary.or_(retry).first.wait_for()
+    if retry.is_visible():
+        retry.click()
+    summary.click()
+
 def main():
     with urlopen("http://127.0.0.1:3002/fixture/sessions",timeout=3) as f:
         auth=json.load(f)
@@ -138,7 +146,7 @@ def main():
             head=s3.head_object(Bucket="classroom-fixture-only",Key=obj["Key"])
             assert head["ServerSideEncryption"]=="AES256"
         print("PASS live local browser, bearer validation, verified-payment gate, PostgreSQL/Redis, S3 HTTP, PDF, WAV recording, private range/playback, reload and peer/anonymous denials")
-        page.get_by_text("Your recent activities and marks",exact=True).click()
+        open_history(page)
         page.get_by_text("Ask Amaris to check this mark",exact=True).click()
         page.get_by_label("What do you think was misread?").fill("Please compare the handwritten answers for numbers four and five.")
         with page.expect_response(lambda r: r.url==PATH+"/activities/review" and r.request.method=="POST") as dispute:
@@ -148,7 +156,7 @@ def main():
         assert owner.request.get(pdf).status==400
         assert peer.request.get(pdf).status==404
         page.reload(wait_until="domcontentloaded")
-        page.get_by_text("Your recent activities and marks",exact=True).click()
+        open_history(page)
         expect(page.get_by_text("Mark under review",exact=True)).to_be_visible()
         assert page.get_by_role("button",name="Review corrections").count()==0
         print("PASS the student disputed a real saved mark; hold survived reload and blocked new marked PDF access")
