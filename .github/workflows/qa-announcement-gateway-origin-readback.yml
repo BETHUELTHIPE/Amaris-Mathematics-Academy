@@ -74,9 +74,7 @@ jobs:
               assert re.fullmatch(r"i-[0-9a-f]+",node) and re.fullmatch(r"[0-9a-f]{64}",cid)
               invocation=ssm.send_command(InstanceIds=[node],DocumentName="AWS-RunShellScript",
                  Comment="Read safe Amaris CMS origin metadata from the live frontend process",
-                 Parameters={"commands":[shlex.join(["docker","exec",cid,"node","-e",
-                    "const fs=require('fs'); for(const p of fs.readdirSync('/proc').filter(x=>/^\\\\d+$/.test(x))){try{const cmd=fs.readFileSync('/proc/'+p+'/cmdline','utf8');if(!cmd.includes('.output/server/index.mjs')||Number(p)===process.pid)continue;const item=fs.readFileSync('/proc/'+p+'/environ','utf8').split(String.fromCharCode(0)).find(x=>x.startsWith('CMS_API_URL='));if(item){const u=new URL(item.slice(12));console.log(JSON.stringify({scheme:u.protocol,loopback:['127.0.0.1','localhost'].includes(u.hostname),cms_api_path:u.pathname==='/api/v1'}));process.exit(0)}}catch(e){}}process.exit(1)"])
-                    ],"executionTimeout":["22"]},TimeoutSeconds=40)["Command"]["CommandId"]
+                 Parameters={"commands":[shlex.join(["python3","-c","import json, pathlib, subprocess, sys; from urllib.parse import urlsplit; rows=subprocess.check_output(['docker','top',sys.argv[1],'-eo','pid,comm'],text=True).splitlines()[1:]; found=[v.split(b'=',1)[1] for row in rows for v in pathlib.Path('/proc/'+row.split()[0]+'/environ').read_bytes().split(bytes(1)) if v.startswith(b'CMS_API_URL=')]; us=[urlsplit(z.decode()) for z in found]; print(json.dumps([{'scheme':u.scheme,'loopback':u.hostname in ('127.0.0.1','localhost'),'api_path':u.path=='/api/v1'} for u in us]))",cid])],"executionTimeout":["22"]},TimeoutSeconds=40)["Command"]["CommandId"]
               for _ in range(20):
                   try: ans=ssm.get_command_invocation(CommandId=invocation,InstanceId=node)
                   except ssm.exceptions.InvocationDoesNotExist: time.sleep(2);continue
