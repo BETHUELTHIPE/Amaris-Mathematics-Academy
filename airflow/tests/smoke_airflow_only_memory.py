@@ -37,7 +37,7 @@ def until(operation, timeout=95):
             time.sleep(3)
 
 
-LEAN_CODE = "import importlib.util, os, subprocess, tempfile, signal, sys, time\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location(\"amaris_supervisor\",\"/app/ops/shared_airflow/run.py\")\nmodule=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\ndirectory=tempfile.TemporaryDirectory(prefix=\"amaris-airflow-\")\nenv,_=module.airflow_environment(dict(os.environ),Path(directory.name))\nmodule.verify_metadata_role(dict(os.environ))\nchildren=[]\ndone=False\ndef terminate(*_):\n    global done\n    done=True\nsignal.signal(signal.SIGTERM,terminate)\nsignal.signal(signal.SIGINT,terminate)\ntry:\n    for args in ((\"api-server\",\"--host\",\"127.0.0.1\",\"--port\",\"8443\",\"--workers\",\"1\"),(\"scheduler\",),(\"dag-processor\",)):\n        children.append(subprocess.Popen([module.AIRFLOW,*args],env=env,start_new_session=True))\n    while not done:\n        if any(c.poll() is not None for c in children):\n            raise RuntimeError(\"Airflow-only runtime lost a subprocess\")\n        time.sleep(.5)\nfinally:\n    module.stop(children)\n    directory.cleanup()\n"
+LEAN_CODE = "import importlib.util, os, subprocess, tempfile, signal, sys, time\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location(\"amaris_supervisor\",\"/app/ops/shared_airflow/run.py\")\nmodule=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\ndirectory=tempfile.TemporaryDirectory(prefix=\"amaris-airflow-\")\nenv,_=module.airflow_environment(dict(os.environ),Path(directory.name))\nmodule.verify_metadata_role(dict(os.environ))\nchildren=[]\ndone=False\ndef terminate(*_):\n    global done\n    done=True\nsignal.signal(signal.SIGTERM,terminate)\nsignal.signal(signal.SIGINT,terminate)\ntry:\n    for args in ((\"api-server\",\"--host\",\"127.0.0.1\",\"--port\",\"8443\",\"--workers\",\"1\"),(\"scheduler\",),(\"dag-processor\",)):\n        children.append(subprocess.Popen([module.AIRFLOW,*args],env=env,start_new_session=True))\n    while not done:\n        if any(c.poll() is not None for c in children):\n            print(\"AIRFLOW_LEAN_CHILD_EXIT\", [c.poll() for c in children], flush=True)\n            print(\"AIRFLOW_LEAN_CGROUP_PEAK_BYTES\", Path(\"/sys/fs/cgroup/memory.peak\").read_text().strip(), flush=True)\n            print(\"AIRFLOW_LEAN_CGROUP_EVENTS\", Path(\"/sys/fs/cgroup/memory.events\").read_text().replace(\"\\n\", \";\"), flush=True)\n            raise RuntimeError(\"Airflow-only runtime lost a subprocess\")\n        time.sleep(.5)\nfinally:\n    module.stop(children)\n    directory.cleanup()\n"
 
 
 class ReadinessFixture(BaseHTTPRequestHandler):
@@ -282,7 +282,8 @@ def main():
         result = docker("inspect", NAME, "--format", "{{.State.ExitCode}}", capture_output=True)
         assert result.stdout.strip() == "0", "Container did not stop cleanly"
     except Exception:
-        subprocess.run(["docker", "logs", "--tail", "70", NAME], check=False)
+        subprocess.run(["docker","inspect",NAME,"--format","AIRFLOW_LEAN_DOCKER_EXIT={{.State.ExitCode}} OOM={{.State.OOMKilled}}"],check=False)
+        subprocess.run(["docker", "logs", "--tail", "75", NAME], check=False)
         raise
     finally:
         listener.shutdown()

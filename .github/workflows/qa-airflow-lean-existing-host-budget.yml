@@ -8,15 +8,19 @@ jobs:
   lean-without-django:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        budget: [352, 768]
     env:
-      AMARIS_QA_AIRFLOW_MEMORY_MIB: '352'
+      AMARIS_QA_AIRFLOW_MEMORY_MIB: '${{ matrix.budget }}'
       AMARIS_QA_AIRFLOW_IMAGE: amaris-airflow:lean-benchmark
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
       - uses: actions/setup-python@v5
         with: {python-version: '3.13'}
-      - name: Check if the three Airflow processes can run a scheduled DAG without Django in 352 MiB
+      - name: Check if the three Airflow processes can run a scheduled DAG without Django in the measured budget
         run: |
           python -m pip install -q cryptography
           docker build --build-arg AMARIS_IMAGE_VARIANT=shared-airflow -t "$AMARIS_QA_AIRFLOW_IMAGE" backend
@@ -24,6 +28,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: airflow-only-352mib
+          name: airflow-only-${{ matrix.budget }}mib
           path: artifacts/shared-airflow/memory.json
           if-no-files-found: ignore
