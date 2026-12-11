@@ -16,7 +16,7 @@ TOTAL_HTML_BYTES = 35_000_000
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 ID = re.compile(r"[a-z][a-z0-9_-]{1,90}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
-EDITION = re.compile(r"https://www\.siyavula\.com/downloads/books/[a-z-]+/[A-Za-z0-9_-]+_CC-BY\.epub\Z")
+EDITION = re.compile(r"https://www\.siyavula\.com/downloads/books/[a-z-]+/[A-Za-z0-9_-]+_CC-BY\.epub(?:\?download=1)?\Z")
 SKIP = {"style", "script", "svg", "head", "nav", "iframe", "object"}
 BLOCK = {"h1", "h2", "h3", "p", "li", "section", "div", "br", "tr"}
 
