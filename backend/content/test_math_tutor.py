@@ -105,7 +105,11 @@ class MathTutorTests(APITestCase):
         self.assertFalse(sent["store"])
         self.assertTrue(sent["input"][0]["content"][1]["image_url"].startswith("data:image/jpeg;base64,"))
         self.assertNotIn("signed-work.png", str(sent))
-        payload = {"solution_token": response.data["solution_token"], "step": 2}
+        signed = response.data["solution_token"]
+        ticket = self.client.post(reverse("student-math-tutor-generation"),
+                                  {"solution_token": signed, "attempt": str(uuid.uuid4())}, format="json", secure=True)
+        self.assertEqual(ticket.status_code, 201)
+        payload = {"solution_token": signed, "generation_id": ticket.data["generation_id"], "step": 2}
         self.sign_in(self.other)
         self.assertEqual(self.client.post(self.narrate, payload, format="json", secure=True).status_code, 403)
         self.sign_in(self.student)

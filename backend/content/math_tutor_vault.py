@@ -22,6 +22,7 @@ from rest_framework.parsers import BaseParser, JSONParser
 from rest_framework.response import Response
 
 from .math_tutor_assets import MathTutorAsset as Asset
+from .math_tutor_quota import require_generation
 from .math_tutor_views import MathTutorBase, Unavailable, reserve_usage
 
 MIB = 1024 * 1024
@@ -94,6 +95,7 @@ class StartInput(serializers.Serializer):
     mime = serializers.ChoiceField(choices=tuple(SOURCE) + tuple(VIDEO))
     size = serializers.IntegerField(min_value=1, max_value=180 * MIB)
     solution_token = serializers.CharField(required=False, max_length=18000)
+    generation_id = serializers.UUIDField(required=False)
 
 
 @extend_schema(exclude=True)
@@ -113,6 +115,7 @@ class MathVaultView(MathTutorBase):
         return Response({"items": [_data(row) for row in rows[:size]],
                          "next_offset": offset + size if len(rows) > size else None})
 
+    @transaction.atomic
     def post(self, request):
         self.allow_feature()
         bucket = assets_bucket()
@@ -122,10 +125,17 @@ class MathVaultView(MathTutorBase):
         allowed = VIDEO if fields["kind"] == Asset.Kind.LESSON else SOURCE
         if fields["size"] > allowed.get(fields["mime"], 0):
             raise ValidationError("Unsupported file type or size.")
-        grade, topic, source = fields["grade"], " ".join(fields["topic"].split()), None
+        grade, topic, source, generation = fields["grade"], " ".join(fields["topic"].split()), None, None
         if fields["kind"] == Asset.Kind.LESSON:
             from .math_tutor_views import read_solution_token
-            token = read_solution_token(self.student, fields.get("solution_token", ""))
+            signed = fields.get("solution_token", "")
+            token = read_solution_token(self.student, signed)
+            generation = require_generation(self.student, fields.get("generation_id"), signed, lock=True)
+            existing = Asset.objects.filter(generation=generation).first()
+            if existing:
+                if existing.status == Asset.Status.PENDING and (existing.byte_count != fields["size"] or existing.mime != fields["mime"]):
+                    raise ValidationError("Retry the original recording for this lesson.")
+                return Response({**_data(existing), "storage_status": existing.status, "part_size": PART_SIZE})
             grade, topic = token["grade"], token["topic"]
             if token.get("source"):
                 source = owner_asset(self.student, token["source"], kind=Asset.Kind.SOURCE, status=Asset.Status.READY)
@@ -140,13 +150,13 @@ class MathVaultView(MathTutorBase):
             )["UploadId"]
             try:
                 asset = Asset.objects.create(
-                    id=asset_id, student=self.student, source=source, kind=fields["kind"], grade=grade, topic=topic,
+                    id=asset_id, student=self.student, source=source, generation=generation, kind=fields["kind"], grade=grade, topic=topic,
                     mime=fields["mime"], byte_count=fields["size"], key=key, upload_id=upload_id,
                 )
             except Exception:
                 client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
                 raise
-        return Response({**_data(asset), "part_size": PART_SIZE}, status=201)
+        return Response({**_data(asset), "storage_status": asset.status, "part_size": PART_SIZE}, status=201)
 
 
 class ChunkParser(BaseParser):

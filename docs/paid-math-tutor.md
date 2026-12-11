@@ -38,7 +38,7 @@ launch if those sales can be refunded outside the app.
   instructions. Keep narration off while the provider path is unverified.
 - Use the shared staging Redis configuration. Rate limits fail closed if the
   quota store cannot be reached. Initial caps: 4 solves/student/hour,
-  60 solves/site/hour, 16 narration clips/student/hour, and 240/site/hour.
+  60 solves/site/hour, 40 narration clips/student/hour, and 240/site/hour.
   Set a provider project budget and alert before staging enablement.
 - Validate on the exact staging images and isolated paid test accounts. Use
   known answers for handwriting, a scan, a later PDF page, geometry, notation
@@ -84,3 +84,15 @@ launch if those sales can be refunded outside the app.
   explicit migration approval, the bounded `--apply --limit N` path verifies
   size and SHA-256 before changing each pointer and retains the original
   copy. Reconcile fixture reads and locks before a real migration.
+
+
+## Daily lesson allowance
+A verified student can start at most five new narrated video lessons each
+South African day. A slot is reserved in PostgreSQL before narration. A retry
+of that same attempt during its 30-minute session does not use another slot;
+a deliberately new recording does. Saved playback and typed maths solutions
+do not use this video allowance. Starting an attempt uses its slot even if
+the tab is later closed. The database constraints and student row lock enforce
+the cap across simultaneous requests, browsers, and ECS replicas without
+depending on the rate-limit cache. HTTP 429 includes time remaining to the
+next SAST midnight. The separate provider-protection rate limits still apply.

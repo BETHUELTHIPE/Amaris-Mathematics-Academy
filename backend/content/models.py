@@ -971,4 +971,4 @@ from .library_models import LibraryResource  # noqa: E402,F401
 
 from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
 
-from .math_tutor_assets import MathTutorAsset  # noqa: E402
+from .math_tutor_assets import MathTutorAsset, MathTutorGeneration  # noqa: E402

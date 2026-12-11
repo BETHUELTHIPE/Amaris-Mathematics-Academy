@@ -12,6 +12,7 @@ from rest_framework.test import APITestCase
 from content.authentication import SupabaseStudentPrincipal
 from content.math_tutor_assets import MathTutorAsset
 from content.math_tutor_views import SALT
+from content.math_tutor_quota import start_generation
 from content.models import StudentRecord
 
 
@@ -74,7 +75,9 @@ class VaultTests(APITestCase):
                                               byte_count=8, key="private-source")
         token = signing.dumps({"student":self.students[0].pk,"grade":"grade-11","topic":"Functions",
                                "source":str(source.pk), "narration":["fixture"]}, salt=SALT)
-        payload = {"kind":"lesson","grade":"other","topic":"wrong","mime":"video/webm","size":8,"solution_token":token}
+        generation, _, _ = start_generation(self.students[0], uuid.uuid4(), token)
+        payload = {"kind":"lesson","grade":"other","topic":"wrong","mime":"video/webm","size":8,
+                   "solution_token":token, "generation_id":str(generation.pk)}
         self.s3.create_multipart_upload.return_value = {"UploadId": "lesson-upload"}
         self.login(self.students[1])
         self.assertEqual(self.client.post(reverse("student-math-vault"), payload, format="json", secure=True).status_code, 403)
@@ -83,6 +86,10 @@ class VaultTests(APITestCase):
         r = self.client.post(reverse("student-math-vault"), payload, format="json", secure=True)
         self.assertEqual(r.status_code, 201)
         self.assertEqual((r.data["grade"],r.data["topic"],r.data["source_id"]), ("grade-11","Functions",str(source.pk)))
+        retry = self.client.post(reverse("student-math-vault"), payload, format="json", secure=True)
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.data["id"], r.data["id"])
+        self.s3.create_multipart_upload.assert_called_once()
 
     def test_watch_has_no_share_url_only_owner_and_streams_exact_range(self):
         record = MathTutorAsset.objects.create(student=self.students[0], kind="lesson", status="ready",

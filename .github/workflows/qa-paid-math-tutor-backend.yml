@@ -40,4 +40,4 @@ jobs:
       - run: |
           python manage.py check
           python manage.py makemigrations --check --dry-run
-          python manage.py test content.test_math_tutor content.test_math_tutor_vault content.test_video_requests content.test_student_api -v 2
+          python manage.py test content.test_math_tutor content.test_math_tutor_vault content.test_math_tutor_quota content.test_video_requests content.test_student_api -v 2

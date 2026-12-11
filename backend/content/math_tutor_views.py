@@ -24,6 +24,7 @@ from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
 from .models import LiveClassBooking, VideoRequest
+from .math_tutor_quota import quota_status, require_generation, start_generation
 from .student_views import StudentAPIView, _paid_enrollments
 
 MAX_UPLOAD = 12 * 1024 * 1024
@@ -54,6 +55,7 @@ class SolveInput(serializers.Serializer):
 
 
 class NarrationInput(serializers.Serializer):
+    generation_id = serializers.UUIDField()
     solution_token = serializers.CharField(max_length=18000, trim_whitespace=False)
     step = serializers.IntegerField(min_value=1, max_value=MAX_STEPS)
 
@@ -79,7 +81,7 @@ def reserve_usage(student, kind):
     # Production activation requires the existing shared Redis-backed cache;
     # never silently fall back to a per-container counter or skip on cache failure.
     hour = int(time.time()) // 3600
-    limit, site_limit = {"solve": (4, 60), "narration": (16, 240), "upload": (12, 120)}[kind]
+    limit, site_limit = {"solve": (4, 60), "narration": (40, 240), "upload": (12, 120)}[kind]
     try:
         quotas = caches["math_tutor_quota"]
         for scope, maximum in ((f"student:{student.pk}", limit), ("site", site_limit)):
@@ -242,7 +244,7 @@ class MathTutorView(MathTutorBase):
 
     def get(self, request):
         self.allow_feature()
-        return Response({"eligible": True, "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL)})
+        return Response({"eligible": True, "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
 
     def post(self, request):
         self.allow_feature()
@@ -291,6 +293,30 @@ def read_solution_token(student, token):
         raise PermissionDenied("This lesson is unavailable or has expired. Solve the question again.") from None
 
 
+class GenerationInput(serializers.Serializer):
+    attempt = serializers.UUIDField()
+    solution_token = serializers.CharField(max_length=18000, trim_whitespace=False)
+
+
+@extend_schema(exclude=True)
+class MathTutorGenerationView(MathTutorBase):
+    parser_classes = (JSONParser,)
+
+    def post(self, request):
+        self.allow_feature()
+        from .math_tutor_vault import assets_bucket
+        assets_bucket()
+        if not settings.AMARIS_MATH_TUTOR_SPEECH_MODEL:
+            raise Unavailable()
+        serializer = GenerationInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        fields = serializer.validated_data
+        token = fields["solution_token"]
+        read_solution_token(self.student, token)
+        record, status, created = start_generation(self.student, fields["attempt"], token)
+        return Response({"generation_id": str(record.pk), **status}, status=201 if created else 200)
+
+
 @extend_schema(exclude=True)
 class MathTutorNarrationView(MathTutorBase):
     parser_classes = (JSONParser,)
@@ -302,6 +328,10 @@ class MathTutorNarrationView(MathTutorBase):
         form = NarrationInput(data=request.data)
         form.is_valid(raise_exception=True)
         fields = form.validated_data
+        generation = require_generation(self.student, fields["generation_id"], fields["solution_token"])
+        from .math_tutor_assets import MathTutorAsset
+        if MathTutorAsset.objects.filter(generation=generation, status=MathTutorAsset.Status.READY).exists():
+            raise PermissionDenied("This lesson is already saved. Open it from your library.")
         try:
             result = read_solution_token(self.student, fields["solution_token"])
             narration = result["narration"][fields["step"] - 1]
