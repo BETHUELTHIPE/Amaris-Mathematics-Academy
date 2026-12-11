@@ -200,12 +200,15 @@ def execution_role(iam, log_group):
             "Action": "ssm:GetParameters",
             "Resource": [f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{PARAMETER_ROOT}{name}" for name in PARAMETERS],
         },
-        {
-            "Effect": "Allow",
-            "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
-            "Resource": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{log_group}:log-stream:{FAMILY}/*",
-        },
     ]
+    if log_group:
+        statements.append(
+            {
+                "Effect": "Allow",
+                "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                "Resource": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{log_group}:log-stream:{FAMILY}/*",
+            }
+        )
     iam.put_role_policy(
         RoleName=ROLE,
         PolicyName="AmarisAirflowExecution",
@@ -383,6 +386,7 @@ def main():
     require(re.fullmatch(r"sha256:[a-f0-9]{64}", digest), "Airflow image digest is missing")
     ecs, alb, ec2, rds, iam, ssm = (boto3.client(service) for service in ("ecs", "elbv2", "ec2", "rds", "iam", "ssm"))
     original, web = healthy_web(ecs, alb)
+    print("Both website tasks are healthy on the active staging listener.", flush=True)
     subnets = web["networkConfiguration"]["awsvpcConfiguration"]["subnets"]
     vpcs = {record["VpcId"] for record in ec2.describe_subnets(SubnetIds=subnets)["Subnets"]}
     current = ecs.describe_services(cluster=CLUSTER, services=[ACTIVATION_SERVICE])["services"]
@@ -401,6 +405,7 @@ def main():
     ]
     endpoint = db["Endpoint"]["Address"]
     host, placement = select_host(ecs, ssm, endpoint)
+    print("Selected one of the existing ECS hosts with measured RAM and swap headroom.", flush=True)
     instance_id = host["ec2InstanceId"]
     instance = ec2.describe_instances(InstanceIds=[instance_id])["Reservations"][0]["Instances"][0]
     require(
@@ -410,7 +415,21 @@ def main():
     (group,) = [sg["VpcSecurityGroupId"] for sg in db["VpcSecurityGroups"] if sg["Status"] == "active"]
     taskdef = ecs.describe_task_definition(taskDefinition=original)["taskDefinition"]
     backend = next(c for c in taskdef["containerDefinitions"] if c["name"] == "backend")
-    log_group = backend["logConfiguration"]["options"]["awslogs-group"]
+    existing_logs = backend.get("logConfiguration", {})
+    log_group = (
+        existing_logs.get("options", {}).get("awslogs-group") if existing_logs.get("logDriver") == "awslogs" else None
+    )
+    log_configuration = {"logDriver": "json-file", "options": {"max-size": "5m", "max-file": "2"}}
+    if log_group:
+        log_configuration = {
+            "logDriver": "awslogs",
+            "options": {
+                "awslogs-group": log_group,
+                "awslogs-region": REGION,
+                "awslogs-stream-prefix": FAMILY,
+                "mode": "non-blocking",
+            },
+        }
     role = execution_role(iam, log_group)
     ingress = [
         {
@@ -442,6 +461,7 @@ def main():
             70,
             "PostgreSQL is still unreachable from the selected host",
         )
+        print("Selected host can reach the private PostgreSQL port.", flush=True)
         with private_tunnel(instance_id, endpoint):
             password = bootstrap_db(ssm, db["MasterUserSecret"]["SecretArn"], endpoint)
             image = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{REPO}@{digest}"
@@ -477,15 +497,7 @@ def main():
                             strict=True,
                         )
                     ],
-                    "logConfiguration": {
-                        "logDriver": "awslogs",
-                        "options": {
-                            "awslogs-group": log_group,
-                            "awslogs-region": REGION,
-                            "awslogs-stream-prefix": FAMILY,
-                            "mode": "non-blocking",
-                        },
-                    },
+                    "logConfiguration": log_configuration,
                 }
             ]
             ref = ecs.register_task_definition(
@@ -524,6 +536,7 @@ def main():
             else:
                 ecs.create_service(serviceName=ACTIVATION_SERVICE, launchType="EC2", **options)
             started_service = True
+            print("Airflow ECS service requested. Waiting for a real scheduled run.", flush=True)
 
             def verified_run():
                 require(
