@@ -1,0 +1,74 @@
+name: Deploy approved workflow dashboards to ECS staging
+on:
+  push:
+    branches: [ops/aws-staging-workflow-dashboards-20261211]
+    paths: [.github/workflows/aws-workflow-dashboards-approved-staging.yml]
+permissions: {}
+concurrency:
+  group: amaris-aws-staging-web-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Match passed CI, AWS image, exact rollback boots and release source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pass() {
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" |
+              jq -e --arg sha "$2" --arg path "$3" '.head_sha==$sha and .path==$path and .event=="push" and .status=="completed" and .conclusion=="success"' >/dev/null
+          }
+          pass 48762256488 54b03b7710177a2280b24471d9d3245fb5ea4521 .github/workflows/qa-tutor-workflows.yml
+          pass 48767291480 223f2a1f2b1157b74c91706a32eda4176b29438f .github/workflows/qa-dashboard-release-preflight.yml
+          [[ "$(git rev-parse HEAD:backend)" == f92ddcd79be68827789abbe3bf0b9f22a69246b7 ]]
+          python -m pip install -q boto3==1.44.22
+          python -m py_compile deploy/aws/workflow-dashboards/*.py
+          (cd deploy/aws/workflow-dashboards && python -m unittest -q test_staging_post_test_gate)
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Resolve the two exact artifact manifests
+        run: |
+          set -euo pipefail
+          config() {
+            aws ecr batch-get-image --repository-name amaris-staging-frontend --image-ids "$1" |
+              jq -er --arg digest "$2" '.images | select(length==1) | .[0] | select(.imageId.imageDigest==$digest) | .imageManifest | fromjson | .config.digest'
+          }
+          frontend=sha256:ad6660f4f12987e7350039ad426cd4fc6e8278ef73c9a97610301e8810864443
+          backend=sha256:ce28a7b176e2858e2919ceed5690ccda30990236d0591d59d87348779994071c
+          tag=workflow-dashboards-54b03b7710177a2280b24471d9d3245fb5ea4521
+          printf 'STAGING_FRONTEND_CONFIG=%s\n' "$(config imageDigest="$frontend" "$frontend")" >> "$GITHUB_ENV"
+          printf 'STAGING_DASHBOARD_BACK_CONFIG=%s\n' "$(config imageTag="$tag" "$backend")" >> "$GITHUB_ENV"
+          printf 'STAGING_DASHBOARD_BACK_DIGEST=%s\n' "$backend" >> "$GITHUB_ENV"
+      - name: Roll out all dashboards on the two existing staging hosts
+        id: rollout
+        run: python -u deploy/aws/workflow-dashboards/release.py deploy
+      - name: Recover only this approved pause if still owned
+        if: always() && steps.rollout.outcome != 'skipped'
+        run: python -u deploy/aws/workflow-dashboards/release.py restore-owned-pause
