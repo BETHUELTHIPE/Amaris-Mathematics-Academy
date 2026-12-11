@@ -680,6 +680,7 @@ MONITORING_FLOWER_URL = os.getenv("MONITORING_FLOWER_URL", "").rstrip("/")
 MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
 # Private AI tutoring is deliberately opt-in and separately credentialed.
 AMARIS_MATH_TUTOR_ENABLED = os.getenv("AMARIS_MATH_TUTOR_ENABLED", "").lower() == "true"
+AMARIS_MATH_REFERENCE_DB = os.getenv("AMARIS_MATH_REFERENCE_DB", "").strip()
 AMARIS_MATH_TUTOR_API_KEY = os.getenv("AMARIS_MATH_TUTOR_API_KEY", "")
 AMARIS_MATH_TUTOR_MODEL = os.getenv("AMARIS_MATH_TUTOR_MODEL", "gpt-5-mini")
 AMARIS_MATH_TUTOR_SPEECH_MODEL = os.getenv("AMARIS_MATH_TUTOR_SPEECH_MODEL", "")
