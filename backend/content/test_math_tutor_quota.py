@@ -6,7 +6,7 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from django.core import signing
-from django.db import close_old_connections, connection
+from django.db import close_old_connections, connection, connections
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from rest_framework.exceptions import Throttled
@@ -108,7 +108,7 @@ class MathQuotaConcurrencyTests(TransactionTestCase):
             except Throttled:
                 return None
             finally:
-                close_old_connections()
+                connections.close_all()
 
         with ThreadPoolExecutor(max_workers=8) as executor:
             attempts = list(executor.map(reserve, range(8)))

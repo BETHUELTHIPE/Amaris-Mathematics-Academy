@@ -1,16 +1,20 @@
 import io
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone as utc
+from threading import Barrier
+from unittest import skipUnless
 from unittest.mock import patch
 
-from django.test import SimpleTestCase, override_settings
+from django.db import connection, connections
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
 from pypdf import PdfReader
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from .authentication import SupabaseStudentPrincipal
 from .math_activity_bank import grade_items, make_items, passes, topics, tracks
@@ -201,3 +205,30 @@ class ActivityBankTests(SimpleTestCase):
             else:
                 with self.assertRaises(Unreadable):
                     _read_photo(expected, {})
+
+@override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="fixture",
+                   AMARIS_MATH_ACTIVITY_ENABLED=True)
+@skipUnless(connection.vendor == "postgresql", "Row locks require PostgreSQL")
+class ActivityConcurrencyTests(TransactionTestCase):
+    def test_parallel_starts_leave_only_one_open_and_use_only_one_slot(self):
+        owner = ActivityTests.make_student()
+        barrier = Barrier(8)
+
+        def post(_):
+            try:
+                client = APIClient()
+                client.force_authenticate(SupabaseStudentPrincipal(owner, str(owner.supabase_user_id), owner.email))
+                barrier.wait(timeout=15)
+                return client.post(reverse("student-math-activities"), {
+                    "attempt": str(uuid.uuid4()), "track": "caps-mathematics", "level": "7",
+                    "topic": "number-patterns",
+                }, format="json", secure=True).status_code
+            finally:
+                connections.close_all()
+
+        with (patch("content.math_tutor_views.paid_access", return_value=True),
+              patch("content.math_activity_views._store_activity"),
+              ThreadPoolExecutor(max_workers=8) as pool):
+            outcomes = sorted(pool.map(post, range(8)))
+        self.assertEqual(outcomes, [201] + [400] * 7)
+        self.assertEqual(list(MathTutorActivity.objects.filter(student=owner).values_list("slot", flat=True)), [1])
