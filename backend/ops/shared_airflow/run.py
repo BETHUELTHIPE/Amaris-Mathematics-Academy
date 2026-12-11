@@ -9,6 +9,7 @@ import ipaddress
 import os
 import re
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -232,10 +233,18 @@ def run_sidecar(env):
     # The bundle is immutable for the life of the sidecar. Serialize it before
     # starting the scheduler so parsing and task execution do not overlap.
     check_metadata_migrations(env)
-    commands = (
-        [AIRFLOW, "api-server", "--host", "127.0.0.1", "--port", "8443", "--workers", "1", "--apps", "execution"],
-        [AIRFLOW, "scheduler"],
-    )
+    api_command = [
+        AIRFLOW,
+        "api-server",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8443",
+        "--workers",
+        "1",
+        "--apps",
+        "execution",
+    ]
     children = []
     stopping = False
 
@@ -257,8 +266,27 @@ def run_sidecar(env):
             print("Airflow could not serialize the packaged workflows.", flush=True)
             return 1
         children.clear()
-        for command in commands:
-            children.append(subprocess.Popen(command, env=env, start_new_session=True))
+        api = subprocess.Popen(api_command, env=env, start_new_session=True)
+        children.append(api)
+        # Let the API complete startup before overlapping its memory with the
+        # scheduler and executor. Verify the same TLS identity the tasks use.
+        ready = False
+        deadline = time.monotonic() + 30
+        tls = ssl.create_default_context(cafile=env["AIRFLOW__API__SSL_CA_FILE"])
+        while not stopping and api.poll() is None and time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", 8443), timeout=1) as connection:
+                    with tls.wrap_socket(connection, server_hostname="localhost"):
+                        ready = True
+                break
+            except OSError:
+                time.sleep(0.25)
+        if stopping:
+            return 0
+        if not ready:
+            print("Airflow task API did not start on verified loopback TLS.", flush=True)
+            return 1
+        children.append(subprocess.Popen([AIRFLOW, "scheduler"], env=env, start_new_session=True))
         while not stopping:
             if any(child.poll() is not None for child in children):
                 print("An Airflow sidecar process stopped.", flush=True)
