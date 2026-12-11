@@ -25,7 +25,9 @@ def book_url(url, file_format):
     if (
         p.scheme != "https"
         or p.netloc != "www.siyavula.com"
-        or p.query
+        or (p.query and (p.path, p.query) != (
+            "/downloads/books/maths-lit/Gr10_MathsLit_Learner_Eng_CC-BY.epub", "download=1"
+        ))
         or p.fragment
         or not re.fullmatch(
             rf"/downloads/books/(?:maths|maths-lit)/[A-Za-z0-9_-]+\.{file_format}", p.path
@@ -98,6 +100,10 @@ def download(entry, out):
                 staged.seek(-min(4096, byte_count), os.SEEK_END)
                 if b"%%EOF" not in staged.read():
                     raise ValueError("PDF end marker missing")
+        if entry.get("expected_sha256") and sha.hexdigest() != entry["expected_sha256"]:
+            raise ValueError("download checksum did not match reviewed edition")
+        if entry.get("expected_bytes") and byte_count != entry["expected_bytes"]:
+            raise ValueError("download size did not match reviewed edition")
         os.replace(temp_path, destination)
     finally:
         Path(temp_path).unlink(missing_ok=True)
