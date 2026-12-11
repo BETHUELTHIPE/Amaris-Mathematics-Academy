@@ -1,0 +1,234 @@
+import io
+import json
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone as utc
+from threading import Barrier
+from unittest import skipUnless
+from unittest.mock import patch
+
+from django.db import connection, connections
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+from PIL import Image
+from pypdf import PdfReader
+from rest_framework.test import APIClient, APITestCase
+
+from .authentication import SupabaseStudentPrincipal
+from .math_activity_bank import grade_items, make_items, passes, topics, tracks
+from .math_activity_models import MathTutorActivity
+from .math_activity_views import _read_photo, Unreadable
+from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration
+from .models import StudentRecord
+
+
+@override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="fixture",
+                   AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture", AMARIS_MATH_TUTOR_S3_BUCKET="fixture",
+                   AMARIS_MATH_ACTIVITY_ENABLED=True)
+class ActivityTests(APITestCase):
+    def setUp(self):
+        self.owner = self.make_student()
+        self.other = self.make_student()
+        self.authenticate(self.owner)
+        self.now = datetime(2026, 12, 11, 20, 0, tzinfo=utc.utc)
+        for name, value in (("content.math_tutor_views.paid_access", True), ("django.utils.timezone.now", self.now),
+                            ("content.math_activity_views.reserve_usage", None), ("content.math_activity_views._store_activity", None)):
+            fixture = patch(name, return_value=value)
+            mock = fixture.start()
+            if name == "django.utils.timezone.now":
+                self.clock = mock
+            self.addCleanup(fixture.stop)
+
+    @staticmethod
+    def make_student():
+        ident = uuid.uuid4()
+        return StudentRecord.objects.create(supabase_user_id=ident, email=f"{ident}@example.test")
+
+    def authenticate(self, student):
+        self.client.force_authenticate(SupabaseStudentPrincipal(student, str(student.supabase_user_id), student.email))
+
+    def start(self, attempt=None, **overrides):
+        payload = {"attempt": str(attempt or uuid.uuid4()), "track": "caps-mathematics",
+                   "level": "7", "topic": "number-patterns", **overrides}
+        return self.client.post(reverse("student-math-activities"), payload, format="json", secure=True)
+
+    def test_paid_verified_and_valid_level(self):
+        self.assertEqual(self.start(track="caps-mathematical-literacy", level="7").status_code, 400)
+        with patch("content.math_tutor_views.paid_access", return_value=False):
+            self.assertEqual(self.start().status_code, 403)
+        with self.settings(AMARIS_MATH_ACTIVITY_ENABLED=False):
+            self.assertEqual(self.start().status_code, 503)
+        self.client.force_authenticate(None)
+        self.assertIn(self.start().status_code, (401, 403))
+
+    def test_attempt_idempotence_and_daily_limit(self):
+        attempt = uuid.uuid4()
+        first = self.start(attempt)
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(set(first.data["questions"][0]), {"number", "question"})
+        self.assertEqual(self.start(attempt).data["id"], first.data["id"])
+        self.assertEqual(self.start().status_code, 400)
+        for step in range(1, 5):
+            self.clock.return_value = self.now + timedelta(minutes=13 * step)
+            self.assertEqual(self.start().status_code, 201)
+        self.clock.return_value = self.now + timedelta(minutes=65)
+        denied = self.start()
+        self.assertEqual(denied.status_code, 429, denied.data)
+        self.assertIn("retry-after", denied)
+        self.assertEqual(MathTutorGeneration.objects.count(), 0)
+        self.authenticate(self.other)
+        self.assertEqual(self.start().status_code, 201)
+        self.authenticate(self.owner)
+        self.clock.return_value = datetime(2026, 12, 11, 22, 0, tzinfo=utc.utc)
+        self.assertEqual(self.start().status_code, 201)
+
+    def photo(self):
+        return Asset.objects.create(student=self.owner, kind=Asset.Kind.SOURCE, status=Asset.Status.READY,
+                                    grade="grade-7", topic="number-patterns", key=str(uuid.uuid4()),
+                                    byte_count=100, mime="image/jpeg")
+
+    def mark(self, row, photo):
+        return self.client.post(reverse("student-math-activity-mark"), {"activity": row.pk, "photo": photo.pk},
+                                format="json", secure=True)
+
+    def test_photo_to_exact_mark_corrections_and_pdf_private(self):
+        self.assertEqual(self.start().status_code, 201)
+        row = MathTutorActivity.objects.get()
+        photo = self.photo()
+        jpeg = io.BytesIO()
+        Image.new("RGB", (400, 700), "white").save(jpeg, "JPEG")
+        answers = [item["answer"] for item in row.rubric]
+        answers[-1] += 1
+        objects = {}
+
+        class S3:
+            def put_object(self, *, Key, Body, **kwargs):
+                self.encrypted = kwargs["ServerSideEncryption"]
+                objects[Key] = Body
+            def get_object(self, *, Key, **kwargs):
+                return {"Body": io.BytesIO(objects[Key])}
+
+        @contextmanager
+        def source(student, pk):
+            fake = io.BytesIO(jpeg.getvalue())
+            fake.size = len(jpeg.getvalue())
+            yield photo, fake
+
+        corrections = reverse("student-math-activity-corrections")
+        pdf_url = reverse("student-math-activity-pdf", kwargs={"pk": row.pk})
+        with (patch("content.math_activity_views.private_source", side_effect=source),
+              patch("content.math_activity_views._read_photo", return_value=answers) as vision,
+              patch("content.math_activity_views.s3", return_value=S3())):
+            self.authenticate(self.other)
+            self.assertEqual(self.mark(row, photo).status_code, 404)
+            self.assertEqual(self.client.get(pdf_url, secure=True).status_code, 404)
+            self.authenticate(self.owner)
+            result = self.mark(row, photo)
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(result.data["earned_marks"], 4)
+            self.assertTrue(result.data["passed"])
+            self.assertEqual(self.mark(row, photo).data["earned_marks"], 4)
+            vision.assert_called_once()
+            self.assertEqual(self.client.get(pdf_url, secure=True).status_code, 400)
+            result = self.client.post(corrections, {"activity": row.pk}, format="json", secure=True)
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual([item["number"] for item in result.data["mistakes"]], [5])
+            self.assertTrue(result.data["solution_token"])
+            pdf = self.client.get(pdf_url, secure=True)
+            self.assertEqual(pdf.status_code, 200)
+            self.assertEqual(pdf["Cache-Control"], "private, no-store")
+            extracted = " ".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf.content)).pages)
+            self.assertIn("Amaris Mathematics Academy", extracted)
+            self.assertIn("Result: 4/5", extracted)
+            self.assertIn("Submitted work", extracted)
+            self.assertEqual(len([key for key in objects if key.endswith(".activity.json")]), 1)
+            self.authenticate(self.other)
+            self.assertEqual(self.client.post(corrections, {"activity": row.pk}, format="json", secure=True).status_code, 404)
+            self.assertEqual(self.client.get(pdf_url, secure=True).status_code, 404)
+
+    def test_below_target_reviews_before_a_fresh_same_topic_retry(self):
+        self.assertEqual(self.start().status_code, 201)
+        row = MathTutorActivity.objects.get()
+        row.earned_marks, row.marked_at, row.status = 3, self.now, MathTutorActivity.Status.FINAL
+        row.readings = [item["answer"] + (item["number"] > 3) for item in row.rubric]
+        row.save()
+        locked = self.start()
+        self.assertEqual(locked.status_code, 400)
+        self.assertIn("Review the corrections", str(locked.data))
+        self.assertEqual(self.client.post(reverse("student-math-activity-corrections"), {"activity": row.pk},
+                                          format="json", secure=True).status_code, 200)
+        self.assertEqual(self.start(topic="linear-equations").status_code, 400)
+        next_item = self.start()
+        self.assertEqual(next_item.status_code, 201)
+        self.assertNotEqual(next_item.data["questions"], [{"number": item["number"], "question": item["question"]}
+                                                          for item in row.rubric])
+
+    def test_expiry_does_not_create_fail(self):
+        self.assertEqual(self.start().status_code, 201)
+        row = MathTutorActivity.objects.get()
+        self.clock.return_value = self.now + timedelta(minutes=13)
+        with patch("content.math_activity_views._read_photo") as vision:
+            self.assertEqual(self.mark(row, self.photo()).status_code, 400)
+            vision.assert_not_called()
+        row.refresh_from_db()
+        self.assertIsNone(row.earned_marks)
+        self.assertIsNone(row.marked_at)
+
+
+class ActivityBankTests(SimpleTestCase):
+    def test_valid_combinations_generate_five_unique_numbered_items(self):
+        for track, levels in tracks().items():
+            for level in levels:
+                for topic in topics(track, level):
+                    first = make_items(track, level, topic, uuid.UUID(int=1))
+                    second = make_items(track, level, topic, uuid.UUID(int=2))
+                    self.assertNotEqual(first, second)
+                    self.assertEqual([question["number"] for question in first], [1, 2, 3, 4, 5])
+                    answers = [question["answer"] for question in first]
+                    self.assertEqual(grade_items(first, answers), 5)
+                    with self.assertRaises(ValueError):
+                        grade_items(first, answers[:-1])
+                    self.assertTrue(passes(4, 5))
+                    self.assertFalse(passes(3, 5))
+
+    @patch("content.math_activity_views.provider")
+    def test_unclear_missing_duplicate_and_unconfirmed_symbols_are_not_marks(self, provider):
+        expected = [{"number": i} for i in range(1, 6)]
+        clean = [{"number": i, "final": i + 10, "clear": True} for i in range(1, 6)]
+        for answers in [clean, clean[:-1], [*clean[:-1], dict(clean[0])], [*clean[:-1], {"number": 5, "final": None, "clear": False}]]:
+            provider.return_value = json.dumps({"status": "completed", "output": [{"type": "message", "content":
+                [{"type": "output_text", "text": json.dumps({"answers": answers})}]}]})
+            if answers == clean:
+                self.assertEqual(_read_photo(expected, {}), [11, 12, 13, 14, 15])
+            else:
+                with self.assertRaises(Unreadable):
+                    _read_photo(expected, {})
+
+@override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="fixture",
+                   AMARIS_MATH_ACTIVITY_ENABLED=True)
+@skipUnless(connection.vendor == "postgresql", "Row locks require PostgreSQL")
+class ActivityConcurrencyTests(TransactionTestCase):
+    def test_parallel_starts_leave_only_one_open_and_use_only_one_slot(self):
+        owner = ActivityTests.make_student()
+        barrier = Barrier(8)
+
+        def post(_):
+            try:
+                client = APIClient()
+                client.force_authenticate(SupabaseStudentPrincipal(owner, str(owner.supabase_user_id), owner.email))
+                barrier.wait(timeout=15)
+                return client.post(reverse("student-math-activities"), {
+                    "attempt": str(uuid.uuid4()), "track": "caps-mathematics", "level": "7",
+                    "topic": "number-patterns",
+                }, format="json", secure=True).status_code
+            finally:
+                connections.close_all()
+
+        with (patch("content.math_tutor_views.paid_access", return_value=True),
+              patch("content.math_activity_views._store_activity"),
+              ThreadPoolExecutor(max_workers=8) as pool):
+            outcomes = sorted(pool.map(post, range(8)))
+        self.assertEqual(outcomes, [201] + [400] * 7)
+        self.assertEqual(list(MathTutorActivity.objects.filter(student=owner).values_list("slot", flat=True)), [1])

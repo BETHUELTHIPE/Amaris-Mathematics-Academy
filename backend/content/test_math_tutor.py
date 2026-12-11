@@ -47,6 +47,32 @@ class MathTutorTests(APITestCase):
         self.solve = reverse("student-math-tutor")
         self.narrate = reverse("student-math-tutor-narration")
 
+    @override_settings(AMARIS_MATH_REFERENCE_DB="/tmp/approved-amaris-reference.sqlite")
+    @patch("content.math_tutor_views.reserve_usage")
+    @patch("content.math_tutor_views.provider", return_value=provider_answer())
+    @patch("content.math_tutor_views.find_references")
+    def test_selected_reference_context_and_metadata_are_private(self, refs, provider, _quota):
+        self.pay(self.student)
+        self.sign_in(self.student)
+        refs.return_value = [{"edition": "fixture", "title": "Synthetic book",
+                              "url": "https://example.test/textbook", "section": "algebra",
+                              "license_url": "https://creativecommons.org/licenses/by/3.0/",
+                              "excerpt": "Synthetic reference excerpt."}]
+        body = {"question": "2x+3=11", "grade": "grade-12", "topic": "Algebra"}
+        old = self.client.post(self.solve, body, format="json", secure=True)
+        self.assertEqual(old.status_code, 200)
+        refs.assert_not_called()
+        response = self.client.post(self.solve, {**body, "reference_subject": "mathematics"},
+                                    format="json", secure=True)
+        refs.assert_called_once_with("/tmp/approved-amaris-reference.sqlite", curriculum="caps",
+                                     grade=12, subject="mathematics", language="en", topic="Algebra")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+        self.assertEqual(response.data["related_references"][0]["edition"], "fixture")
+        self.assertNotIn("excerpt", response.data["related_references"][0])
+        self.assertIn("Synthetic reference excerpt.", str(provider.call_args.args[1]))
+        self.assertFalse(provider.call_args.args[1]["store"])
+
     def make_student(self, name):
         return StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email=f"{name}@example.test",
                                             first_name=name, last_name="Fixture")
