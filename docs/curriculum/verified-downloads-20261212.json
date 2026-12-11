@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "verified_on": "2026-12-12",
+  "files": {
+    "caps-mathematics-7a-en-learner-pdf": {
+      "sha256": "e9388289941dd3afe0e25583c75fac0e758dd121f987a95a3c4a8695bee31c78",
+      "bytes": 32791794
+    },
+    "caps-mathematics-7b-en-learner-pdf": {
+      "sha256": "7bafcbd6d67893c348d877a2f0d740358171bc64cb8d38a0916eea4180f0133f",
+      "bytes": 44233612
+    },
+    "caps-mathematics-8a-en-learner-pdf": {
+      "sha256": "1249def569c9b3be39a34f195268f43e7fe942510bd8561932ebdc018bdcba7d",
+      "bytes": 21275323
+    },
+    "caps-mathematics-8b-en-learner-pdf": {
+      "sha256": "ecc36d431856c1f978e5c4019efc4b687456e3111b111d3a2a05f644706af58a",
+      "bytes": 50509992
+    },
+    "caps-mathematics-9a-en-learner-pdf": {
+      "sha256": "c925110964dfe43ddf06c0a8dfebcda0a8e75e315105550400d577dfdc0e887c",
+      "bytes": 30508282
+    },
+    "caps-mathematics-9b-en-learner-pdf": {
+      "sha256": "c19200ebf91c97ce1ed133829551a913f7603f4df133bb9aa9d9d8ef903d1a10",
+      "bytes": 34021839
+    },
+    "caps-mathematics-10-en-learner-epub": {
+      "sha256": "881f0968936e797a6f0fa4df305b92641c52add3812871ae39a791c2ee1e4a99",
+      "bytes": 49009925
+    },
+    "caps-mathematics-10-en-learner-pdf": {
+      "sha256": "c85561eca415a2c4288388f313e0a62a5a25fc8a21c12b7351e13866cfe4453c",
+      "bytes": 7089873
+    },
+    "caps-mathematics-10-en-teacher-pdf": {
+      "sha256": "e2033fc734f59a24cac59f374b52b15f62bf0b2b89f36b37cac3cf5c4e6282f1",
+      "bytes": 5914970
+    },
+    "caps-mathematics-11-en-learner-epub": {
+      "sha256": "45be47abfdb209bad368522c49643dc431d285d6b0a8261da55d0b597c7db807",
+      "bytes": 34751539
+    },
+    "caps-mathematics-11-en-learner-pdf": {
+      "sha256": "2faceec6b4d10589482d26f7f99e7c2e085237963385fcac36448a36e7fcbd1a",
+      "bytes": 11284036
+    },
+    "caps-mathematics-11-en-teacher-pdf": {
+      "sha256": "91963686ea081ff602f74b423d102b0fdadef4ae389cc3d941908413fedfcb0c",
+      "bytes": 7790775
+    },
+    "caps-mathematics-12-en-learner-epub": {
+      "sha256": "0d7554f2d0df805133f3be38a3a5ffe20e5963fd5318e40e77c63490a413adc8",
+      "bytes": 40361251
+    },
+    "caps-mathematics-12-en-learner-pdf": {
+      "sha256": "5193bd2250426d53fbee2b26a2baca0e06acb20495af19cce13b052e099f8d13",
+      "bytes": 5015777
+    },
+    "caps-mathematics-12-en-teacher-pdf": {
+      "sha256": "614af6191a57b9515fc8edf13a33c19977369c1c48d4ca26c1b291699f5440cb",
+      "bytes": 4446866
+    },
+    "caps-mathematical_literacy-10-en-learner-pdf": {
+      "sha256": "e0a81781afa9890d510fea0a792786b446e9a493f85bf48daae5ca2eb0eae1f5",
+      "bytes": 16480442
+    },
+    "caps-mathematical_literacy-10-en-teacher-pdf": {
+      "sha256": "2842778567b1f404915e06cf596bf7172a15cb7e8449f9a266d8d2e61cd28517",
+      "bytes": 6839002
+    },
+    "caps-mathematics-7a-af-learner-pdf": {
+      "sha256": "79fe6f2b1e43816ed13a1a95bd0753c599f2294db8b66e073beaa441b9465106",
+      "bytes": 33166784
+    },
+    "caps-mathematics-7b-af-learner-pdf": {
+      "sha256": "bd6d5ddc90920d695aff7fd46535f828af90fc9a014b0df77c759980125050e9",
+      "bytes": 44285193
+    },
+    "caps-mathematics-8a-af-learner-pdf": {
+      "sha256": "7d20c52c06ff8c284ef80ee6de807385f321d02d04b2fc5c7b28f21af4120157",
+      "bytes": 21967057
+    },
+    "caps-mathematics-8b-af-learner-pdf": {
+      "sha256": "501383efa25d11adb1e67558e6d188b17686a885b921d878ca5a11cea5f40a58",
+      "bytes": 51130231
+    },
+    "caps-mathematics-9a-af-learner-pdf": {
+      "sha256": "575735536b1f8762e327220b91416d1d0f9fef59304f4d6118fc786f1d2ac251",
+      "bytes": 30739385
+    },
+    "caps-mathematics-9b-af-learner-pdf": {
+      "sha256": "e76e395b86d21c58e580cbfe2567bdc21a3cf081b84dd52c92390f4ab1256a0c",
+      "bytes": 34183853
+    },
+    "caps-mathematics-10-af-learner-epub": {
+      "sha256": "cf8f9b23826d4453c0dfc9b15ddbdf4bbed6066799082d0b2173c7e19852530c",
+      "bytes": 55132297
+    },
+    "caps-mathematics-10-af-learner-pdf": {
+      "sha256": "f494a649206be790886147fd0748654f62505c7a5faa776023669d61290c3b3c",
+      "bytes": 7110233
+    },
+    "caps-mathematics-10-af-teacher-pdf": {
+      "sha256": "14c0c65ab9bc0869768541e5a9fcfa363fcacfb82f60fe15899e401a07c0d57a",
+      "bytes": 6083997
+    },
+    "caps-mathematics-11-af-learner-epub": {
+      "sha256": "f2ab08eec696f6ad6cb979e376374d9d567a67ea091aa73d9d3a50b6fb102750",
+      "bytes": 34713043
+    },
+    "caps-mathematics-11-af-learner-pdf": {
+      "sha256": "76eba8f86ae972644241f0569357c9c9c211b9152e5163de540ab855a114fffa",
+      "bytes": 11343243
+    },
+    "caps-mathematics-11-af-teacher-pdf": {
+      "sha256": "5384db5f91112ade333aac3020f3a425f31a8b5f8eca6082938b534f2682831b",
+      "bytes": 8339038
+    },
+    "caps-mathematics-12-af-learner-epub": {
+      "sha256": "cb5b1f826c7e20d57770cf881f13eb66d5d4a247105b990cc4419ed342d5eb82",
+      "bytes": 40330086
+    },
+    "caps-mathematics-12-af-learner-pdf": {
+      "sha256": "93afc37dc0ef15c9c1b673f951463489a88e4a8d2328e850ef94ab6e4e2eb10d",
+      "bytes": 4952883
+    },
+    "caps-mathematics-12-af-teacher-pdf": {
+      "sha256": "89d0e898597a8a3463f9cd57d21af183e1ba11c72b4e24de7dc62b91d79b9fc0",
+      "bytes": 5027230
+    },
+    "caps-mathematical_literacy-10-af-learner-epub": {
+      "sha256": "40eb8a505b6555075c4c096a00d2b96d38e2a51bd9045f6ee0b5be2ff1eaa521",
+      "bytes": 131827281
+    },
+    "caps-mathematical_literacy-10-af-learner-pdf": {
+      "sha256": "451752313275c4952274dbf9fcdd122fc691af6ff056a25a086f5059b0ef42fb",
+      "bytes": 13705400
+    },
+    "caps-mathematical_literacy-10-af-teacher-pdf": {
+      "sha256": "d28408f10203bece2897f8c717f36bdef64c836d6e8f25a31ee8902e1427d783",
+      "bytes": 6997454
+    },
+    "caps-mathematical_literacy-10-en-learner-epub": {
+      "sha256": "7a051f72369c34a7a6335afb1a985930e61ccb169df26bd4db9da5b639cd32a8",
+      "bytes": 128728746
+    }
+  }
+}
