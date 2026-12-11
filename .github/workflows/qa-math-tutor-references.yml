@@ -27,6 +27,7 @@ jobs:
       DJANGO_DEBUG: 'true'
       ENVIRONMENT: development
       DATABASE_URL: postgresql://amaris:isolated-only@127.0.0.1:5432/amaris
+      DATABASE_CONN_MAX_AGE: '0'
       DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
       DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
     steps:
