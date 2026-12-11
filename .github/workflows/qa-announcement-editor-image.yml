@@ -44,7 +44,7 @@ jobs:
         with:
           ref: '82e289c3f2d227833d734db355bf0d1fa25b894e'
           persist-credentials: false
-      - name: Build the narrow overlay of the verified runtime base image
+      - name: Build the exact candidate from source without the retired base manifest
         id: base
         run: |
           set -euo pipefail
@@ -54,21 +54,7 @@ jobs:
           image=$(aws ecs describe-task-definition --task-definition "$td" --query 'taskDefinition.containerDefinitions[?name==`backend`].image | [0]' --output text)
           [[ "$image" == "$registry/"*'@sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1' ]]
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
-          mkdir -p "$RUNNER_TEMP/announcement-build"
-          for file in amaris_cms/settings.py content/admin.py content/models.py content/views.py content/services/announcement_storage.py content/migrations/0033_announcement_storage_state.py; do
-            install -D -m 0644 "backend/$file" "$RUNNER_TEMP/announcement-build/$file"
-          done
-          cat > "$RUNNER_TEMP/announcement-build/Dockerfile" <<'DOCKER'
-          ARG BASE_IMAGE
-          FROM ${BASE_IMAGE}
-          COPY --chown=amaris:amaris amaris_cms/settings.py /app/amaris_cms/settings.py
-          COPY --chown=amaris:amaris content/admin.py /app/content/admin.py
-          COPY --chown=amaris:amaris content/models.py /app/content/models.py
-          COPY --chown=amaris:amaris content/views.py /app/content/views.py
-          COPY --chown=amaris:amaris content/services/announcement_storage.py /app/content/services/announcement_storage.py
-          COPY --chown=amaris:amaris content/migrations/0033_announcement_storage_state.py /app/content/migrations/0033_announcement_storage_state.py
-          DOCKER
-          docker build --platform linux/arm64 --build-arg "BASE_IMAGE=$image" --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" -t announcement-staging:verified "$RUNNER_TEMP/announcement-build"
+          docker build --platform linux/arm64 -f backend/Dockerfile --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" -t announcement-staging:verified backend
           [[ "$(docker image inspect announcement-staging:verified --format '{{.Architecture}}')" == arm64 ]]
           docker run --rm --network none --entrypoint python announcement-staging:verified -m compileall -q /app/content /app/amaris_cms
           repo=${image#"$registry/"}
