@@ -394,7 +394,7 @@ export function getStudentHomework(reference: string): Promise<{assigned: boolea
 
 export async function requestStudentMathTutor(action: "access" | "solve" | "narration" | "generation", body?: Blob, contentType?: string) {
   if (__E2E_SYNTHETIC_STUDENT__ && action === "access") {
-    return Response.json({ eligible: true, narration: true, videos_limit: 5, videos_remaining: 5, videos_reset_at: "2100-01-01T00:00:00+02:00" });
+    return Response.json({ eligible: true, activities: true, narration: true, videos_limit: 5, videos_remaining: 5, videos_reset_at: "2100-01-01T00:00:00+02:00" });
   }
   const token = await accessToken();
   const endpoint = action === "narration" || action === "generation" ? `/student/math-tutor/${action}/` : "/student/math-tutor/";
@@ -426,5 +426,13 @@ export async function requestStudentMathVault(path: string, method: "GET" | "POS
     redirect: "error",
     // Do not cut off a legitimate long-lived video stream after a wall-clock timeout.
     signal: method === "GET" && path.endsWith("/watch/") ? options.signal : AbortSignal.timeout(39_000),
+  });
+}
+
+export async function requestStudentMathActivity(path: string, method: "GET" | "POST", body?: Blob) {
+  const token = await accessToken();
+  return fetch(cmsBaseUrl() + "/student/math-tutor/activities/" + (path ? path + "/" : ""), {
+    method, headers: { Authorization: "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(90_000),
   });
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { MathActivityPanel } from "@/components/site/math-activity-panel";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
@@ -9,6 +10,7 @@ import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/ma
 type Step = WhiteboardStep & { latex: string };
 type Answer = {
   status: "solved" | "clarify";
+  corrections?: boolean;
   question?: string;
   clarification?: string;
   steps?: Step[];
@@ -38,7 +40,8 @@ function problemError(status: number, payload: Record<string, unknown>) {
 type Quota = { limit: number; remaining: number; resetAt: string | null };
 type Attempt = { key: string; generationId?: string; recording?: { blob: Blob; extension: string } };
 
-export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOffset, owner }: {
+export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, saved, initialOffset, owner }: {
+  canPractise?: boolean;
   canNarrate: boolean;
   initialQuota: Quota;
   saved: VaultItem[];
@@ -78,6 +81,8 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
     return () => window.clearTimeout(timer);
   }, [quota.resetAt]);
   const workspace = useRef<HTMLDivElement>(null);
+  const output = useRef<HTMLElement>(null);
+  useEffect(() => { if (answer?.corrections) output.current?.scrollIntoView({ block: "nearest" }); }, [answer]);
   const player = useRef<HTMLDivElement>(null);
   useEffect(() => { if (video) player.current?.scrollIntoView({ block: "nearest" }); }, [video]);
   useEffect(() => { workspace.current?.setAttribute("data-ready", "true"); }, []);
@@ -250,10 +255,22 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
         </fieldset>
       </form>
     </section>
+    {canPractise && <MathActivityPanel onExplain={canNarrate ? (item, result) => {
+      if (action.current) return;
+      attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
+      setGrade(item.track.startsWith("caps") ? "grade-" + item.level : "tvet");
+      setTopic(item.topic);
+      setAnswer({ status: "solved", corrections: true, question: "Let’s clear up these mistakes",
+        answer: "Try a new question on the same topic when you’re ready.", check: "Review the method before starting your next activity.",
+        steps: result.mistakes.map(mistake => ({
+          title: "Question " + mistake.number, explanation: mistake.steps.join(" "), board: "Correct answer: " + mistake.answer,
+          narration: "", latex: "",
+        })), solution_token: result.solution_token ?? undefined });
+    } : undefined} />}
     {notice && <p role="status" className="rounded-xl bg-[#eaf3ff] p-4 text-[#0b2347]">{notice}</p>}
     {error && <p role="alert" className="rounded-xl bg-[#fff1ee] p-4 text-[#812416]">{error}</p>}
     {answer?.status === "clarify" && <p role="status" className="rounded-xl border border-[#ced9e8] bg-white p-4 text-[#0b2347]">{answer.clarification}</p>}
-    {answer?.status === "solved" && <section className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-output">
+    {answer?.status === "solved" && <section ref={output} className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-output">
       <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">02 · Step-by-step solution</p>
       <h2 id="math-output" className="mt-2 text-2xl font-bold text-[#0b2347]">{answer.question}</h2>
       {answer.pages && <p className="mt-2 text-sm text-[#455775]">PDF pages {answer.pages[0]} to {answer.pages[1]} of {answer.pages[2]}.</p>}
