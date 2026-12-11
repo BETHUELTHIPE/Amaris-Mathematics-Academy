@@ -181,6 +181,8 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
     </div>}
     {busy && <p role="status">{busy}</p>}
     {error && <p role="alert" className="rounded-lg bg-[#fff1ee] p-3 text-[#812416]">{error}</p>}
+    {!state && error && <button type="button" className={button} disabled={Boolean(busy)}
+      onClick={() => void run(refresh, "Loading class activities…")}>Retry loading activities</button>}
     {marked && <div className="space-y-3 rounded-xl bg-[#f4f8f2] p-4">
       <h3 className="font-bold">{held(marked) ? "Original score:" : "Your score:"} {marked.earned_marks}/{marked.possible_marks}</h3>
       {!held(marked) && <p>{marked.passed ? "You reached our 80% practice target. Well done." : "You haven’t reached the practice target yet. Let’s work through the mistakes together, then try fresh questions on the same topic."}</p>}
