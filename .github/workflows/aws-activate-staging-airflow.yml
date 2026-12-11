@@ -61,7 +61,7 @@ jobs:
     environment: {name: staging, deployment: false}
     permissions: {contents: read, id-token: write}
     outputs:
-      digest: ${{ steps.publish.outputs.digest }}
+      digest: ${{ steps.reuse.outputs.digest || steps.publish.outputs.digest }}
     services:
       postgres:
         image: postgres:17-alpine
@@ -75,10 +75,19 @@ jobs:
           --health-retries 10
     env:
       AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      VERIFIED_IMAGE_SOURCE: 457cbfcaa8675ebeb7d858597bb1c33d34ea774d
+      VERIFIED_IMAGE_DIGEST: sha256:29b5f47eb5fee1d68bea66a577b2cea86d4bef7b75210f11caf02eba65d218dc
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, fetch-depth: 8}
+      - name: Match the exact backend tree that already passed the memory test and scan
+        id: image_source
+        run: |
+          if previous_tree=$(git rev-parse --verify "$VERIFIED_IMAGE_SOURCE:backend" 2>/dev/null) && [[ "$previous_tree" == "$(git rev-parse HEAD:backend)" ]]; then
+            printf 'matches=true\n' >> "$GITHUB_OUTPUT"
+          fi
       - name: Build the ARM64 sidecar that passed the bounded-memory smoke test
+        if: steps.image_source.outputs.matches != 'true'
         run: |
           docker build --build-arg AMARIS_IMAGE_VARIANT=shared-airflow \
             --build-arg AMARIS_AIRFLOW_INCLUDE_FAB=false \
@@ -86,6 +95,7 @@ jobs:
             -t amaris-airflow:sidecar-ci backend
           test "$(docker image inspect amaris-airflow:sidecar-ci --format '{{.Architecture}}')" = arm64
       - name: Verify the exact image starts within 416 MiB RAM and 128 MiB swap
+        if: steps.image_source.outputs.matches != 'true'
         env:
           AMARIS_QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
@@ -99,6 +109,7 @@ jobs:
           python3 -u backend/tests/airflow_sidecar_memory.py
           jq -e 'any(.[]; .passed and .limit_mib == 416 and .swap_limit_mib == 128)' airflow-sidecar-memory.json
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        if: steps.image_source.outputs.matches != 'true'
         with:
           image-ref: amaris-airflow:sidecar-ci
           format: table
@@ -123,6 +134,7 @@ jobs:
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
       - name: Publish the scanned image to the existing private registry
+        if: steps.image_source.outputs.matches != 'true'
         id: publish
         run: |
           set -euo pipefail
@@ -136,6 +148,15 @@ jobs:
           digest=$(aws ecr describe-images --repository-name "$IMAGE_REPOSITORY" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'AIRFLOW_STAGING_IMAGE %s %s\n' "$GITHUB_SHA" "$digest"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Confirm the existing sealed ARM64 image in ECR
+        if: steps.image_source.outputs.matches == 'true'
+        id: reuse
+        run: |
+          set -euo pipefail
+          digest=$(aws ecr describe-images --repository-name "$IMAGE_REPOSITORY" --image-ids "imageTag=airflow-activation-$VERIFIED_IMAGE_SOURCE" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" == "$VERIFIED_IMAGE_DIGEST" ]]
+          printf 'REUSE_VERIFIED_AIRFLOW_IMAGE %s %s\n' "$VERIFIED_IMAGE_SOURCE" "$digest"
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
   activate:

@@ -68,18 +68,49 @@ def healthy_web(ecs, alb):
         not web["pendingCount"] and len(web["deployments"]) == 1,
         "Staging website is deploying",
     )
-    groups = [row["targetGroupArn"] for row in web["loadBalancers"]]
-    require(groups, "Staging website target groups are missing")
+    task_refs = ecs.list_tasks(cluster=CLUSTER, serviceName=WEB, desiredStatus="RUNNING")["taskArns"]
+    tasks = ecs.describe_tasks(cluster=CLUSTER, tasks=task_refs)["tasks"]
     require(
-        all(
-            sum(
-                t["TargetHealth"]["State"] == "healthy"
-                for t in alb.describe_target_health(TargetGroupArn=g)["TargetHealthDescriptions"]
-            )
-            >= 2
-            for g in groups
+        len(tasks) == 2
+        and all(
+            t.get("healthStatus") == "HEALTHY"
+            and t["lastStatus"] == "RUNNING"
+            and t["taskDefinitionArn"] == web["taskDefinition"]
+            for t in tasks
         ),
-        "Staging website target health is below two replicas",
+        "Staging ECS has fewer than two healthy website tasks",
+    )
+    ips = {
+        v["value"]
+        for t in tasks
+        for a in t.get("attachments", [])
+        if a["type"] == "ElasticNetworkInterface" and a["status"] == "ATTACHED"
+        for v in a["details"]
+        if v["name"] == "privateIPv4Address"
+    }
+    (load_balancer,) = web["loadBalancers"]
+    rule_arn = load_balancer.get("advancedConfiguration", {}).get("productionListenerRule")
+    groups = [load_balancer["targetGroupArn"]]
+    if rule_arn:
+        (rule,) = alb.describe_rules(RuleArns=[rule_arn])["Rules"]
+        (forward,) = [action for action in rule["Actions"] if action["Type"] == "forward"]
+        if "ForwardConfig" in forward:
+            groups = [
+                target["TargetGroupArn"]
+                for target in forward["ForwardConfig"]["TargetGroups"]
+                if target.get("Weight", 1) > 0
+            ]
+        else:
+            groups = [forward["TargetGroupArn"]]
+    (active_group,) = groups
+    live_targets = {
+        row["Target"]["Id"]
+        for row in alb.describe_target_health(TargetGroupArn=active_group)["TargetHealthDescriptions"]
+        if row["TargetHealth"]["State"] == "healthy" and row["Target"]["Port"] == load_balancer["containerPort"]
+    }
+    require(
+        len(ips) == 2 and live_targets == ips,
+        "The active staging listener does not route to both healthy website tasks",
     )
     return web["taskDefinition"], web
 
