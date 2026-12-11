@@ -112,5 +112,53 @@ jobs:
                               print("TASK_ROLE_SIMULATION", field, check["EvalActionName"], check["EvalDecision"])
                       except ClientError as exc:
                           print("TASK_ROLE_SIMULATION", field, exc.response["Error"]["Code"])
+          d = ecs.describe_task_definition(taskDefinition=detail["services"][0]["taskDefinition"])["taskDefinition"]
+          role = d["taskRoleArn"].rsplit("/", 1)[-1]
+          print("ROLE_IS_STAGING_NAMED", "stag" in role.lower())
+          c = next(x for x in d["containerDefinitions"] if x["name"] in {"backend", "django"})
+          bucket = next(x["value"] for x in c["environment"] if x["name"] == "AMARIS_HOMEWORK_S3_BUCKET")
+          iam = boto3.client("iam")
+          import hashlib, json
+          import re
+          def summary(doc):
+              body = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+              print("POLICY_SHA256", hashlib.sha256(body.encode()).hexdigest())
+              def resources(raw):
+                  vals = raw if isinstance(raw, list) else [raw] if raw else []
+                  return [re.sub(r"arn:aws:s3:::[^/]+", "arn:aws:s3:::<OTHER_BUCKET>",
+                                 x.replace(f"arn:aws:s3:::{bucket}", "arn:aws:s3:::<TARGET>"), count=1)
+                          if not x.startswith(f"arn:aws:s3:::{bucket}") else x.replace(f"arn:aws:s3:::{bucket}", "arn:aws:s3:::<TARGET>", 1)
+                          for x in vals if x.startswith("arn:aws:s3:::") or x == "*"]
+              for st in doc["Statement"]:
+                  acts = st.get("Action", st.get("NotAction", []))
+                  acts = [acts] if isinstance(acts, str) else acts
+                  if any(a.startswith("s3:") or a == "*" for a in acts) or st.get("NotAction"):
+                      print("STATEMENT", st.get("Sid", "<none>"), st["Effect"], acts,
+                            "resource", resources(st.get("Resource")), "not_resource", resources(st.get("NotResource")),
+                            "conditions", {k: sorted(v) for k,v in st.get("Condition", {}).items()})
+          for look in ("get_role", "list_role_policies", "list_attached_role_policies"):
+              try:
+                  info = getattr(iam, look)(RoleName=role)
+                  if look == "get_role":
+                      print("ROLE_HAS_PERMISSIONS_BOUNDARY", bool(info["Role"].get("PermissionsBoundary")))
+                  elif look == "list_attached_role_policies":
+                      print("ATTACHED_POLICY_NAMES", [p["PolicyName"] for p in info["AttachedPolicies"]])
+                  else:
+                      for p in info["PolicyNames"]:
+                          print("INLINE_POLICY", p)
+                          try:
+                              summary(iam.get_role_policy(RoleName=role, PolicyName=p)["PolicyDocument"])
+                          except ClientError as ex:
+                              print("INLINE_READ", ex.response["Error"]["Code"])
+              except ClientError as ex:
+                  print("ROLE_READ", look, ex.response["Error"]["Code"])
+          simulation = iam.simulate_principal_policy(PolicySourceArn=d["taskRoleArn"],
+                ResourceArns=[f"arn:aws:s3:::{bucket}/students/math-tutor/v1/qa-canary/grade-10/qa/fixture"],
+                ActionNames=["s3:GetObject", "s3:PutObject", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload"],
+                ContextEntries=[{"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"}])
+          for result in simulation["EvaluationResults"]:
+              sources = [(m["SourcePolicyType"], m["SourcePolicyId"],m.get("StartPosition")) for m in result["MatchedStatements"]]
+              print("SIMULATION_DIAG", result["EvalActionName"], result["EvalDecision"], sources, "missing", result.get("MissingContextValues",[]),
+                    "guardrails", result.get("OrganizationsDecisionDetail"), result.get("PermissionsBoundaryDecisionDetail"))
           print("READ_ONLY_NO_CHANGES")
           PY
