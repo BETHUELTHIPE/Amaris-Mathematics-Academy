@@ -160,5 +160,51 @@ jobs:
               sources = [(m["SourcePolicyType"], m["SourcePolicyId"],m.get("StartPosition")) for m in result["MatchedStatements"]]
               print("SIMULATION_DIAG", result["EvalActionName"], result["EvalDecision"], sources, "missing", result.get("MissingContextValues",[]),
                     "guardrails", result.get("OrganizationsDecisionDetail"), result.get("PermissionsBoundaryDecisionDetail"))
+          account = "110156539003"
+          for name, tail in (("existing_homework","homework/qa-fictional.pdf"), ("new_classroom","students/math-tutor/v1/qa-fictional.pdf")):
+              requests = iam.simulate_principal_policy(PolicySourceArn=d["taskRoleArn"],
+                    ResourceArns=[f"arn:aws:s3:::{bucket}/{tail}"],
+                    ActionNames=["s3:GetObject", "s3:PutObject"],
+                    ContextEntries=[{"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"}])
+              for result in requests["EvaluationResults"]:
+                  print("BASELINE_SIM", name, result["EvalActionName"], result["EvalDecision"],
+                        result.get("OrganizationsDecisionDetail"), result.get("MissingContextValues", []))
+          org = boto3.client("organizations", region_name="us-east-1")
+          try:
+              o = org.describe_organization()["Organization"]
+              print("ORGANIZATION_CURRENT_ACCOUNT_IS_MANAGEMENT", o.get("ManagementAccountId", o.get("MasterAccountId")) == account)
+          except ClientError as ex:
+              print("ORGANIZATION_READ", "describe", ex.response["Error"]["Code"])
+          try:
+              current = account
+              levels = []
+              for i in range(7):
+                  ls = org.list_policies_for_target(TargetId=current, Filter="SERVICE_CONTROL_POLICY")
+                  levels.append(len(ls["Policies"]))
+                  for p in ls["Policies"]:
+                      print("ORGANIZATION_SCP", "hierarchy level", i, "AWS managed", p["AwsManaged"])
+                      if not p["AwsManaged"]:
+                          policy = org.describe_policy(PolicyId=p["Id"])["Policy"]
+                          body = json.loads(policy["Content"])
+                          def shape(statement):
+                              acts = statement.get("Action", statement.get("NotAction", []))
+                              if isinstance(acts, str):
+                                  acts = [acts]
+                              return {"sid": statement.get("Sid"), "effect": statement.get("Effect"),
+                                      "has_s3_scope": any(a.lower().startswith("s3:") or a == "*" for a in acts),
+                                      "conditional": bool(statement.get("Condition")),
+                                      "commonly_restricts_resources": bool(statement.get("NotResource"))}
+                          print("ORGANIZATION_SCP_SHAPE", [shape(st) for st in body["Statement"]])
+                  if ls.get("NextToken"):
+                      raise RuntimeError("Organization readback was incomplete")
+                  if current.startswith("r-"):
+                      break
+                  parents = org.list_parents(ChildId=current)["Parents"]
+                  if not parents:
+                      break
+                  current = parents[0]["Id"]
+              print("ORGANIZATION_HIERARCHY_SCP_COUNTS", levels)
+          except ClientError as ex:
+              print("ORGANIZATION_READ", "hierarchy", ex.response["Error"]["Code"])
           print("READ_ONLY_NO_CHANGES")
           PY
