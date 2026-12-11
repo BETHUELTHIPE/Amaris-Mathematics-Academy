@@ -45,7 +45,7 @@ jobs:
           python -m pip install -q boto3==1.44.22
           python - <<'PY'
           import boto3, json
-          e=boto3.client('ecs'); b=boto3.client('s3'); ec2=boto3.client('ec2')
+          e=boto3.client('ecs'); b=boto3.client('s3'); ec2=boto3.client('ec2'); ecr=boto3.client('ecr')
           cluster='amaris-ecs-staging'
           w,j=e.describe_services(cluster=cluster,services=['amaris-web-staging-stateless','amaris-staging-singleton-jobs'])['services']
           if w['serviceName']!='amaris-web-staging-stateless': w,j=j,w
@@ -70,5 +70,19 @@ jobs:
               print('spare',h['agentConnected'],json.dumps(r),'attached_ENI_headroom',max_nics-len(instance['NetworkInterfaces']))
           print('network_mode',d['networkMode'],'deploy_strategy',w['deploymentConfiguration'].get('strategy'),'rollback_alarm',w['deploymentConfiguration'].get('alarms',{}).get('rollback',False))
           print('web reservation',sum(c.get('cpu',0) for c in d['containerDefinitions']),sum(c.get('memoryReservation',c.get('memory',0)) for c in d['containerDefinitions']))
+          from botocore.exceptions import ClientError
+          for c in d['containerDefinitions']:
+              ref=c['image']
+              assert '@sha256:' in ref
+              repo,digest=ref.split('/',1)[1].split('@',1)
+              response=ecr.batch_get_image(repositoryName=repo,imageIds=[{'imageDigest':digest}])
+              manifest=bool(response.get("images"))
+              state="unknown"
+              try:
+                  details=ecr.describe_images(repositoryName=repo,imageIds=[{'imageDigest':digest}])["imageDetails"]
+                  if details: state=details[0].get("imageStatus","ACTIVE")
+              except ClientError as exc:
+                  state=exc.response["Error"]["Code"]
+              print("ROLLBACK_IMAGE",c['name'],repo,manifest,state,[f['failureCode'] for f in response.get("failures",[])])
           print('read-only preflight passed; no resources changed')
           PY
