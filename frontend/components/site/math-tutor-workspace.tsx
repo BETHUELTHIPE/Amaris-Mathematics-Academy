@@ -1,14 +1,30 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { MathActivityPanel } from "@/components/site/math-activity-panel";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
 import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/math-tutor-vault";
 
+type Reference = { edition: string; title: string; url: string; license_url: string; section: string };
+
+function publisherSources(values: Reference[] | undefined) {
+  if (!Array.isArray(values)) return [];
+  const seen = new Set<string>();
+  return values.slice(0, 3).filter(item => {
+    if (!item || typeof item.title !== "string" || typeof item.url !== "string"
+      || !/^https:\/\/www\.siyavula\.com\/downloads\/books\/[a-z-]+\/[A-Za-z0-9_-]+_CC-BY\.epub(?:\?download=1)?$/.test(item.url)
+      || seen.has(item.url)) return false;
+    seen.add(item.url);
+    return true;
+  });
+}
+
 type Step = WhiteboardStep & { latex: string };
 type Answer = {
   status: "solved" | "clarify";
+  corrections?: boolean;
   question?: string;
   clarification?: string;
   steps?: Step[];
@@ -17,6 +33,7 @@ type Answer = {
   check?: string;
   solution_token?: string;
   pages?: [number, number, number];
+  related_references?: Reference[];
 };
 
 const input = "mt-1 w-full min-w-0 rounded-lg border border-[#aebed4] bg-white p-3 text-[#0b2347]";
@@ -38,7 +55,8 @@ function problemError(status: number, payload: Record<string, unknown>) {
 type Quota = { limit: number; remaining: number; resetAt: string | null };
 type Attempt = { key: string; generationId?: string; recording?: { blob: Blob; extension: string } };
 
-export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOffset, owner }: {
+export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, saved, initialOffset, owner }: {
+  canPractise?: boolean;
   canNarrate: boolean;
   initialQuota: Quota;
   saved: VaultItem[];
@@ -78,6 +96,8 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
     return () => window.clearTimeout(timer);
   }, [quota.resetAt]);
   const workspace = useRef<HTMLDivElement>(null);
+  const output = useRef<HTMLElement>(null);
+  useEffect(() => { if (answer?.corrections) output.current?.scrollIntoView({ block: "nearest" }); }, [answer]);
   const player = useRef<HTMLDivElement>(null);
   useEffect(() => { if (video) player.current?.scrollIntoView({ block: "nearest" }); }, [video]);
   useEffect(() => { workspace.current?.setAttribute("data-ready", "true"); }, []);
@@ -90,6 +110,7 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
     const selected = form.get("file");
     const selectedFile = selected instanceof File && selected.size > 0 ? selected : null;
     const question = String(form.get("question") || "").trim();
+    const referenceSubject = String(form.get("reference_subject") || "");
     if (!grade || !topic.trim()) { setError("Choose the grade and enter a topic."); return; }
     if (!selectedFile && !source && !question) { setError("Type a question or choose your work first."); return; }
     const controller = new AbortController();
@@ -112,6 +133,7 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
       const response = await fetch("/dashboard/ai-math-tutor/solve", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, grade, topic: topic.trim(), ...(asset ? { asset: asset.id } : {}),
+          ...(referenceSubject ? { reference_subject: referenceSubject, reference_language: String(form.get("reference_language") || "en") } : {}),
           ...(form.get("page_from") ? { page_from: Number(form.get("page_from")) } : {}),
           ...(form.get("page_to") ? { page_to: Number(form.get("page_to")) } : {}),
         }), signal: controller.signal, cache: "no-store",
@@ -205,6 +227,7 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
     }
   }
 
+  const references = publisherSources(answer?.related_references);
   const pdf = source ? source.mime === "application/pdf" : file?.name.toLowerCase().endsWith(".pdf");
   return <div ref={workspace} className="space-y-5">
     <section className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-input">
@@ -223,6 +246,22 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
               <input required maxLength={100} value={topic} onChange={event => { setTopic(event.target.value); setSource(null); }} placeholder="e.g. Quadratic equations" className={input} />
             </label>
           </div>
+          {["grade-10", "grade-11", "grade-12"].includes(grade) && <div className="grid gap-3 sm:grid-cols-2">
+            <label className="font-semibold">CAPS textbook references <span className="font-normal">(optional)</span>
+              <select name="reference_subject" className={input}>
+                <option value="">No textbook references</option>
+                <option value="mathematics">Mathematics</option>
+                {grade === "grade-10" && <option value="mathematical-literacy">Mathematical Literacy</option>}
+              </select>
+            </label>
+            <label className="font-semibold">Reference language
+              <select name="reference_language" className={input}>
+                <option value="en">English</option>
+                <option value="af">Afrikaans</option>
+              </select>
+            </label>
+            <p className="text-sm text-[#455775] sm:col-span-2">The tutor looks for related topics in verified books when available.</p>
+          </div>}
           {archive.some(item => item.kind === "source") && <label className="block font-semibold">Use work from my private library
             <select value={source?.id ?? ""} className={input} onChange={event => {
               const item = archive.find(entry => entry.id === event.target.value && entry.kind === "source");
@@ -250,10 +289,22 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
         </fieldset>
       </form>
     </section>
+    {canPractise && <MathActivityPanel onExplain={canNarrate ? (item, result) => {
+      if (action.current) return;
+      attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
+      setGrade(item.track.startsWith("caps") ? "grade-" + item.level : "tvet");
+      setTopic(item.topic);
+      setAnswer({ status: "solved", corrections: true, question: "Let’s clear up these mistakes",
+        answer: "Try a new question on the same topic when you’re ready.", check: "Review the method before starting your next activity.",
+        steps: result.mistakes.map(mistake => ({
+          title: "Question " + mistake.number, explanation: mistake.steps.join(" "), board: "Correct answer: " + mistake.answer,
+          narration: "", latex: "",
+        })), solution_token: result.solution_token ?? undefined });
+    } : undefined} />}
     {notice && <p role="status" className="rounded-xl bg-[#eaf3ff] p-4 text-[#0b2347]">{notice}</p>}
     {error && <p role="alert" className="rounded-xl bg-[#fff1ee] p-4 text-[#812416]">{error}</p>}
     {answer?.status === "clarify" && <p role="status" className="rounded-xl border border-[#ced9e8] bg-white p-4 text-[#0b2347]">{answer.clarification}</p>}
-    {answer?.status === "solved" && <section className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-output">
+    {answer?.status === "solved" && <section ref={output} className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-output">
       <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">02 · Step-by-step solution</p>
       <h2 id="math-output" className="mt-2 text-2xl font-bold text-[#0b2347]">{answer.question}</h2>
       {answer.pages && <p className="mt-2 text-sm text-[#455775]">PDF pages {answer.pages[0]} to {answer.pages[1]} of {answer.pages[2]}.</p>}
@@ -266,6 +317,13 @@ export function MathTutorWorkspace({ canNarrate, initialQuota, saved, initialOff
         <h3 className="font-bold">Final answer</h3><p>{answer.answer}</p><Formula latex={answer.answer_latex} />
         <p><strong>Check:</strong> {answer.check}</p>
       </div>
+      {references.length > 0 && <aside className="mt-4 rounded-xl border border-[#dbe4f2] p-4 text-sm" aria-label="Related textbook references">
+        <p className="font-bold">Related textbook references</p>
+        <ul className="mt-2 space-y-1">{references.map(source => <li key={source.url}>
+          <a className="text-[#245aab] underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+        </li>)}</ul>
+        <p className="mt-2 text-[#455775]">Source editions by Siyavula, <a className="underline" href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noreferrer">CC BY 3.0</a>.</p>
+      </aside>}
       <p className="mt-3 text-sm text-[#455775]">AI can misread handwriting or make mathematical mistakes. Compare the question and check each step.</p>
       {canNarrate && answer.solution_token && <section aria-labelledby="math-video-title" className="mt-6 border-t border-[#dce4ef] pt-5">
         <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">03 · Whiteboard lesson</p>
