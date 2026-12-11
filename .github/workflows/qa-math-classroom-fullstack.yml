@@ -70,6 +70,14 @@ jobs:
           python -u web/frontend/e2e/math_classroom_fullstack_boot.py >/tmp/amaris-classroom-api.log 2>&1 & api=$!
           # The local workerd runtime does not inherit arbitrary host process.env values.
           printf 'SUPABASE_URL=%s\nSUPABASE_PUBLISHABLE_KEY=%s\nSITE_URL=%s\nCMS_API_URL=%s\n' "$SUPABASE_URL" "$SUPABASE_PUBLISHABLE_KEY" "$SITE_URL" "$CMS_API_URL" > web/frontend/.dev.vars
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("web/frontend/app/dashboard/ai-math-tutor/activities/[[...action]]/route.ts")
+          s=p.read_text()
+          s=s.replace('    const mime = result.headers.get', '    console.log("QA activities upstream", result.status, result.headers.get("content-type"));\n    const mime = result.headers.get')
+          s=s.replace('  } catch (caught) {', '  } catch (caught) {\n    console.log("QA activities error", caught instanceof Error ? caught.message : typeof caught);')
+          p.write_text(s)
+          PY
           (cd web/frontend && exec npm run dev:ci) >/tmp/amaris-classroom-web.log 2>&1 & web=$!
           trap 'rc=$?; if [ "$rc" != 0 ]; then tail -100 /tmp/amaris-classroom-api.log; tail -100 /tmp/amaris-classroom-web.log; fi; kill "$api" "$web" 2>/dev/null || true' EXIT
           for p in 3001 3000; do
