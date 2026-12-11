@@ -1,0 +1,44 @@
+name: AI maths textbook reference browser acceptance (synthetic)
+on:
+  push:
+    branches: [feat/ai-maths-reference-student-panel-20261212]
+permissions: {contents: read}
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          npm ci --include=dev
+          npm run typecheck
+          npx eslint components/site/math-tutor-workspace.tsx lib/math-whiteboard.ts app/dashboard/ai-math-tutor lib/math-tutor-http.ts
+          python -m pip install -r e2e/requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Verify private source upload and saved lesson playback on desktop and phone
+        env:
+          NODE_ENV: development
+          E2E_SYNTHETIC_STUDENT: 'true'
+          CMS_API_URL: http://127.0.0.1:3001/api/v1
+          CSP_REPORT_ONLY: 'true'
+        run: |
+          set -euo pipefail
+          npm run dev:ci >/tmp/math-tutor-dev.log 2>&1 & p=$!
+          trap 'kill "$p" 2>/dev/null || true' EXIT
+          for n in {1..35}; do
+            if curl -fsS --max-time 6 http://127.0.0.1:3000/dashboard/ai-math-tutor >/dev/null; then break; fi
+            if [ "$n" = 35 ]; then cat /tmp/math-tutor-dev.log; exit 1; fi
+            sleep 2
+          done
+          python -u e2e/paid_math_tutor.py
