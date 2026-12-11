@@ -58,11 +58,27 @@ jobs:
           mapping={x['containerInstanceArn']:x['ec2InstanceId'] for x in hosts}
           command = """import json,os,sqlite3
           from pathlib import Path
+          candidates=[]
+          for base in Path('/proc').iterdir():
+              if not base.name.isdecimal() or int(base.name)==os.getpid(): continue
+              try:
+                  args=(base/'cmdline').read_bytes().split(b'\\0')
+                  text=b' '.join(args[:4]).lower()
+                  if not any(b'/gunicorn' in x or b'gunicorn: ' in x or b'uvicorn' in x for x in args[:4]): continue
+                  env=dict(x.split(b'=',1) for x in (base/'environ').read_bytes().split(b'\\0') if b'=' in x)
+                  candidates.append((int(base.name),env,base))
+              except (FileNotFoundError,ProcessLookupError,PermissionError):
+                  pass
+          assert candidates, 'could not identify the live Django process'
+          pid,live,process=min(candidates,key=lambda x:x[0])
+          os.environb.clear()
+          os.environb.update(live)
+          os.chdir(os.readlink(process/'cwd'))
           os.environ.setdefault('DJANGO_SETTINGS_MODULE','amaris_cms.settings')
           from django.conf import settings
           cfg=settings.DATABASES['default']
           sqlite=cfg['ENGINE']=='django.db.backends.sqlite3'
-          result={'engine':'sqlite' if sqlite else 'non-sqlite','local_app_file':False,'sqlite_exists':False,'announcement_table':False,'has_nonempty_cms_state':False}
+          result={'engine':'sqlite' if sqlite else 'non-sqlite','matched_live_process':True,'database_url_present':bool(os.getenv('DATABASE_URL')),'local_app_file':False,'sqlite_exists':False,'announcement_table':False,'has_nonempty_cms_state':False}
           if sqlite:
               path=Path(cfg['NAME']).resolve()
               result['local_app_file']=path.is_relative_to('/app')
