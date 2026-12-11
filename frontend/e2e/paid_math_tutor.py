@@ -1,27 +1,12 @@
 """Synthetic browser fixture; no live student, provider call, or payment."""
 import base64
-import io
-import math
-import struct
-import subprocess
-import wave
 
 from playwright.sync_api import sync_playwright
 
 
-def make_voice_fixture():
-    stream = io.BytesIO()
-    with wave.open(stream, "wb") as out:
-        out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-        out.writeframes(b"".join(struct.pack("<h", int(600 * math.sin(i / 20))) for i in range(11500)))
-    return subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
-         "-f", "mp3", "pipe:1"], input=stream.getvalue(), capture_output=True, check=True,
-    ).stdout
-
-
+# 0.7 seconds of a locally generated synthetic tone, not a real voice.
 def main():
-    mp3 = make_voice_fixture()
+    mp3 = base64.b64decode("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")
     payload = {
         "status": "solved", "question": "Solve 2x + 3 = 11",
         "steps": [
