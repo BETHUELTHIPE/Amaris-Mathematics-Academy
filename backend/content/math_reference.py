@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from zipfile import ZipFile
 
-BOOK_BYTES = 100_000_000
+BOOK_BYTES = 160_000_000
 ENTRY_BYTES = 2_000_000
 TOTAL_HTML_BYTES = 35_000_000
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
