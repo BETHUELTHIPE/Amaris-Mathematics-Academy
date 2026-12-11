@@ -16,7 +16,11 @@ from airflow.sdk import dag, task
     tags=["amaris", "shared-container", "read-only"],
 )
 def service_health():
-    @task(retries=1, retry_delay=timedelta(minutes=1), execution_timeout=timedelta(seconds=15))
+    @task(
+        retries=1,
+        retry_delay=timedelta(minutes=1),
+        execution_timeout=timedelta(seconds=15),
+    )
     def check_website():
         url = os.environ["AMARIS_WEBSITE_READINESS_URL"]
         req = request.Request(url, headers={"X-Forwarded-Proto": "https"})
@@ -29,3 +33,22 @@ def service_health():
 
 
 service_health()
+
+
+@dag(
+    dag_id="amaris_airflow_scheduler_health",
+    schedule="*/5 * * * *",
+    start_date=datetime(2026, 12, 11, tzinfo=UTC),
+    catchup=False,
+    max_active_runs=1,
+    tags=["amaris", "read-only"],
+)
+def scheduler_health():
+    @task(execution_timeout=timedelta(seconds=15))
+    def check_scheduler():
+        return "ready"
+
+    check_scheduler()
+
+
+scheduler_health()

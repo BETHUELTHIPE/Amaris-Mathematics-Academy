@@ -38,9 +38,17 @@ def airflow_environment(source, directory, *, execution_only=False):
         0
     ] not in {"require", "verify-ca", "verify-full"}:
         raise ValueError("Off-host metadata connections must require TLS")
-    if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema) or schema in {"public", "auth", "storage"}:
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema) or schema in {
+        "public",
+        "auth",
+        "storage",
+    }:
         raise ValueError("A dedicated private metadata schema is required")
-    secret_keys = ("SHARED_AIRFLOW_FERNET_KEY", "SHARED_AIRFLOW_JWT_SECRET", "SHARED_AIRFLOW_API_SECRET")
+    secret_keys = (
+        "SHARED_AIRFLOW_FERNET_KEY",
+        "SHARED_AIRFLOW_JWT_SECRET",
+        "SHARED_AIRFLOW_API_SECRET",
+    )
     if any(not source.get(key) for key in secret_keys):
         raise ValueError("Airflow runtime secrets are missing")
     env = {k: source[k] for k in ("PATH", "LANG", "LC_ALL", "HOME", "TZ") if k in source}
@@ -114,7 +122,10 @@ def airflow_environment(source, directory, *, execution_only=False):
         .not_valid_after(now + timedelta(days=30))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
-        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()),
+            critical=False,
+        )
         .add_extension(
             x509.KeyUsage(
                 digital_signature=True,
@@ -130,7 +141,12 @@ def airflow_environment(source, directory, *, execution_only=False):
             critical=True,
         )
         .add_extension(
-            x509.SubjectAlternativeName([x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            x509.SubjectAlternativeName(
+                [
+                    x509.DNSName("localhost"),
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                ]
+            ),
             critical=False,
         )
         .sign(key, hashes.SHA256())
@@ -139,7 +155,11 @@ def airflow_environment(source, directory, *, execution_only=False):
     pem, private = directory / "local-ca.pem", directory / "local.key"
     pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     private.write_bytes(
-        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
     )
     pem.chmod(0o600)
     private.chmod(0o600)
@@ -159,12 +179,13 @@ def airflow_environment(source, directory, *, execution_only=False):
     return env, str(pem)
 
 
-def verify_metadata_role(source):
+def verify_metadata_role(source, *, root_cert=None):
     """Read-only check before Airflow may use/migrate an existing PostgreSQL DB."""
     import psycopg
 
     schema = source["SHARED_AIRFLOW_SCHEMA"]
-    with psycopg.connect(source["SHARED_AIRFLOW_DATABASE_URL"], connect_timeout=5) as connection:
+    options = {"sslrootcert": root_cert} if root_cert else {}
+    with psycopg.connect(source["SHARED_AIRFLOW_DATABASE_URL"], connect_timeout=5, **options) as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb "
@@ -173,7 +194,8 @@ def verify_metadata_role(source):
             if cursor.fetchone()[0]:
                 raise ValueError("Airflow metadata role is overprivileged")
             cursor.execute(
-                "SELECT pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = %s", [schema]
+                "SELECT pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = %s",
+                [schema],
             )
             owned = cursor.fetchone()
             if not owned or not owned[0]:
@@ -213,7 +235,18 @@ def stop(children):
 
 def prepare_airflow(source, directory, *, execution_only):
     env, ca_file = airflow_environment(source, directory, execution_only=execution_only)
-    verify_metadata_role(source)
+    root_cert = None
+    if pem := source.get("SHARED_AIRFLOW_POSTGRES_CA_PEM", ""):
+        params = parse_qs(urlsplit(source["SHARED_AIRFLOW_DATABASE_URL"]).query)
+        if params.get("sslmode") != ["verify-full"] or "sslrootcert" in params:
+            raise ValueError("The dedicated PostgreSQL CA requires hostname verification")
+        certificate = directory / "postgres-ca.pem"
+        certificate.write_text(pem)
+        certificate.chmod(0o600)
+        root_cert = str(certificate)
+        ssl.create_default_context(cafile=root_cert)
+        env["PGSSLROOTCERT"] = root_cert
+    verify_metadata_role(source, root_cert=root_cert)
     return env, ca_file
 
 
@@ -255,7 +288,11 @@ def run_sidecar(env):
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, shutdown)
     try:
-        parser = subprocess.Popen([AIRFLOW, "dag-processor", "--num-runs", "1"], env=env, start_new_session=True)
+        parser = subprocess.Popen(
+            [AIRFLOW, "dag-processor", "--num-runs", "1"],
+            env=env,
+            start_new_session=True,
+        )
         children.append(parser)
         deadline = time.monotonic() + 120
         while not stopping and parser.poll() is None and time.monotonic() < deadline:
@@ -334,7 +371,16 @@ def main():
             web_env["AIRFLOW_API_BASE_URL"] = "https://localhost:8443"
             web_env["AIRFLOW_API_CA_CERT_FILE"] = ca_file
             commands = [
-                [AIRFLOW, "api-server", "--host", "127.0.0.1", "--port", "8443", "--workers", "1"],
+                [
+                    AIRFLOW,
+                    "api-server",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    "8443",
+                    "--workers",
+                    "1",
+                ],
                 [AIRFLOW, "scheduler"],
                 [AIRFLOW, "dag-processor"],
             ]
@@ -342,7 +388,10 @@ def main():
         # Keep the website running; no secret connection details in log errors.
         if migrate or cli:
             raise SystemExit("Airflow metadata isolation/migration preflight failed") from None
-        print("Airflow unavailable: metadata isolation, runtime secrets or migrations are not ready.", flush=True)
+        print(
+            "Airflow unavailable: metadata isolation, runtime secrets or migrations are not ready.",
+            flush=True,
+        )
         web_env["AIRFLOW_MONITORING_ENABLED"] = "false"
     children = []
     stopping = False
@@ -355,7 +404,12 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     try:
         web = subprocess.Popen(
-            ["gunicorn", "amaris_cms.asgi:application", "--config", "/app/gunicorn.conf.py"],
+            [
+                "gunicorn",
+                "amaris_cms.asgi:application",
+                "--config",
+                "/app/gunicorn.conf.py",
+            ],
             env=web_env,
             start_new_session=True,
         )

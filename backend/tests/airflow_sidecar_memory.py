@@ -17,8 +17,17 @@ IMAGE = "amaris-airflow:sidecar-ci"
 PG = os.environ["AMARIS_QA_POSTGRES_CONTAINER"]
 PORT = 10000
 ENTRYPOINT = ("python", "/app/ops/shared_airflow/run.py", "airflow-only")
-PUBLISHED_DAGS = ("amaris_service_health", "amaris_churn", "amaris_student_churn_followups")
-PATHS = ("/health/ready/", "/internal/airflow/refresh-churn/", "/internal/airflow/student-churn-followups/")
+PUBLISHED_DAGS = (
+    "amaris_service_health",
+    "amaris_churn",
+    "amaris_student_churn_followups",
+    "amaris_airflow_scheduler_health",
+)
+PATHS = (
+    "/health/ready/",
+    "/internal/airflow/refresh-churn/",
+    "/internal/airflow/student-churn-followups/",
+)
 
 
 def docker(*args, **kwargs):
@@ -47,7 +56,10 @@ def test_budget(memory, swap, fixtures):
     name = f"amaris-airflow-{memory}m"
     db = f"airflow_{memory}"
     role = f"scheduler_{memory}"
-    sql("postgres", f"CREATE ROLE {role} LOGIN PASSWORD 'disposable'; CREATE DATABASE {db};")
+    sql(
+        "postgres",
+        f"CREATE ROLE {role} LOGIN PASSWORD 'disposable'; CREATE DATABASE {db};",
+    )
     sql(
         db,
         f"""
@@ -98,11 +110,25 @@ def test_budget(memory, swap, fixtures):
 
     listener = ThreadingHTTPServer(("127.0.0.1", PORT), Fixture)
     Thread(target=listener.serve_forever, daemon=True).start()
-    result = {"limit_mib": memory, "swap_limit_mib": swap, "scheduled_dags": [], "passed": False}
+    result = {
+        "limit_mib": memory,
+        "swap_limit_mib": swap,
+        "scheduled_dags": [],
+        "passed": False,
+    }
     try:
         # Keep administrative CLI invocations outside the running sidecar's cgroup.
         for command in (("migrate",), ("cli", "dag-processor", "--num-runs", "1")):
-            docker("run", "--rm", *flags, IMAGE, *ENTRYPOINT, *command, env=env, stdout=subprocess.DEVNULL)
+            docker(
+                "run",
+                "--rm",
+                *flags,
+                IMAGE,
+                *ENTRYPOINT,
+                *command,
+                env=env,
+                stdout=subprocess.DEVNULL,
+            )
         schema = "airflow_metadata"
         assert sql(db, f"SELECT count(*) FROM {schema}.import_error;") == "0"
         assert set(sql(db, f"SELECT dag_id FROM {schema}.dag;").splitlines()) == set(PUBLISHED_DAGS)
@@ -129,30 +155,56 @@ def test_budget(memory, swap, fixtures):
             if status != "running":
                 break
             runs = sql(
-                db, f"SELECT DISTINCT dag_id FROM {schema}.dag_run WHERE run_type='scheduled' AND state='success';"
+                db,
+                f"SELECT DISTINCT dag_id FROM {schema}.dag_run WHERE run_type='scheduled' AND state='success';",
             )
             result["scheduled_dags"] = sorted(runs.splitlines())
             peak = docker("exec", name, "cat", "/sys/fs/cgroup/memory.peak", capture_output=True)
             result["peak_bytes"] = int(peak.stdout)
             if set(result["scheduled_dags"]) == set(PUBLISHED_DAGS) and all(received[path] for path in PATHS):
-                events = docker("exec", name, "cat", "/sys/fs/cgroup/memory.events", capture_output=True).stdout
+                events = docker(
+                    "exec",
+                    name,
+                    "cat",
+                    "/sys/fs/cgroup/memory.events",
+                    capture_output=True,
+                ).stdout
                 result["oom_kills"] = int(dict(line.split() for line in events.splitlines())["oom_kill"])
                 assert result["oom_kills"] == 0
-                swap_peak = docker("exec", name, "cat", "/sys/fs/cgroup/memory.swap.peak", capture_output=True)
+                swap_peak = docker(
+                    "exec",
+                    name,
+                    "cat",
+                    "/sys/fs/cgroup/memory.swap.peak",
+                    capture_output=True,
+                )
                 result["swap_peak_bytes"] = int(swap_peak.stdout)
                 assert result["swap_peak_bytes"] <= swap * 1024**2
                 docker("stop", "--time", "35", name, stdout=subprocess.DEVNULL)
-                status = docker("inspect", name, "--format", "{{.State.ExitCode}}", capture_output=True).stdout.strip()
+                status = docker(
+                    "inspect",
+                    name,
+                    "--format",
+                    "{{.State.ExitCode}}",
+                    capture_output=True,
+                ).stdout.strip()
                 result["passed"] = status == "0" and result["peak_bytes"] <= memory * 1024**2
                 break
             time.sleep(2)
-    except (AssertionError, OSError, subprocess.CalledProcessError, ValueError) as error:
+    except (
+        AssertionError,
+        OSError,
+        subprocess.CalledProcessError,
+        ValueError,
+    ) as error:
         result["test_error"] = type(error).__name__
     finally:
         listener.shutdown()
         listener.server_close()
         state = subprocess.run(
-            ["docker", "inspect", name, "--format", "{{.State.OOMKilled}}"], capture_output=True, text=True
+            ["docker", "inspect", name, "--format", "{{.State.OOMKilled}}"],
+            capture_output=True,
+            text=True,
         )
         result["oom_killed"] = state.stdout.strip() == "true"
         result["passed"] &= not result["oom_killed"]

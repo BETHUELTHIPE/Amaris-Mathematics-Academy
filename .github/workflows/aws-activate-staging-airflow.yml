@@ -1,4 +1,4 @@
-name: Prepare the Airflow service on existing staging ECS hosts
+name: Activate Airflow on existing staging ECS hosts
 
 on:
   push:
@@ -7,6 +7,10 @@ on:
   workflow_dispatch:
 
 permissions: {}
+
+concurrency:
+  group: amaris-staging-airflow-activation
+  cancel-in-progress: false
 
 env:
   AWS_REGION: eu-north-1
@@ -52,6 +56,19 @@ jobs:
     timeout-minutes: 16
     environment: {name: staging, deployment: false}
     permissions: {contents: read, id-token: write}
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: disposable
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
     steps:
@@ -62,11 +79,24 @@ jobs:
           docker build --build-arg AMARIS_IMAGE_VARIANT=shared-airflow \
             --build-arg AMARIS_AIRFLOW_INCLUDE_FAB=false \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t amaris-airflow:activation backend
-          test "$(docker image inspect amaris-airflow:activation --format '{{.Architecture}}')" = arm64
+            -t amaris-airflow:sidecar-ci backend
+          test "$(docker image inspect amaris-airflow:sidecar-ci --format '{{.Architecture}}')" = arm64
+      - name: Verify the exact image starts within 416 MiB RAM and 128 MiB swap
+        env:
+          AMARIS_QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          swap_dir=$(mktemp -d /tmp/amaris-airflow-swap.XXXXXX)
+          swap_file="$swap_dir/swapfile"
+          trap 'sudo swapoff "$swap_file" 2>/dev/null || true; sudo rm -f "$swap_file"; rmdir "$swap_dir"' EXIT
+          sudo install -m 600 /dev/null "$swap_file"
+          sudo dd if=/dev/zero of="$swap_file" bs=1M count=256 status=none
+          sudo mkswap "$swap_file" >/dev/null
+          sudo swapon "$swap_file"
+          python3 -u backend/tests/airflow_sidecar_memory.py
+          jq -e 'any(.[]; .passed and .limit_mib == 416 and .swap_limit_mib == 128)' airflow-sidecar-memory.json
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: amaris-airflow:activation
+          image-ref: amaris-airflow:sidecar-ci
           format: table
           exit-code: '1'
           vuln-type: 'os,library'
@@ -89,6 +119,7 @@ jobs:
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
       - name: Publish the scanned image to the existing private registry
+        id: publish
         run: |
           set -euo pipefail
           account=$(aws sts get-caller-identity --query Account --output text)
@@ -96,8 +127,49 @@ jobs:
           tag="airflow-activation-$GITHUB_SHA"
           trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
-          docker tag amaris-airflow:activation "$registry/$IMAGE_REPOSITORY:$tag"
+          docker tag amaris-airflow:sidecar-ci "$registry/$IMAGE_REPOSITORY:$tag"
           docker push "$registry/$IMAGE_REPOSITORY:$tag"
           digest=$(aws ecr describe-images --repository-name "$IMAGE_REPOSITORY" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'AIRFLOW_STAGING_IMAGE %s %s\n' "$GITHUB_SHA" "$digest"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+  activate:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/ops/activate-staging-airflow-20261211'
+    needs: [inspect, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: {name: staging}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AIRFLOW_IMAGE_DIGEST: ${{ needs.package.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify the private PostgreSQL session tools
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsS -o "$RUNNER_TEMP/amaris-rds-ca.pem" https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem
+          if ! command -v session-manager-plugin >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsS -o "$RUNNER_TEMP/session-manager-plugin.deb" https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb
+            sudo dpkg -i "$RUNNER_TEMP/session-manager-plugin.deb"
+          fi
+          python -m pip install -q boto3==1.44.22 'psycopg[binary]==3.3.5'
+      - name: Activate and verify one scheduled Airflow workflow
+        run: python -u deploy/aws/airflow/activate.py
