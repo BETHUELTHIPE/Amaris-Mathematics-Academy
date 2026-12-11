@@ -364,6 +364,14 @@ class MathTutorNarrationView(MathTutorBase):
         except (signing.BadSignature, IndexError, KeyError, TypeError):
             raise PermissionDenied("This lesson is unavailable or has expired. Solve the question again.") from None
         reserve_usage(self.student, "narration")
+        from .math_tutor_realtime import REALTIME_SPEECH_MODEL, RealtimeNarrationUnavailable, realtime_narration
+        if settings.AMARIS_MATH_TUTOR_SPEECH_MODEL == REALTIME_SPEECH_MODEL:
+            try:
+                wav_data = realtime_narration(key=settings.AMARIS_MATH_TUTOR_API_KEY,
+                                              voice=settings.AMARIS_MATH_TUTOR_VOICE, text=narration)
+            except RealtimeNarrationUnavailable:
+                raise Unavailable("Narration is temporarily unavailable.") from None
+            return HttpResponse(wav_data, content_type="audio/wav")
         audio = provider("audio/speech", {
             "model": settings.AMARIS_MATH_TUTOR_SPEECH_MODEL, "voice": settings.AMARIS_MATH_TUTOR_VOICE,
             "input": narration, "response_format": "mp3",

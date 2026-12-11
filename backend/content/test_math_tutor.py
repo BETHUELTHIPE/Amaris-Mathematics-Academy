@@ -73,6 +73,39 @@ class MathTutorTests(APITestCase):
         self.assertIn("Synthetic reference excerpt.", str(provider.call_args.args[1]))
         self.assertFalse(provider.call_args.args[1]["store"])
 
+    @override_settings(AMARIS_MATH_TUTOR_SPEECH_MODEL="gpt-realtime-2.1-mini")
+    @patch("content.math_tutor_views.reserve_usage")
+    @patch("content.math_tutor_views.provider", return_value=provider_answer())
+    @patch("content.math_tutor_realtime.realtime_narration", return_value=b"RIFF-fixture-WAVE")
+    def test_owner_only_realtime_wav_uses_the_validated_solution(self, speak, provider, _quota):
+        from content.math_tutor_realtime import RealtimeNarrationUnavailable
+        self.pay(self.student)
+        self.pay(self.other)
+        self.sign_in(self.student)
+        solve = self.client.post(self.solve, {"grade": "grade-10", "topic": "Linear equations", "question": "2x+3=11"},
+                                 format="json", secure=True)
+        self.assertEqual(solve.status_code, 200)
+        token = solve.data["solution_token"]
+        ticket = self.client.post(reverse("student-math-tutor-generation"),
+                                  {"attempt": str(uuid.uuid4()), "solution_token": token}, format="json", secure=True)
+        self.assertEqual(ticket.status_code, 201)
+        data = {"solution_token": token, "generation_id": ticket.data["generation_id"], "step": 2}
+        self.sign_in(self.other)
+        self.assertEqual(self.client.post(self.narrate, data, format="json", secure=True).status_code, 403)
+        speak.assert_not_called()
+        self.sign_in(self.student)
+        audio = self.client.post(self.narrate, data, format="json", secure=True)
+        self.assertEqual(audio.status_code, 200)
+        self.assertEqual(audio.headers["Content-Type"], "audio/wav")
+        self.assertEqual(audio.headers["Cache-Control"], "private, no-store")
+        self.assertEqual(audio.content, b"RIFF-fixture-WAVE")
+        self.assertEqual(speak.call_args.kwargs["text"], "Divide by two. X equals four.")
+        self.assertEqual(provider.call_count, 1)
+        speak.side_effect = RealtimeNarrationUnavailable("fixture-sensitive-error")
+        unavailable = self.client.post(self.narrate, data, format="json", secure=True)
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertNotIn(b"fixture-sensitive-error", unavailable.content)
+
     def make_student(self, name):
         return StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email=f"{name}@example.test",
                                             first_name=name, last_name="Fixture")
