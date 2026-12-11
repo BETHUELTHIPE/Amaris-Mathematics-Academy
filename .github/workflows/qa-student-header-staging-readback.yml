@@ -48,7 +48,7 @@ jobs:
           expected_worker = "sha256:8a02f416195ae50d96380deb61ce96ea048b71cf08a7fc305baa32147ecdf4a6"
           for name, expected_count, revision, images in [
               (web, 2, "amaris-ecs-staging-alb-web:49", {"frontend": expected_frontend}),
-              (jobs, 1, "amaris-staging-singleton-jobs:15", {"celery-worker": expected_worker, "celery-beat": expected_worker}),
+              (jobs, 1, "amaris-ecs-staging-singleton-jobs:15", {"celery-worker": expected_worker, "celery-beat": expected_worker}),
           ]:
               service = data[name]
               print("LIVE_READBACK", name, service["status"], service["runningCount"], service["desiredCount"], service["pendingCount"], service["taskDefinition"].split("/")[-1])
