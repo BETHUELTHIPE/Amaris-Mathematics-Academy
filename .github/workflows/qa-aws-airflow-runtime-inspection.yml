@@ -1,5 +1,3 @@
-From https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy
- * branch            d72e1c77ecad1b18102906a7f8512ee8e38bab8b -> FETCH_HEAD
 name: Inspect AWS staging Airflow runtime
 on:
   push:
