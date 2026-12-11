@@ -2,6 +2,12 @@
 
 Read-only ECS and IAM evidence (eu-north-1): [staging checks](https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy/actions/runs/48888576368/job/150348827300). Web :49 was 2/2 and existing jobs :15 was 1/1; no Airflow-named service. The classroom's bucket, provider key, speech model, and enable switches were not set on the running Django task. The existing student homework bucket had every S3 public-access block enabled and a non-public policy. The ECS role simulation of the proposed classroom prefix returned explicit deny for all four S3 actions, so it is not a usable deployment setting as-is. No object or ACL was touched.
 
+## After authorization: organization policy gate
+
+The [AWS dry run](https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy/actions/runs/48889273234/job/150351249495) added the proposed role policy in the simulator only. The standalone template allowed exactly four actions on the classroom prefix, not deleting objects or touching a neighboring prefix. With the real staging role and organization evaluation included, all four still returned `explicitDeny` and `AllowedByOrganizations: false`. The account is an AWS Organizations member and the connected identity received `AccessDeniedException` when listing organization policies. The simulator also flagged the existing homework baseline; no live homework access was tested, so this result is not a statement about a homework outage.
+
+The organization administrator should first inspect the effective controls from the member account through its organizational-unit and root hierarchy. Review the exact staging role and classroom ARN, not a blanket S3 exemption. If the effective controls permit the target, rerun the scoped simulation and use the separately reviewed [role policy template](staging-classroom-s3-policy.template.json). The role template is not an organization policy and was not attached. The bucket's public-access blocks, existing homework policy, and running services were not changed.
+
 ## Storage change to review
 
 - Prefer the existing private staging student bucket only if the AWS administrator verifies a deliberate, narrowly scoped change to the applicable denial. An added Allow alone cannot override an explicit Deny. Inspect condition-context, boundaries and attached/inline statements before changing a policy. Do not remove a general Deny or move around it by putting files under an unrelated existing homework prefix.
