@@ -1,0 +1,75 @@
+name: Build and test the staging Airflow ARM64 image (no services changed)
+on:
+  push:
+    branches: [qa/ecs-airflow-staging-candidate-20261211]
+    paths: [.github/workflows/qa-ecs-airflow-staging-package.yml]
+permissions: {}
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 32
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AMARIS_QA_AIRFLOW_MEMORY_MIB: '1152'
+      AMARIS_QA_AIRFLOW_IMAGE: amaris-shared-airflow:arm64-verified
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build optional ARM64 Airflow image and run scheduled workflow with disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          python -m pip install -q cryptography
+          docker build --build-arg AMARIS_IMAGE_VARIANT=shared-airflow -t "$AMARIS_QA_AIRFLOW_IMAGE" --label "org.opencontainers.image.revision=$GITHUB_SHA" backend
+          [[ "$(docker image inspect "$AMARIS_QA_AIRFLOW_IMAGE" --format '{{.Architecture}}')" == arm64 ]]
+          python -u airflow/tests/smoke_shared_image.py
+      - name: Scan the exact optional image for fixable high and critical issues
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-shared-airflow:arm64-verified
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Publish a candidate to the existing private staging registry without deploying
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          repository=amaris-staging-frontend
+          tag="airflow-canary-$GITHUB_SHA"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker tag "$AMARIS_QA_AIRFLOW_IMAGE" "$registry/$repository:$tag"
+          docker push "$registry/$repository:$tag"
+          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'AIRFLOW_ARM64_CANDIDATE %s %s\n' "$GITHUB_SHA" "$digest"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: airflow-arm64-memory-profile
+          path: artifacts/shared-airflow/memory.json
+          if-no-files-found: ignore

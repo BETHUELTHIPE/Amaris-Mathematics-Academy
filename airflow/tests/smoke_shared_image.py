@@ -12,7 +12,9 @@ from urllib import error, parse, request
 
 from cryptography.fernet import Fernet
 
-IMAGE = "amaris-shared-airflow:test"
+IMAGE = os.environ.get("AMARIS_QA_AIRFLOW_IMAGE", "amaris-shared-airflow:test")
+MEMORY_MIB = int(os.environ.get("AMARIS_QA_AIRFLOW_MEMORY_MIB", "2048"))
+assert 768 <= MEMORY_MIB <= 2048
 NAME = "amaris-shared-ci"
 PG = "amaris-shared-postgres-ci"
 SCRIPT = "/app/ops/shared_airflow/run.py"
@@ -104,9 +106,9 @@ def main():
             "--network",
             "host",
             "--memory",
-            "2g",
+            f"{MEMORY_MIB}m",
             "--memory-swap",
-            "2g",
+            f"{MEMORY_MIB}m",
             *flags,
             IMAGE,
             env=env,
@@ -271,7 +273,7 @@ for is_superuser in (True, False):
             peak = int(memory.stdout.strip())
             inspect = docker("inspect", NAME, "--format", "{{.State.OOMKilled}}", capture_output=True)
             assert inspect.stdout.strip() == "false", "Combined container was OOM killed"
-            assert peak < 2 * 1024**3
+            assert peak < MEMORY_MIB * 1024**2
             Path("artifacts/shared-airflow").mkdir(parents=True, exist_ok=True)
             Path("artifacts/shared-airflow/memory.json").write_text(
                 json.dumps(
