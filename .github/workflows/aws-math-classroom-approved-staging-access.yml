@@ -1,0 +1,162 @@
+name: Apply approved classroom-only staging role grant
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/aws-math-classroom-approved-staging-access.yml]
+permissions: {}
+jobs:
+  approved-classroom-access:
+    concurrency: {group: amaris-staging-role-policy, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Add only the authorized private-object policy and verify no neighboring permissions changed
+        run: |
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, hashlib, json, time
+          from botocore.exceptions import ClientError
+
+          account, region = "110156539003", "eu-north-1"
+          stage, service = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          label = "AmarisStagingMathTutorClassroomS3"
+          assert boto3.client("sts").get_caller_identity()["Account"] == account
+          ecs, iam, s3 = [boto3.client(name) for name in ("ecs", "iam", "s3")]
+
+          def same_hash(value):
+              return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+          before = ecs.describe_services(cluster=stage, services=[service])["services"][0]
+          assert before["status"] == "ACTIVE" and before["runningCount"] == before["desiredCount"] == 2
+          d=ecs.describe_task_definition(taskDefinition=before["taskDefinition"])["taskDefinition"]
+          assert d["family"] == "amaris-ecs-staging-alb-web"
+          role = d["taskRoleArn"]
+          name = role.rsplit("/",1)[-1]
+          assert role.startswith(f"arn:aws:iam::{account}:role/") and "stag" in name.lower()
+          assert role != d.get("executionRoleArn") and iam.get_role(RoleName=name)["Role"]["Arn"] == role
+          role_users = []
+          for page in ecs.get_paginator("list_clusters").paginate():
+              for cluster_arn in page["clusterArns"]:
+                  c = cluster_arn.rsplit("/",1)[-1]
+                  for listing in ecs.get_paginator("list_services").paginate(cluster=cluster_arn, PaginationConfig={"PageSize":10}):
+                      service_ids=listing["serviceArns"]
+                      for i in range(0,len(service_ids),10):
+                          check=ecs.describe_services(cluster=cluster_arn,services=service_ids[i:i+10])
+                          assert not check["failures"]
+                          for row in check["services"]:
+                              candidate=ecs.describe_task_definition(taskDefinition=row["taskDefinition"])["taskDefinition"]
+                              if candidate.get("taskRoleArn")==role:
+                                  role_users.append((c,row["serviceName"]))
+          assert role_users == [(stage,service)], "Task role not isolated to the approved staging web service"
+          app=next(c for c in d["containerDefinitions"] if c["name"]=="backend")
+          bucket=next(v["value"] for v in app["environment"] if v["name"]=="AMARIS_HOMEWORK_S3_BUCKET")
+
+          def bucket_readback():
+              req=dict(Bucket=bucket,ExpectedBucketOwner=account)
+              public_block=s3.get_public_access_block(**req)["PublicAccessBlockConfiguration"]
+              assert len(public_block)==4 and all(public_block.values())
+              assert s3.get_bucket_policy_status(**req)["PolicyStatus"]["IsPublic"] is False
+              policy=json.loads(s3.get_bucket_policy(**req)["Policy"])
+              return (public_block,same_hash(policy))
+
+          original_bucket = bucket_readback()
+          assert original_bucket[1]=="65365537cba81fd4b74b4c256dfdc0218f4e92086a0574ed2b51eb8c748bfdb2", "Bucket controls changed since the read-only approval check"
+          homework=iam.get_role_policy(RoleName=name,PolicyName="AmarisStagingPrivateHomeworkS3")["PolicyDocument"]
+          assert same_hash(homework)=="539af8b78448e1749706a168455b8b16f844a83684b1790c5d6cdc3e6430b8dd", "Homework policy changed; inspect before continuing"
+
+          actions=["s3:GetObject","s3:PutObject","s3:ListMultipartUploadParts","s3:AbortMultipartUpload"]
+          bucket_arn=f"arn:aws:s3:::{bucket}"
+          prefix=bucket_arn+"/students/math-tutor/v1/"
+          grant={"Version":"2012-10-17","Statement":[{"Sid":"PrivateStagingClassroomObjectsOnly","Effect":"Allow",
+                     "Action":actions,"Resource":prefix+"*","Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}
+          document=json.dumps(grant,separators=(",",":"))
+          context=[{"ContextKeyName":key,"ContextKeyType":typ,"ContextKeyValues":[value]} for key,typ,value in [
+                    ("aws:SecureTransport","boolean","true"),("aws:RequestedRegion","string",region),
+                    ("aws:PrincipalArn","string",role),("aws:PrincipalAccount","string",account),("aws:ResourceAccount","string",account)]]
+
+          def eval_scope(key, opts, context_entries=None):
+              r=iam.simulate_principal_policy(PolicySourceArn=role,ResourceArns=[key],
+                    ActionNames=actions+["s3:DeleteObject"],
+                    ContextEntries=context_entries if context_entries is not None else context,
+                    **opts)
+              assert not r.get("IsTruncated")
+              return {x["EvalActionName"]:x["EvalDecision"] for x in r["EvaluationResults"]}
+
+          def installed():
+              try:
+                  return iam.get_role_policy(RoleName=name,PolicyName=label)["PolicyDocument"]
+              except ClientError as error:
+                  if error.response["Error"]["Code"]=="NoSuchEntity":
+                      return None
+                  raise
+
+          previous=installed()
+          assert previous is None or previous == grant, "A policy with this name already differs; will not overwrite"
+          classroom=prefix+"qa-fictional.pdf"
+          untouched=[bucket_arn+"/homework/qa-fictional.pdf",bucket_arn+"/students/math-tutor/v1-neighbor/qa-fictional.pdf"]
+          original_access={key:eval_scope(key,{}) for key in untouched}
+          hypothetical={"PolicyInputList":[document]}
+          targeted=eval_scope(classroom,hypothetical)
+          assert all(targeted[action]=="allowed" for action in actions) and targeted["s3:DeleteObject"]!="allowed"
+          assert original_access=={key:eval_scope(key,hypothetical) for key in untouched}
+          no_tls=[{**entry,"ContextKeyValues":["false"]} if entry["ContextKeyName"]=="aws:SecureTransport" else entry for entry in context]
+          assert not any(eval_scope(classroom,hypothetical,no_tls)[action]=="allowed" for action in actions)
+
+          created=False
+          try:
+              assert bucket_readback()==original_bucket
+              assert iam.get_role_policy(RoleName=name,PolicyName="AmarisStagingPrivateHomeworkS3")["PolicyDocument"]==homework
+              assert installed()==previous
+              if previous is None:
+                  # Approval: classroom-only staging access, no bucket, homework, service, or production changes.
+                  iam.put_role_policy(RoleName=name,PolicyName=label,PolicyDocument=document)
+                  created=True
+              for _ in range(12):
+                  actual=eval_scope(classroom,{})
+                  if installed()==grant and actual==targeted:
+                      break
+                  time.sleep(3)
+              else:
+                  raise RuntimeError("AWS readback never reached exact approved permissions")
+              assert original_access=={key:eval_scope(key,{}) for key in untouched}
+              assert bucket_readback()==original_bucket
+              assert iam.get_role_policy(RoleName=name,PolicyName="AmarisStagingPrivateHomeworkS3")["PolicyDocument"]==homework
+              after=ecs.describe_services(cluster=stage,services=[service])["services"][0]
+              assert after["taskDefinition"]==before["taskDefinition"] and after["runningCount"]==after["desiredCount"]==2
+              print("VERIFIED_SCOPED_STAGING_POLICY_ATTACHED",created,"four intended actions; homework, neighbor and delete not expanded")
+              print("NO_BUCKET_POLICY_OR_SERVICE_CHANGES; NO_S3_OBJECT_OPERATIONS")
+          except Exception:
+              if created and installed()==grant:
+                  iam.delete_role_policy(RoleName=name,PolicyName=label)
+                  for _ in range(12):
+                      if installed() is None:
+                          print("VERIFIED_NEW_POLICY_ROLLBACK")
+                          break
+                      time.sleep(3)
+                  else:
+                      raise RuntimeError("Rollback verification did not finish")
+              raise
+          PY
