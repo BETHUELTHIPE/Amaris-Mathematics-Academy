@@ -374,7 +374,8 @@ jobs:
           name: announcement-e2e-evidence
           path: |
             ${{ runner.temp }}/announcement-evidence.json
-          retention-days: 30  stage-frontend-image:
+          retention-days: 30
+  stage-frontend-image:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 18
     environment: {name: staging, deployment: false}
