@@ -565,7 +565,7 @@ def expire_unpaid_video_requests(_self) -> int:
             payment_expires_at__lte=timezone.now(),
         ).prefetch_related("documents")[:100]
     )
-    storage = storages["student_private"]
+    from .services.video_requests import video_request_document_storage
     count = 0
     for item in expired:
         with transaction.atomic():
@@ -576,7 +576,7 @@ def expire_unpaid_video_requests(_self) -> int:
             # storage so a verified payment cannot lose its supporting files.
             # Retain metadata if storage fails so the next task can retry.
             for document in locked.documents.all():
-                storage.delete(document.storage_path)
+                video_request_document_storage(document.storage_path).delete(document.storage_path)
             locked.documents.all().delete()
             locked.status = VideoRequest.Status.CANCELLED
             locked.save(update_fields=("status", "updated_at"))

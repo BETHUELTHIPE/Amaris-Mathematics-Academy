@@ -120,6 +120,27 @@ class VideoRequestWorkflowTests(TestCase):
         request.refresh_from_db()
         return result
 
+    def test_new_aws_request_uploads_use_separate_private_store_and_expire_in_same_store(self):
+        from django.conf import settings
+        from django.core.files.storage import storages
+        document = SimpleUploadedFile("worksheet.pdf", b"%PDF-1.4 synthetic", content_type="application/pdf")
+        with TemporaryDirectory() as aws, override_settings(
+            AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS=True,
+            STORAGES={**settings.STORAGES, "video_request_documents_aws": {
+                "BACKEND": "django.core.files.storage.FileSystemStorage",
+                "OPTIONS": {"location": aws},
+            }},
+        ):
+            item = VideoRequest.objects.get(reference=self.create_checkout(documents=(document,)).request_reference)
+            row = item.documents.get()
+            self.assertTrue(row.storage_path.startswith("students/video-request/v1/"))
+            self.assertTrue(storages["video_request_documents_aws"].exists(row.storage_path))
+            self.assertFalse(storages["student_private"].exists(row.storage_path))
+            item.payment_expires_at = timezone.now() - timedelta(seconds=5)
+            item.save(update_fields=("payment_expires_at",))
+            self.assertEqual(expire_unpaid_video_requests(), 1)
+            self.assertFalse(storages["video_request_documents_aws"].exists(row.storage_path))
+
     def test_admin_tracker_follows_payment_to_access_by_the_requester(self):
         operator = get_user_model().objects.create_superuser(username="tracker-operator")
         tutor = get_user_model().objects.create_user(username="fixture-tutor", first_name="Demo", last_name="Tutor")

@@ -1,7 +1,7 @@
 name: Verify paid math tutor API on isolated PostgreSQL
 on:
   push:
-    branches: [feat/aws-paid-math-tutor-api-20261211]
+    branches: [feat/aws-private-student-vault-api-20261211]
 permissions: {contents: read}
 jobs:
   test:
@@ -40,4 +40,4 @@ jobs:
       - run: |
           python manage.py check
           python manage.py makemigrations --check --dry-run
-          python manage.py test content.test_math_tutor content.test_student_api -v 2
+          python manage.py test content.test_math_tutor content.test_math_tutor_vault content.test_math_tutor_quota content.test_video_requests content.test_student_api -v 2

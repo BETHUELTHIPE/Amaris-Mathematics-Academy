@@ -20,10 +20,11 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, PermissionDenied, Throttled, ValidationError
-from rest_framework.parsers import JSONParser, MultiPartParser
+from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
 from .models import LiveClassBooking, VideoRequest
+from .math_tutor_quota import quota_status, require_generation, start_generation
 from .student_views import StudentAPIView, _paid_enrollments
 
 MAX_UPLOAD = 12 * 1024 * 1024
@@ -45,14 +46,16 @@ class ClarificationRequired(APIException):
 
 
 class SolveInput(serializers.Serializer):
-    file = serializers.FileField(required=False)
+    asset = serializers.UUIDField(required=False)
+    grade = serializers.CharField(max_length=24)
+    topic = serializers.CharField(max_length=100)
     question = serializers.CharField(max_length=1400, allow_blank=True, required=False)
     page_from = serializers.IntegerField(min_value=1, max_value=2000, required=False)
     page_to = serializers.IntegerField(min_value=1, max_value=2000, required=False)
-    source_page_from = serializers.IntegerField(min_value=1, max_value=2000, required=False)
 
 
 class NarrationInput(serializers.Serializer):
+    generation_id = serializers.UUIDField()
     solution_token = serializers.CharField(max_length=18000, trim_whitespace=False)
     step = serializers.IntegerField(min_value=1, max_value=MAX_STEPS)
 
@@ -78,7 +81,7 @@ def reserve_usage(student, kind):
     # Production activation requires the existing shared Redis-backed cache;
     # never silently fall back to a per-container counter or skip on cache failure.
     hour = int(time.time()) // 3600
-    limit, site_limit = {"solve": (4, 60), "narration": (16, 240)}[kind]
+    limit, site_limit = {"solve": (4, 60), "narration": (40, 240), "upload": (12, 120)}[kind]
     try:
         quotas = caches["math_tutor_quota"]
         for scope, maximum in ((f"student:{student.pk}", limit), ("site", site_limit)):
@@ -97,17 +100,16 @@ def _encoded(mime, data):
 
 
 def prepare_document(upload, start=None, end=None):
-    if upload.size > MAX_UPLOAD:
-        raise ValidationError("Upload a file of 12 MB or less.")
-    data = upload.read(MAX_UPLOAD + 1)
-    if not data or len(data) > MAX_UPLOAD:
-        raise ValidationError("Upload a non-empty file of 12 MB or less.")
-    if data.startswith(b"%PDF-"):
+    if not 0 < upload.size <= 60 * 1024 * 1024:
+        raise ValidationError("Upload a file of 60 MB or less.")
+    header = upload.read(8)
+    upload.seek(0)
+    if header.startswith(b"%PDF-"):
         if start is not None and end is not None and end < start:
             raise ValidationError("The last page must come after the first page.")
         first = start or 1
         try:
-            reader = PdfReader(io.BytesIO(data), strict=True)
+            reader = PdfReader(upload, strict=True)
             if reader.is_encrypted:
                 raise ValidationError("Unlock the PDF before uploading it.")
             total = len(reader.pages)
@@ -128,8 +130,9 @@ def prepare_document(upload, start=None, end=None):
                 "file_data": _encoded("application/pdf", selected)}, [first, last, total]
     if start is not None or end is not None:
         raise ValidationError("Page numbers apply only to PDFs.")
-    if len(data) > MAX_IMAGE:
+    if upload.size > MAX_IMAGE:
         raise ValidationError("Upload an image of 8 MB or less.")
+    data = upload.read(MAX_IMAGE + 1)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -237,40 +240,81 @@ class MathTutorBase(StudentAPIView):
 
 @extend_schema(exclude=True)
 class MathTutorView(MathTutorBase):
-    parser_classes = (MultiPartParser,)
+    parser_classes = (JSONParser,)
 
     def get(self, request):
         self.allow_feature()
-        return Response({"eligible": True, "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL)})
+        return Response({"eligible": True, "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
 
     def post(self, request):
         self.allow_feature()
         form = SolveInput(data=request.data)
         form.is_valid(raise_exception=True)
         values = form.validated_data
-        question, upload = values.get("question", "").strip(), values.get("file")
-        if not question and not upload:
-            raise ValidationError("Type a maths question or upload your work.")
+        from .math_tutor_vault import GRADES, assets_bucket, private_source
+        assets_bucket()
+        question, asset_id = values.get("question", "").strip(), values.get("asset")
+        grade, topic = values["grade"], " ".join(values["topic"].split())
+        if grade not in dict(GRADES) or not topic:
+            raise ValidationError("Choose a grade and enter a topic.")
+        if not question and not asset_id:
+            raise ValidationError("Type a maths question or choose your private upload.")
         items = [{"type": "input_text", "text": question or "Identify the first complete maths question visible and solve it."}]
-        reserve_usage(self.student, "solve")
         pages = None
-        if upload:
-            attachment, pages = prepare_document(upload, values.get("page_from"), values.get("page_to"))
+        if asset_id:
+            with private_source(self.student, asset_id) as (source, upload):
+                grade, topic = source.grade, source.topic
+                reserve_usage(self.student, "solve")
+                attachment, pages = prepare_document(upload, values.get("page_from"), values.get("page_to"))
             items.append(attachment)
             if pages:
-                original_start = values.get("source_page_from", pages[0])
-                original_end = original_start + pages[1] - pages[0]
-                items.append({"type": "input_text", "text": f"These are original PDF pages {original_start} to {original_end}. Only solve from those pages."})
+                items.append({"type": "input_text", "text": f"These are original PDF pages {pages[0]} to {pages[1]}. Only solve from those pages."})
+        else:
+            reserve_usage(self.student, "solve")
         result = solve_problem(items)
         if result["status"] == "solved":
             narration = [step["narration"] for step in result["steps"]]
             if settings.AMARIS_MATH_TUTOR_SPEECH_MODEL:
                 result["solution_token"] = signing.dumps(
-                    {"student": self.student.pk, "narration": narration}, salt=SALT, compress=True
+                    {"student": self.student.pk, "narration": narration, "grade": grade, "topic": topic, "source": str(asset_id) if asset_id else None}, salt=SALT, compress=True
                 )
         if pages:
             result["pages"] = pages
         return Response(result)
+
+
+def read_solution_token(student, token):
+    try:
+        result = signing.loads(token, salt=SALT, max_age=1800)
+        if result["student"] != student.pk:
+            raise signing.BadSignature
+        return result
+    except (signing.BadSignature, KeyError, TypeError):
+        raise PermissionDenied("This lesson is unavailable or has expired. Solve the question again.") from None
+
+
+class GenerationInput(serializers.Serializer):
+    attempt = serializers.UUIDField()
+    solution_token = serializers.CharField(max_length=18000, trim_whitespace=False)
+
+
+@extend_schema(exclude=True)
+class MathTutorGenerationView(MathTutorBase):
+    parser_classes = (JSONParser,)
+
+    def post(self, request):
+        self.allow_feature()
+        from .math_tutor_vault import assets_bucket
+        assets_bucket()
+        if not settings.AMARIS_MATH_TUTOR_SPEECH_MODEL:
+            raise Unavailable()
+        serializer = GenerationInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        fields = serializer.validated_data
+        token = fields["solution_token"]
+        read_solution_token(self.student, token)
+        record, status, created = start_generation(self.student, fields["attempt"], token)
+        return Response({"generation_id": str(record.pk), **status}, status=201 if created else 200)
 
 
 @extend_schema(exclude=True)
@@ -284,10 +328,12 @@ class MathTutorNarrationView(MathTutorBase):
         form = NarrationInput(data=request.data)
         form.is_valid(raise_exception=True)
         fields = form.validated_data
+        generation = require_generation(self.student, fields["generation_id"], fields["solution_token"])
+        from .math_tutor_assets import MathTutorAsset
+        if MathTutorAsset.objects.filter(generation=generation, status=MathTutorAsset.Status.READY).exists():
+            raise PermissionDenied("This lesson is already saved. Open it from your library.")
         try:
-            result = signing.loads(fields["solution_token"], salt=SALT, max_age=1800)
-            if result["student"] != self.student.pk:
-                raise signing.BadSignature
+            result = read_solution_token(self.student, fields["solution_token"])
             narration = result["narration"][fields["step"] - 1]
         except (signing.BadSignature, IndexError, KeyError, TypeError):
             raise PermissionDenied("This lesson is unavailable or has expired. Solve the question again.") from None

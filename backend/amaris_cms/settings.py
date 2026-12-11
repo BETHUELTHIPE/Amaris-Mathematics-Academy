@@ -691,3 +691,22 @@ CACHES["math_tutor_quota"] = {
     "KEY_PREFIX": CACHES["default"]["KEY_PREFIX"] + "-private-ai",
     "OPTIONS": {"socket_connect_timeout": 1, "socket_timeout": 1, "max_connections": 8},
 }
+
+AMARIS_MATH_TUTOR_S3_BUCKET = os.getenv("AMARIS_MATH_TUTOR_S3_BUCKET", "")
+AMARIS_MATH_TUTOR_S3_REGION = os.getenv("AMARIS_MATH_TUTOR_S3_REGION", "eu-north-1")
+
+# Separate routing allows old Supabase paths to remain readable while new
+# student request attachments use the AWS primary once its IAM is verified.
+AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS = env_bool("AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS", False)
+_video_request_bucket = os.getenv("AMARIS_VIDEO_REQUEST_DOCUMENTS_S3_BUCKET", "").strip()
+STORAGES["video_request_documents_aws"] = {
+    "BACKEND": "storages.backends.s3.S3Storage",
+    "OPTIONS": {
+        "bucket_name": _video_request_bucket,
+        "region_name": AMARIS_MATH_TUTOR_S3_REGION,
+        "default_acl": None,
+        "querystring_auth": True,
+        "file_overwrite": True,
+        "object_parameters": {"ServerSideEncryption": "AES256"},
+    },
+} if _video_request_bucket else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
