@@ -16,7 +16,7 @@ with sync_playwright() as playwright:
         page.locator('button[type="submit"]').click()
         page.get_by_role("link", name="Tutor Workflows", exact=True).click()
         expect(page.get_by_role("heading", name="Tutor roster")).to_be_visible()
-        expect(page.get_by_text("Browser Tutor", exact=True)).to_be_visible()
+        expect(page.get_by_role("region", name="Tutor roster").get_by_text("Browser Tutor", exact=True)).to_be_visible()
         expect(page.locator('meter[aria-label^="Uploads on"]')).to_have_count(7)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
         if width == 1366:
@@ -37,7 +37,7 @@ with sync_playwright() as playwright:
             expect(page.get_by_role("link", name="Chart update fixture")).to_be_visible()
             assert page.evaluate("window.workflowNavigationGuard === true")
             page.get_by_role("link", name="No current booked session (1)").click()
-            expect(page.get_by_text("Browser Tutor", exact=True)).to_be_visible()
+            expect(page.get_by_role("region", name="Tutor roster").get_by_text("Browser Tutor", exact=True)).to_be_visible()
             print("PASS: recorded video upload refreshed the chart and recent activity without reloading")
         print(f"PASS Chromium {width}px: Tutor Workflows, roster and accessible charts")
         page.close()
