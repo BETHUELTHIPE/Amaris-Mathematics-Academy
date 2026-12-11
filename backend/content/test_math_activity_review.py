@@ -6,6 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import Client, override_settings
@@ -22,7 +23,9 @@ from .models import StudentRecord
 
 @override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_ACTIVITY_ENABLED=True,
                    AMARIS_MATH_TUTOR_API_KEY="fixture", AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture",
-                   AMARIS_MATH_TUTOR_S3_BUCKET="fixture", AMARIS_MATH_GUARDIAN_REPORTS_ENABLED=False)
+                   AMARIS_MATH_TUTOR_S3_BUCKET="fixture", AMARIS_MATH_GUARDIAN_REPORTS_ENABLED=False,
+                   STORAGES={**settings.STORAGES, "staticfiles": {
+                       "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}})
 class ClassroomReviewTests(APITestCase):
     def setUp(self):
         students=[]
