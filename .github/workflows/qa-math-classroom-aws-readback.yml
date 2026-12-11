@@ -206,5 +206,21 @@ jobs:
               print("ORGANIZATION_HIERARCHY_SCP_COUNTS", levels)
           except ClientError as ex:
               print("ORGANIZATION_READ", "hierarchy", ex.response["Error"]["Code"])
+          prefix = f"arn:aws:s3:::{bucket}/students/math-tutor/v1/"
+          actions = ["s3:GetObject", "s3:PutObject", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload"]
+          hypothetical = {"Version": "2012-10-17", "Statement": [{
+              "Effect": "Allow", "Action": actions, "Resource": prefix + "*",
+              "Condition": {"Bool": {"aws:SecureTransport": "true"}},
+          }]}
+          tls = [{"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"}]
+          for label, key in (("classroom", prefix + "qa-fictional.pdf"),
+                             ("neighbor", prefix.rstrip("/") + "-outside/qa-fictional.pdf")):
+              inputs = dict(ActionNames=actions + ["s3:DeleteObject"], ResourceArns=[key], ContextEntries=tls)
+              live_model = iam.simulate_principal_policy(PolicySourceArn=d["taskRoleArn"],
+                             PolicyInputList=[json.dumps(hypothetical)], **inputs)
+              template_model = iam.simulate_custom_policy(PolicyInputList=[json.dumps(hypothetical)], **inputs)
+              for name, results in (("role_plus_template", live_model), ("template_in_isolation", template_model)):
+                  for res in results["EvaluationResults"]:
+                      print("DRY_RUN_SCOPE", name, label, res["EvalActionName"], res["EvalDecision"], res.get("OrganizationsDecisionDetail"))
           print("READ_ONLY_NO_CHANGES")
           PY
