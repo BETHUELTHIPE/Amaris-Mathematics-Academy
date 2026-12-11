@@ -1,0 +1,93 @@
+name: ECS staging Airflow deployment prerequisites (read-only)
+on:
+  push:
+    branches: [qa/aws-airflow-runtime-inspection-20261211]
+    paths: [.github/workflows/qa-aws-airflow-deployment-preflight.yml]
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-airflow-runtime-inspection-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check existing private database, roles, host capacity and Airflow bindings
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          region="eu-north-1"; account="110156539003"; cluster="amaris-ecs-staging"
+          assert boto3.client("sts").get_caller_identity()["Account"]==account
+          e=boto3.client("ecs"); ec2=boto3.client("ec2"); rds=boto3.client("rds")
+          service=e.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"][0]
+          assert service["runningCount"]==service["desiredCount"]==2 and not service["pendingCount"]
+          nets=service["networkConfiguration"]["awsvpcConfiguration"]
+          subnets=ec2.describe_subnets(SubnetIds=nets["subnets"])["Subnets"]
+          vpcs={s["VpcId"] for s in subnets}
+          assert len(vpcs)==1
+          web_sgs=set(nets["securityGroups"])
+          dbs=rds.describe_db_instances()["DBInstances"]
+          for db in dbs:
+              if "staging" not in db["DBInstanceIdentifier"].lower() or db["Engine"]!="postgres":
+                  continue
+              sg=[s["VpcSecurityGroupId"] for s in db["VpcSecurityGroups"] if s["Status"]=="active"]
+              rules=ec2.describe_security_groups(GroupIds=sg)["SecurityGroups"] if sg else []
+              allows_web_sg=any(
+                  pair["GroupId"] in web_sgs
+                  for group in rules for rule in group["IpPermissions"]
+                  if rule.get("FromPort")==5432 and rule.get("ToPort")==5432
+                  for pair in rule.get("UserIdGroupPairs",[])
+              )
+              print("AIRFLOW_RDS_PREFLIGHT",{"available":db["DBInstanceStatus"]=="available","private":not db["PubliclyAccessible"],
+                     "same_vpc":db["DBSubnetGroup"]["VpcId"] in vpcs,"encrypted":db["StorageEncrypted"],
+                     "managed_master_secret":bool(db.get("MasterUserSecret",{}).get("SecretArn")),
+                     "existing_web_sg_ingress":allows_web_sg,
+                     "backups_enabled":db["BackupRetentionPeriod"]>0})
+          hids=e.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          assert len(hids)==2,"existing staging hosts only"
+          for h in e.describe_container_instances(cluster=cluster,containerInstances=hids)["containerInstances"]:
+              instance=ec2.describe_instances(InstanceIds=[h["ec2InstanceId"]])["Reservations"][0]["Instances"][0]
+              maxifs=ec2.describe_instance_types(InstanceTypes=[instance["InstanceType"]])["InstanceTypes"][0]["NetworkInfo"]["MaximumNetworkInterfaces"]
+              print("AIRFLOW_ECS_HOST_PREFLIGHT",{"connected":h["agentConnected"],
+                     "spare_eni_slots":maxifs-len(instance["NetworkInterfaces"]),
+                     "remaining":{r["name"]:r["integerValue"] for r in h["remainingResources"] if r["name"] in ("CPU","MEMORY")}})
+          ssm=boto3.client("ssm")
+          for root in ("/amaris/staging/","/amaris/aws-staging/"):
+              try:
+                  pages=ssm.get_paginator("describe_parameters").paginate(ParameterFilters=[{"Key":"Name","Option":"BeginsWith","Values":[root]}])
+                  print("AIRFLOW_SSM_METADATA_COUNT",root,sum("airflow" in row["Name"].lower() for p in pages for row in p["Parameters"]))
+              except ClientError as error:
+                  print("AIRFLOW_SSM_METADATA_CHECK",error.response["Error"]["Code"])
+          sm=boto3.client("secretsmanager")
+          try:
+              pages=sm.get_paginator("list_secrets").paginate(Filters=[{"Key":"name","Values":["airflow"]}])
+              print("AIRFLOW_SECRET_METADATA_COUNT",sum("staging" in row["Name"].lower() for p in pages for row in p["SecretList"]))
+          except ClientError as error:
+              print("AIRFLOW_SECRET_METADATA_CHECK",error.response["Error"]["Code"])
+          print("Read only; no AWS service, database or IAM changes.")
+          PY
