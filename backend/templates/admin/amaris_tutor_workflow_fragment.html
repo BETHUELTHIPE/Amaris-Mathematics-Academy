@@ -35,6 +35,7 @@
       {% for key,label,count in status_bars %}
       <a class="btn btn-sm btn-outline-primary mb-1" href="?status={{ key }}"{% if key == status_filter %} aria-current="page"{% endif %}>{{ label }} ({{ count }})</a>
       {% endfor %}
+      <a class="btn btn-sm btn-outline-primary mb-1" href="?status=uploaded"{% if status_filter == "uploaded" %} aria-current="page"{% endif %}>Tutors with video uploads</a>
     </nav>
     <ul class="list-unstyled tutor-roster-grid mb-0">
       {% for tutor in page_obj %}
@@ -43,6 +44,7 @@
         {% if tutor.host_present %}<span class="badge badge-success">Zoom host join recorded</span>
         {% elif tutor.has_booking %}<span class="badge badge-info">Scheduled, presence not confirmed</span>
         {% else %}<span class="badge badge-secondary">No current booked session</span>{% endif %}
+        {% if tutor.has_video_upload %}<span class="badge badge-light">Lesson video submitted</span>{% endif %}
       </li>
       {% empty %}<li>No tutors in this view.</li>{% endfor %}
     </ul>

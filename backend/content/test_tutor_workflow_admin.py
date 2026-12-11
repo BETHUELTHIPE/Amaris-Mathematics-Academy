@@ -140,6 +140,8 @@ class TutorWorkflowsTests(TestCase):
             self.assertNotContains(result, text)
         self.assertEqual([row[2] for row in result.context["status_bars"]], [0, 1, 1])
         self.assertEqual(result.context["uploads_total"], 1)
+        uploaders = self.client.get(route, {"status": "uploaded"}, secure=True)
+        self.assertEqual([row.pk for row in uploaders.context["page_obj"]], [self.tutor.pk])
         self.assertEqual(self.client.post(route, secure=True).status_code, 405)
         self.assertContains(self.client.get(reverse("admin:index"), secure=True), "Tutor Workflows")
 

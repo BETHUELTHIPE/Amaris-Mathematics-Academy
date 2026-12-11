@@ -212,6 +212,7 @@ def render_tutor_workflows(site, request):
     enabled = tutor_presence_enabled()
     roster = _roster(now, enabled)
     total, status_bars = _status_data(roster)
+    roster = roster.annotate(has_video_upload=Exists(VideoAsset.objects.filter(submitted_by_id=OuterRef("pk"))))
     status_filter = request.GET.get("status")
     if status_filter == "present":
         roster = roster.filter(host_present=True)
@@ -219,6 +220,8 @@ def render_tutor_workflows(site, request):
         roster = roster.filter(has_booking=True, host_present=False)
     elif status_filter == "idle":
         roster = roster.filter(has_booking=False)
+    elif status_filter == "uploaded":
+        roster = roster.filter(has_video_upload=True)
     else:
         status_filter = ""
     page = Paginator(roster.only("first_name", "last_name", "username").order_by("first_name", "last_name", "pk"), 24)

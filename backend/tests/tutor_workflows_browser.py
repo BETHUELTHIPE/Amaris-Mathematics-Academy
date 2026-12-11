@@ -36,7 +36,7 @@ with sync_playwright() as playwright:
             expect(page.get_by_text("Lesson video uploads · 1 in 7 days")).to_be_visible(timeout=22000)
             expect(page.get_by_role("link", name="Chart update fixture")).to_be_visible()
             assert page.evaluate("window.workflowNavigationGuard === true")
-            page.get_by_role("link", name="No current booked session (1)").click()
+            page.get_by_role("link", name="Tutors with video uploads").click()
             expect(
                 page.get_by_role("region", name="Tutor roster").get_by_text("Browser Tutor", exact=True)
             ).to_be_visible()
