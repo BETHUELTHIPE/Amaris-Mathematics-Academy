@@ -41,8 +41,10 @@ jobs:
         env:
           AMARIS_QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          swap_file=$(mktemp /tmp/amaris-airflow-swap.XXXXXX)
-          trap 'sudo swapoff "$swap_file" 2>/dev/null || true; sudo rm -f "$swap_file"' EXIT
+          swap_dir=$(mktemp -d /tmp/amaris-airflow-swap.XXXXXX)
+          swap_file="$swap_dir/swapfile"
+          trap 'sudo swapoff "$swap_file" 2>/dev/null || true; sudo rm -f "$swap_file"; rmdir "$swap_dir"' EXIT
+          sudo install -m 600 /dev/null "$swap_file"
           sudo dd if=/dev/zero of="$swap_file" bs=1M count=256 status=none
           sudo mkswap "$swap_file" >/dev/null
           sudo swapon "$swap_file"
