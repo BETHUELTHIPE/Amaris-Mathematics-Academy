@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Learning check-in emails | Amaris Mathematics Academy</title>
+</head>
+<body style="background:#f5f7fb;color:#12294b;font:1rem/1.6 system-ui,sans-serif;margin:0;padding:1.5rem">
+  <main style="max-width:34rem;margin:3rem auto;padding:1.5rem;background:white;border-top:5px solid #ffcc66;border-radius:.5rem">
+    <p>Amaris Mathematics Academy</p>
+    <h1>Learning check-in emails</h1>
+    {% if saved %}
+      <p>Your preference has been saved. You’ll still receive important messages about your account, bookings and payments.</p>
+    {% else %}
+      <p>Would you like to stop receiving messages that check in on your learning progress?</p>
+      <form method="post">
+        {% csrf_token %}
+        <button type="submit" style="background:#12294b;color:white;border:0;border-radius:.3rem;padding:.7rem 1rem;font:inherit">Stop learning check-in emails</button>
+      </form>
+    {% endif %}
+  </main>
+</body>
+</html>

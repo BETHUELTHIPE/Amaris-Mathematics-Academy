@@ -172,6 +172,10 @@ ACCEPTANCE_GITHUB_REPOSITORY = os.getenv(
 )
 ACCEPTANCE_GITHUB_ENVIRONMENT = os.getenv("ACCEPTANCE_GITHUB_ENVIRONMENT", "staging")
 AMARIS_CHURN_REFRESH_KEY = os.getenv("AMARIS_CHURN_REFRESH_KEY", "")
+AMARIS_CHURN_FOLLOWUPS_ENABLED = env_bool("AMARIS_CHURN_FOLLOWUPS_ENABLED")
+AMARIS_CHURN_FOLLOWUP_ADMIN_EMAIL = (
+    os.getenv("AMARIS_CHURN_FOLLOWUP_ADMIN_EMAIL", "").strip() or os.getenv("BOOKING_ADMIN_EMAIL", "").strip()
+)
 ACCEPTANCE_GITHUB_REF = os.getenv("ACCEPTANCE_GITHUB_REF", "refs/heads/main")
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -542,6 +546,12 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 300.0,
     },
 }
+if AMARIS_CHURN_FOLLOWUPS_ENABLED:
+    CELERY_BEAT_SCHEDULE["send-student-churn-followup-copies"] = {
+        "task": "content.tasks.send_student_churn_followup_copies",
+        "schedule": 60.0,
+        "options": {"queue": "notifications"},
+    }
 
 
 # A lightweight, two-container external deployment intentionally processes only

@@ -63,9 +63,10 @@ jobs:
       - name: Verify churn scoring, permissions and refresh on PostgreSQL
         if: startsWith(github.ref, 'refs/heads/feat/amaris-churn-dashboards-')
         run: |
-          python manage.py test content.test_churn_dashboards -v 2
-          black --check content/churn*.py content/services/churn.py content/test_churn_dashboards.py ops/shared_airflow/dags/amaris_churn.py
-          ruff check content/churn*.py content/services/churn.py content/test_churn_dashboards.py ops/shared_airflow/dags/amaris_churn.py
+          python manage.py test content.test_churn_dashboards content.test_churn_followups content.test_official_letterhead -v 2
+          files="content/churn_admin.py content/churn_models.py content/churn_refresh.py content/services/churn.py content/services/churn_followups.py content/test_churn_dashboards.py content/test_churn_followups.py ops/shared_airflow/dags/amaris_churn.py"
+          black --check $files
+          ruff check $files
       - uses: browser-actions/setup-chrome@v1
         id: chrome
       - name: Open the tracker on mobile and desktop Chromium

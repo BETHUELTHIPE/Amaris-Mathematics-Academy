@@ -33,3 +33,24 @@ class ChurnAssessment(models.Model):
             models.UniqueConstraint(fields=("snapshot", "tutor"), name="churn_snapshot_tutor_unique"),
         ]
         indexes = [models.Index(fields=("snapshot", "band", "-score"), name="churn_snapshot_band_idx")]
+
+
+class StudentChurnFollowup(models.Model):
+    student = models.ForeignKey("content.StudentRecord", on_delete=models.CASCADE, related_name="churn_followups")
+    created_at = models.DateTimeField(auto_now_add=True)
+    deliver_after = models.DateTimeField()
+    student_sent_at = models.DateTimeField(null=True)
+    admin_sent_at = models.DateTimeField(null=True)
+    closed_at = models.DateTimeField(null=True)
+    last_attempt_at = models.DateTimeField(null=True)
+    message = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("student",),
+                condition=Q(closed_at__isnull=True, student_sent_at__isnull=True),
+                name="churn_followup_one_pending",
+            ),
+        ]
+        indexes = [models.Index(fields=("closed_at", "deliver_after"), name="churn_followup_pending_idx")]

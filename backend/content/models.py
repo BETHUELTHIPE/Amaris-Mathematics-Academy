@@ -519,6 +519,7 @@ class StudentRecord(TimeStampedModel):
     institution = models.CharField(max_length=160, blank=True)
     academic_level = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
+    churn_followups_opted_out = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["last_name", "first_name"]

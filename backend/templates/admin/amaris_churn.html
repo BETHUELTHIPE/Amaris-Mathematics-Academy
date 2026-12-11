@@ -20,6 +20,9 @@
           {% if snapshot %}
             <p class="churn-meta">Refreshed {{ snapshot.captured_at|date:"j M Y, H:i T" }} · Scheduled every {{ refresh_hours }} hours</p>
           {% endif %}
+          {% if cohort == 'student' %}
+            <p class="churn-meta">{% if followups_enabled %}Learning check-in emails are limited to one every 14 days per high-risk student.{% else %}Automated learning check-in emails are inactive.{% endif %}</p>
+          {% endif %}
         </div>
         <a class="btn btn-outline-primary" href="{{ other_url }}">{{ other_title }}</a>
       </div>
@@ -96,7 +99,7 @@
           </div>
           <div class="table-responsive" tabindex="0" role="region" aria-label="Accounts and churn signals">
             <table class="table churn-table">
-              <thead><tr><th scope="col">Account</th><th scope="col">Risk level</th><th scope="col">Score</th><th scope="col">Recorded signals</th></tr></thead>
+              <thead><tr><th scope="col">Account</th><th scope="col">Risk level</th><th scope="col">Score</th><th scope="col">Recorded signals</th>{% if cohort == 'student' %}<th scope="col">Learning check-in</th>{% endif %}</tr></thead>
               <tbody>
                 {% for row in rows %}
                   <tr>
@@ -104,9 +107,10 @@
                     <td><span class="churn-pill churn-{{ row.band }}">{{ row.label }}</span></td>
                     <td>{{ row.score }}/100</td>
                     <td>{% if row.signals %}{{ row.signals|join:", " }}{% else %}None recorded{% endif %}</td>
+                    {% if row.followup %}<td>{{ row.followup.label }}{% if row.followup.last_sent %}<br><small>Last sent {{ row.followup.last_sent|date:"j M Y" }}</small>{% endif %}</td>{% endif %}
                   </tr>
                 {% empty %}
-                  <tr><td colspan="4">No accounts match this view.</td></tr>
+                  <tr><td colspan="{% if cohort == 'student' %}5{% else %}4{% endif %}">No accounts match this view.</td></tr>
                 {% endfor %}
               </tbody>
             </table>

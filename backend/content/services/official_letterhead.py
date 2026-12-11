@@ -15,7 +15,6 @@ from django.core.mail import EmailMultiAlternatives
 
 from content.models import SiteSettings
 
-
 ACADEMY_LOGO_URL = (
     "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/"
     "e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png"
@@ -26,7 +25,7 @@ def _branding(site: SiteSettings | None) -> SiteSettings:
     return site if site is not None else SiteSettings.objects.first() or SiteSettings()
 
 
-def _safe_site_url() -> str:
+def public_site_url() -> str:
     """Return the configured public https origin, or an empty string when none is valid."""
     site_url = str(getattr(settings, "PUBLIC_SITE_URL", "") or "").rstrip("/")
     try:
@@ -48,12 +47,13 @@ def official_letterhead_html(
     body_lines: list[str],
     reference: str = "",
     site: SiteSettings | None = None,
+    links: tuple[tuple[str, str], ...] = (),
 ) -> str:
     """Render a legible, escaped formal email inside the existing letterhead."""
 
     site = _branding(site)
     name, email, phone, address = site.site_name, site.email, site.phone, site.address
-    url = _safe_site_url()
+    url = public_site_url()
 
     def e(value: object) -> str:
         return escape(str(value), quote=True)
@@ -65,6 +65,10 @@ def official_letterhead_html(
             else '<div style="height:8px"></div>'
         )
         for line in body_lines
+    )
+    body += "".join(
+        f'<p style="margin:0 0 14px"><a style="color:#1f5bbd" href="{e(href)}">{e(label)}</a></p>'
+        for label, href in links
     )
     logo_html = (
         f'<img src="{ACADEMY_LOGO_URL}" alt="{e(name)} logo" '
@@ -112,6 +116,7 @@ def official_letterhead_email(
     site: SiteSettings | None = None,
     bcc: list[str] | None = None,
     reply_to: list[str] | None = None,
+    links: tuple[tuple[str, str], ...] = (),
 ) -> EmailMultiAlternatives:
     """Prepare both email formats with identical company identity and content."""
     site = _branding(site)
@@ -122,20 +127,21 @@ def official_letterhead_email(
         f"Cell: {site.phone} | Email: {site.email}",
         f"Address: {site.address}",
     ]
-    if url := _safe_site_url():
+    if url := public_site_url():
         header.append(f"Web: {url}")
     footer = ["", site.site_name, "Professional mathematics education and learner support"]
     if reference:
         footer.append(f"Reference: {reference}")
+    text_links = [f"{label} — {href}" for label, href in links]
     message = EmailMultiAlternatives(
         subject=subject,
-        body="\n".join([*header, "", heading, "", *body_lines, *footer]),
+        body="\n".join([*header, "", heading, "", *body_lines, *text_links, *footer]),
         to=to,
         bcc=bcc,
         reply_to=reply_to,
     )
     message.attach_alternative(
-        official_letterhead_html(heading=heading, body_lines=body_lines, reference=reference, site=site),
+        official_letterhead_html(heading=heading, body_lines=body_lines, reference=reference, site=site, links=links),
         "text/html",
     )
     return message

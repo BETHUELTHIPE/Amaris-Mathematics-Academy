@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from content.models import LiveClassBooking, SiteSettings, VideoRequest
 from content.payment_models import Invoice, NotificationOutbox
+from content.services.churn_followups import deliver_student_churn_followups
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
 from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
@@ -28,6 +29,11 @@ from .services.youtube_copy import perform_youtube_copy
 @shared_task(ignore_result=True)
 def upload_private_youtube_copy(copy_id: int) -> None:
     perform_youtube_copy(copy_id)
+
+
+@shared_task(ignore_result=True)
+def send_student_churn_followup_copies() -> int:
+    return deliver_student_churn_followups()
 
 
 @shared_task(

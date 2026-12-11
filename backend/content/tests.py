@@ -9,7 +9,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .churn_models import ChurnAssessment, ChurnSnapshot
+from .churn_models import ChurnAssessment, ChurnSnapshot, StudentChurnFollowup
 from .models import (
     Course,
     CourseCategory,
@@ -26,7 +26,7 @@ from .services.reconciliation import reconcile_verified_payments
 
 class AdminRegistrationTests(TestCase):
     def test_every_editable_content_model_is_registered(self):
-        dashboard_models = {ChurnAssessment, ChurnSnapshot}
+        dashboard_models = {ChurnAssessment, ChurnSnapshot, StudentChurnFollowup}
         unregistered = [
             model.__name__
             for model in apps.get_app_config("content").get_models()
