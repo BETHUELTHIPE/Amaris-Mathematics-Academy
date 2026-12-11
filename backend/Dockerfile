@@ -87,6 +87,12 @@ RUN python -m venv /opt/airflow-venv \
     && /opt/airflow-venv/bin/pip install --no-cache-dir \
       "apache-airflow[postgres]==3.3.2" "apache-airflow-providers-fab==3.9.0" \
       --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.13.txt \
+    && /opt/airflow-venv/bin/pip install --no-cache-dir --upgrade --no-deps \
+       'certifi==2026.10.18' 'dnspython==2.9.2' 'msgpack==1.2.3' 'urllib3==2.8.0' 'setuptools>=78.1.1' \
+    && /opt/airflow-venv/bin/pip check \
+    && rm -rf /opt/airflow-venv/lib/python3.13/site-packages/pip \
+              /opt/airflow-venv/lib/python3.13/site-packages/pip-*.dist-info \
+              /opt/airflow-venv/bin/pip /opt/airflow-venv/bin/pip3 /opt/airflow-venv/bin/pip3.13 \
     && mkdir -p /opt/airflow \
     && chown amaris:amaris /opt/airflow
 USER amaris
