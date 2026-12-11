@@ -51,4 +51,5 @@ jobs:
           registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
           trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          # Transfer compressed archives keyed by verified image config IDs.
           python -u ops/qa/recover_cached_staging_image.py

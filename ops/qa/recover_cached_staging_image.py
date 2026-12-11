@@ -30,7 +30,7 @@ run = os.environ["GITHUB_RUN_ID"]
 assert run.isdecimal()
 
 REMOTE = """
-import hmac, http.server, json, socketserver, subprocess, time
+import hmac, http.server, json, socketserver, subprocess, time, zlib
 ref, port, token = ARGS
 info = json.loads(subprocess.check_output(["docker","image","inspect",ref], text=True))[0]
 assert info["Architecture"]=="arm64" and 0 < info["Size"] <= 900000000
@@ -40,17 +40,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not hmac.compare_digest(self.path,"/"+token):
             self.send_error(404); return
-        with subprocess.Popen(["nice","-n","19","ionice","-c3","docker","image","save",ref],
+        with subprocess.Popen(["nice","-n","19","docker","image","save",info["Id"]],
                               stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
             self.send_response(200)
-            self.send_header("Content-Type","application/x-tar")
+            self.send_header("Content-Type","application/gzip")
             self.send_header("Transfer-Encoding","chunked")
             self.end_headers()
             try:
-                while chunk := proc.stdout.read(1024*1024):
-                    self.wfile.write((format(len(chunk),"x")+"\\r\\n").encode()+chunk+b"\\r\\n")
+                compressor=zlib.compressobj(1,zlib.DEFLATED,31)
+                def emit(chunk):
+                    if chunk:
+                        self.wfile.write((format(len(chunk),"x")+"\\r\\n").encode()+chunk+b"\\r\\n")
+                while chunk := proc.stdout.read(256*1024):
+                    emit(compressor.compress(chunk))
                 if proc.wait():
-                    raise RuntimeError("docker image save failed")
+                    raise RuntimeError("docker save by confirmed config ID failed")
+                emit(compressor.flush())
                 self.wfile.write(b"0\\r\\n\\r\\n")
                 self.server.done=True
             finally:
@@ -121,24 +126,30 @@ def recover(host, component):
             Comment="Recover immutable staging image only; no running filesystem or database",
             Parameters={"commands":["python3 -c "+shlex.quote(program)],"executionTimeout":["390"]},TimeoutSeconds=420)["Command"]["CommandId"]
         with tempfile.TemporaryDirectory() as folder:
-            archive=os.path.join(folder,"staging-image.tar")
+            archive=os.path.join(folder,"staging-image.tar.gz")
             opened=None
             for n in range(30):
                 try:
-                    opened=urllib.request.urlopen(f"http://127.0.0.1:{port}/{token}",timeout=35)
+                    opened=urllib.request.urlopen(f"http://127.0.0.1:{port}/{token}",timeout=90)
                     break
                 except OSError:
                     time.sleep(2)
             if opened is None: raise RuntimeError("local image stream did not become available")
+            size=0
             try:
                 with opened as response, open(archive,"wb") as output:
-                    size=0
                     while chunk := response.read(1024*1024):
                         size+=len(chunk)
                         assert size<=1100000000
                         output.write(chunk)
                 assert size>1000000
-            except Exception:
+            except Exception as exc:
+                print("ARCHIVE_TRANSFER_STOPPED",component,type(exc).__name__,size,flush=True)
+                try:
+                    status=ssm.get_command_invocation(CommandId=cmd,InstanceId=host)["Status"]
+                    print("REMOTE_ARCHIVE_STATUS",status,flush=True)
+                except ssm.exceptions.InvocationDoesNotExist:
+                    pass
                 raise RuntimeError("authenticated image archive transfer did not complete") from None
             for n in range(20):
                 try:
@@ -154,6 +165,7 @@ def recover(host, component):
             subprocess.run(["docker","load","-i",archive],check=True,stdout=subprocess.DEVNULL)
             local=json.loads(subprocess.check_output(["docker","image","inspect",image_id],text=True))[0]
             assert local["Id"]==image_id and local["Architecture"]=="arm64" and local["RootFS"]["Layers"]==source["rootfs"]
+        print("RUNTIME_CONFIG_AND_LAYERS_VERIFIED",component,flush=True)
         tag=f"rollback-{component}-{original.removeprefix('sha256:')}-{run}"
         dest=f"{REGISTRY}/{REPO}:{tag}"
         subprocess.run(["docker","tag",image_id,dest],check=True)
