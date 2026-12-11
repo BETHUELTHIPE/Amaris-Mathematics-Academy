@@ -30,3 +30,6 @@ the production answer key. It covers 64 sets (320 questions) per topic. The
 Django API test separately checks grade visibility, rejection for the wrong grade,
 and that reversing the sign of a negative gradient produces only that question's
 correction. It uses a synthetic transcription and does not call any AI service.
+
+To reproduce the arithmetic test with no services, run
+`python -m unittest content.test_math_activity_curriculum -v` from `backend`.
