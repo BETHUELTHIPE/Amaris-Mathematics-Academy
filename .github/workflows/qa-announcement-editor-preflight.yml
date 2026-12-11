@@ -71,10 +71,18 @@ jobs:
           print('network_mode',d['networkMode'],'deploy_strategy',w['deploymentConfiguration'].get('strategy'),'rollback_alarm',w['deploymentConfiguration'].get('alarms',{}).get('rollback',False))
           print('web reservation',sum(c.get('cpu',0) for c in d['containerDefinitions']),sum(c.get('memoryReservation',c.get('memory',0)) for c in d['containerDefinitions']))
           from botocore.exceptions import ClientError
-          for c in d['containerDefinitions']:
-              ref=c['image']
-              assert '@sha256:' in ref
-              repo,digest=ref.split('/',1)[1].split('@',1)
+          ids=e.list_tasks(cluster=cluster,serviceName=w["serviceName"],desiredStatus="RUNNING")["taskArns"]
+          running=e.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+          assert len(running)==2 and all(t["taskDefinitionArn"]==w["taskDefinition"] for t in running)
+          for c in d["containerDefinitions"]:
+              ref=c["image"]
+              assert ref.startswith("110156539003.dkr.ecr.eu-north-1.amazonaws.com/")
+              name=c["name"]
+              repo=ref.split("/",1)[1].split("@",1)[0].split(":",1)[0]
+              actual={r["imageDigest"] for t in running for r in t["containers"] if r["name"]==name}
+              assert len(actual)==1
+              digest=actual.pop()
+              if "@" in ref: assert ref.split("@",1)[1]==digest
               response=ecr.batch_get_image(repositoryName=repo,imageIds=[{'imageDigest':digest}])
               manifest=bool(response.get("images"))
               state="unknown"
