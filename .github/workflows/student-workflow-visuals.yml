@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - render-live-current-20260918
+      - fix/aws-announcement-public-media-paths-20261211
     paths:
       - "frontend/app/dashboard/page.tsx"
       - "frontend/components/site/student-workflow-visuals.tsx"

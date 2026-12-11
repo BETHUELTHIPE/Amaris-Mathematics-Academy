@@ -8,6 +8,7 @@ attempts PayFast payments. The screenshots are intentionally fictitious.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -39,6 +40,7 @@ def run() -> None:
                 context = browser.new_context(
                     viewport=viewport,
                     locale="en-ZA",
+                    has_touch=name == "narrow-mobile",
                     timezone_id="Africa/Johannesburg",
                     reduced_motion="reduce",
                 )
@@ -92,7 +94,20 @@ def run() -> None:
                     refresh.click()
                     page.get_by_role("heading", name="My learning workflows").wait_for(state="visible")
                     check(page.locator("#my-workflows article").count() == 4, "Refreshing lost workflow cards")
-                    print("PASS " + name + " authenticated synthetic visual, workflow states, accessibility, refresh", flush=True)
+                    booking = page.get_by_role("link", name="Book an online class", exact=True)
+                    check(booking.count() == 1, "Expected one dashboard booking action")
+                    box = booking.bounding_box()
+                    check(box is not None and box["height"] >= 44 and box["y"] + box["height"] <= viewport["height"], "Booking action must be immediately visible with a usable tap target")
+                    check(booking.get_attribute("href") == "/book-online-live-class", "Booking action must use the canonical booking route")
+                    if name == "narrow-mobile":
+                        booking.tap()
+                    else:
+                        booking.focus()
+                        booking.press("Enter")
+                    page.wait_for_url(re.compile(r"/book-online-live-class/?$"))
+                    page.get_by_role("heading", name="Choose your programme, topic and tutor time.").wait_for(state="visible")
+                    page.get_by_role("combobox", name="Programme", exact=True).wait_for(state="visible")
+                    print("PASS " + name + " authenticated dashboard and booking navigation, workflow states, accessibility, refresh", flush=True)
                 except Exception:
                     page.screenshot(path=str(OUT / (name + "-failure.png")), full_page=True)
                     raise

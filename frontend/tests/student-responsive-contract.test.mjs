@@ -25,6 +25,13 @@ test("dashboard preserves protected live course data and offers a working sectio
   assert.match(page, /Course progress is temporarily unavailable/);
 });
 
+test("verified students have a direct booking action above dashboard loading", async () => {
+  const page = await source("../app/dashboard/page.tsx");
+  const booking = await source("../app/book-online-live-class/page.tsx");
+  assert.match(page, /requireVerifiedStudent\("\/dashboard"\)[\s\S]*?headerAside=\{[\s\S]*?href="\/book-online-live-class"[\s\S]*?prefetch=\{false\}[\s\S]*?Book an online class[\s\S]*?<Suspense/);
+  assert.match(booking, /await requireVerifiedStudent\(`\/book-online-live-class/);
+});
+
 test("dashboard reflows at small widths, wraps long course names and preserves tap targets", async () => {
   const page = await source("../app/dashboard/page.tsx");
   const navigation = await source("../components/site/dashboard-navigation.tsx");
