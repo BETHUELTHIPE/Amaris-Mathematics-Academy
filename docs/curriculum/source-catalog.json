@@ -691,6 +691,138 @@
     {
       "title": "DBE NC(V) Level 4 Assessment Guidelines (both subjects)",
       "url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel4/NCVocationalAssessmentGuidelinesLevel4/tabid/265/Default.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2015: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2015,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/PastExamPapers/2015NovemberNSCExamPapers1.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2016: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2016,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/PastExamPapers/2016NovemberNSCExaminationPapers.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2017: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2017,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/Home/2017NSCNovemberpastpapers.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2018: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2018,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/2018NSCNovemberpastpapers.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2019: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2019,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/2019NovExams.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2020: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2020,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2020NSCExamPapers.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2021: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2021,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2021NSCExamPapers.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2022: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2022,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2022NovemberExams.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2023: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2023,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2023NSCNovemberpastpapers.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2024: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2024,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/2024NSCNovemberpastpapers.aspx"
+    },
+    {
+      "title": "DBE Grade 12 NSC November 2025: Mathematics and Mathematical Literacy",
+      "curriculum": "caps",
+      "grade": 12,
+      "year": 2025,
+      "sitting": "november",
+      "subjects": [
+        "mathematics",
+        "mathematical_literacy"
+      ],
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2025NovemberExamPapers.aspx"
     }
   ]
 }
