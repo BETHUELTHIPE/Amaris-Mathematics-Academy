@@ -710,3 +710,5 @@ STORAGES["video_request_documents_aws"] = {
         "object_parameters": {"ServerSideEncryption": "AES256"},
     },
 } if _video_request_bucket else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+
+AMARIS_MATH_ACTIVITY_ENABLED = env_bool("AMARIS_MATH_ACTIVITY_ENABLED", False)
