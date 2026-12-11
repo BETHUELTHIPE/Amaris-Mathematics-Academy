@@ -25,6 +25,26 @@ test("dashboard preserves protected live course data and offers a working sectio
   assert.match(page, /Course progress is temporarily unavailable/);
 });
 
+test("verified students have a direct booking action above dashboard loading", async () => {
+  const page = await source("../app/dashboard/page.tsx");
+  const booking = await source("../app/book-online-live-class/page.tsx");
+  assert.match(page, /requireVerifiedStudent\("\/dashboard"\)[\s\S]*?headerAside=\{[\s\S]*?href="\/book-online-live-class"[\s\S]*?prefetch=\{false\}[\s\S]*?Book an online class[\s\S]*?<Suspense/);
+  assert.match(booking, /await requireVerifiedStudent\(`\/book-online-live-class/);
+});
+
+test("the workspace header uses only the verified student's contact details", async () => {
+  const page = await source("../app/dashboard/page.tsx");
+  const shell = await source("../components/site/student-dashboard-shell.tsx");
+  const contact = await source("../components/site/student-contact-details.tsx");
+  assert.match(page, /requireVerifiedStudent\("\/dashboard"\)[\s\S]*?headerDetails=\{[\s\S]*?<StudentContactDetails student=\{user\}/);
+  assert.equal((page.match(/<StudentContactDetails /g) ?? []).length, 1);
+  assert.match(shell, /id="student-dashboard-title"[\s\S]*?\{headerDetails\}[\s\S]*?\{headerAside\}/);
+  assert.match(contact, /\["Full name", student.fullName\]/);
+  assert.match(contact, /\["Email address", student.email\]/);
+  assert.match(contact, /\["Cell phone number", student.mobile\]/);
+  assert.match(contact, /value \|\| "Not on file"/);
+});
+
 test("dashboard reflows at small widths, wraps long course names and preserves tap targets", async () => {
   const page = await source("../app/dashboard/page.tsx");
   const navigation = await source("../components/site/dashboard-navigation.tsx");

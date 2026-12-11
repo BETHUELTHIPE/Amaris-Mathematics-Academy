@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   ArrowRight,
   BookOpen,
+  CalendarDays,
   CheckCircle2,
   ShieldCheck,
   Video,
@@ -255,15 +256,28 @@ export default async function DashboardPage({ searchParams }: {
     active="overview"
     title={`Welcome, ${firstName}.`}
     description="Pick up a lesson, explore a course, and keep your work in one place."
-    headerAside={<div className={`inline-flex max-w-full self-start items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold leading-5 md:shrink-0 ${profileSaved ? "bg-[#daf5ec] text-[#13715f]" : "bg-[#fff3d6] text-[#7b5710]"}`}>
-      {profileSaved ? <CheckCircle2 className="size-4" /> : <ShieldCheck className="size-4" />}
-      {profileSaved ? "Email verified · profile active" : "Email verified"}
-    </div>}
+    headerDetails={
+      <section aria-label="Your contact details" className="mt-4 min-w-0 rounded-xl bg-white px-4 pb-4 pt-1">
+        <StudentContactDetails student={user} columns />
+      </section>
+    }
+    headerAside={
+      <div className="flex min-w-0 flex-col gap-2 md:shrink-0 md:items-end">
+        <Link
+          href="/book-online-live-class"
+          prefetch={false}
+          className={`${styles.action} inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#ffda8b] px-4 py-2.5 text-center text-sm font-bold text-[#0b2347] hover:bg-[#ffe8b6] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white sm:w-fit`}
+        >
+          <CalendarDays aria-hidden="true" className="size-5 shrink-0" />
+          Book an online class
+        </Link>
+        <div className={`inline-flex max-w-full self-start items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold leading-5 md:self-end ${profileSaved ? "bg-[#daf5ec] text-[#13715f]" : "bg-[#fff3d6] text-[#7b5710]"}`}>
+          {profileSaved ? <CheckCircle2 className="size-4" /> : <ShieldCheck className="size-4" />}
+          {profileSaved ? "Email verified · profile active" : "Email verified"}
+        </div>
+      </div>
+    }
   >
-    <section aria-labelledby="dashboard-contact-heading" className="mb-4 min-w-0 rounded-2xl border border-[#dce4ef] bg-white px-4 py-4 sm:px-6">
-      <h2 id="dashboard-contact-heading" className="text-lg font-semibold text-[#0b2a5b]">Your details</h2>
-      <StudentContactDetails student={user} columns />
-    </section>
     <Suspense fallback={<StudentDashboardSkeleton />}>
       <StudentDashboardContent coursesPage={courses_page} videosPage={videos_page} />
     </Suspense>

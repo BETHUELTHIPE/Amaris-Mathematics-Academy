@@ -51,6 +51,7 @@ type StudentDashboardShellProps = {
   active: DashboardSection;
   title: string;
   description: string;
+  headerDetails?: ReactNode;
   headerAside?: ReactNode;
   children: ReactNode;
 };
@@ -59,6 +60,7 @@ export function StudentDashboardShell({
   active,
   title,
   description,
+  headerDetails,
   headerAside,
   children,
 }: StudentDashboardShellProps) {
@@ -73,6 +75,7 @@ export function StudentDashboardShell({
             <p className="text-xs font-bold uppercase tracking-[.16em] text-[#ffda8b]">Student workspace</p>
             <h1 id="student-dashboard-title" className="mt-2 text-3xl font-semibold leading-tight tracking-[-.04em] [overflow-wrap:anywhere] sm:text-4xl lg:text-5xl">{title}</h1>
             <p className={`${styles.bannerDescription} mt-2 max-w-2xl text-sm leading-6 [overflow-wrap:anywhere] sm:text-base`}>{description}</p>
+            {headerDetails}
           </div>
           {headerAside}
         </div>
