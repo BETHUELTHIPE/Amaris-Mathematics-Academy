@@ -138,6 +138,20 @@ def main():
             head=s3.head_object(Bucket="classroom-fixture-only",Key=obj["Key"])
             assert head["ServerSideEncryption"]=="AES256"
         print("PASS live local browser, bearer validation, verified-payment gate, PostgreSQL/Redis, S3 HTTP, PDF, WAV recording, private range/playback, reload and peer/anonymous denials")
+        page.get_by_text("Your recent activities and marks",exact=True).click()
+        page.get_by_text("Ask Amaris to check this mark",exact=True).click()
+        page.get_by_label("What do you think was misread?").fill("Please compare the handwritten answers for numbers four and five.")
+        with page.expect_response(lambda r: r.url==PATH+"/activities/review" and r.request.method=="POST") as dispute:
+            page.get_by_role("button",name="Request a review").click()
+        assert dispute.value.status==201, (dispute.value.status,dispute.value.text())
+        expect(page.get_by_text("Mark under review",exact=True)).to_be_visible()
+        assert owner.request.get(pdf).status==400
+        assert peer.request.get(pdf).status==404
+        page.reload(wait_until="domcontentloaded")
+        page.get_by_text("Your recent activities and marks",exact=True).click()
+        expect(page.get_by_text("Mark under review",exact=True)).to_be_visible()
+        assert page.get_by_role("button",name="Review corrections").count()==0
+        print("PASS the student disputed a real saved mark; hold survived reload and blocked new marked PDF access")
         browser.close()
 
 if __name__=="__main__":
