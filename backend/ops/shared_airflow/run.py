@@ -1,4 +1,4 @@
-"""Opt-in Django + Airflow processes inside one container, without Docker-in-Docker.
+"""Run the opt-in full Airflow stack or the execution-only sidecar.
 
 Only Django listens publicly. Airflow uses verified TLS on loopback and a
 separate virtualenv, metadata role/schema and environment. No cloud resources
@@ -21,9 +21,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 AIRFLOW = "/opt/airflow-venv/bin/airflow"
 ROOT = Path(__file__).resolve().parent
 FAB = "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"
+SIMPLE = "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
 
 
-def airflow_environment(source, directory):
+def airflow_environment(source, directory, *, execution_only=False):
     """Do not pass Django, PayFast, Supabase, email or AI credentials to Airflow."""
     database = source.get("SHARED_AIRFLOW_DATABASE_URL", "")
     parsed = urlsplit(database)
@@ -47,7 +48,7 @@ def airflow_environment(source, directory):
             "AIRFLOW_HOME": "/opt/airflow",
             "AIRFLOW__CORE__DAGS_FOLDER": str(ROOT / "dags"),
             "AIRFLOW__CORE__EXECUTOR": "LocalExecutor",
-            "AIRFLOW__CORE__AUTH_MANAGER": FAB,
+            "AIRFLOW__CORE__AUTH_MANAGER": SIMPLE if execution_only else FAB,
             "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
             "AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION": "True",
             "AIRFLOW__CORE__PARALLELISM": "1",
@@ -79,6 +80,14 @@ def airflow_environment(source, directory):
             + "/health/ready/",
         }
     )
+    if execution_only:
+        env.update(
+            {
+                "AIRFLOW__API__ENABLE_SWAGGER_UI": "False",
+                "AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS": "False",
+                "MALLOC_ARENA_MAX": "2",
+            }
+        )
     if len(source.get("AMARIS_CHURN_REFRESH_KEY", "")) >= 32:
         env["AMARIS_CHURN_REFRESH_KEY"] = source["AMARIS_CHURN_REFRESH_KEY"]
         env["AMARIS_CHURN_REFRESH_URL"] = (
@@ -201,12 +210,86 @@ def stop(children):
             child.wait()
 
 
+def prepare_airflow(source, directory, *, execution_only):
+    env, ca_file = airflow_environment(source, directory, execution_only=execution_only)
+    verify_metadata_role(source)
+    return env, ca_file
+
+
+def check_metadata_migrations(env):
+    # Keep migrations explicit so process restarts cannot change the schema.
+    subprocess.run(
+        [AIRFLOW, "db", "check-migrations", "--migration-wait-timeout", "10"],
+        env=env,
+        check=True,
+        timeout=30,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def run_sidecar(env):
+    # The bundle is immutable for the life of the sidecar. Serialize it before
+    # starting the scheduler so parsing and task execution do not overlap.
+    check_metadata_migrations(env)
+    commands = (
+        [AIRFLOW, "api-server", "--host", "127.0.0.1", "--port", "8443", "--workers", "1", "--apps", "execution"],
+        [AIRFLOW, "scheduler"],
+    )
+    children = []
+    stopping = False
+
+    def shutdown(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, shutdown)
+    try:
+        parser = subprocess.Popen([AIRFLOW, "dag-processor", "--num-runs", "1"], env=env, start_new_session=True)
+        children.append(parser)
+        deadline = time.monotonic() + 120
+        while not stopping and parser.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if stopping:
+            return 0
+        if parser.poll() != 0:
+            print("Airflow could not serialize the packaged workflows.", flush=True)
+            return 1
+        children.clear()
+        for command in commands:
+            children.append(subprocess.Popen(command, env=env, start_new_session=True))
+        while not stopping:
+            if any(child.poll() is not None for child in children):
+                print("An Airflow sidecar process stopped.", flush=True)
+                return 1
+            time.sleep(0.5)
+        return 0
+    finally:
+        stop(children)
+
+
 def main():
     source = dict(os.environ)
-    migrate = sys.argv[1:] == ["migrate"]
-    cli = sys.argv[1:2] == ["cli"] and len(sys.argv) > 2
-    if sys.argv[1:] and not migrate and not cli:
-        raise SystemExit("Use migrate or cli followed by explicit Airflow CLI arguments")
+    args = sys.argv[1:]
+    execution_only = args[:1] == ["airflow-only"]
+    if execution_only:
+        args = args[1:]
+    migrate = args == ["migrate"]
+    cli = args[:1] == ["cli"] and len(args) > 1
+    if args and not migrate and not cli:
+        raise SystemExit("Use [airflow-only] [migrate | cli <Airflow CLI arguments>]")
+    if execution_only:
+        with tempfile.TemporaryDirectory(prefix="amaris-airflow-") as directory:
+            try:
+                env, _ = prepare_airflow(source, Path(directory), execution_only=True)
+                if migrate:
+                    return subprocess.call([AIRFLOW, "db", "migrate"], env=env)
+                if cli:
+                    return subprocess.call([AIRFLOW, *args[1:]], env=env)
+                return run_sidecar(env)
+            except Exception:
+                raise SystemExit("Airflow sidecar could not start. Check metadata isolation and migrations.") from None
     web_env = {k: v for k, v in source.items() if not k.startswith("SHARED_AIRFLOW_")}
     web_env["GUNICORN_BIND"] = "0.0.0.0:" + source.get("PORT", "8000")
     commands = []
@@ -214,21 +297,12 @@ def main():
     directory = tempfile.TemporaryDirectory(prefix="amaris-airflow-")
     try:
         if source.get("SHARED_AIRFLOW_ENABLED", "false").lower() == "true" or migrate or cli:
-            airflow_env, ca_file = airflow_environment(source, Path(directory.name))
-            verify_metadata_role(source)
+            airflow_env, ca_file = prepare_airflow(source, Path(directory.name), execution_only=False)
             if migrate:
                 return subprocess.call([AIRFLOW, "db", "migrate"], env=airflow_env)
             if cli:
-                return subprocess.call([AIRFLOW, *sys.argv[2:]], env=airflow_env)
-            # A restart must never silently mutate an existing application's DB.
-            subprocess.run(
-                [AIRFLOW, "db", "check-migrations", "--migration-wait-timeout", "10"],
-                env=airflow_env,
-                check=True,
-                timeout=30,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+                return subprocess.call([AIRFLOW, *args[1:]], env=airflow_env)
+            check_metadata_migrations(airflow_env)
             web_env["AIRFLOW_API_BASE_URL"] = "https://localhost:8443"
             web_env["AIRFLOW_API_CA_CERT_FILE"] = ca_file
             commands = [

@@ -10,6 +10,14 @@ The optional `shared-airflow` backend Docker stage uses the existing single Airf
 docker build --build-arg AMARIS_IMAGE_VARIANT=shared-airflow backend
 ```
 
+## Lower-memory sidecar candidate
+
+Build with `--build-arg AMARIS_AIRFLOW_INCLUDE_FAB=false` as well as `AMARIS_IMAGE_VARIANT=shared-airflow`. Set `SERVICE_ROLE=airflow` and use the command `python /app/ops/shared_airflow/run.py airflow-only`. Run one sidecar alongside the designated web task with shared loopback networking and a separate container memory limit. The sidecar has a loopback task execution API without the Airflow UI. Django Admin shows the churn snapshots written by the tasks. Set `PORT` to the co-located Django port and share the dedicated churn key with that task.
+
+This mode processes the packaged DAG bundle once during startup, then runs the scheduler and private execution API. Bake any DAG changes into a new image and restart the sidecar to load them. The sidecar keeps task history and scheduling state in PostgreSQL across restarts. For explicit database setup and commands, append `migrate` or `cli <arguments>` to the `airflow-only` command and run those in a separate maintenance invocation, outside the running sidecar's memory limit.
+
+Use the isolated PostgreSQL role and schema, TLS, and the narrow secret scopes checked by the startup script. The native ARM64 smoke test uses the existing-host budget first, then a larger control if needed. Require a passing existing-budget test and current placement and secret permissions before staging activation.
+
 Synchronise Django migrations before enabling the DAG. Inject a unique random secret of at least 32 characters as `AMARIS_CHURN_REFRESH_KEY` in the selected task. The runtime passes only that dedicated key and the loopback endpoint to Airflow. The task does not receive Django database credentials. Keep the Airflow metadata and runtime configuration in the existing private secret store.
 
 Unpause `amaris_churn` in the existing Airflow runtime. It runs every six hours UTC, serialises runs and uses the same database snapshot for retries within a refresh window. For an isolated manual check, use `python manage.py refresh_churn`. The dashboards show the last successful run and flag stale results. Account-level snapshots are kept for one day, and the history chart uses daily aggregate counts.

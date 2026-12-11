@@ -1,0 +1,49 @@
+name: Airflow sidecar memory on native ARM64
+
+on:
+  push:
+    branches: ['feat/amaris-churn-dashboards-*']
+    paths:
+      - '.github/workflows/qa-airflow-sidecar-memory.yml'
+      - 'backend/Dockerfile'
+      - 'backend/ops/shared_airflow/**'
+      - 'backend/tests/airflow_sidecar_memory.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  memory:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: disposable
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the execution-only candidate
+        run: |
+          docker build --build-arg AMARIS_IMAGE_VARIANT=shared-airflow \
+            --build-arg AMARIS_AIRFLOW_INCLUDE_FAB=false -t amaris-airflow:sidecar-ci backend
+      - name: Run all three scheduled workflows with disposable PostgreSQL and capped memory
+        env:
+          AMARIS_QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: python3 -u backend/tests/airflow_sidecar_memory.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: airflow-sidecar-memory
+          path: airflow-sidecar-memory.json
+          if-no-files-found: ignore

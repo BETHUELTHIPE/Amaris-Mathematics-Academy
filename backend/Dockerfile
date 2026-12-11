@@ -83,9 +83,11 @@ CMD ["gunicorn", "amaris_cms.asgi:application", "--config", "/app/gunicorn.conf.
 # Airflow has its own dependency environment; never install it into Django's.
 FROM django-runtime AS shared-airflow
 USER root
-RUN python -m venv /opt/airflow-venv \
+ARG AMARIS_AIRFLOW_INCLUDE_FAB=true
+RUN if [ "$AMARIS_AIRFLOW_INCLUDE_FAB" = "true" ]; then set -- 'apache-airflow-providers-fab==3.9.0'; else set --; fi \
+    && python -m venv /opt/airflow-venv \
     && /opt/airflow-venv/bin/pip install --no-cache-dir \
-      "apache-airflow[postgres]==3.3.2" "apache-airflow-providers-fab==3.9.0" \
+      "apache-airflow[postgres]==3.3.2" "$@" \
       --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.13.txt \
     && /opt/airflow-venv/bin/pip install --no-cache-dir --upgrade --no-deps \
        'certifi==2026.10.18' 'dnspython==2.9.2' 'msgpack==1.2.3' 'urllib3==2.8.0' 'setuptools>=78.1.1' \
