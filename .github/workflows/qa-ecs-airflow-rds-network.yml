@@ -1,0 +1,91 @@
+name: Verify private PostgreSQL TLS from an isolated staging ECS task
+on:
+  push:
+    branches: [qa/aws-airflow-runtime-inspection-20261211]
+    paths: [.github/workflows/qa-ecs-airflow-rds-network.yml]
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-airflow-runtime-inspection-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check existing RDS transport without using database credentials or writing records
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -fsS --connect-timeout 5 --max-time 25 https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem -o "$RUNNER_TEMP/amaris-rds-ca.pem"
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,os,re,time
+          from pathlib import Path
+          cluster="amaris-ecs-staging";account="110156539003"
+          assert boto3.client("sts").get_caller_identity()["Account"]==account
+          e=boto3.client("ecs");rds=boto3.client("rds");ec2=boto3.client("ec2")
+          w=e.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"][0]
+          assert w["status"]=="ACTIVE" and w["runningCount"]==w["desiredCount"]==2 and not w["pendingCount"]
+          d=e.describe_task_definition(taskDefinition=w["taskDefinition"])["taskDefinition"]
+          assert d["family"]=="amaris-ecs-staging-alb-web" and d["networkMode"]=="awsvpc"
+          nets=w["networkConfiguration"]["awsvpcConfiguration"]
+          vpc={x["VpcId"] for x in ec2.describe_subnets(SubnetIds=nets["subnets"])["Subnets"]}
+          db,=[x for x in rds.describe_db_instances()["DBInstances"]
+               if "staging" in x["DBInstanceIdentifier"].lower() and x["Engine"]=="postgres"
+               and x["DBSubnetGroup"]["VpcId"] in vpc and not x["PubliclyAccessible"] and x["DBInstanceStatus"]=="available"]
+          endpoint=db["Endpoint"]["Address"]
+          assert re.fullmatch(r"[a-zA-Z0-9.-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+          assert db["Endpoint"]["Port"]==5432
+          image=next(c["image"] for c in d["containerDefinitions"] if c["name"]=="backend")
+          assert image.endswith("@sha256:734656cf08b0c1c6a08933c4fce68333570113583f9c2972587a1edd35d74903")
+          assert len(e.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"])==2
+          ca=(Path(os.environ["RUNNER_TEMP"])/"amaris-rds-ca.pem").read_text()
+          assert len(ca)<12000 and "BEGIN CERTIFICATE" in ca
+          code="import os,socket,ssl,struct; host=os.environ['QA_RDS_ENDPOINT']; context=ssl.create_default_context(cadata=os.environ['QA_RDS_CA']); context.minimum_version=ssl.TLSVersion.TLSv1_2; sock=socket.create_connection((host,5432),timeout=12); sock.sendall(struct.pack('!II',8,80877103)); assert sock.recv(1)==b'S'; tls=context.wrap_socket(sock,server_hostname=host); assert tls.version() in ('TLSv1.2','TLSv1.3'); tls.close(); print('PASS_RDS_VERIFIED_TLS_NO_DATABASE_LOGIN')"
+          ref=None;task=None
+          try:
+              ref=e.register_task_definition(family="amaris-staging-airflow-rds-network-qa",
+                executionRoleArn=d["executionRoleArn"],requiresCompatibilities=["EC2"],networkMode="awsvpc",
+                runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},
+                containerDefinitions=[{"name":"tls-check","image":image,"essential":True,"cpu":64,"memory":192,"memoryReservation":128,
+                  "entryPoint":["python","-c"],"command":[code],"environment":[{"name":"QA_RDS_ENDPOINT","value":endpoint},{"name":"QA_RDS_CA","value":ca}],
+                  "logConfiguration":{"logDriver":"json-file"}}])["taskDefinition"]["taskDefinitionArn"]
+              result=e.run_task(cluster=cluster,taskDefinition=ref,launchType="EC2",count=1,
+                networkConfiguration=w["networkConfiguration"],startedBy="airflow-rds-net-"+os.environ["GITHUB_RUN_ID"][-12:])
+              assert len(result.get("tasks",[]))==1 and not result.get("failures"),"existing staging placement unavailable"
+              task=result["tasks"][0]["taskArn"]
+              for _ in range(45):
+                  running=e.describe_tasks(cluster=cluster,tasks=[task])["tasks"][0]
+                  if running["lastStatus"]=="STOPPED": break
+                  time.sleep(3)
+              assert running["lastStatus"]=="STOPPED" and running["containers"][0].get("exitCode")==0,"RDS verified TLS check did not pass"
+              print("PASS_RDS_VERIFIED_TLS_FROM_ECS",flush=True)
+          finally:
+              if task:
+                  row=e.describe_tasks(cluster=cluster,tasks=[task])["tasks"][0]
+                  if row["lastStatus"]!="STOPPED": e.stop_task(cluster=cluster,task=task,reason="Bounded staging transport test cleanup")
+              if ref: e.deregister_task_definition(taskDefinition=ref)
+          print("No credentials used. No service, role, RDS or bucket changes.",flush=True)
+          PY
