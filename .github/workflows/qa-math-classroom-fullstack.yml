@@ -62,6 +62,7 @@ jobs:
           python -m playwright install --with-deps chromium
           cd web/frontend
           npm ci --include=dev
+          node --experimental-strip-types --test e2e/private_upstream.test.mts
       - name: Test real app-to-app calls in loopback network and disposable data only
         run: |
           set -euo pipefail
