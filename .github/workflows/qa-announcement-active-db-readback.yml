@@ -1,0 +1,103 @@
+name: Read actual staging replica database durability
+on:
+  push:
+    branches: [fix/aws-staging-announcement-editor-s3-20261211]
+    paths: [.github/workflows/qa-announcement-active-db-readback.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-database-readback
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect database type and schema, read-only
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, json, re, shlex, time
+          e=boto3.client('ecs'); s=boto3.client('ssm')
+          cluster='amaris-ecs-staging'; service='amaris-web-staging-stateless'
+          w=e.describe_services(cluster=cluster,services=[service])['services'][0]
+          assert w['runningCount']==w['desiredCount']==2 and w['pendingCount']==0
+          ids=e.list_tasks(cluster=cluster,serviceName=service,desiredStatus='RUNNING')['taskArns']
+          tasks=e.describe_tasks(cluster=cluster,tasks=ids)['tasks']
+          assert len(tasks)==2 and all(t['lastStatus']=='RUNNING' and t['taskDefinitionArn']==w['taskDefinition'] for t in tasks)
+          td=e.describe_task_definition(taskDefinition=w['taskDefinition'])['taskDefinition']
+          assert td['family']=='amaris-ecs-staging-alb-web' and td['revision']==44
+          hosts=e.describe_container_instances(cluster=cluster,containerInstances=[t['containerInstanceArn'] for t in tasks])['containerInstances']
+          mapping={x['containerInstanceArn']:x['ec2InstanceId'] for x in hosts}
+          command = """import json,os,sqlite3
+          from pathlib import Path
+          os.environ.setdefault('DJANGO_SETTINGS_MODULE','amaris_cms.settings')
+          from django.conf import settings
+          cfg=settings.DATABASES['default']
+          sqlite=cfg['ENGINE']=='django.db.backends.sqlite3'
+          result={'engine':'sqlite' if sqlite else 'non-sqlite','local_app_file':False,'sqlite_exists':False,'announcement_table':False,'has_nonempty_cms_state':False}
+          if sqlite:
+              path=Path(cfg['NAME']).resolve()
+              result['local_app_file']=path.is_relative_to('/app')
+              result['sqlite_exists']=path.is_file()
+              if path.is_file():
+                  with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=2) as db:
+                      tables={n[0] for n in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                      result['announcement_table']='content_announcement' in tables
+                      for t in ('content_announcement','content_sitesettings','content_liveclassbooking','content_payment','auth_user'):
+                          if t in tables and db.execute('SELECT EXISTS(SELECT 1 FROM '+t+' LIMIT 1)').fetchone()[0]:
+                              result['has_nonempty_cms_state']=True
+          print(json.dumps(result))
+          """
+          from textwrap import dedent
+          code=command.splitlines()
+          command=code[0]+'\n'+dedent('\n'.join(code[1:]))
+          from botocore.exceptions import ClientError
+          for i,t in enumerate(tasks,1):
+              host=mapping[t['containerInstanceArn']]
+              cid=next(c for c in t['containers'] if c['name']=='backend')['runtimeId'].split('/')[-1]
+              assert re.fullmatch(r'i-[0-9a-f]+',host) and re.fullmatch(r'[0-9a-f]{64}',cid)
+              cmd='timeout 20 docker exec '+cid+' python -c '+shlex.quote(command)
+              reply=s.send_command(InstanceIds=[host],DocumentName='AWS-RunShellScript',
+                 Comment='Amaris staging read-only announcements DB type',Parameters={'commands':[cmd],'executionTimeout':['30']},TimeoutSeconds=45)
+              for _ in range(26):
+                  try:
+                      status=s.get_command_invocation(CommandId=reply['Command']['CommandId'],InstanceId=host)
+                  except s.exceptions.InvocationDoesNotExist:
+                      time.sleep(2)
+                      continue
+                  if status['Status'] not in ('Pending','InProgress','Delayed'):
+                      break
+                  time.sleep(2)
+              assert status['Status']=='Success', 'read-only replica check did not complete'
+              parsed=json.loads(status['StandardOutputContent'].strip().splitlines()[-1])
+              print('REPLICA_DURABILITY',i,parsed,flush=True)
+          print('Read-only runtime check finished; no credentials or row contents read.')
+          PY
