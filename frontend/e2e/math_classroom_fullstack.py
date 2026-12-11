@@ -33,6 +33,14 @@ def authenticate(context, session):
     token="base64-"+base64.urlsafe_b64encode(json.dumps(session,separators=(",",":")).encode()).decode().rstrip("=")
     context.add_cookies([{"name":"sb-127-auth-token","value":token,"url":BASE,"httpOnly":True,"sameSite":"Lax"}])
 
+def open_history(page):
+    summary = page.locator("summary").filter(has_text="Your recent activities and marks")
+    retry = page.get_by_role("button",name="Retry loading activities")
+    summary.or_(retry).first.wait_for()
+    if retry.is_visible():
+        retry.click()
+    summary.click()
+
 def main():
     with urlopen("http://127.0.0.1:3002/fixture/sessions",timeout=3) as f:
         auth=json.load(f)
@@ -138,6 +146,29 @@ def main():
             head=s3.head_object(Bucket="classroom-fixture-only",Key=obj["Key"])
             assert head["ServerSideEncryption"]=="AES256"
         print("PASS live local browser, bearer validation, verified-payment gate, PostgreSQL/Redis, S3 HTTP, PDF, WAV recording, private range/playback, reload and peer/anonymous denials")
+        open_history(page)
+        page.get_by_text("Ask Amaris to check this mark",exact=True).click()
+        page.get_by_label("What do you think was misread?").fill("Please compare the handwritten answers for numbers four and five.")
+        with page.expect_response(lambda r: r.url==PATH+"/activities/review" and r.request.method=="POST") as dispute:
+            page.get_by_role("button",name="Request a review").click()
+        assert dispute.value.status==201, (dispute.value.status,dispute.value.text())
+        expect(page.get_by_text("Mark under review",exact=True)).to_be_visible()
+        expect(page.get_by_text("Requesting an Amaris review…",exact=True)).to_have_count(0)
+        # Open a fresh verified browser session to prove this is stored state and not component state.
+        # The local Supabase stub issues fixed JWTs but does not implement session refresh.
+        audit=browser.new_context(viewport={"width":390,"height":850})
+        authenticate(audit,auth[0])
+        held_pdf=audit.request.get(pdf)
+        assert held_pdf.status==400, (held_pdf.status,held_pdf.text()[:180])
+        authenticate(peer,auth[1])
+        assert peer.request.get(pdf).status==404
+        audit_page=audit.new_page()
+        audit_page.set_default_timeout(45_000)
+        audit_page.goto(PATH,wait_until="domcontentloaded")
+        open_history(audit_page)
+        expect(audit_page.get_by_text("Mark under review",exact=True)).to_be_visible()
+        assert audit_page.get_by_role("button",name="Review corrections").count()==0
+        print("PASS review hold visible in a fresh authenticated visit; original PDF access blocked")
         browser.close()
 
 if __name__=="__main__":
