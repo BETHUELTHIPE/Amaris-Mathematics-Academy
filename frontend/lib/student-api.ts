@@ -402,7 +402,7 @@ export async function requestStudentMathTutor(action: "access" | "solve" | "narr
     method: action === "access" ? "GET" : "POST",
     headers: {
       Authorization: `Bearer ${token}`,
-      Accept: action === "narration" ? "audio/mpeg, application/json" : "application/json",
+      Accept: action === "narration" ? "audio/wav, audio/mpeg, application/json" : "application/json",
       ...(contentType ? { "Content-Type": contentType } : {}),
     },
     body,
