@@ -1,3 +1,5 @@
+import { isMathNarrationMime } from "@/lib/math-narration-content";
+
 export type WhiteboardStep = { title: string; explanation: string; board: string; narration: string };
 type Progress = (note: string) => void;
 
@@ -80,7 +82,7 @@ export async function createWhiteboardVideo(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ solution_token: token, generation_id: generationId, step: index + 1 }),
       });
-      if (!response.ok || !response.headers.get("content-type")?.startsWith("audio/mpeg")) {
+      if (!response.ok || !isMathNarrationMime(response.headers.get("content-type"))) {
         if (response.status === 429) throw new Error("The narration limit has been reached. Try again later.");
         throw new Error("Narration is unavailable for this lesson. Your written solution is still here.");
       }
