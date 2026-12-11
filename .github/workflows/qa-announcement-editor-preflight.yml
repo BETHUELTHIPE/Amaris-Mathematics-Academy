@@ -92,5 +92,14 @@ jobs:
               except ClientError as exc:
                   state=exc.response["Error"]["Code"]
               print("ROLLBACK_IMAGE",c['name'],repo,manifest,state,[f['failureCode'] for f in response.get("failures",[])])
+              if not manifest:
+                  names=[r["repositoryName"] for page in ecr.get_paginator("describe_repositories").paginate() for r in page.get("repositories",[])
+                         if r["repositoryName"].startswith("amaris-") and "stag" in r["repositoryName"] and r["repositoryName"]!=repo]
+                  assert len(names)<=20
+                  copies=[]
+                  for alternate in names:
+                      exact=ecr.batch_get_image(repositoryName=alternate,imageIds=[{"imageDigest":digest}])
+                      if exact.get("images"): copies.append(alternate)
+                  print("EXACT_STAGING_REGISTRY_COPIES",name,copies)
           print('read-only preflight passed; no resources changed')
           PY
