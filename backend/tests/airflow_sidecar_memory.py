@@ -171,6 +171,17 @@ def test_budget(memory, swap, fixtures):
                 ).stdout
                 result["oom_kills"] = int(dict(line.split() for line in events.splitlines())["oom_kill"])
                 assert result["oom_kills"] == 0
+                limits = docker(
+                    "exec",
+                    name,
+                    "cat",
+                    "/sys/fs/cgroup/memory.max",
+                    "/sys/fs/cgroup/memory.swap.max",
+                    capture_output=True,
+                )
+                hard_ram, hard_swap = map(int, limits.stdout.split())
+                assert (hard_ram, hard_swap) == (memory * 1024**2, swap * 1024**2)
+                page_size = int(docker("exec", name, "getconf", "PAGESIZE", capture_output=True).stdout)
                 swap_peak = docker(
                     "exec",
                     name,
@@ -188,7 +199,8 @@ def test_budget(memory, swap, fixtures):
                     "{{.State.ExitCode}}",
                     capture_output=True,
                 ).stdout.strip()
-                result["passed"] = status == "0" and result["peak_bytes"] <= memory * 1024**2
+                # The kernel can temporarily charge a page above memory.max during reclaim.
+                result["passed"] = status == "0" and result["peak_bytes"] <= hard_ram + 2 * page_size
                 break
             time.sleep(2)
     except (

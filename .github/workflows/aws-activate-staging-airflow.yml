@@ -3,7 +3,11 @@ name: Activate Airflow on existing staging ECS hosts
 on:
   push:
     branches: [ops/activate-staging-airflow-20261211]
-    paths: ['.github/workflows/aws-activate-staging-airflow.yml', 'deploy/aws/airflow/**']
+    paths:
+      - '.github/workflows/aws-activate-staging-airflow.yml'
+      - 'deploy/aws/airflow/**'
+      - 'backend/ops/shared_airflow/**'
+      - 'backend/tests/airflow_sidecar_memory.py'
   workflow_dispatch:
 
 permissions: {}
