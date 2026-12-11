@@ -1,3 +1,5 @@
+From https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy
+ * branch            d72e1c77ecad1b18102906a7f8512ee8e38bab8b -> FETCH_HEAD
 name: Inspect AWS staging Airflow runtime
 on:
   push:
@@ -71,4 +73,43 @@ jobs:
                                           "external_environment_file": bool(container.get("environmentFiles"))})
                       print(json.dumps({"service": service["serviceName"], "running_tasks": deployment["runningCount"],
                                         "task_family": task["family"], "revision": task["revision"], "containers": details}))
+          PY
+      - name: Check staging host headroom and Airflow prerequisites
+        shell: bash
+        run: |
+          python3 -u - <<'PY'
+          import json
+          import subprocess
+
+          def read(service, *args):
+              result = subprocess.run(["aws", service, *args, "--output", "json"], capture_output=True, text=True)
+              if result.returncode:
+                  print(service, args[0], "unavailable to the workflow role")
+                  return None
+              return json.loads(result.stdout)
+
+          cluster = "amaris-ecs-staging"
+          listed = read("ecs", "list-container-instances", "--cluster", cluster)
+          if listed is not None:
+              instances = listed["containerInstanceArns"]
+              if instances:
+                  result = read("ecs", "describe-container-instances", "--cluster", cluster, "--container-instances", *instances)
+                  if result is not None:
+                      for host in result["containerInstances"]:
+                          resources = {entry["name"]: entry["integerValue"] for entry in host["remainingResources"] if entry["type"] == "INTEGER"}
+                          print("Staging host", host["status"], "connected", host["agentConnected"], "remaining ECS CPU units",
+                                resources.get("CPU"), "remaining ECS memory MiB", resources.get("MEMORY"))
+              else:
+                  print("No staging container instances")
+          rds = read("rds", "describe-db-instances")
+          if rds is not None:
+              candidates = [item for item in rds["DBInstances"] if "staging" in item["DBInstanceIdentifier"].lower()
+                            and item["Engine"] == "postgres"]
+              print("Staging RDS PostgreSQL statuses", [item["DBInstanceStatus"] for item in candidates])
+          parameters = read("ssm", "describe-parameters", "--parameter-filters", "Key=Name,Option=Contains,Values=/amaris/staging/")
+          if parameters is not None:
+              print("Staging SSM Airflow parameter count", sum("airflow" in item["Name"].lower() for item in parameters["Parameters"]))
+          secrets = read("secretsmanager", "list-secrets", "--filters", "Key=name,Values=/amaris/staging/airflow")
+          if secrets is not None:
+              print("Staging Airflow secret count", len(secrets["SecretList"]))
           PY
