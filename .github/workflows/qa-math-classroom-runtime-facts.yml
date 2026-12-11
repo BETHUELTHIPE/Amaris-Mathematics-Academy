@@ -1,0 +1,98 @@
+name: Verify live prerequisites for scoped staging access
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-math-classroom-runtime-facts.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check exact staging role, bucket controls, and any safe live verification route
+        run: |
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, hashlib, json
+          from botocore.exceptions import ClientError
+          account="110156539003"
+          assert boto3.client("sts").get_caller_identity()["Account"] == account
+          ecs, iam, s3 = (boto3.client(service) for service in ("ecs", "iam", "s3"))
+          stage = "amaris-ecs-staging"
+          service_name = "amaris-web-staging-stateless"
+          answer = ecs.describe_services(cluster=stage,services=[service_name])
+          assert not answer["failures"] and len(answer["services"]) == 1
+          service = answer["services"][0]
+          d=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          role=d["taskRoleArn"]
+          app=next(c for c in d["containerDefinitions"] if c["name"]=="backend")
+          bucket=next(v["value"] for v in app["environment"] if v["name"]=="AMARIS_HOMEWORK_S3_BUCKET")
+          targets = [x for p in ecs.get_paginator("list_clusters").paginate() for x in p["clusterArns"]]
+          role_users=[]
+          for cluster in targets:
+              try:
+                  services=[x for p in ecs.get_paginator("list_services").paginate(cluster=cluster) for x in p["serviceArns"]]
+                  for i in range(0,len(services),10):
+                      for row in ecs.describe_services(cluster=cluster,services=services[i:i+10])["services"]:
+                          definition=ecs.describe_task_definition(taskDefinition=row["taskDefinition"])["taskDefinition"]
+                          if definition.get("taskRoleArn") == role:
+                              role_users.append((cluster.rsplit("/",1)[-1],row["serviceName"]))
+              except ClientError as ex:
+                  print("ROLE_SCOPE_READ_FAILED", ex.response["Error"]["Code"])
+          print("ACTIVE_SERVICE_ROLE_USERS",sorted(role_users))
+          print("WEB_ECS_EXEC_ENABLED",service.get("enableExecuteCommand",False))
+          tids=[x for p in ecs.get_paginator("list_tasks").paginate(cluster=stage,serviceName=service_name,desiredStatus="RUNNING") for x in p["taskArns"]]
+          runtimes=ecs.describe_tasks(cluster=stage,tasks=tids)["tasks"]
+          print("WEB_ECS_EXEC_AGENT_COUNT",sum(a.get("lastStatus")=="RUNNING" and a.get("name")=="ExecuteCommandAgent" for t in runtimes for c in t["containers"] if c["name"]=="backend" for a in c.get("managedAgents",[])))
+          print("TASK_REVISIONS",sorted(t["taskDefinitionArn"].rsplit("/",1)[-1] for t in runtimes))
+          for label, method, field in (
+              ("S3_BLOCK",s3.get_public_access_block,"PublicAccessBlockConfiguration"),
+              ("S3_POLICY_STATUS",s3.get_bucket_policy_status,"PolicyStatus"),
+              ("S3_POLICY",s3.get_bucket_policy,"Policy"),
+          ):
+              try:
+                  value=method(Bucket=bucket,ExpectedBucketOwner=account)[field]
+                  if label=="S3_POLICY":
+                      policy=json.loads(value)
+                      h=hashlib.sha256(json.dumps(policy,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+                      print(label,"sha256",h,"deny count",sum(x["Effect"]=="Deny" for x in policy["Statement"]))
+                  else:
+                      print(label,value)
+              except ClientError as ex:
+                  print(label,ex.response["Error"]["Code"])
+          args=[{"ContextKeyName":key,"ContextKeyType":typ,"ContextKeyValues":[value]} for key,typ,value in [
+                    ("aws:SecureTransport","boolean","true"),("aws:RequestedRegion","string","eu-north-1"),
+                    ("aws:PrincipalArn","string",role),("aws:PrincipalAccount","string",account),("aws:ResourceAccount","string",account)]]
+          pfx=f"arn:aws:s3:::{bucket}/students/math-tutor/v1/"
+          policy={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject",
+                 "s3:ListMultipartUploadParts","s3:AbortMultipartUpload"],"Resource":pfx+"*",
+                 "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}
+          for label,key in [("homework",f"arn:aws:s3:::{bucket}/homework/qa-fake"),("classroom",pfx+"qa-fake")]:
+              test=iam.simulate_principal_policy(PolicySourceArn=role,PolicyInputList=[json.dumps(policy)],ContextEntries=args,
+                           ResourceArns=[key],ActionNames=["s3:GetObject","s3:PutObject"])
+              print("MATCHED_REGION_PRINCIPAL_TLS_SIMULATION",label,[(r["EvalActionName"],r["EvalDecision"],r.get("OrganizationsDecisionDetail")) for r in test["EvaluationResults"]])
+          print("NO_LIVE_MUTATIONS")
+          PY
