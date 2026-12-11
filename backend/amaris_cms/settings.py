@@ -680,6 +680,7 @@ MONITORING_FLOWER_URL = os.getenv("MONITORING_FLOWER_URL", "").rstrip("/")
 MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
 # Private AI tutoring is deliberately opt-in and separately credentialed.
 AMARIS_MATH_TUTOR_ENABLED = os.getenv("AMARIS_MATH_TUTOR_ENABLED", "").lower() == "true"
+AMARIS_MATH_REFERENCE_DB = os.getenv("AMARIS_MATH_REFERENCE_DB", "").strip()
 AMARIS_MATH_TUTOR_API_KEY = os.getenv("AMARIS_MATH_TUTOR_API_KEY", "")
 AMARIS_MATH_TUTOR_MODEL = os.getenv("AMARIS_MATH_TUTOR_MODEL", "gpt-5-mini")
 AMARIS_MATH_TUTOR_SPEECH_MODEL = os.getenv("AMARIS_MATH_TUTOR_SPEECH_MODEL", "")
@@ -710,3 +711,7 @@ STORAGES["video_request_documents_aws"] = {
         "object_parameters": {"ServerSideEncryption": "AES256"},
     },
 } if _video_request_bucket else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+
+AMARIS_MATH_ACTIVITY_ENABLED = env_bool("AMARIS_MATH_ACTIVITY_ENABLED", False)
+AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED = os.getenv("AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED", "").lower() == "true"
+AMARIS_MATH_GUARDIAN_REPORTS_ENABLED = os.getenv("AMARIS_MATH_GUARDIAN_REPORTS_ENABLED", "").lower() == "true"
