@@ -1,0 +1,97 @@
+name: Build and scan private Announcements staging image
+on:
+  push:
+    branches: [fix/aws-staging-announcement-editor-s3-20261211]
+    paths: [.github/workflows/qa-announcement-editor-image.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-image
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '82e289c3f2d227833d734db355bf0d1fa25b894e'
+          persist-credentials: false
+      - name: Build the narrow overlay of the verified runtime base image
+        id: base
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          td=$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)
+          [[ "$td" == *:task-definition/amaris-ecs-staging-alb-web:44 ]]
+          image=$(aws ecs describe-task-definition --task-definition "$td" --query 'taskDefinition.containerDefinitions[?name==`backend`].image | [0]' --output text)
+          [[ "$image" == "$registry/"*'@sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1' ]]
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          mkdir -p "$RUNNER_TEMP/announcement-build"
+          for file in amaris_cms/settings.py content/admin.py content/models.py content/views.py content/services/announcement_storage.py content/migrations/0033_announcement_storage_state.py; do
+            install -D -m 0644 "backend/$file" "$RUNNER_TEMP/announcement-build/$file"
+          done
+          cat > "$RUNNER_TEMP/announcement-build/Dockerfile" <<'DOCKER'
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          COPY --chown=amaris:amaris amaris_cms/settings.py /app/amaris_cms/settings.py
+          COPY --chown=amaris:amaris content/admin.py /app/content/admin.py
+          COPY --chown=amaris:amaris content/models.py /app/content/models.py
+          COPY --chown=amaris:amaris content/views.py /app/content/views.py
+          COPY --chown=amaris:amaris content/services/announcement_storage.py /app/content/services/announcement_storage.py
+          COPY --chown=amaris:amaris content/migrations/0033_announcement_storage_state.py /app/content/migrations/0033_announcement_storage_state.py
+          DOCKER
+          docker build --platform linux/arm64 --build-arg "BASE_IMAGE=$image" --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" -t announcement-staging:verified "$RUNNER_TEMP/announcement-build"
+          [[ "$(docker image inspect announcement-staging:verified --format '{{.Architecture}}')" == arm64 ]]
+          docker run --rm --network none --entrypoint python announcement-staging:verified -m compileall -q /app/content /app/amaris_cms
+          repo=${image#"$registry/"}
+          echo "repository=${repo%%@*}" >> "$GITHUB_OUTPUT"
+      - name: Require the existing staging vulnerability gate
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: announcement-staging:verified
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - name: Publish an immutable candidate without deploying
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          repository="${{ steps.base.outputs.repository }}"
+          [[ "$repository" =~ ^amaris-[a-z0-9-]+$ ]]
+          tag="announcement-editor-$(git rev-parse HEAD)"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          docker tag announcement-staging:verified "$registry/$repository:$tag"
+          docker push "$registry/$repository:$tag"
+          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'ANNOUNCEMENT_IMAGE %s %s %s\n' "$repository" "$(git rev-parse HEAD)" "$digest"
