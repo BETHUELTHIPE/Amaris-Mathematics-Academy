@@ -3,7 +3,7 @@ from __future__ import annotations
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.files.storage import storages
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, Subquery
+from django.db.models import OuterRef, Q, Subquery
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -37,6 +37,7 @@ from .serializers import (
     StudentCourseEnrollmentSerializer,
     StudentLessonResponseSerializer,
 )
+from .services.course_entitlement import verified_course_purchase
 from .services.course_media import lesson_playback_url
 from .services.invoices import InvoiceArchiveError, archive_invoice_pdf, invoice_storage_path
 from .services.payments import PaymentSecurityError, _payfast_mode, create_checkout, process_payfast_notification
@@ -95,15 +96,8 @@ class StudentAPIView(APIView):
 
 
 def _paid_enrollments(student):
-    verified_purchase = Payment.objects.filter(
-        student_id=OuterRef("student_id"),
-        course_id=OuterRef("course_id"),
-        status=Payment.Status.PAID,
-        gateway_verified_at__isnull=False,
-        amount__gt=0,
-    )
     return Enrollment.objects.filter(
-        Exists(verified_purchase),
+        verified_course_purchase(),
         student=student,
         status__in=(Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED),
     )

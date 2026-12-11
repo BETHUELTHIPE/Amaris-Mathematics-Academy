@@ -1,0 +1,42 @@
+<p class="small text-muted">Last checked: <time datetime="{{ observed_at|date:'c' }}">{{ observed_at|date:"j M Y, H:i:s T" }}</time></p>
+{% for section in sections %}
+<section class="card mb-3" aria-labelledby="workflow-{{ section.slug }}">
+  <div class="card-header d-flex flex-wrap justify-content-between align-items-center">
+    <h2 class="h5 mb-0" id="workflow-{{ section.slug }}">{{ section.title }}</h2>
+    {% if not detail %}<a href="{{ section.url }}" aria-label="Open {{ section.title }} tracker">Open tracker</a>{% endif %}
+    {% if section.slug == "videos" %}<a href="{% url 'admin:amaris_video_workflow' %}">Video ticket search</a>{% endif %}
+  </div>
+  <div class="card-body">
+    <div class="table-responsive" role="region" tabindex="0" aria-labelledby="workflow-{{ section.slug }}">
+      <table class="table table-striped text-break mb-0">
+        <thead>
+          <tr><th scope="col">Record</th><th scope="col">Status and milestones</th><th scope="col">Record updated</th></tr>
+        </thead>
+        <tbody>
+          {% for row in section.rows %}
+          <tr>
+            <th scope="row"><a href="{{ row.record_url }}">{{ row.label }}</a>{% if row.student %}<br><small>{{ row.student }}</small>{% endif %}</th>
+            <td>
+              <strong>{{ row.status }}</strong>
+              <ul class="pl-3 mb-0">
+                {% for label, at in row.milestones %}
+                <li>{{ label }}{% if at %} · <time datetime="{{ at|date:'c' }}">{{ at|date:"j M Y, H:i T" }}</time>{% endif %}</li>
+                {% endfor %}
+              </ul>
+            </td>
+            <td><time datetime="{{ row.updated|date:'c' }}">{{ row.updated|date:"j M Y, H:i T" }}</time></td>
+          </tr>
+          {% empty %}<tr><td colspan="3">No records yet.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+{% endfor %}
+{% if page_obj.has_other_pages %}
+<nav aria-label="Tracker pages">
+  {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+  <span class="mx-2">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+  {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+</nav>
+{% endif %}
