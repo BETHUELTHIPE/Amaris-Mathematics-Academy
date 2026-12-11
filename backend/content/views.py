@@ -1,8 +1,6 @@
 import logging
-from urllib.parse import urlparse
 
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Count, Prefetch, Q
 from django.http import Http404, HttpResponseNotAllowed, HttpResponseRedirect
 from django.utils import timezone
@@ -13,6 +11,8 @@ from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
+
+from .services.announcement_storage import readable
 
 from .models import (
     FAQ,
@@ -173,7 +173,7 @@ class FAQViewSet(viewsets.ReadOnlyModelViewSet):
         return FAQ.objects.filter(live_filter()).order_by("order")
 
 
-@public_cache(settings.SITE_BOOTSTRAP_CACHE_SECONDS)
+@method_decorator(never_cache, name="dispatch")
 class AnnouncementViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = AnnouncementSerializer
     pagination_class = None
@@ -199,18 +199,14 @@ def public_marketing_media(request, pk):
         .filter(Q(announcement__expires_at__isnull=True) | Q(announcement__expires_at__gt=now))
         .first()
     )
-    if not asset:
+    if not asset or not readable(asset.file.name):
         raise Http404()
-    if not getattr(settings, "SUPABASE_S3_ADMIN_BUCKET", ""):
+    seconds = 120
+    if asset.announcement.expires_at:
+        seconds = min(seconds, int((asset.announcement.expires_at - now).total_seconds()))
+    if seconds < 1:
         raise Http404()
-    if settings.STORAGES["default"]["BACKEND"] != "amaris_cms.storage.SupabaseS3Storage":
-        raise Http404()
-    url = asset.file.storage.url(asset.file.name, expire=120)
-    # S3 backend signs this URL. Do not accept untrusted arbitrary redirect hosts.
-    parsed = urlparse(url)
-    endpoint = urlparse(settings.SUPABASE_S3_ENDPOINT_URL)
-    if parsed.scheme != "https" or not endpoint.hostname or parsed.hostname != endpoint.hostname:
-        raise ImproperlyConfigured("Invalid CMS S3 storage endpoint for marketing media.")
+    url = asset.file.storage.url(asset.file.name, expire=seconds)
     response = HttpResponseRedirect(url)
     response["Cache-Control"] = "private, no-store"
     response["Referrer-Policy"] = "no-referrer"

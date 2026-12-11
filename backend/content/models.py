@@ -8,6 +8,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
+from .services.announcement_storage import announcement_files
 from .services.course_media import course_files
 
 
@@ -434,7 +435,7 @@ class AnnouncementMedia(TimeStampedModel):
     announcement = models.ForeignKey(Announcement, related_name="media", on_delete=models.CASCADE)
     kind = models.CharField(max_length=8, choices=Kind.choices)
     title = models.CharField(max_length=180)
-    file = models.FileField(upload_to="marketing/announcements/%Y/%m/")
+    file = models.FileField(upload_to="marketing/announcements/%Y/%m/", storage=announcement_files)
     order = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
@@ -452,12 +453,12 @@ class AnnouncementMedia(TimeStampedModel):
             self.Kind.PDF: {".pdf"},
         }
         extension = Path(self.file.name).suffix.lower()
-        if extension not in extensions.get(self.Kind(self.kind), set()):
+        if extension not in extensions.get(self.kind, set()):
             raise ValidationError({"file": "File extension does not match the selected media type."})
         # Existing stored objects should not trigger a remote S3 HEAD during metadata edits.
         if not self.file._committed:
             if self.file.size > 50 * 1024 * 1024:
-                raise ValidationError({"file": "Maximum file size is 50 MB (Supabase bucket limit)."})
+                raise ValidationError({"file": "Maximum announcement file size is 50 MB."})
             # Validate signatures to reject renamed HTML or executable files.
             pos = self.file.tell()
             header = self.file.read(16)

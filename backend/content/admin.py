@@ -4,6 +4,7 @@ from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.core.cache import caches
+from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.db.models import Q
 from django.template.response import TemplateResponse
@@ -11,6 +12,8 @@ from django.urls import path
 from django.utils import timezone
 from django.utils.html import format_html
 from kombu.exceptions import OperationalError
+
+from .services.announcement_storage import readable, upload_ready
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
 from .admin_media import VideoAssetForm, begin_admin_upload
@@ -420,7 +423,28 @@ class SuperuserMarketingAdmin:
         return self._allowed(request)
 
 
+class PrivateAnnouncementFileInput(forms.ClearableFileInput):
+    def is_initial(self, value):
+        return bool(value and readable(value.name))
+
+
+class AnnouncementAttachmentForm(forms.ModelForm):
+    class Meta:
+        model = AnnouncementMedia
+        fields = "__all__"
+        widgets = {"file": PrivateAnnouncementFileInput}
+
+    def clean_file(self):
+        file = self.cleaned_data.get("file")
+        if isinstance(file, UploadedFile) and not upload_ready():
+            raise forms.ValidationError(
+                "Private announcement storage is not configured. Save the notice without this attachment and ask an administrator to configure storage."
+            )
+        return file
+
+
 class AnnouncementMediaInline(SuperuserMarketingAdmin, admin.TabularInline):
+    form = AnnouncementAttachmentForm
     model = AnnouncementMedia
     extra = 0
     fields = ("kind", "title", "file", "order")
@@ -436,6 +460,7 @@ class AnnouncementAdmin(SuperuserMarketingAdmin, PublishableAdmin):
 
 @admin.register(AnnouncementMedia)
 class AnnouncementMediaAdmin(SuperuserMarketingAdmin, TimeStampedAdmin):
+    form = AnnouncementAttachmentForm
     list_display = ("title", "announcement", "kind", "order", "created_at")
     list_filter = ("kind",)
     search_fields = ("title", "announcement__title")
