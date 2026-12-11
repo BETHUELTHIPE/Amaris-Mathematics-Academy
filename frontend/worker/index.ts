@@ -37,7 +37,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "script-src 'self' 'unsafe-inline'",
   "connect-src 'self' https://*.supabase.co",
-  "media-src 'self' https:",
+  "media-src 'self' https: blob:",
   "frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com",
   "upgrade-insecure-requests",
   "report-uri /api/csp-report",
