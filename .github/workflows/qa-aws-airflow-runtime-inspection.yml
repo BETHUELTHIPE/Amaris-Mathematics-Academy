@@ -1,0 +1,74 @@
+name: Inspect AWS staging Airflow runtime
+on:
+  push:
+    branches: [qa/aws-airflow-runtime-inspection-20261211]
+    paths: [.github/workflows/qa-aws-airflow-runtime-inspection.yml]
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-airflow-runtime-inspection-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect active ECS services and Airflow configuration presence
+        shell: bash
+        run: |
+          python3 -u - <<'PY'
+          import json
+          import subprocess
+
+          cluster = "amaris-ecs-staging"
+          def ecs(*args):
+              return json.loads(subprocess.check_output(["aws", "ecs", *args, "--output", "json"]))
+
+          services = ecs("list-services", "--cluster", cluster)["serviceArns"]
+          assert services, "No staging ECS services found"
+          keys = ("SHARED_AIRFLOW_ENABLED", "SHARED_AIRFLOW_DATABASE_URL", "AIRFLOW_MONITORING_ENABLED", "AIRFLOW_API_BASE_URL", "AIRFLOW_API_TOKEN")
+          for index in range(0, len(services), 10):
+              result = ecs("describe-services", "--cluster", cluster, "--services", *services[index:index+10])
+              assert not result["failures"], "Unable to inspect all staging services"
+              for service in result["services"]:
+                  for deployment in service["deployments"]:
+                      if deployment["runningCount"] == 0:
+                          continue
+                      task = ecs("describe-task-definition", "--task-definition", deployment["taskDefinition"])["taskDefinition"]
+                      details = []
+                      for container in task["containerDefinitions"]:
+                          env = {item["name"]: item["value"] for item in container.get("environment", [])}
+                          secret_names = {item["name"] for item in container.get("secrets", [])}
+                          settings = {key: "secret-configured" if key in secret_names else (
+                              "enabled" if env[key].lower()=="true" else "disabled"
+                          ) if key in env and key.endswith("_ENABLED") else (
+                              "configured" if env.get(key) else "absent"
+                          ) for key in keys}
+                          details.append({"name": container["name"], "airflow_image": "airflow" in container["image"].lower(),
+                                          "airflow_command": "shared_airflow" in " ".join(container.get("command", [])), "config": settings,
+                                          "external_environment_file": bool(container.get("environmentFiles"))})
+                      print(json.dumps({"service": service["serviceName"], "running_tasks": deployment["runningCount"],
+                                        "task_family": task["family"], "revision": task["revision"], "containers": details}))
+          PY
