@@ -22,10 +22,12 @@ def prepare(kind, *, data_interval_start, data_interval_end, dag_run, **kwargs):
         raise ValueError("Only scheduled report intervals are supported.")
     days = 14 if kind == "progress" else 1
     end = data_interval_end.in_timezone("Africa/Johannesburg")
-    elapsed = end - ANCHOR
-    if elapsed < timedelta(days=days):
+    if end.time() != ANCHOR.time():
+        raise ValueError("Reporting interval is not aligned to 08:00 SAST.")
+    elapsed_days = (end.date() - ANCHOR.date()).days
+    if elapsed_days < days:
         return
-    if elapsed % timedelta(days=days) != timedelta(0):
+    if elapsed_days % days != 0:
         # Cron supplies a stable local daily clock; progress is due every 14 days.
         return
     start = end - timedelta(days=days)
