@@ -50,7 +50,7 @@ def main():
             select.set_input_files({"name":"handwritten-fixture.png", "mimeType":"image/png", "buffer":image})
             page.get_by_role("button", name="Solve step by step").click()
             final_answer = page.get_by_role("heading", name="Final answer")
-            failure = page.get_by_role("alert")
+            failure = page.locator('[data-ready="true"] > p[role="alert"]')
             final_answer.or_(failure).first.wait_for()
             assert final_answer.is_visible(), failure.inner_text() if failure.count() else "Missing solution"
             assert page.get_by_text("x is four.").is_visible()
@@ -58,7 +58,7 @@ def main():
             page.get_by_role("button", name="Create narrated lesson video").click()
             player = page.locator("video")
             player.or_(failure).first.wait_for()
-            assert player.is_visible(), failure.inner_text() if failure.count() else "Missing player"
+            assert player.is_visible(), (failure.inner_text() if failure.count() else "") or "Missing player"
             page.wait_for_function("document.querySelector('video')?.readyState >= 2")
             assert requested == [1, 2]
             assert player.locator("track[kind=captions]").count() == 1
