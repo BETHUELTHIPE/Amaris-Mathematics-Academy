@@ -271,8 +271,10 @@
       "license": "CC-BY-3.0",
       "license_url": "https://creativecommons.org/licenses/by/3.0/",
       "source": "https://www.siyavula.com/read",
-      "asset": "https://www.siyavula.com/downloads/books/maths-lit/Gr10_MathsLit_Learner_Eng_CC-BY.epub",
-      "use": "corpus_candidate"
+      "asset": "https://www.siyavula.com/downloads/books/maths-lit/Gr10_MathsLit_Learner_Eng_CC-BY.epub?download=1",
+      "use": "corpus_candidate",
+      "expected_sha256": "7a051f72369c34a7a6335afb1a985930e61ccb169df26bd4db9da5b639cd32a8",
+      "expected_bytes": 128728746
     },
     {
       "id": "caps-mathematical_literacy-10-en-learner-pdf",
