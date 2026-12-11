@@ -1,0 +1,117 @@
+name: Verify exact Amaris staging rollback and worker images
+on:
+  push:
+    branches: [fix/aws-staging-announcement-editor-s3-20261211]
+    paths: [.github/workflows/qa-announcement-rollback-restart.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-restart-check
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Wait for the image recovery attempt before using staging ECS
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for _ in {1..50}; do
+            result="$(gh api "repos/$REPO/actions/runs/48732807709")"
+            if [[ "$(jq -r '.status' <<<"$result")" == completed ]]; then
+              jq -e '.conclusion=="success"' <<<"$result" >/dev/null
+              exit
+            fi
+            sleep 12
+          done
+          exit 1
+      - name: Verify original registry digests and test boot on the existing staging cluster only
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, os, time
+          e=boto3.client('ecs'); r=boto3.client('ecr'); sts=boto3.client('sts')
+          account='110156539003'; cluster='amaris-ecs-staging'; service='amaris-web-staging-stateless'
+          repo='amaris-staging-frontend'
+          active=[
+              ('original-web','sha256:1e0784e76c3414081278edb11b15a769a41f10851846ac626326eecf211640a1'),
+              ('original-jobs','sha256:8a02f416195ae50d96380deb61ce96ea048b71cf08a7fc305baa32147ecdf4a6'),
+          ]
+          assert sts.get_caller_identity()['Account']==account
+          for name,digest in active:
+              x=r.batch_get_image(repositoryName=repo,imageIds=[{'imageDigest':digest}])
+              if not x['images']: raise RuntimeError(name+' exact original ECR manifest is not pullable; do not pause')
+              assert x['images'][0]['imageId']['imageDigest']==digest
+          w=e.describe_services(cluster=cluster,services=[service])['services'][0]
+          assert w['status']=='ACTIVE' and w['runningCount']==w['desiredCount']==2 and not w['pendingCount']
+          d=e.describe_task_definition(taskDefinition=w['taskDefinition'])['taskDefinition']
+          assert d['family']=='amaris-ecs-staging-alb-web' and d['revision']==44 and d['networkMode']=='awsvpc'
+          conf=w['deploymentConfiguration']
+          assert conf['strategy']=='BLUE_GREEN' and conf['alarms']['enable'] and conf['alarms']['rollback']
+          assert any(h.get('targetType')=='PAUSE' and h.get('timeoutConfiguration',{}).get('action')=='ROLLBACK' for h in conf['lifecycleHooks'])
+          hosts=e.list_container_instances(cluster=cluster,status='ACTIVE')['containerInstanceArns']
+          assert len(hosts)==2 and len(e.describe_container_instances(cluster=cluster,containerInstances=hosts)['containerInstances'])==2
+          for name,digest in active:
+              td=None; task=None
+              try:
+                  image=f'{account}.dkr.ecr.eu-north-1.amazonaws.com/{repo}@{digest}'
+                  td=e.register_task_definition(family='amaris-staging-original-image-qa',
+                       executionRoleArn=d['executionRoleArn'],networkMode='awsvpc',requiresCompatibilities=['EC2'],
+                       runtimePlatform={'cpuArchitecture':'ARM64','operatingSystemFamily':'LINUX'},
+                       containerDefinitions=[{'name':name,'image':image,'essential':True,'cpu':64,'memory':192,
+                           'memoryReservation':128,'entryPoint':['python','-c'],
+                           'command':['import django, celery; from pathlib import Path; assert Path("/app/manage.py").is_file(); print("image boot passed")'],
+                           'logConfiguration':{'logDriver':'json-file'}}]
+                  )['taskDefinition']['taskDefinitionArn']
+                  started=e.run_task(cluster=cluster,taskDefinition=td,launchType='EC2',count=1,
+                      startedBy='amaris-rollback-qa-'+os.environ['GITHUB_RUN_ID'][-12:],
+                      networkConfiguration=w['networkConfiguration'])
+                  assert len(started.get('tasks',[]))==1 and not started.get('failures'), 'existing QA placement failed; do not pause'
+                  task=started['tasks'][0]['taskArn']
+                  for _ in range(45):
+                      row=e.describe_tasks(cluster=cluster,tasks=[task])['tasks'][0]
+                      if row['lastStatus']=='STOPPED':
+                          break
+                      time.sleep(3)
+                  assert row['lastStatus']=='STOPPED'
+                  c=row['containers'][0]
+                  assert c.get('exitCode')==0 and c.get('imageDigest')==digest
+                  print('EXACT_ORIGINAL_ECS_IMAGE_STARTED',name,flush=True)
+              finally:
+                  if task:
+                      row=e.describe_tasks(cluster=cluster,tasks=[task])['tasks'][0]
+                      if row['lastStatus']!='STOPPED':
+                          e.stop_task(cluster=cluster,task=task,reason='Bounded staging image QA cleanup')
+                  if td: e.deregister_task_definition(taskDefinition=td)
+          print('Staging web and jobs never paused during verification.',flush=True)
+          PY
