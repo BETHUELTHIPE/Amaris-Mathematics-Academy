@@ -1,0 +1,100 @@
+name: Seal student contact and booking release for AWS staging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-student-header-stage.yml]
+permissions: {}
+jobs:
+  staging-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    concurrency:
+      group: amaris-aws-staging-web-release
+      cancel-in-progress: false
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify live staging baseline, existing hosts, and disposable rollback boots
+        run: |
+          python -m pip install --quiet boto3==1.44.22
+          python -u deploy/aws/student-header-stage/preflight.py
+  stage-frontend-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '281fb3a5490a33e1e3422cc02a1accf7fa977627'
+          persist-credentials: false
+      - name: Build the sealed staging ARM64 image
+        run: |
+          test "$(git rev-parse HEAD)" = '281fb3a5490a33e1e3422cc02a1accf7fa977627'
+          docker build -f deploy/aws/frontend.Dockerfile -t student-contact-booking:sealed --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 frontend
+          test "$(docker image inspect student-contact-booking:sealed --format '{{.Architecture}}')" = arm64
+      - name: Require the existing staging scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: student-contact-booking:sealed
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Publish only an immutable staging candidate
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          repo=amaris-staging-frontend
+          tag="student-contact-booking-$(git rev-parse HEAD)"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker tag student-contact-booking:sealed "$registry/$repo:$tag"
+          docker push "$registry/$repo:$tag"
+          digest="$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'STUDENT_HEADER_FRONTEND_IMAGE %s %s\n' "$(git rev-parse HEAD)" "$digest"
