@@ -2,7 +2,7 @@ name: Build and test the staging Airflow ARM64 image (no services changed)
 on:
   push:
     branches: [qa/ecs-airflow-staging-candidate-20261211]
-    paths: [.github/workflows/qa-ecs-airflow-staging-package.yml]
+    paths: [.github/workflows/qa-ecs-airflow-staging-package.yml, airflow/tests/smoke_shared_image.py]
 permissions: {}
 jobs:
   candidate:

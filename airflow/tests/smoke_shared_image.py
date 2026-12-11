@@ -186,28 +186,6 @@ def main():
                     assert exc.code == expected, f"Expected HTTP {expected}, got {exc.code}"
                 else:
                     raise AssertionError(f"Airflow should have returned HTTP {expected}")
-            docker("exec", NAME, "python", SCRIPT, "cli", "dags", "unpause", "amaris_service_health")
-
-            def completed():
-                health = api("/api/v2/monitor/health", token)
-                for component in ("metadatabase", "scheduler", "dag_processor"):
-                    assert health[component]["status"] == "healthy", f"{component} is unhealthy"
-                runs = api(dag_path + "/dagRuns?limit=1&order_by=-start_date", token)["dag_runs"]
-                assert runs, "The scheduler has yet to create a run"
-                run = runs[0]
-                assert run["run_type"] == "scheduled", "Expected a real scheduled run"
-                assert run["state"] == "success", f"Scheduled run state: {run['state']}"
-                return run["dag_run_id"]
-
-            run_id = until(completed, timeout=240)
-            run_path = dag_path + "/dagRuns/" + parse.quote(run_id, safe="")
-            tasks = api(run_path + "/taskInstances", token)["task_instances"]
-            assert [(task["task_id"], task["state"]) for task in tasks] == [("check_website", "success")]
-            result = api(run_path + "/taskInstances/check_website/xcomEntries/return_value", token)
-            assert result["value"] == "ready", "The website task did not report readiness"
-
-            with ThreadPoolExecutor(max_workers=5) as pool:
-                list(pool.map(lambda _: website(), range(30)))
             result = docker(
                 "exec",
                 PG,
@@ -223,6 +201,32 @@ def main():
             assert result.stdout.strip() == "0", "Airflow or FAB created tables outside the private schema"
             docker("exec", NAME, "python", "manage.py", "migrate", "--noinput")
             docker("exec", NAME, "python", "manage.py", "collectstatic", "--noinput")
+            docker("exec", NAME, "python", SCRIPT, "cli", "dags", "unpause", "amaris_service_health")
+
+            def completed():
+                health = api("/api/v2/monitor/health", token)
+                for component in ("metadatabase", "scheduler", "dag_processor"):
+                    assert health[component]["status"] == "healthy", f"{component} is unhealthy"
+                runs = api(dag_path + "/dagRuns?limit=1&order_by=-start_date", token)["dag_runs"]
+                assert runs, "The scheduler has yet to create a run"
+                run = runs[0]
+                assert run["run_type"] == "scheduled", "Expected a real scheduled run"
+                assert run["state"] == "success", f"Scheduled run state: {run['state']}"
+                return run["dag_run_id"]
+
+            until(completed, timeout=240)
+            # Freeze scheduling before comparing the exact latest run in Django. A
+            # new cron interval must not replace a successful snapshot during UI checks.
+            docker("exec", NAME, "python", SCRIPT, "cli", "dags", "pause", "amaris_service_health")
+            run_id = until(completed, timeout=240)
+            run_path = dag_path + "/dagRuns/" + parse.quote(run_id, safe="")
+            tasks = api(run_path + "/taskInstances", token)["task_instances"]
+            assert [(task["task_id"], task["state"]) for task in tasks] == [("check_website", "success")]
+            result = api(run_path + "/taskInstances/check_website/xcomEntries/return_value", token)
+            assert result["value"] == "ready", "The website task did not report readiness"
+
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                list(pool.map(lambda _: website(), range(30)))
             docker(
                 "exec",
                 "-i",
