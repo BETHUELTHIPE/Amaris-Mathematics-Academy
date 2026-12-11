@@ -71,8 +71,10 @@ class Auth(BaseHTTPRequestHandler):
             token = self.headers.get("Authorization","").removeprefix("Bearer ")
             for s in sessions:
                 if token == s["access_token"] and self.headers.get("apikey") == PUBLISH:
+                    print("Fixture auth validated", flush=True)
                     self.send_json(200, s["user"])
                     return
+            print("Fixture auth denied; bearer/header present:", bool(token), bool(self.headers.get("apikey")), flush=True)
             self.send_json(401,{"msg":"fixture token denied"})
         else:
             self.send_json(404,{"msg":"not implemented in loopback fixture"})
