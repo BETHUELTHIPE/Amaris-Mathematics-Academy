@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { MathMarkReviewControl, type MarkReview } from "@/components/site/math-mark-review-control";
 import { uploadVaultFile, type VaultItem } from "@/lib/math-tutor-vault";
 
 const path = "/dashboard/ai-math-tutor/activities";
@@ -18,11 +19,13 @@ type Item = {
   id: string; track: string; level: string; topic: string; status: "open" | "final" | "expired";
   questions?: { number: number; question: string }[];
   started_at: string; deadline_at: string; earned_marks: number | null; possible_marks: number; passed: boolean | null;
+  review?: MarkReview;
 };
 type Choices = Record<string, Record<string, string[]>>;
 type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string };
 type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[] };
 type Corrections = { mistakes: Mistake[]; solution_token: string | null };
+const held = (item: Item) => item.review?.status === "pending" || item.review?.status === "voided";
 
 async function call<T>(suffix = "", body?: Record<string, string>): Promise<T> {
   const response = await fetch(path + suffix, body ? { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
@@ -122,6 +125,14 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
     }, "Opening your corrections…");
   }
 
+  function requestReview(item: Item, reason: string) {
+    return run(async () => {
+      const reviewed = await call<Item>("/review", { activity: item.id, reason });
+      setMarked(reviewed); setCorrections(null);
+      await refresh();
+    }, "Requesting an Amaris review…");
+  }
+
   const remainingSeconds = active ? Math.max(0, Math.ceil((Date.parse(active.deadline_at) - clock) / 1000)) : 0;
   const expired = Boolean(active && !remainingSeconds);
 
@@ -171,17 +182,17 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
     {busy && <p role="status">{busy}</p>}
     {error && <p role="alert" className="rounded-lg bg-[#fff1ee] p-3 text-[#812416]">{error}</p>}
     {marked && <div className="space-y-3 rounded-xl bg-[#f4f8f2] p-4">
-      <h3 className="font-bold">Your score: {marked.earned_marks}/{marked.possible_marks}</h3>
-      <p>{marked.passed ? "You reached our 80% practice target. Well done." : "You haven’t reached the practice target yet. Let’s work through the mistakes together, then try fresh questions on the same topic."}</p>
-      {!corrections && <button type="button" className={button} disabled={Boolean(busy)} onClick={() => openCorrections(marked)}>Now let’s do the corrections</button>}
-      {corrections && <>
+      <h3 className="font-bold">{held(marked) ? "Original score:" : "Your score:"} {marked.earned_marks}/{marked.possible_marks}</h3>
+      {!held(marked) && <p>{marked.passed ? "You reached our 80% practice target. Well done." : "You haven’t reached the practice target yet. Let’s work through the mistakes together, then try fresh questions on the same topic."}</p>}
+      <MathMarkReviewControl key={marked.id} review={marked.review} busy={Boolean(busy)} onRequest={reason => requestReview(marked, reason)} />
+      {!held(marked) && !corrections && <button type="button" className={button} disabled={Boolean(busy)} onClick={() => openCorrections(marked)}>Now let’s do the corrections</button>}
+      {!held(marked) && corrections && <>
         {corrections.mistakes.length ? <ol className="space-y-3">{corrections.mistakes.map(item =>
           <li key={item.number} className="rounded-lg bg-white p-3">
             <p className="font-semibold">Question {item.number}: {item.question}</p>
             <p>I read your final answer as {item.submitted}. The correct answer is {item.answer}.</p>
             <ul className="list-disc pl-5">{item.steps.map(step => <li key={step}>{step}</li>)}</ul>
           </li>)}</ol> : <p>All answers were correct. There are no mistakes to review.</p>}
-        <p className="text-sm">If I misread a handwritten answer, ask Amaris to review it.</p>
         {!!corrections.mistakes.length && <p>Would you like me to explain where you made mistakes?</p>}
         <div className="flex flex-wrap items-center gap-3">
           <a className="font-semibold underline" href={path + "/" + marked.id + "/pdf"}>Download your marked PDF</a>
@@ -197,7 +208,8 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
       <ul className="mt-3 space-y-2">{state.history.map(item => <li className="flex flex-wrap items-center justify-between gap-2 text-sm" key={item.id}>
         <span>{new Date(item.started_at).toLocaleDateString("en-ZA")} · {label(item.topic)} · {item.status === "final"
           ? item.earned_marks + "/" + item.possible_marks : item.status === "expired" ? "Time ended, not graded" : "In progress"}</span>
-        {item.status === "final" && <button type="button" className="min-h-11 font-semibold underline" onClick={() => openCorrections(item)} disabled={Boolean(busy)}>Review corrections</button>}
+        {item.status === "final" && !held(item) && <button type="button" className="min-h-11 font-semibold underline" onClick={() => openCorrections(item)} disabled={Boolean(busy)}>Review corrections</button>}
+        {item.status === "final" && item.id !== marked?.id && <MathMarkReviewControl review={item.review} busy={Boolean(busy)} onRequest={reason => requestReview(item, reason)} />}
       </li>)}</ul>
     </details>}
   </section>;
