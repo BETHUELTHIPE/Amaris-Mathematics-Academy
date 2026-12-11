@@ -8,7 +8,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib import request
+from urllib import error, parse, request
 
 from cryptography.fernet import Fernet
 
@@ -86,6 +86,7 @@ def main():
             input="""
             REVOKE CREATE ON SCHEMA public FROM PUBLIC;
             CREATE ROLE django_ci LOGIN PASSWORD 'ci-only-password';
+            GRANT CREATE ON SCHEMA public TO django_ci;
             CREATE TABLE public.synthetic_student (id integer);
             GRANT SELECT ON public.synthetic_student TO django_ci;
             CREATE ROLE airflow_ci LOGIN PASSWORD 'ci-only-password';
@@ -126,13 +127,14 @@ def main():
                     NAME,
                     "python",
                     "-c",
-                    "from pathlib import Path; "
-                    "p=next(Path('/tmp').glob('amaris-airflow-*/local-ca.pem')); print(p.read_text())",
+                    "from pathlib import Path; print(next(Path('/tmp').glob('amaris-airflow-*/local-ca.pem')))",
                     capture_output=True,
                 )
-                ca.write_text(result.stdout)
+                ca_path = result.stdout.strip()
+                docker("cp", f"{NAME}:{ca_path}", str(ca))
+                return ca_path
 
-            until(certificate)
+            ca_path = until(certificate)
             context = ssl.create_default_context(cafile=str(ca))
 
             def api(path, token=None, data=None):
@@ -170,14 +172,38 @@ def main():
                 "ci-only-password",
             )
             token = api("/auth/token", data={"username": "ci-viewer", "password": "ci-only-password"})["access_token"]
-            until(lambda: api("/api/v2/dags/amaris_service_health", token))
+            dag_path = "/api/v2/dags/amaris_service_health"
+            assert until(lambda: api(dag_path, token))["is_paused"], "DAG must start paused in the shared image"
+            for expected, path, bearer, payload in (
+                (401, dag_path, None, None),
+                (403, dag_path + "/dagRuns", token, {"logical_date": None}),
+            ):
+                try:
+                    api(path, bearer, data=payload)
+                except error.HTTPError as exc:
+                    assert exc.code == expected, f"Expected HTTP {expected}, got {exc.code}"
+                else:
+                    raise AssertionError(f"Airflow should have returned HTTP {expected}")
             docker("exec", NAME, "python", SCRIPT, "cli", "dags", "unpause", "amaris_service_health")
 
             def completed():
-                runs = api("/api/v2/dags/amaris_service_health/dagRuns?limit=10", token)["dag_runs"]
-                assert any(r["state"] == "success" for r in runs)
+                health = api("/api/v2/monitor/health", token)
+                for component in ("metadatabase", "scheduler", "dag_processor"):
+                    assert health[component]["status"] == "healthy", f"{component} is unhealthy"
+                runs = api(dag_path + "/dagRuns?limit=1&order_by=-start_date", token)["dag_runs"]
+                assert runs, "The scheduler has yet to create a run"
+                run = runs[0]
+                assert run["run_type"] == "scheduled", "Expected a real scheduled run"
+                assert run["state"] == "success", f"Scheduled run state: {run['state']}"
+                return run["dag_run_id"]
 
-            until(completed, timeout=240)
+            run_id = until(completed, timeout=240)
+            run_path = dag_path + "/dagRuns/" + parse.quote(run_id, safe="")
+            tasks = api(run_path + "/taskInstances", token)["task_instances"]
+            assert [(task["task_id"], task["state"]) for task in tasks] == [("check_website", "success")]
+            result = api(run_path + "/taskInstances/check_website/xcomEntries/return_value", token)
+            assert result["value"] == "ready", "The website task did not report readiness"
+
             with ThreadPoolExecutor(max_workers=5) as pool:
                 list(pool.map(lambda _: website(), range(30)))
             result = docker(
@@ -193,6 +219,47 @@ def main():
                 capture_output=True,
             )
             assert result.stdout.strip() == "0", "Airflow or FAB created tables outside the private schema"
+            docker("exec", NAME, "python", "manage.py", "migrate", "--noinput")
+            docker("exec", NAME, "python", "manage.py", "collectstatic", "--noinput")
+            docker(
+                "exec",
+                "-i",
+                "-e",
+                "AIRFLOW_MONITORING_ENABLED=true",
+                "-e",
+                "AIRFLOW_API_BASE_URL=https://localhost:8443",
+                "-e",
+                f"AIRFLOW_API_CA_CERT_FILE={ca_path}",
+                "-e",
+                "AIRFLOW_API_TOKEN",
+                "-e",
+                "AIRFLOW_CI_RUN_ID",
+                NAME,
+                "python",
+                "manage.py",
+                "shell",
+                env=dict(os.environ, AIRFLOW_API_TOKEN=token, AIRFLOW_CI_RUN_ID=run_id),
+                input="""
+import os
+from django.contrib.auth import get_user_model
+from django.test import Client
+
+path = "/admin/airflow/amaris_service_health/"
+for is_superuser in (True, False):
+    client = Client(HTTP_HOST="localhost", HTTP_X_FORWARDED_PROTO="https")
+    assert client.get(path).status_code == 302
+    user = get_user_model().objects.create(
+        username=f"airflow-ci-{is_superuser}", is_staff=True, is_superuser=is_superuser
+    )
+    client.force_login(user)
+    response = client.get(path)
+    assert response.status_code == (200 if is_superuser else 403), response.status_code
+    if is_superuser:
+        for marker in (os.environ["AIRFLOW_CI_RUN_ID"], "check_website", "aw-state--success"):
+            assert marker.encode() in response.content, marker
+        assert client.post(path).status_code == 405
+""",
+            )
             memory = docker(
                 "exec",
                 NAME,
@@ -214,13 +281,16 @@ def main():
                         "django_workers": 1,
                         "simultaneous_airflow_tasks": 1,
                         "synthetic_readiness_requests": 30,
+                        "scheduled_run_id": run_id,
+                        "django_admin_verified": True,
                         "production_capacity_verified": False,
                     },
                     indent=2,
                 )
             )
             print(
-                "PASS shared Docker image, isolated metadata/FAB schema, successful DAG, website readiness. "
+                "PASS shared Docker image, isolated metadata/FAB schema, scheduled DAG, read-only API, "
+                "and Django Admin. "
                 f"Peak: {peak} bytes."
             )
         docker("stop", "--time", "35", NAME)
