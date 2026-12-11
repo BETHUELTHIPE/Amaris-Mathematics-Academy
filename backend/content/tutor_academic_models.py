@@ -60,3 +60,12 @@ class TutorAcademicRecord(models.Model):
                 name="tutor_academic_homework_valid",
             ),
         ]
+
+
+class TutorZoomPresence(models.Model):
+    """Last matched Zoom host signal for an academy booking; no participant identifiers stored."""
+
+    booking = models.OneToOneField(LiveClassBooking, on_delete=models.CASCADE, related_name="tutor_zoom_presence")
+    tutor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    changed_at = models.DateTimeField()
+    present = models.BooleanField()
