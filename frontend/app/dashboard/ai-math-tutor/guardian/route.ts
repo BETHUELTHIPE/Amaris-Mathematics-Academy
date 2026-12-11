@@ -1,3 +1,4 @@
+import { fetchPrivateUpstream } from "@/lib/private-upstream";
 import { env } from "cloudflare:workers";
 import { getVerifiedStudentAccessToken } from "@/lib/auth";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
@@ -37,7 +38,7 @@ async function proxy(request: Request, method: "GET" | "PUT" | "DELETE") {
     const mime = request.headers.get("content-type")?.split(";")[0];
     if (method === "PUT" && mime !== "application/json") return error(415, "Use JSON format.");
     const body = method === "PUT" ? await boundedBody(request, 1024) : undefined;
-    const result = await fetch(`${normalizeCmsApiBaseUrl(base)}/student/math-tutor/guardian/`, {
+    const result = await fetchPrivateUpstream(`${normalizeCmsApiBaseUrl(base)}/student/math-tutor/guardian/`, {
       method,
       body,
       headers: {
@@ -46,7 +47,6 @@ async function proxy(request: Request, method: "GET" | "PUT" | "DELETE") {
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       cache: "no-store",
-      redirect: "error",
       signal: AbortSignal.timeout(5000),
     });
     if (method === "DELETE" && result.status === 204) return new Response(null, { status: 204, headers });

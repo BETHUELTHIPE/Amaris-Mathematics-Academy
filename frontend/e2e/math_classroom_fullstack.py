@@ -1,0 +1,144 @@
+"""Chromium -> actual Next routes -> Django/PostgreSQL/Redis/S3 protocol (fixture provider)."""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+from pathlib import Path
+from urllib.parse import urljoin
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import boto3
+from botocore.config import Config
+from PIL import Image, ImageDraw, ImageFont
+from pypdf import PdfReader
+from playwright.sync_api import expect, sync_playwright
+
+BASE="http://127.0.0.1:3000"
+PATH=BASE+"/dashboard/ai-math-tutor"
+STATE=Path("/tmp/amaris-classroom-flow-reads.json")
+
+def picture(answers):
+    img=Image.new("RGB",(620,700),"white")
+    d=ImageDraw.Draw(img)
+    for i,val in enumerate(answers,1):
+        d.text((52,60 + i*82),f"{i}:   {val}",fill="black",font=ImageFont.load_default(size=38))
+    b=io.BytesIO()
+    img.save(b,"JPEG")
+    return b.getvalue()
+
+def authenticate(context, session):
+    token="base64-"+base64.urlsafe_b64encode(json.dumps(session,separators=(",",":")).encode()).decode().rstrip("=")
+    context.add_cookies([{"name":"sb-127-auth-token","value":token,"url":BASE,"httpOnly":True,"sameSite":"Lax"}])
+
+def main():
+    with urlopen("http://127.0.0.1:3002/fixture/sessions",timeout=3) as f:
+        auth=json.load(f)
+    direct=Request("http://127.0.0.1:3001/api/v1/student/math-tutor/activities/", headers={
+        "Authorization":"Bearer "+auth[2]["access_token"],"Accept":"application/json"})
+    try:
+        with urlopen(direct,timeout=3) as r:
+            assert False, ("Unpaid Django unexpectedly permitted",r.status)
+    except HTTPError as e:
+        assert e.code==403, (e.code,e.read(180).decode(errors="replace"))
+        print("PASS unpaid denied directly by Django")
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True)
+        owner=browser.new_context(viewport={"width":390,"height":850},accept_downloads=True)
+        peer=browser.new_context()
+        visitor=browser.new_context()
+        unpaid=browser.new_context()
+        authenticate(owner,auth[0])
+        authenticate(peer,auth[1])
+        authenticate(unpaid,auth[2])
+        access_denied=unpaid.request.get(PATH+"/activities")
+        assert access_denied.status==403, (access_denied.status,access_denied.text()[:200])
+        page=owner.new_page()
+        page.set_default_timeout(45_000)
+        page.goto(PATH,wait_until="domcontentloaded")
+        assert page.url==PATH
+        page.get_by_label("Which subject are you studying?").select_option("caps-mathematics")
+        page.get_by_label("What grade or level are you in?").select_option("7")
+        page.get_by_label("Which topic are we practising?").select_option("number-patterns")
+        with page.expect_response(lambda r: r.url==PATH+"/activities" and r.request.method=="POST") as issued:
+            page.get_by_role("button",name="Start timed activity").click()
+        assignment=issued.value
+        assert assignment.status==201, (assignment.status,assignment.text())
+        exercise=assignment.json()
+        questions=exercise["questions"]
+        assert len(questions)==5 and all(set(q)=={"number","question"} for q in questions)
+        answers=[]
+        for item in questions:
+            m=re.fullmatch(r"Find term (\d+) of the pattern (\d+), (\d+), (\d+), \.\.\.",item["question"])
+            assert m, item["question"]
+            term,first,second,third=map(int,m.groups())
+            assert second-first==third-second
+            answers.append(first+(term-1)*(second-first))
+        answers[-1]+=1
+        answers[-2]+=1
+        STATE.write_text(json.dumps(answers))
+        page.get_by_label("Upload your handwritten activity").set_input_files({
+            "name":"synthetic-classroom-work.jpg","mimeType":"image/jpeg","buffer":picture(answers),
+        })
+        with page.expect_response(lambda r: r.url==PATH+"/activities/mark" and r.request.method=="POST") as graded:
+            page.get_by_role("button",name="Submit photo for marking").click()
+        marked=graded.value
+        assert marked.status==200, (marked.status,marked.text())
+        expect(page.get_by_role("heading",name="Your score: 3/5")).to_be_visible()
+        assert not marked.json()["passed"]
+        with page.expect_response(lambda r: r.url==PATH+"/activities/corrections") as reviewed:
+            page.get_by_role("button",name="Now let’s do the corrections").click()
+        info=reviewed.value
+        assert info.status==200 and [x["number"] for x in info.json()["mistakes"]]==[4,5]
+        pdf=urljoin(BASE,page.get_by_role("link",name="Download your marked PDF").get_attribute("href"))
+        doc=owner.request.get(pdf)
+        assert (doc.status,doc.headers["content-type"])==(200,"application/pdf")
+        assert "no-store" in doc.headers.get("cache-control","")
+        text=" ".join(p.extract_text() for p in PdfReader(io.BytesIO(doc.body())).pages)
+        assert "Result: 3/5" in text and "Submitted work" in text
+        assert peer.request.get(pdf).status==404
+        assert visitor.request.get(pdf,max_redirects=0).status in (401,403,302,307)
+        page.get_by_role("button",name="Explain where I made mistakes").click()
+        expect(page.get_by_role("heading",name="Let’s clear up these mistakes")).to_be_visible()
+        voices=[]
+        page.on("response",lambda r: voices.append((r.status,r.headers.get("content-type","")))
+                if r.url==PATH+"/narration" else None)
+        page.get_by_role("button",name="Create and save narrated lesson").click()
+        video=page.locator("video")
+        expect(video).to_be_visible(timeout=75_000)
+        page.wait_for_function("document.querySelector('video')?.readyState >= 2",timeout=30_000)
+        assert voices==[(200,"audio/wav"),(200,"audio/wav")], voices
+        watched=urljoin(BASE,video.get_attribute("src"))
+        byte_read=owner.request.get(watched,headers={"Range":"bytes=0-15"})
+        assert byte_read.status==206 and byte_read.headers["content-range"].startswith("bytes 0-15/")
+        assert "no-store" in byte_read.headers.get("cache-control","") and not byte_read.headers.get("location")
+        media=byte_read.body()
+        assert media.startswith(b"\x1a\x45\xdf\xa3") or media[4:8]==b"ftyp"
+        assert peer.request.get(watched,headers={"Range":"bytes=0-15"}).status==404
+        assert visitor.request.get(watched,max_redirects=0).status in (401,403,302,307)
+
+        page.reload(wait_until="domcontentloaded")
+        expect(page.get_by_role("button",name="Watch privately")).to_be_visible()
+        page.get_by_role("button",name="Watch privately").click()
+        page.wait_for_function("document.querySelector('video')?.readyState >= 2",timeout=30_000)
+        assert urljoin(BASE,page.locator("video").get_attribute("src"))==watched
+        quota=owner.request.get(PATH+"/generation")
+        assert quota.status==200 and quota.json()["videos_remaining"]==4
+        peer_list=peer.request.get(PATH+"/vault")
+        assert peer_list.status==200 and peer_list.json()["items"]==[]
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+        s3=boto3.client("s3",endpoint_url="http://127.0.0.1:3004",region_name="us-east-1",
+                        aws_access_key_id="fixture",aws_secret_access_key="fixture",config=Config(proxies={}))
+        items=s3.list_objects_v2(Bucket="classroom-fixture-only",Prefix="students/math-tutor/v1/")["Contents"]
+        assert len(items)==5, len(items)
+        for obj in items:
+            assert "@example.test" not in obj["Key"] and auth[1]["user"]["id"] not in obj["Key"]
+            head=s3.head_object(Bucket="classroom-fixture-only",Key=obj["Key"])
+            assert head["ServerSideEncryption"]=="AES256"
+        print("PASS live local browser, bearer validation, verified-payment gate, PostgreSQL/Redis, S3 HTTP, PDF, WAV recording, private range/playback, reload and peer/anonymous denials")
+        browser.close()
+
+if __name__=="__main__":
+    main()
