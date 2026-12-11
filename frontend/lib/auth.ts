@@ -26,7 +26,7 @@ function getSyntheticE2EStudent(): StudentIdentity | null {
     lastName: "Student",
     displayName: "Responsive Student",
     fullName: "Responsive Student",
-    mobile: null,
+    mobile: "+12025550142",
     emailVerified: true,
   };
 }

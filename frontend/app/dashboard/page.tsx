@@ -256,6 +256,11 @@ export default async function DashboardPage({ searchParams }: {
     active="overview"
     title={`Welcome, ${firstName}.`}
     description="Pick up a lesson, explore a course, and keep your work in one place."
+    headerDetails={
+      <section aria-label="Your contact details" className="mt-4 min-w-0 rounded-xl bg-white px-4 pb-4 pt-1">
+        <StudentContactDetails student={user} columns />
+      </section>
+    }
     headerAside={
       <div className="flex min-w-0 flex-col gap-2 md:shrink-0 md:items-end">
         <Link
@@ -273,10 +278,6 @@ export default async function DashboardPage({ searchParams }: {
       </div>
     }
   >
-    <section aria-labelledby="dashboard-contact-heading" className="mb-4 min-w-0 rounded-2xl border border-[#dce4ef] bg-white px-4 py-4 sm:px-6">
-      <h2 id="dashboard-contact-heading" className="text-lg font-semibold text-[#0b2a5b]">Your details</h2>
-      <StudentContactDetails student={user} columns />
-    </section>
     <Suspense fallback={<StudentDashboardSkeleton />}>
       <StudentDashboardContent coursesPage={courses_page} videosPage={videos_page} />
     </Suspense>

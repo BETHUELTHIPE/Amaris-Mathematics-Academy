@@ -32,6 +32,19 @@ test("verified students have a direct booking action above dashboard loading", a
   assert.match(booking, /await requireVerifiedStudent\(`\/book-online-live-class/);
 });
 
+test("the workspace header uses only the verified student's contact details", async () => {
+  const page = await source("../app/dashboard/page.tsx");
+  const shell = await source("../components/site/student-dashboard-shell.tsx");
+  const contact = await source("../components/site/student-contact-details.tsx");
+  assert.match(page, /requireVerifiedStudent\("\/dashboard"\)[\s\S]*?headerDetails=\{[\s\S]*?<StudentContactDetails student=\{user\}/);
+  assert.equal((page.match(/<StudentContactDetails /g) ?? []).length, 1);
+  assert.match(shell, /id="student-dashboard-title"[\s\S]*?\{headerDetails\}[\s\S]*?\{headerAside\}/);
+  assert.match(contact, /\["Full name", student.fullName\]/);
+  assert.match(contact, /\["Email address", student.email\]/);
+  assert.match(contact, /\["Cell phone number", student.mobile\]/);
+  assert.match(contact, /value \|\| "Not on file"/);
+});
+
 test("dashboard reflows at small widths, wraps long course names and preserves tap targets", async () => {
   const page = await source("../app/dashboard/page.tsx");
   const navigation = await source("../components/site/dashboard-navigation.tsx");
