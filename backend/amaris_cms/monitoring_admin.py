@@ -84,6 +84,16 @@ class AmarisAdminSite(AdminSite):
     def get_urls(self):
         extra = [
             path(
+                "monitoring/student-churn/",
+                self.admin_view(self.student_churn),
+                name="amaris_student_churn",
+            ),
+            path(
+                "monitoring/tutor-churn/",
+                self.admin_view(self.tutor_churn),
+                name="amaris_tutor_churn",
+            ),
+            path(
                 "monitoring/tutor-workflows/",
                 self.admin_view(self.tutor_workflows),
                 name="amaris_tutor_workflows",
@@ -137,6 +147,18 @@ class AmarisAdminSite(AdminSite):
         from content.tutor_workflow_admin import render_tutor_workflows
 
         return render_tutor_workflows(self, request)
+
+    def student_churn(self, request):
+        self._require_superuser(request)
+        from content.churn_admin import render_churn
+
+        return render_churn(self, request, "student")
+
+    def tutor_churn(self, request):
+        self._require_superuser(request)
+        from content.churn_admin import render_churn
+
+        return render_churn(self, request, "tutor")
 
     def student_workflows(self, request, stream=None):
         self._require_superuser(request)
