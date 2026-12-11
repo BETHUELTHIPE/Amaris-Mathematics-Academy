@@ -45,15 +45,20 @@ def main():
             response = page.goto("http://127.0.0.1:3000/dashboard/ai-math-tutor", wait_until="domcontentloaded")
             assert response.status == 200
             page.get_by_role("heading", name="What are you working on?").wait_for()
+            page.locator('[data-ready="true"]').wait_for()
             select = page.get_by_label("Upload handwritten work, a photo or a PDF")
             select.set_input_files({"name":"handwritten-fixture.png", "mimeType":"image/png", "buffer":image})
             page.get_by_role("button", name="Solve step by step").click()
-            page.get_by_role("heading", name="Final answer").wait_for()
+            final_answer = page.get_by_role("heading", name="Final answer")
+            failure = page.get_by_role("alert")
+            final_answer.or_(failure).first.wait_for()
+            assert final_answer.is_visible(), failure.inner_text() if failure.count() else "Missing solution"
             assert page.get_by_text("x is four.").is_visible()
             assert page.locator(".katex math").count() == 3
             page.get_by_role("button", name="Create narrated lesson video").click()
             player = page.locator("video")
-            player.wait_for()
+            player.or_(failure).first.wait_for()
+            assert player.is_visible(), failure.inner_text() if failure.count() else "Missing player"
             page.wait_for_function("document.querySelector('video')?.readyState >= 2")
             assert requested == [1, 2]
             assert player.locator("track[kind=captions]").count() == 1

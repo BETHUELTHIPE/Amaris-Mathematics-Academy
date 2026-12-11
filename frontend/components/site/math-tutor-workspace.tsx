@@ -42,6 +42,8 @@ export function MathTutorWorkspace({ canNarrate }: { canNarrate: boolean }) {
   const [busy, setBusy] = useState<"solve" | "video" | null>(null);
   const [video, setVideo] = useState<{ url: string; captions: string; extension: string } | null>(null);
   const action = useRef<AbortController | null>(null);
+  const workspace = useRef<HTMLDivElement>(null);
+  useEffect(() => { workspace.current?.setAttribute("data-ready", "true"); }, []);
   useEffect(() => () => action.current?.abort(), []);
   useEffect(() => () => { if (video) { URL.revokeObjectURL(video.url); URL.revokeObjectURL(video.captions); } }, [video]);
 
@@ -49,16 +51,18 @@ export function MathTutorWorkspace({ canNarrate }: { canNarrate: boolean }) {
     event.preventDefault();
     if (action.current) return;
     const body = new FormData(event.currentTarget);
-    if (!file) body.delete("file");
+    const chosen = body.get("file");
+    const submittedFile = chosen instanceof File && chosen.size > 0 ? chosen : null;
+    if (!submittedFile) body.delete("file");
     if (!body.get("page_from")) body.delete("page_from");
     if (!body.get("page_to")) body.delete("page_to");
-    if (!file && !String(body.get("question") || "").trim()) {
+    if (!submittedFile && !String(body.get("question") || "").trim()) {
       setError("Type a question or choose a file first.");
       return;
     }
-    const isPdf = file?.name.toLowerCase().endsWith(".pdf");
+    const isPdf = submittedFile?.name.toLowerCase().endsWith(".pdf");
     const maximum = (isPdf ? 60 : 8) * 1024 * 1024;
-    if (file && file.size > maximum) {
+    if (submittedFile && submittedFile.size > maximum) {
       setError("Choose a PDF up to 60 MB or an image up to 8 MB.");
       return;
     }
@@ -67,12 +71,12 @@ export function MathTutorWorkspace({ canNarrate }: { canNarrate: boolean }) {
     setBusy("solve"); setAnswer(null); setVideo(null); setError(""); setNotice("Reading your question and checking the solution…");
     try {
       let localPages: [number, number, number] | undefined;
-      if (file && isPdf && file.size > 12 * 1024 * 1024) {
+      if (submittedFile && isPdf && submittedFile.size > 12 * 1024 * 1024) {
         const { PDFDocument } = await import("pdf-lib");
         setNotice("Preparing the selected pages on your device…");
         let original;
         try {
-          original = await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false, throwOnInvalidObject: true });
+          original = await PDFDocument.load(await submittedFile.arrayBuffer(), { updateMetadata: false, throwOnInvalidObject: true });
         } catch {
           throw new Error("This PDF could not be opened. Unlock it or upload a smaller exported copy.");
         }
@@ -122,7 +126,7 @@ export function MathTutorWorkspace({ canNarrate }: { canNarrate: boolean }) {
   }
 
   const pdf = file?.name.toLowerCase().endsWith(".pdf");
-  return <div className="space-y-5">
+  return <div ref={workspace} className="space-y-5">
     <section className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-input">
       <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">01 · Your question</p>
       <h2 id="math-input" className="mt-2 text-2xl font-bold text-[#0b2347]">What are you working on?</h2>
