@@ -46,7 +46,7 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [clock, setClock] = useState(Date.now());
+  const [clock, setClock] = useState(0);
   const action = useRef<AbortController | null>(null);
   const ticket = useRef<{ key: string; attempt: string } | null>(null);
   const uploaded = useRef<{ file: File; id: string; activity: string } | null>(null);
@@ -54,6 +54,7 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
   async function refresh() {
     const next = await call<History>();
     setState(next);
+    setClock(Date.now());
     setActive(next.history.find(item => item.status === "open") ?? null);
   }
   useEffect(() => {
@@ -61,6 +62,7 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
     void call<History>().then(next => {
       if (!mounted) return;
       setState(next);
+      setClock(Date.now());
       setActive(next.history.find(item => item.status === "open") ?? null);
     }).catch(caught => { if (mounted) setError(String(caught.message)); });
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
