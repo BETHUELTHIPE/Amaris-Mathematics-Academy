@@ -63,6 +63,45 @@ class ActivityTests(APITestCase):
         self.client.force_authenticate(None)
         self.assertIn(self.start().status_code, (401, 403))
 
+    def test_grade_specific_options_start_and_preserve_a_signed_grade(self):
+        endpoints = reverse("student-math-activities")
+        listed = self.client.get(endpoints, secure=True)
+        self.assertIn("straight-line-gradient", listed.data["options"]["caps-mathematics"]["9"])
+        self.assertNotIn("straight-line-gradient", listed.data["options"]["caps-mathematics"]["7"])
+        self.assertEqual(self.start(topic="straight-line-gradient").status_code, 400)
+        self.assertEqual(self.start(level="9", topic="straight-line-gradient").status_code, 201)
+        row = MathTutorActivity.objects.get()
+        jpeg = io.BytesIO()
+        Image.new("RGB", (400, 700), "white").save(jpeg, "JPEG")
+        answers = [item["answer"] for item in row.rubric]
+        self.assertLess(answers[1], 0)
+        answers[1] *= -1
+        photo = self.photo()
+
+        @contextmanager
+        def source(student, pk):
+            fake = io.BytesIO(jpeg.getvalue())
+            fake.size = len(jpeg.getvalue())
+            yield photo, fake
+
+        transcription = json.dumps({"answers": [
+            {"number": number, "final": answer, "clear": True}
+            for number, answer in enumerate(answers, start=1)
+        ]})
+        provider_response = json.dumps({"status": "completed", "output": [{
+            "type": "message", "content": [{"type": "output_text", "text": transcription}],
+        }]})
+        with (patch("content.math_activity_views.private_source", side_effect=source),
+              patch("content.math_activity_views.provider", return_value=provider_response),
+              patch("content.math_activity_views._store_result")):
+            marked = self.mark(row, photo)
+        self.assertEqual(marked.status_code, 200, marked.data)
+        self.assertEqual(marked.data["earned_marks"], 4)
+        corrections = self.client.post(reverse("student-math-activity-corrections"),
+                                       {"activity": row.pk}, format="json", secure=True)
+        self.assertEqual(corrections.status_code, 200, corrections.data)
+        self.assertEqual([item["number"] for item in corrections.data["mistakes"]], [2])
+
     def test_attempt_idempotence_and_daily_limit(self):
         attempt = uuid.uuid4()
         first = self.start(attempt)
