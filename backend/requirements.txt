@@ -27,3 +27,4 @@ opentelemetry-instrumentation-asgi==0.66b2
 opentelemetry-instrumentation-celery==0.66b2
 opentelemetry-instrumentation-psycopg==0.66b2
 opentelemetry-instrumentation-redis==0.66b2
+pypdf==7.2.0
