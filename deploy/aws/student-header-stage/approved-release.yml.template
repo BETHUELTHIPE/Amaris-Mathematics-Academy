@@ -1,0 +1,97 @@
+name: Apply approved student header rollout to AWS ECS staging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/aws-student-header-approved-staging.yml]
+permissions: {}
+concurrency:
+  group: amaris-aws-staging-web-release
+  cancel-in-progress: false
+jobs:
+  wait-for-package:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    permissions: {actions: read}
+    outputs:
+      digest: ${{ steps.gate.outputs.digest }}
+    steps:
+      - name: Verify exact CI runs, rollback preflight and sealed image digest
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_SHA: 88468a19708ff62f566b665300cc4b87ae7e03a6
+          RUN_ID: '48868069528'
+          DASHBOARD_TEST_RUN_ID: '48867389469'
+          DIGEST: REPLACE_WITH_VERIFIED_STAGING_ECR_DIGEST
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          data="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")"
+          jq -e --arg sha "$PACKAGE_SHA" '.head_sha==$sha and .path==".github/workflows/qa-student-header-stage.yml" and .event=="push" and .status=="completed" and .conclusion=="success"' <<<"$data" >/dev/null
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs")"
+          jq -e '[.jobs[]|select((.id==150276717401 or .id==150276718126) and .conclusion=="success")]|length==2' <<<"$jobs" >/dev/null
+          dashboard="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DASHBOARD_TEST_RUN_ID/jobs")"
+          jq -e '[.jobs[]|select((.id==150274299532 or .id==150274300157) and .conclusion=="success")]|length==2' <<<"$dashboard" >/dev/null
+          printf 'digest=%s\n' "$DIGEST" >> "$GITHUB_OUTPUT"
+  ecs-staging:
+    needs: wait-for-package
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      STAGING_DASHBOARD_DIGEST: ${{ needs.wait-for-package.outputs.digest }}
+      STAGING_DASHBOARD_CONFIG: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      RELEASE_SHA: 281fb3a5490a33e1e3422cc02a1accf7fa977627
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify staging safety contracts before authenticating to AWS
+        working-directory: deploy/aws/student-header-stage
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          python3 -m venv "$RUNNER_TEMP/rollout-python"
+          "$RUNNER_TEMP/rollout-python/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/rollout-python/bin/python" -m unittest -v
+          bash -n staging_candidate_get_smoke.sh
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify the successful package digest in staging ECR and runtime configuration
+        run: |
+          set -euo pipefail
+          [[ "$STAGING_DASHBOARD_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          observed="$(aws ecr batch-get-image --registry-id 110156539003 --repository-name amaris-staging-frontend --image-ids "imageTag=student-contact-booking-$RELEASE_SHA")"
+          cfg="$(jq -er --arg digest "$STAGING_DASHBOARD_DIGEST"             '.images | select(length==1) | .[0] | select(.imageId.imageDigest==$digest) | .imageManifest | fromjson | .config.digest' <<<"$observed")"
+          [[ "$cfg" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'STAGING_DASHBOARD_CONFIG=%s\n' "$cfg" >> "$GITHUB_ENV"
+      - name: Perform the approved staging pause and blue-green frontend rollout
+        id: rollout
+        run: "$RUNNER_TEMP/rollout-python/bin/python -u deploy/aws/student-header-stage/approved_dashboard_staging.py deploy"
+      - name: Recover the original staging worker if this rollout still owns a pause
+        if: ${{ always() && (steps.rollout.outcome == 'success' || steps.rollout.outcome == 'failure' || steps.rollout.outcome == 'cancelled') }}
+        run: "$RUNNER_TEMP/rollout-python/bin/python -u deploy/aws/student-header-stage/approved_dashboard_staging.py restore-owned-pause"
+
+# Retain the existing public sidecar repository and pin its observed digest.
