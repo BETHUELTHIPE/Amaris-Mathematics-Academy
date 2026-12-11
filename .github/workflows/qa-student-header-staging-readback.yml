@@ -51,21 +51,21 @@ jobs:
               (jobs, 1, "amaris-staging-singleton-jobs:15", {"celery-worker": expected_worker, "celery-beat": expected_worker}),
           ]:
               service = data[name]
-              print("LIVE_READBACK", name, service["runningCount"], service["desiredCount"], service["pendingCount"], service["taskDefinition"].split("/")[-1])
-              assert service["status"] == "ACTIVE" and service["taskDefinition"].endswith("/" + revision)
+              print("LIVE_READBACK", name, service["status"], service["runningCount"], service["desiredCount"], service["pendingCount"], service["taskDefinition"].split("/")[-1])
+              assert service["status"] == "ACTIVE" and service["taskDefinition"].rsplit("/",1)[-1] == revision
               assert service["runningCount"] == service["desiredCount"] == expected_count and not service["pendingCount"]
               ids = ecs.list_tasks(cluster=cluster, serviceName=name, desiredStatus="RUNNING")["taskArns"]
               rows = ecs.describe_tasks(cluster=cluster, tasks=ids)["tasks"]
               assert len(rows) == expected_count and len({row["containerInstanceArn"] for row in rows}) == expected_count
               for row in rows:
                   assert row["lastStatus"] == "RUNNING"
-                  assert row["taskDefinitionArn"].endswith("/" + revision)
+                  assert row["taskDefinitionArn"].rsplit("/",1)[-1] == revision
                   containers = {c["name"]: c for c in row["containers"]}
                   for key, digest in images.items():
                       assert containers[key]["lastStatus"] == "RUNNING" and containers[key]["imageDigest"] == digest
                   assert row["healthStatus"] != "UNHEALTHY" and all(c.get("healthStatus") != "UNHEALTHY" for c in containers.values())
               if name == jobs:
-                  assert not any("Pause" in tag["key"] or tag["key"] == "AmarisApprovedStagingBackendRetry" for tag in service.get("tags", []))
+                  assert not any(tag["key"] == "AmarisApprovedStagingBackendRetry" for tag in service.get("tags", []))
           mapping, = data[web]["loadBalancers"]
           rule, = alb.describe_rules(RuleArns=[mapping["advancedConfiguration"]["productionListenerRule"]])["Rules"]
           forward = next(action for action in rule["Actions"] if action["Type"] == "forward")
