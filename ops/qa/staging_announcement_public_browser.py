@@ -1,4 +1,4 @@
-import hashlib,json,re,secrets,shlex,sys,time
+import hashlib,json,os,re,secrets,shlex,sys,time
 from pathlib import Path
 from urllib.parse import urlsplit
 import boto3,requests
@@ -21,6 +21,9 @@ assert worker["runningCount"]==worker["desiredCount"]==1 and not worker["pending
 definition=e.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
 assert definition["family"]=="amaris-ecs-staging-alb-web" and definition["revision"]>44
 rows=e.describe_tasks(cluster=cluster,tasks=e.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"])["tasks"]
+if sealed := os.getenv("EXPECTED_STAGED_PUBLIC_FRONTEND"):
+    assert re.fullmatch(r"sha256:[a-f0-9]{64}",sealed) and definition["revision"]>46
+    assert all(next(c for c in x["containers"] if c["name"]=="frontend")["imageDigest"]==sealed for x in rows)
 assert len(rows)==2 and all(x["healthStatus"]=="HEALTHY" and x["taskDefinitionArn"]==web["taskDefinition"] for x in rows)
 assert all(next(c for c in x["containers"] if c["name"]=="backend")["imageDigest"]==expected for x in rows)
 target=rows[0]
