@@ -1,4 +1,4 @@
-"""Private, explicitly enabled AI mathematics tutoring. No uploads are retained by Amaris."""
+"""Paid-student AI mathematics tutoring with a private S3 vault."""
 from __future__ import annotations
 
 import base64
@@ -81,7 +81,7 @@ def reserve_usage(student, kind):
     # Production activation requires the existing shared Redis-backed cache;
     # never silently fall back to a per-container counter or skip on cache failure.
     hour = int(time.time()) // 3600
-    limit, site_limit = {"solve": (4, 60), "narration": (40, 240), "upload": (12, 120)}[kind]
+    limit, site_limit = {"solve": (4, 60), "narration": (40, 240), "upload": (12, 120), "activity": (12, 120)}[kind]
     try:
         quotas = caches["math_tutor_quota"]
         for scope, maximum in ((f"student:{student.pk}", limit), ("site", site_limit)):
@@ -244,7 +244,7 @@ class MathTutorView(MathTutorBase):
 
     def get(self, request):
         self.allow_feature()
-        return Response({"eligible": True, "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
+        return Response({"eligible": True, "activities": getattr(settings, "AMARIS_MATH_ACTIVITY_ENABLED", False), "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
 
     def post(self, request):
         self.allow_feature()
