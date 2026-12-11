@@ -86,7 +86,7 @@ def main():
             assert response.status == 200
             page.get_by_role("heading", name="What are you working on?").wait_for()
             page.locator('[data-ready="true"]').wait_for()
-            page.get_by_label("Grade or level").select_option("grade-12")
+            page.get_by_role("region", name="What are you working on?").get_by_label("Grade or level").select_option("grade-12")
             page.get_by_label("Topic", exact=True).fill("Quadratic functions")
             select = page.get_by_label("Upload handwritten work, a photo or a PDF")
             select.set_input_files({"name":"handwritten-fixture.png", "mimeType":"image/png", "buffer":image})
