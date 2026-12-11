@@ -428,8 +428,7 @@ export async function requestStudentMathVault(path: string, method: "GET" | "POS
   });
 }
 
-export async function requestStudentMathActivity(path: string, method: "GET" | "POST", body?: Blob) {
-  const token = await accessToken();
+export async function requestStudentMathActivity(path: string, method: "GET" | "POST", body: Blob | undefined, token: string) {
   return fetchPrivateUpstream(cmsBaseUrl() + "/student/math-tutor/activities/" + (path ? path + "/" : ""), {
     method, headers: { Authorization: "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
     body, cache: "no-store", signal: AbortSignal.timeout(90_000),
