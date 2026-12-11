@@ -1,0 +1,76 @@
+name: Read back student dashboard staging health
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-student-header-staging-readback.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify both web replicas and original staging jobs without changing services
+        run: |
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3
+          assert boto3.client("sts").get_caller_identity()["Account"] == "110156539003"
+          ecs = boto3.client("ecs")
+          alb = boto3.client("elbv2")
+          cluster = "amaris-ecs-staging"
+          web, jobs = "amaris-web-staging-stateless", "amaris-staging-singleton-jobs"
+          status = ecs.describe_services(cluster=cluster, services=[web, jobs], include=["TAGS"])
+          assert not status["failures"]
+          data = {service["serviceName"]: service for service in status["services"]}
+          expected_frontend = "sha256:2c5864ee075040561e6c4c2a07def26af5fa52809bb836aa232b474e9ecd3621"
+          expected_worker = "sha256:8a02f416195ae50d96380deb61ce96ea048b71cf08a7fc305baa32147ecdf4a6"
+          for name, expected_count, revision, images in [
+              (web, 2, "amaris-ecs-staging-alb-web:49", {"frontend": expected_frontend}),
+              (jobs, 1, "amaris-staging-singleton-jobs:15", {"celery-worker": expected_worker, "celery-beat": expected_worker}),
+          ]:
+              service = data[name]
+              print("LIVE_READBACK", name, service["runningCount"], service["desiredCount"], service["pendingCount"], service["taskDefinition"].split("/")[-1])
+              assert service["status"] == "ACTIVE" and service["taskDefinition"].endswith("/" + revision)
+              assert service["runningCount"] == service["desiredCount"] == expected_count and not service["pendingCount"]
+              ids = ecs.list_tasks(cluster=cluster, serviceName=name, desiredStatus="RUNNING")["taskArns"]
+              rows = ecs.describe_tasks(cluster=cluster, tasks=ids)["tasks"]
+              assert len(rows) == expected_count and len({row["containerInstanceArn"] for row in rows}) == expected_count
+              for row in rows:
+                  assert row["lastStatus"] == "RUNNING"
+                  assert row["taskDefinitionArn"].endswith("/" + revision)
+                  containers = {c["name"]: c for c in row["containers"]}
+                  for key, digest in images.items():
+                      assert containers[key]["lastStatus"] == "RUNNING" and containers[key]["imageDigest"] == digest
+                  assert row["healthStatus"] != "UNHEALTHY" and all(c.get("healthStatus") != "UNHEALTHY" for c in containers.values())
+              if name == jobs:
+                  assert not any("Pause" in tag["key"] or tag["key"] == "AmarisApprovedStagingBackendRetry" for tag in service.get("tags", []))
+          mapping, = data[web]["loadBalancers"]
+          rule, = alb.describe_rules(RuleArns=[mapping["advancedConfiguration"]["productionListenerRule"]])["Rules"]
+          forward = next(action for action in rule["Actions"] if action["Type"] == "forward")
+          targets = [t["TargetGroupArn"] for t in forward.get("ForwardConfig", {}).get("TargetGroups", []) if t.get("Weight", 0) > 0] or [forward["TargetGroupArn"]]
+          assert len(targets) == 1
+          assert [t["TargetHealth"]["State"] for t in alb.describe_target_health(TargetGroupArn=targets[0])["TargetHealthDescriptions"]] == ["healthy", "healthy"]
+          print("PASS_READ_ONLY_STAGING_WEB_WORKER_AND_BEAT")
+          PY
