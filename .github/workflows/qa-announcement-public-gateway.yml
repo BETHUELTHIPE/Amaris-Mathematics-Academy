@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: front
-          ref: '730942d3826a32468c2c328124db00735f4346c5'
+          ref: '1aeddb12069a3effd609a34fc7ffeb19b4fa5eb8'
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -291,6 +291,10 @@ jobs:
               page.locator("#id_is_published").check()
               save_announcement(page)
               orm.submit(Announcement.objects.create,title=regular,message="Synthetic ordinary notice",is_published=True,priority=0).result()
+              assert any(a["title"]==title for a in load()),"Django did not publish the form"
+              proxy_reply=requests.get(front+"/api/v1/announcements/",timeout=8)
+              assert proxy_reply.status_code==200 and any(a["title"]==title for a in proxy_reply.json()),"Gateway did not forward the published notice"
+              mark("published_notice_available_through_gateway")
               visitor.goto(front+"/announcements")
               assert_browser(visitor,title)
               assert_browser(visitor,regular)
@@ -387,11 +391,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: '730942d3826a32468c2c328124db00735f4346c5'
+          ref: '1aeddb12069a3effd609a34fc7ffeb19b4fa5eb8'
           persist-credentials: false
       - name: Build the sealed staging ARM64 image
         run: |
-          test "$(git rev-parse HEAD)" = '730942d3826a32468c2c328124db00735f4346c5'
+          test "$(git rev-parse HEAD)" = '1aeddb12069a3effd609a34fc7ffeb19b4fa5eb8'
           docker build -f deploy/aws/frontend.Dockerfile -t ann-frontend:sealed --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 frontend
           test "$(docker image inspect ann-frontend:sealed --format '{{.Architecture}}')" = arm64
       - name: Require the existing staging scan
