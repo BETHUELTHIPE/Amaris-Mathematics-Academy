@@ -18,6 +18,13 @@ def main():
         ],
         "answer": "x is four.", "answer_latex": "x=4", "check": "2(4) + 3 = 11.",
         "solution_token": "synthetic-owner-bound-fixture",
+        "related_references": [
+            {"edition": "fixture", "title": "Mathematics Grade 12 fixture",
+             "section": "functions",
+             "url": "https://www.siyavula.com/downloads/books/maths/Gr12_Mathematics_Learner_Eng_CC-BY.epub"},
+            {"edition": "untested", "title": "Unverified site never shown",
+             "url": "https://example.test/downloads/books/maths/Fixture_CC-BY.epub"},
+        ],
     }
     image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA6sAAAAASUVORK5CYII=")
     with sync_playwright() as playwright:
@@ -41,6 +48,8 @@ def main():
                 assert body["asset"] == source_id
                 assert uploaded[source_id] == image
                 assert body["grade"] == "grade-12"
+                assert body["reference_subject"] == "mathematics"
+                assert body["reference_language"] == "en"
                 route.fulfill(json=payload)
 
             def allocate(route):
@@ -86,8 +95,9 @@ def main():
             assert response.status == 200
             page.get_by_role("heading", name="What are you working on?").wait_for()
             page.locator('[data-ready="true"]').wait_for()
-            page.get_by_label("Grade or level").select_option("grade-12")
+            page.get_by_role("region", name="What are you working on?").get_by_label("Grade or level").select_option("grade-12")
             page.get_by_label("Topic", exact=True).fill("Quadratic functions")
+            page.get_by_label("CAPS textbook references", exact=False).select_option("mathematics")
             select = page.get_by_label("Upload handwritten work, a photo or a PDF")
             select.set_input_files({"name":"handwritten-fixture.png", "mimeType":"image/png", "buffer":image})
             page.get_by_role("button", name="Solve step by step").click()
@@ -96,6 +106,9 @@ def main():
             final_answer.or_(failure).first.wait_for()
             assert final_answer.is_visible(), failure.inner_text() if failure.count() else "Missing solution"
             assert page.get_by_text("x is four.").is_visible()
+            assert page.get_by_role("link", name="Mathematics Grade 12 fixture").is_visible()
+            assert page.get_by_role("link", name="CC BY 3.0").is_visible()
+            assert page.get_by_text("Unverified site never shown").count() == 0
             assert page.locator(".katex math").count() == 3
             page.get_by_role("button", name="Create and save narrated lesson").click()
             player = page.locator("video")
