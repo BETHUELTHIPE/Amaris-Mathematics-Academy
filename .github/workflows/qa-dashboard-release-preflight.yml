@@ -1,0 +1,95 @@
+name: Stage workflow dashboards candidate and verify rollback
+on:
+  push:
+    branches: [ops/aws-staging-workflow-dashboards-20261211]
+    paths: [.github/workflows/qa-dashboard-release-preflight.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-dashboard-preflight
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 28
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify health, exact rollback boots, and existing host capacity
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u deploy/aws/workflow-dashboards/preflight.py
+      - name: Build the ARM64 backend with all three dashboards
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD:backend)" == "f92ddcd79be68827789abbe3bf0b9f22a69246b7" ]]
+          docker build --platform linux/arm64 -f backend/Dockerfile --label "org.opencontainers.image.revision=54b03b7710177a2280b24471d9d3245fb5ea4521" -t dashboards-staging:verified backend
+          [[ "$(docker image inspect dashboards-staging:verified --format '{{.Architecture}}')" == arm64 ]]
+      - name: Verify migration forward and image workflow regression on disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          docker network create amaris-dashboard-ci
+          trap 'docker rm -f dashboard-db dashboard-cache >/dev/null 2>&1 || true; docker network rm amaris-dashboard-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --network amaris-dashboard-ci --name dashboard-db -e POSTGRES_PASSWORD=disposable postgres:17
+          docker run -d --network amaris-dashboard-ci --name dashboard-cache redis:7
+          for _ in {1..35}; do
+            if docker exec dashboard-db pg_isready -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec dashboard-db pg_isready -U postgres
+          docker run --rm --network amaris-dashboard-ci -e DJANGO_DEBUG=true -e DATABASE_URL=postgresql://postgres:disposable@dashboard-db:5432/postgres -e REDIS_URL=redis://dashboard-cache:6379/0 dashboards-staging:verified sh -ec '
+            python manage.py migrate content 0033 --noinput
+            python manage.py migrate --noinput
+            python manage.py makemigrations --check --dry-run
+            python manage.py test content.test_tutor_workflow_admin content.test_student_workflow_admin content.test_video_requests content.tests -v 1
+          '
+      - name: Require the existing staging vulnerability gate
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: dashboards-staging:verified
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - name: Publish without deploying
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          repo=amaris-staging-frontend
+          tag=workflow-dashboards-54b03b7710177a2280b24471d9d3245fb5ea4521
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker tag dashboards-staging:verified "$registry/$repo:$tag"
+          docker push "$registry/$repo:$tag"
+          digest=$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'SEALED_DASHBOARD_IMAGE %s %s\n' "$tag" "$digest"
