@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import urljoin
@@ -19,6 +20,7 @@ from playwright.sync_api import expect, sync_playwright
 BASE="http://127.0.0.1:3000"
 PATH=BASE+"/dashboard/ai-math-tutor"
 STATE=Path("/tmp/amaris-classroom-flow-reads.json")
+NCV=os.environ.get("AMARIS_E2E_NCV")=="1"
 
 def picture(answers):
     img=Image.new("RGB",(620,700),"white")
@@ -67,9 +69,14 @@ def main():
         page.set_default_timeout(45_000)
         page.goto(PATH,wait_until="domcontentloaded")
         assert page.url==PATH
-        page.get_by_label("Which subject are you studying?").select_option("caps-mathematics")
-        page.get_by_label("What grade or level are you in?").select_option("7")
-        page.get_by_label("Which topic are we practising?").select_option("number-patterns")
+        page.get_by_label("Which subject are you studying?").select_option("ncv-mathematics" if NCV else "caps-mathematics")
+        level = page.get_by_label("What grade or level are you in?")
+        topic = page.get_by_label("Which topic are we practising?")
+        if NCV:
+            level.select_option("3")
+            expect(topic.locator('option[value="complex-number-products"]')).to_have_count(0)
+        level.select_option("4" if NCV else "7")
+        topic.select_option("complex-number-products" if NCV else "number-patterns")
         with page.expect_response(lambda r: r.url==PATH+"/activities" and r.request.method=="POST") as issued:
             page.get_by_role("button",name="Start timed activity").click()
         assignment=issued.value
@@ -79,6 +86,10 @@ def main():
         assert len(questions)==5 and all(set(q)=={"number","question"} for q in questions)
         answers=[]
         for item in questions:
+            if NCV:
+                a, b, c, d = map(int, re.findall(r"\d+", item["question"])[:4])
+                answers.append(int((complex(a,b) * complex(c,d)).imag))
+                continue
             m=re.fullmatch(r"Find term (\d+) of the pattern (\d+), (\d+), (\d+), \.\.\.",item["question"])
             assert m, item["question"]
             term,first,second,third=map(int,m.groups())
@@ -106,6 +117,8 @@ def main():
         assert "no-store" in doc.headers.get("cache-control","")
         text=" ".join(p.extract_text() for p in PdfReader(io.BytesIO(doc.body())).pages)
         assert "Result: 3/5" in text and "Submitted work" in text
+        if NCV:
+            assert "coefficient of i" in text
         assert peer.request.get(pdf).status==404
         assert visitor.request.get(pdf,max_redirects=0).status in (401,403,302,307)
         page.get_by_role("button",name="Explain where I made mistakes").click()
