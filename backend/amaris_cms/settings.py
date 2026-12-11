@@ -710,3 +710,6 @@ STORAGES["video_request_documents_aws"] = {
         "object_parameters": {"ServerSideEncryption": "AES256"},
     },
 } if _video_request_bucket else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+
+AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED = os.getenv("AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED", "").lower() == "true"
+AMARIS_MATH_GUARDIAN_REPORTS_ENABLED = os.getenv("AMARIS_MATH_GUARDIAN_REPORTS_ENABLED", "").lower() == "true"
