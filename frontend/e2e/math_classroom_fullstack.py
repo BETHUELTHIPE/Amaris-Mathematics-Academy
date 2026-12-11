@@ -44,7 +44,8 @@ def main():
         authenticate(owner,auth[0])
         authenticate(peer,auth[1])
         authenticate(unpaid,auth[2])
-        assert unpaid.request.get(PATH+"/activities").status==403
+        access_denied=unpaid.request.get(PATH+"/activities")
+        assert access_denied.status==403, (access_denied.status,access_denied.text()[:200])
         page=owner.new_page()
         page.set_default_timeout(45_000)
         page.goto(PATH,wait_until="domcontentloaded")
