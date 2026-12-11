@@ -61,7 +61,7 @@ class Command(BaseCommand):
         base = Activity.objects.filter(
             status="final", student__is_active=True, marked_at__lt=end, earned_marks__isnull=False,
             possible_marks__gt=0,
-        )
+        ).exclude(mark_review__status__in=("pending", "voided"))
         active = base.filter(marked_at__gte=start).order_by("student_id").values_list(
             "student_id", "student__supabase_user_id",
         ).distinct()
