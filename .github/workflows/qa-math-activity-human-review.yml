@@ -1,0 +1,44 @@
+name: Classroom mark review on disposable PostgreSQL
+on:
+  push:
+    branches: [qa/math-activity-human-review-api-20261212]
+permissions: {contents: read}
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      pg:
+        image: postgres:17
+        env:
+          POSTGRES_DB: amaris
+          POSTGRES_USER: amaris
+          POSTGRES_PASSWORD: isolated-only
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U amaris" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: 'true'
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql://amaris:isolated-only@127.0.0.1:5432/amaris
+      DATABASE_CONN_MAX_AGE: '0'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py test content.test_math_activity_review content.test_math_tutor_realtime content.test_math_classroom_integration content.test_math_activity content.test_math_tutor_guardians content.test_math_reference content.test_math_tutor content.test_math_tutor_vault content.test_math_tutor_quota content.test_video_requests content.test_student_api -v 2
