@@ -74,5 +74,43 @@ jobs:
               print("STAGING_FREE_REGISTERED_MEMORY_MIB", free)
           except ClientError as exc:
               print("STAGING_CAPACITY_NOT_READABLE", exc.response["Error"]["Code"])
+          d = ecs.describe_task_definition(taskDefinition=detail["services"][0]["taskDefinition"])["taskDefinition"]
+          c = next((x for x in d["containerDefinitions"] if x["name"] in {"backend", "django"}), None)
+          if c:
+              variables = {x["name"]: x["value"] for x in c.get("environment", [])}
+              refs = {x["name"] for x in c.get("secrets", [])}
+              fields = ("AMARIS_MATH_TUTOR_S3_BUCKET", "AMARIS_HOMEWORK_S3_BUCKET",
+                        "AMARIS_STUDENT_S3_BUCKET", "AMARIS_VIDEO_REQUEST_DOCUMENTS_S3_BUCKET")
+              storage, iam = boto3.client("s3"), boto3.client("iam")
+              for field in fields:
+                  bucket = variables.get(field, "")
+                  if not bucket:
+                      print("BUCKET_CANDIDATE", field, "secret reference only" if field in refs else "missing")
+                      continue
+                  if not all(char in "abcdefghijklmnopqrstuvwxyz0123456789.-" for char in bucket):
+                      print("BUCKET_CANDIDATE", field, "unrecognized name shape ignored")
+                      continue
+                  print("BUCKET_CANDIDATE", field, "configured")
+                  for label, method, key in [
+                      ("public_access_block", storage.get_public_access_block, "PublicAccessBlockConfiguration"),
+                      ("public_policy", storage.get_bucket_policy_status, "PolicyStatus"),
+                  ]:
+                      try:
+                          answer = method(Bucket=bucket, ExpectedBucketOwner="110156539003")[key]
+                          state = all(answer.values()) if label == "public_access_block" else answer.get("IsPublic", True)
+                          print("BUCKET_ACCESS", field, label, state)
+                      except ClientError as exc:
+                          print("BUCKET_ACCESS", field, label, exc.response["Error"]["Code"])
+                  if d.get("taskRoleArn"):
+                      try:
+                          simulation = iam.simulate_principal_policy(
+                              PolicySourceArn=d["taskRoleArn"],
+                              ResourceArns=[f"arn:aws:s3:::{bucket}/students/math-tutor/v1/qa-canary/grade-10/qa/fixture"],
+                              ActionNames=["s3:PutObject", "s3:GetObject", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload"],
+                          )
+                          for check in simulation["EvaluationResults"]:
+                              print("TASK_ROLE_SIMULATION", field, check["EvalActionName"], check["EvalDecision"])
+                      except ClientError as exc:
+                          print("TASK_ROLE_SIMULATION", field, exc.response["Error"]["Code"])
           print("READ_ONLY_NO_CHANGES")
           PY
