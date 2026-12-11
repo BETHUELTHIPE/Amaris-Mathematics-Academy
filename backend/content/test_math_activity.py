@@ -102,6 +102,25 @@ class ActivityTests(APITestCase):
         self.assertEqual(corrections.status_code, 200, corrections.data)
         self.assertEqual([item["number"] for item in corrections.data["mistakes"]], [2])
 
+    def test_ncv_level_four_activity_persists_and_hides_the_answer_key(self):
+        endpoint = reverse("student-math-activities")
+        topic = "complex-number-products"
+        options = self.client.get(endpoint, secure=True).data["options"]
+        self.assertIn(topic, options["ncv-mathematics"]["4"])
+        self.assertNotIn(topic, options["ncv-mathematics"]["3"])
+        self.assertNotIn(topic, options["ncv-mathematical-literacy"]["4"])
+        self.assertEqual(self.start(track="ncv-mathematics", level="3", topic=topic).status_code, 400)
+        attempt = uuid.uuid4()
+        params = {"track": "ncv-mathematics", "level": "4", "topic": topic}
+        created = self.start(attempt, **params)
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["topic"], topic)
+        self.assertEqual(len(created.data["questions"]), 5)
+        self.assertTrue(all(set(item) == {"number", "question"} for item in created.data["questions"]))
+        self.assertEqual(self.start(attempt, **params).data["questions"], created.data["questions"])
+        self.authenticate(self.other)
+        self.assertEqual(self.client.get(endpoint, secure=True).data["history"], [])
+
     def test_attempt_idempotence_and_daily_limit(self):
         attempt = uuid.uuid4()
         first = self.start(attempt)
