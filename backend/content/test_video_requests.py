@@ -5,10 +5,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from django.contrib import admin
+from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -115,6 +119,112 @@ class VideoRequestWorkflowTests(TestCase):
         result = process_video_request_notification(self.callback(request), gateway=MockPayFastGateway())
         request.refresh_from_db()
         return result
+
+    def test_admin_tracker_follows_payment_to_access_by_the_requester(self):
+        operator = get_user_model().objects.create_superuser(username="tracker-operator")
+        tutor = get_user_model().objects.create_user(username="fixture-tutor", first_name="Demo", last_name="Tutor")
+        item = VideoRequest.objects.get(reference=self.create_checkout().request_reference)
+        self.client.force_login(operator)
+        tracker = reverse("admin:amaris_video_workflow")
+        student = self.authenticated_client()
+        download_url = reverse("video-request-video", args=[item.reference])
+
+        def report(*labels):
+            response = self.client.get(tracker, {"ref": item.reference}, secure=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("no-store", response["Cache-Control"])
+            for label in labels:
+                self.assertContains(response, label)
+            self.assertNotContains(response, "private/internal-tracker-fixture.mp4")
+            self.assertNotContains(response, self.student.email)
+            return response
+
+        report("Not verified", "Not assigned", "No supported video reference", "Not enabled")
+        self.assertEqual(student.get(download_url, secure=True).status_code, 404)
+        self.pay(item)
+        report(item.ticket_number, "Verified", "Paid and queued", "Not enabled")
+
+        item.assigned_tutor = tutor
+        item.status = VideoRequest.Status.TUTOR_ASSIGNED
+        item.save()
+        report("Demo Tutor", "Tutor assigned", "Not enabled")
+
+        item.status = VideoRequest.Status.REVIEW
+        item.video_provider = VideoRequest.VideoProvider.DIRECT
+        item.video_external_id = "private/internal-tracker-fixture.mp4"
+        item.save()
+        asset = Path(self.storage_directory.name, item.video_external_id)
+        asset.parent.mkdir()
+        asset.write_bytes(b"synthetic original video")
+        report("Private upload reference recorded", "Not marked ready", "Not enabled")
+        self.assertEqual(student.get(download_url, secure=True).status_code, 404)
+
+        item.status = VideoRequest.Status.READY
+        # Exercise the same server-side save hook as the existing Admin editor.
+        admin.site._registry[VideoRequest].save_model(None, item, None, True)
+        report("Marked ready", "Enabled for requester", "does not confirm")
+        metadata = student.get(reverse("video-request-status", args=[item.reference]), secure=True)
+        self.assertEqual(metadata.data["video"]["direct_download_url"], download_url)
+        outcome = student.get(download_url, secure=True)
+        self.assertEqual(outcome.status_code, 200)
+        self.assertEqual(b"".join(outcome.streaming_content), b"synthetic original video")
+        outcome.close()
+        self.assertEqual(self.authenticated_client(self.other_student).get(download_url, secure=True).status_code, 404)
+
+        item.status = VideoRequest.Status.CANCELLED
+        item.save()
+        report("Cancelled", "Verified", "Not enabled")
+        self.assertEqual(student.get(download_url, secure=True).status_code, 404)
+
+    def test_tracker_is_superuser_only_read_only_and_discovers_from_admin_home(self):
+        operator = get_user_model().objects.create_superuser(username="tracker-operator")
+        staff = get_user_model().objects.create_user(username="tracker-staff", is_staff=True)
+        tracker = reverse("admin:amaris_video_workflow")
+        self.assertEqual(self.client.get(tracker, secure=True).status_code, 302)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(tracker, secure=True).status_code, 403)
+        self.assertNotContains(self.client.get(reverse("admin:index"), secure=True), tracker)
+        self.client.force_login(operator)
+        self.assertContains(self.client.get(reverse("admin:index"), secure=True), tracker)
+        self.assertEqual(self.client.head(tracker, secure=True).status_code, 200)
+        self.assertEqual(self.client.post(tracker, {"status": "ready"}, secure=True).status_code, 405)
+
+    def test_tracker_filters_and_paginates_with_constant_query_count(self):
+        self.client.force_login(get_user_model().objects.create_superuser(username="tracker-operator"))
+        base = {
+            "student": self.student,
+            "programme": "caps",
+            "subject": "mathematics",
+            "level": "Grade 12",
+            "topic": "Synthetic",
+            "request_type": VideoRequest.RequestType.CHAPTER_TOPIC,
+            "amount": Decimal("450.00"),
+        }
+        tutor = get_user_model().objects.create_user(username="shared-tutor")
+        bulk = [
+            VideoRequest(
+                **base,
+                reference=f"fixture-{i}",
+                idempotency_key=f"fixture-{i}",
+                status=VideoRequest.Status.QUEUED,
+                assigned_tutor=tutor,
+                ticket_number=f"TICKET-{i}",
+            )
+            for i in range(31)
+        ]
+        VideoRequest.objects.bulk_create(bulk)
+        tracker = reverse("admin:amaris_video_workflow")
+
+        with CaptureQueriesContext(connection) as queries:
+            first = self.client.get(tracker, {"status": "queued"}, secure=True)
+        self.assertEqual(sum('FROM "content_videorequest"' in q["sql"] for q in queries), 2)
+        self.assertEqual(sum('FROM "auth_user"' in q["sql"] for q in queries), 1)  # session user only
+        self.assertFalse(any('"content_studentrecord"."email"' in q["sql"] for q in queries))
+        self.assertEqual(len(first.context["rows"]), 30)
+        self.assertContains(first, "status=queued&amp;page=2")
+        self.assertEqual(len(self.client.get(tracker, {"status": "queued", "page": 2}, secure=True).context["rows"]), 1)
+        self.assertEqual(len(self.client.get(tracker, {"ref": "TICKET-4"}, secure=True).context["rows"]), 1)
+        self.assertContains(self.client.get(tracker, {"status": "ready"}, secure=True), "No video requests match")
 
     def test_checkout_is_server_priced_and_stores_private_document_metadata(self):
         document = SimpleUploadedFile(

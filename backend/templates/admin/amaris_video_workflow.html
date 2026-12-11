@@ -1,0 +1,85 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+<ol class="breadcrumb">
+  <li class="breadcrumb-item"><a href="{% url 'admin:index' %}">Home</a></li>
+  <li class="breadcrumb-item active" aria-current="page">{{ title }}</li>
+</ol>
+{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div class="card-body">
+    <p>Follow each request from payment to student access. This view does not change any records.</p>
+    <form method="get" class="form-row align-items-end mr-0 ml-0">
+      <div class="form-group mr-3">
+        <label for="workflow-reference">Ticket or request reference</label>
+        <input class="form-control" id="workflow-reference" name="ref" value="{{ reference }}" maxlength="120">
+      </div>
+      <div class="form-group mr-3">
+        <label for="workflow-status">Status</label>
+        <select class="form-control" id="workflow-status" name="status">
+          <option value="">All statuses</option>
+          {% for value,label in status_choices %}
+            <option value="{{ value }}"{% if selected_status == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <button class="btn btn-primary" type="submit">Filter</button>
+        <a class="btn btn-outline-secondary" href="{% url 'admin:amaris_video_workflow' %}">Clear</a>
+      </div>
+    </form>
+    <p id="playback-note" class="text-muted">
+      “Enabled for requester” means the request meets the student’s access rules.
+      It does not confirm that the file still exists or that the student watched it.
+      Upload and assignment times are not recorded on the request.
+    </p>
+    <div class="table-responsive" role="region" aria-label="Video request results" tabindex="0">
+      <table class="table table-striped text-break" aria-describedby="playback-note">
+        <caption>Matching requests: {{ page_obj.paginator.count }}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Request</th>
+            <th scope="col">Student</th>
+            <th scope="col">Current status</th>
+            <th scope="col">Payment</th>
+            <th scope="col">Assigned tutor</th>
+            <th scope="col">Video source</th>
+            <th scope="col">Approval / ready</th>
+            <th scope="col">Requester playback</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              <th scope="row"><a href="{{ row.record_url }}">{{ row.reference }}</a></th>
+              <td>{{ row.student_name|default:"Name not recorded" }}</td>
+              <td>{{ row.status }}</td>
+              {% for label,at in row.milestones %}
+                <td>
+                  {{ label }}
+                  {% if at %}<br><small><time datetime="{{ at|date:'c' }}">{{ at|date:"j M Y, H:i T" }}</time></small>{% endif %}
+                </td>
+              {% endfor %}
+            </tr>
+          {% empty %}
+            <tr><td colspan="8">No video requests match these filters.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if page_obj.has_other_pages %}
+      <nav aria-label="Video request pages">
+        {% if page_obj.has_previous %}
+          <a href="{% querystring page=page_obj.previous_page_number %}">Previous</a>
+        {% endif %}
+        <span class="mx-2">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        {% if page_obj.has_next %}
+          <a href="{% querystring page=page_obj.next_page_number %}">Next</a>
+        {% endif %}
+      </nav>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
