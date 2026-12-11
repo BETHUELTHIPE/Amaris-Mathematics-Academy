@@ -1,0 +1,269 @@
+name: Verify live S3 with a standalone staging classroom canary
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-math-classroom-live-storage-canary.yml]
+permissions: {}
+jobs:
+  classroom-storage-synthetic:
+    concurrency: {group: amaris-aws-staging-web-release, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: One synthetic video, existing web role and existing EC2 hosts only
+        run: |
+          set -euo pipefail
+          command -v ffmpeg
+          python -m pip install --quiet boto3==1.44.22
+          cat >/tmp/amaris-stage-canary-task.py <<'AMARIS_TASK'
+          import base64, hashlib, os, sys
+          from contextlib import closing
+          import boto3
+          from botocore import UNSIGNED
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          
+          cfg = Config(connect_timeout=3, read_timeout=9, retries={"total_max_attempts": 1})
+          region = "eu-north-1"
+          account = "110156539003"
+          bucket = os.environ["QA_BUCKET"]
+          key = os.environ["QA_KEY"]
+          assert key.startswith("students/math-tutor/v1/qa-canary/")
+          params = {"Bucket": bucket, "Key": key, "ExpectedBucketOwner": account}
+          s3 = boto3.client("s3", region_name=region, config=cfg)
+          upload = None
+          code = 31
+          try:
+              identity = boto3.client("sts", region_name=region, config=cfg).get_caller_identity()
+              assert identity["Account"] == account
+              assert identity["Arn"].startswith(f"arn:aws:sts::{account}:assumed-role/" + os.environ["QA_ROLE_NAME"] + "/")
+              code = 32
+              part_size = 5 * 1024 * 1024
+              clip = base64.b64decode(os.environ["QA_FIXTURE"], validate=True)
+              assert clip[4:8] == b"ftyp" and len(clip) <= 12000
+              padding = part_size + 19 - len(clip)
+              payload = clip + padding.to_bytes(4, "big") + b"free" + bytes(padding - 8)
+              upload = s3.create_multipart_upload(**params, ContentType="video/mp4",
+                          ServerSideEncryption="AES256", CacheControl="private, no-store",
+                          Metadata={"synthetic-classroom-probe": os.environ["QA_RUN"], "fixture-sha256": hashlib.sha256(payload).hexdigest()})["UploadId"]
+              code = 33
+              sent=[]
+              for n, part in enumerate([payload[:part_size], payload[part_size:]], 1):
+                  reply=s3.upload_part(**params,UploadId=upload,PartNumber=n,Body=part)
+                  sent.append((n,reply["ETag"],len(part)))
+              code = 34
+              parts=s3.list_parts(**params,UploadId=upload)["Parts"]
+              assert [(p["PartNumber"],p["ETag"],p["Size"]) for p in parts] == sent
+              code = 35
+              s3.complete_multipart_upload(**params,UploadId=upload,IfNoneMatch="*",
+                  MultipartUpload={"Parts":[{"PartNumber":n,"ETag":tag} for n,tag,_ in sent]})
+              upload=None
+              code = 36
+              hd=s3.head_object(**params)
+              assert hd["VersionId"] and hd["ServerSideEncryption"]=="AES256" and hd["ContentType"]=="video/mp4"
+              assert hd["ContentLength"]==len(payload)
+              code = 37
+              for lo,hi in ((0, len(clip)-1), (part_size-8,part_size+8)):
+                  obj=s3.get_object(**params,Range=f"bytes={lo}-{hi}")
+                  with closing(obj["Body"]) as data:
+                      assert obj["ResponseMetadata"]["HTTPStatusCode"] == 206
+                      assert data.read() == payload[lo:hi+1]
+              code = 38
+              finger=boto3.client("s3",region_name=region,config=cfg.merge(Config(signature_version=UNSIGNED)))
+              try:
+                  obj=finger.get_object(Bucket=bucket,Key=key,Range="bytes=0-15")
+              except ClientError as error:
+                  assert error.response["ResponseMetadata"]["HTTPStatusCode"]==403
+              else:
+                  obj["Body"].close()
+                  raise RuntimeError("Anonymous fixture access was not blocked")
+              finally:
+                  finger.close()
+          except Exception as e:
+              print("Synthetic probe failed in phase",code,type(e).__name__,flush=True)
+              sys.exit(code)
+          finally:
+              if upload:
+                  try:
+                      s3.abort_multipart_upload(**params,UploadId=upload)
+                  except ClientError:
+                      print("Operator must perform fixture cleanup",flush=True)
+          AMARIS_TASK
+          cat >/tmp/amaris-stage-canary-operator.py <<'AMARIS_RUNNER'
+          import base64, hashlib, os, subprocess, time, uuid
+          from contextlib import closing
+          from pathlib import Path
+          import boto3
+          from botocore.exceptions import ClientError
+          
+          account, region, cluster = "110156539003", "eu-north-1", "amaris-ecs-staging"
+          identity=boto3.client("sts",region_name=region).get_caller_identity()
+          assert identity["Account"] == account
+          ecs,s3,iam=[boto3.client(x,region_name=region) for x in ("ecs","s3","iam")]
+          names=["amaris-web-staging-stateless","amaris-staging-singleton-jobs"]
+          
+          def service_status():
+              out=ecs.describe_services(cluster=cluster,services=names)
+              assert not out.get("failures")
+              rows={s["serviceName"]:s for s in out["services"]}
+              assert set(rows)==set(names)
+              assert all(s["status"]=="ACTIVE" and s["runningCount"]==s["desiredCount"] and not s["pendingCount"] for s in rows.values())
+              assert all(all(dep.get("rolloutState")!="IN_PROGRESS" for dep in s["deployments"]) for s in rows.values())
+              return rows
+          
+          before=service_status()
+          assert before[names[0]]["runningCount"]==2 and before[names[1]]["runningCount"]==1
+          web=before[names[0]]
+          d=ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          assert d["family"]=="amaris-ecs-staging-alb-web" and d["networkMode"]=="awsvpc"
+          bundle=[x for x in d["containerDefinitions"] if x["name"]=="backend"]
+          assert len(bundle)==1
+          backend=bundle[0]
+          role=d["taskRoleArn"]
+          role_name=role.rsplit("/",1)[-1]
+          assert "stag" in role_name.lower() and role != d.get("executionRoleArn")
+          assert role.startswith(f"arn:aws:iam::{account}:role/")
+          bucket=next(v["value"] for v in backend["environment"] if v["name"]=="AMARIS_HOMEWORK_S3_BUCKET")
+          prefix="students/math-tutor/v1/qa-canary/"
+          key=prefix+uuid.uuid4().hex+"/synthetic.mp4"
+          run=os.environ["GITHUB_RUN_ID"]
+          req={"Bucket":bucket,"ExpectedBucketOwner":account}
+          grant=iam.get_role_policy(RoleName=role_name,PolicyName="AmarisStagingMathTutorClassroomS3")["PolicyDocument"]
+          assert grant["Statement"][0]["Resource"]==f"arn:aws:s3:::{bucket}/students/math-tutor/v1/*"
+          
+          def bucket_controls():
+              blocks=s3.get_public_access_block(**req)["PublicAccessBlockConfiguration"]
+              assert len(blocks)==4 and all(blocks.values())
+              assert s3.get_bucket_policy_status(**req)["PolicyStatus"]["IsPublic"] is False
+              return blocks,s3.get_bucket_policy(**req)["Policy"]
+          
+          controls=bucket_controls()
+          assert s3.get_bucket_versioning(**req)["Status"]=="Enabled"
+          safe_key=dict(req,Key=key)
+          uploads=lambda: [u for u in s3.list_multipart_uploads(**req,Prefix=key).get("Uploads",[]) if u["Key"]==key]
+          def versions():
+              r=s3.list_object_versions(**req,Prefix=key)
+              assert not r.get("IsTruncated")
+              return [v for v in r.get("Versions",[])+r.get("DeleteMarkers",[]) if v["Key"]==key]
+          assert not uploads() and not versions(), "Probe reserved key already has content"
+          assert ":assumed-role/" not in identity["Arn"], "Exact version cleanup could not be checked"
+          context=[{"ContextKeyName":n,"ContextKeyType":t,"ContextKeyValues":[v]} for n,t,v in [
+               ("aws:SecureTransport","boolean","true"),("aws:RequestedRegion","string",region),
+               ("aws:PrincipalArn","string",identity["Arn"]),("aws:PrincipalAccount","string",account),("aws:ResourceAccount","string",account)]]
+          requested=["s3:GetObject","s3:DeleteObjectVersion","s3:AbortMultipartUpload"]
+          scope=iam.simulate_principal_policy(PolicySourceArn=identity["Arn"],
+                  ResourceArns=[f"arn:aws:s3:::{bucket}/{key}"],ActionNames=requested,ContextEntries=context)
+          assert all(x["EvalDecision"]=="allowed" for x in scope["EvaluationResults"]) and len(scope["EvaluationResults"])==len(requested)
+          instance_ids=[i for pg in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for i in pg["containerInstanceArns"]]
+          instances=ecs.describe_container_instances(cluster=cluster,containerInstances=instance_ids)["containerInstances"]
+          assert any(x["agentConnected"] and {i["name"]:i["integerValue"] for i in x["remainingResources"]}.get("MEMORY",0)>=512 for x in instances)
+          tasks=ecs.list_tasks(cluster=cluster,serviceName=names[0],desiredStatus="RUNNING")["taskArns"]
+          running=ecs.describe_tasks(cluster=cluster,tasks=tasks)["tasks"]
+          assert len(running)==2 and all(t["taskDefinitionArn"]==web["taskDefinition"] for t in running)
+          digests={x["imageDigest"] for r in running for x in r["containers"] if x["name"]=="backend" and x["lastStatus"]=="RUNNING"}
+          assert len(digests)==1 and d.get("runtimePlatform",{}).get("cpuArchitecture","ARM64")=="ARM64"
+          image=backend["image"].split("@")[0].rsplit(":",1)[0]+"@" + digests.pop()
+          network=web["networkConfiguration"]
+          assert network["awsvpcConfiguration"]["assignPublicIp"]=="DISABLED"
+          fixture_path="/tmp/amaris_classroom_probe.mp4"
+          subprocess.run(["ffmpeg","-loglevel","error","-y","-f","lavfi","-i","testsrc2=size=96x54:rate=8:duration=1",
+                          "-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",fixture_path],check=True,timeout=15)
+          clip=Path(fixture_path).read_bytes()
+          assert len(clip) <= 12000 and clip[4:8]==b"ftyp"
+          payload_source=Path("/tmp/amaris-stage-canary-task.py").read_text()
+          assert len(payload_source)<14000
+          padded_size=5*1024*1024+19
+          pad=padded_size-len(clip)
+          fixture_expected=clip+pad.to_bytes(4,"big")+b"free"+bytes(pad-8)
+          metadata=[{"name":k,"value":v} for k,v in {"QA_BUCKET":bucket,"QA_KEY":key,"QA_RUN":run,
+                                       "QA_ROLE_NAME":role_name,"QA_FIXTURE":base64.b64encode(clip).decode()}.items()]
+          definition=None
+          task=None
+          safe_to_clean=True
+          try:
+              definition=ecs.register_task_definition(family="amaris-classroom-storage-canary-staging",
+                    taskRoleArn=role, executionRoleArn=d["executionRoleArn"], requiresCompatibilities=["EC2"],
+                    runtimePlatform={"operatingSystemFamily":"LINUX","cpuArchitecture":"ARM64"},
+                    networkMode="awsvpc", containerDefinitions=[{"name":"storage-probe","image":image,
+                           "essential":True,"cpu":64,"memory":192,"memoryReservation":128,"readonlyRootFilesystem":True,
+                           "entryPoint":["python","-u","-c"],"command":[payload_source],"environment":metadata}])["taskDefinition"]["taskDefinitionArn"]
+              # No launch strategy that can provision hosts; if current instances cannot place this task, fail closed.
+              placed=ecs.run_task(cluster=cluster,taskDefinition=definition,launchType="EC2",count=1,
+                                  networkConfiguration=network,startedBy="amaris-classroom-storage-canary")
+              if placed.get("tasks"):
+                  task=placed["tasks"][0]["taskArn"]
+              if placed.get("failures") or not task:
+                  print("NO_CANARY_PLACEMENT",[x.get("reason") for x in placed.get("failures",[])])
+                  raise RuntimeError("Existing ECS hosts could not place standalone probe")
+              safe_to_clean=False
+              for _ in range(36):
+                  view=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"][0]
+                  if view["lastStatus"]=="STOPPED":
+                      safe_to_clean=True
+                      break
+                  time.sleep(3)
+              if not safe_to_clean:
+                  raise RuntimeError("Storage probe exceeded its bounded runtime")
+              code=view["containers"][0].get("exitCode")
+              print("EXACT_STAGING_ROLE_TASK_EXIT",code,view.get("stopCode"))
+              assert code==0, "Probe failed (31 role, 32 start, 33 upload parts, 34 list, 35 complete, 36 head, 37 range, 38 anonymous)"
+              obj=s3.get_object(**safe_key)
+              try:
+                  assert obj["Metadata"]["synthetic-classroom-probe"]==run and obj["ServerSideEncryption"]=="AES256"
+                  with closing(obj["Body"]) as raw:
+                      assert hashlib.sha256(raw.read()).digest()==hashlib.sha256(fixture_expected).digest()
+              except Exception:
+                  obj["Body"].close()
+                  raise
+              print("VERIFIED_AWS_PRIVATE_MULTIPART_AND_RANGE",padded_size,"2 parts; 206; unsigned 403; SHA-256 matched")
+          finally:
+              if task and not safe_to_clean:
+                  ecs.stop_task(cluster=cluster,task=task,reason="Bounded classroom storage canary cleanup")
+                  for _ in range(18):
+                      if ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"][0]["lastStatus"]=="STOPPED":
+                          safe_to_clean=True
+                          break
+                      time.sleep(3)
+              if not safe_to_clean:
+                  raise RuntimeError("No cleanup while the probe is still active")
+              try:
+                  for item in uploads():
+                      s3.abort_multipart_upload(**safe_key,UploadId=item["UploadId"])
+                  for item in versions():
+                      s3.delete_object(**safe_key,VersionId=item["VersionId"])
+                  assert not uploads() and not versions()
+                  print("VERIFIED_NO_FIXTURE_VERSIONS_OR_PARTS")
+              finally:
+                  if definition:
+                      ecs.deregister_task_definition(taskDefinition=definition)
+                      print("TEMPORARY_TASK_DEFINITION_DEREGISTERED")
+          after=service_status()
+          assert {n:(x["taskDefinition"],x["runningCount"]) for n,x in after.items()}=={n:(x["taskDefinition"],x["runningCount"]) for n,x in before.items()}
+          assert bucket_controls()==controls
+          print("WEB_AND_JOBS_UNCHANGED; BUCKET_STILL_PRIVATE; NO_AI_REQUESTS")
+          AMARIS_RUNNER
+          python -m py_compile /tmp/amaris-stage-canary-task.py /tmp/amaris-stage-canary-operator.py
+          python -u /tmp/amaris-stage-canary-operator.py
