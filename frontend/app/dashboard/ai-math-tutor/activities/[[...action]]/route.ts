@@ -13,7 +13,7 @@ async function forward(request: Request, context: Context) {
   const { action = [] } = await context.params;
   const tail = action.join("/");
   const pdf = method === "GET" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/pdf$/i.test(tail);
-  if ((method === "GET" && tail && !pdf) || (method === "POST" && !["", "mark", "corrections"].includes(tail))) return error("Not found.", 404);
+  if ((method === "GET" && tail && !pdf) || (method === "POST" && !["", "mark", "corrections", "review"].includes(tail))) return error("Not found.", 404);
   try {
     if (method === "POST") {
       const expected = new URL(request.url);
@@ -24,7 +24,7 @@ async function forward(request: Request, context: Context) {
       if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) return error("Unsupported format.", 415);
     }
     if (!(await getStudentIdentity())?.emailVerified) return error("Sign in with a verified student account.", 401);
-    const body = method === "POST" ? await boundedBody(request, 1000) : undefined;
+    const body = method === "POST" ? await boundedBody(request, tail === "review" ? 3072 : 1000) : undefined;
     const result = await requestStudentMathActivity(tail, method === "POST" ? "POST" : "GET", body);
     const mime = result.headers.get("content-type")?.split(";")[0];
     if (mime !== "application/json" && !(pdf && mime === "application/pdf" && result.ok)) return error("Class activities are temporarily unavailable.", 503);
