@@ -11,7 +11,7 @@ root = os.environ["QA_ROOT"]
 run_id = os.environ["GITHUB_RUN_ID"]
 attempt = os.environ["GITHUB_RUN_ATTEMPT"]
 assert run_id.isdecimal() and attempt.isdecimal()
-assert re.fullmatch(rf"marketing/announcements/aws-v1/_verification/{run_id}-{attempt}-[0-9a-f]{{24}}/", root)
+assert re.fullmatch(rf"marketing/announcements/aws-v1/_qa/{run_id}-{attempt}-[0-9a-f]{{8}}/", root)
 s = boto3.client("s3")
 caller = boto3.client("sts").get_caller_identity()
 assert caller["Account"] == "110156539003"
