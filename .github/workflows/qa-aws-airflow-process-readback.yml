@@ -1,0 +1,78 @@
+name: Verify current ECS Airflow runtime without changes
+on:
+  push:
+    branches: [qa/aws-airflow-runtime-inspection-20261211]
+    paths: [.github/workflows/qa-aws-airflow-process-readback.yml]
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-airflow-runtime-inspection-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect the current tasks and installed runtime directly
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,json,re,shlex,time
+          ecs=boto3.client("ecs"); ssm=boto3.client("ssm")
+          assert boto3.client("sts").get_caller_identity()["Account"]=="110156539003"
+          cluster="amaris-ecs-staging"
+          print("AIRFLOW_PRODUCTION_SERVICE_COUNT",ecs.describe_clusters(clusters=["amaris-ecs-production"])["clusters"][0]["activeServicesCount"])
+          refs=ecs.list_services(cluster=cluster)["serviceArns"]
+          declared=ecs.describe_services(cluster=cluster,services=refs[:10])["services"]
+          print("AIRFLOW_NAMED_STAGING_SERVICES",sum("airflow" in x["serviceName"].lower() for x in declared))
+          current=[x for x in declared if x["runningCount"]]
+          print("STAGING_LIVE_SERVICES",[(x["serviceName"],x["taskDefinition"].rsplit("/",1)[-1],x["runningCount"]) for x in current])
+          all_tasks=ecs.list_tasks(cluster=cluster,desiredStatus="RUNNING")["taskArns"]
+          running=ecs.describe_tasks(cluster=cluster,tasks=all_tasks)["tasks"]
+          print("AIRFLOW_NAMED_STAGING_TASKS",sum("airflow" in t["taskDefinitionArn"].lower() for t in running))
+          web=[t for t in running if t["group"]=="service:amaris-web-staging-stateless"]
+          assert len(web)==2 and all(t["lastStatus"]=="RUNNING" for t in web)
+          refs=[t["containerInstanceArn"] for t in web]
+          hosts={c["containerInstanceArn"]:c["ec2InstanceId"] for c in ecs.describe_container_instances(cluster=cluster,containerInstances=refs)["containerInstances"]}
+          local="import importlib.util,json,os; print(json.dumps({'airflow_installed':importlib.util.find_spec('airflow') is not None,'shared_variant_enabled':os.getenv('SHARED_AIRFLOW_ENABLED','').lower() in ('true','1'),'airflow_monitoring_enabled':os.getenv('AIRFLOW_MONITORING_ENABLED','').lower() in ('true','1')}))"
+          actual="import json,pathlib,subprocess,sys; lines=subprocess.check_output(['docker','top',sys.argv[1],'-eo','pid,comm'],text=True).splitlines()[1:]; flags={b'SHARED_AIRFLOW_ENABLED=true',b'SHARED_AIRFLOW_ENABLED=1',b'AIRFLOW_MONITORING_ENABLED=true',b'AIRFLOW_MONITORING_ENABLED=1'}; env=[pathlib.Path('/proc/'+line.split()[0]+'/environ').read_bytes().lower().split(bytes(1)) for line in []]; env=[pathlib.Path('/proc/'+row.split()[0]+'/environ').read_bytes().split(bytes(1)) for row in lines]; print(json.dumps({'airflow_process':any('airflow' in row.lower() for row in lines),'airflow_feature_flag_live':any(flags.intersection(items) for items in env)}))"
+          actual=actual.replace("env=[pathlib.Path('/proc/'+line.split()[0]+'/environ').read_bytes().lower().split(bytes(1)) for line in []]; ","").replace(".split(bytes(1))",".split(bytes([0]))")
+          for t in web:
+              host=hosts[t["containerInstanceArn"]]
+              cid=next(c for c in t["containers"] if c["name"]=="backend")["runtimeId"].split("/")[-1]
+              assert re.fullmatch(r"i-[0-9a-f]+",host) and re.fullmatch(r"[0-9a-f]{64}",cid)
+              shell="; ".join([shlex.join(["docker","exec",cid,"python","-c",local]),shlex.join(["python3","-c",actual,cid])])
+              cid_cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",
+                 Comment="Read-only Airflow presence on Amaris staging backend",
+                 Parameters={"commands":["set -e; "+shell],"executionTimeout":["20"]},TimeoutSeconds=40)["Command"]["CommandId"]
+              for _ in range(24):
+                  try: a=ssm.get_command_invocation(CommandId=cid_cmd,InstanceId=host)
+                  except ssm.exceptions.InvocationDoesNotExist: time.sleep(2); continue
+                  if a["Status"] not in ("Pending","InProgress","Delayed"): break
+                  time.sleep(2)
+              assert a["Status"]=="Success"
+              details=[json.loads(line) for line in a["StandardOutputContent"].splitlines()]
+              print("AIRFLOW_ACTUAL_STAGING_RUNTIME",details,flush=True)
+          PY
