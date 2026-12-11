@@ -153,13 +153,22 @@ def main():
             page.get_by_role("button",name="Request a review").click()
         assert dispute.value.status==201, (dispute.value.status,dispute.value.text())
         expect(page.get_by_text("Mark under review",exact=True)).to_be_visible()
-        assert owner.request.get(pdf).status==400
+        expect(page.get_by_text("Requesting an Amaris review…",exact=True)).to_have_count(0)
+        # Open a fresh verified browser session to prove this is stored state and not component state.
+        # The local Supabase stub issues fixed JWTs but does not implement session refresh.
+        audit=browser.new_context(viewport={"width":390,"height":850})
+        authenticate(audit,auth[0])
+        held_pdf=audit.request.get(pdf)
+        assert held_pdf.status==400, (held_pdf.status,held_pdf.text()[:180])
+        authenticate(peer,auth[1])
         assert peer.request.get(pdf).status==404
-        page.reload(wait_until="domcontentloaded")
-        open_history(page)
-        expect(page.get_by_text("Mark under review",exact=True)).to_be_visible()
-        assert page.get_by_role("button",name="Review corrections").count()==0
-        print("PASS the student disputed a real saved mark; hold survived reload and blocked new marked PDF access")
+        audit_page=audit.new_page()
+        audit_page.set_default_timeout(45_000)
+        audit_page.goto(PATH,wait_until="domcontentloaded")
+        open_history(audit_page)
+        expect(audit_page.get_by_text("Mark under review",exact=True)).to_be_visible()
+        assert audit_page.get_by_role("button",name="Review corrections").count()==0
+        print("PASS review hold visible in a fresh authenticated visit; original PDF access blocked")
         browser.close()
 
 if __name__=="__main__":
