@@ -56,7 +56,7 @@ jobs:
           assert td['family']=='amaris-ecs-staging-alb-web' and td['revision']==44
           hosts=e.describe_container_instances(cluster=cluster,containerInstances=[t['containerInstanceArn'] for t in tasks])['containerInstances']
           mapping={x['containerInstanceArn']:x['ec2InstanceId'] for x in hosts}
-          command = """import json,os,sqlite3
+          command = """import hashlib,hmac,json,os,sqlite3
           from pathlib import Path
           candidates=[]
           for base in Path('/proc').iterdir():
@@ -90,8 +90,30 @@ jobs:
                       for t in ('content_announcement','content_sitesettings','content_liveclassbooking','content_payment','auth_user'):
                           if t in tables and db.execute('SELECT EXISTS(SELECT 1 FROM '+t+' LIMIT 1)').fetchone()[0]:
                               result['has_nonempty_cms_state']=True
+          if cfg['ENGINE']=='django.db.backends.postgresql':
+              ref='atyhhjwwxgzeurnwayay'
+              host=str(cfg.get('HOST','')).lower()
+              user=str(cfg.get('USER','')).lower()
+              verified_staging=(host==f'db.{ref}.supabase.co' or (host.endswith('.pooler.supabase.com') and user.endswith('.'+ref)))
+              result.update(engine='postgresql',known_staging=verified_staging,
+                            supabase=host.endswith(('.supabase.co','.supabase.com')),rds=host.endswith('.rds.amazonaws.com'))
+              fields=[str(cfg.get(k,'')) for k in ('HOST','PORT','NAME','USER')]
+              result['identity']=hmac.new(b'QA_IDENTITY_KEY',json.dumps(fields).encode(),hashlib.sha256).hexdigest()
+              if verified_staging:
+                  import django
+                  django.setup()
+                  from django.db import connection
+                  with connection.cursor() as cur:
+                      cur.execute("SET TRANSACTION READ ONLY")
+                      cur.execute("SELECT COUNT(*) FROM django_migrations WHERE app='content' AND name='0032_tutor_manual_eft_audit'")
+                      result['baseline_migration']=bool(cur.fetchone()[0])
+                      cur.execute("SELECT to_regclass('content_announcement') IS NOT NULL AND to_regclass('content_announcementmedia') IS NOT NULL")
+                      result['announcement_tables']=bool(cur.fetchone()[0])
           print(json.dumps(result))
           """
+          import secrets
+          command=command.replace('QA_IDENTITY_KEY',secrets.token_hex(24))
+          identities=[]
           from textwrap import dedent
           code=command.splitlines()
           command=code[0]+'\n'+dedent('\n'.join(code[1:]))
@@ -114,6 +136,8 @@ jobs:
                   time.sleep(2)
               assert status['Status']=='Success', 'read-only replica check did not complete'
               parsed=json.loads(status['StandardOutputContent'].strip().splitlines()[-1])
+              identities.append(parsed.pop('identity',None))
               print('REPLICA_DURABILITY',i,parsed,flush=True)
+          print('SAME_DATABASE_AND_ROLE',bool(identities[0] and len(set(identities))==1),flush=True)
           print('Read-only runtime check finished; no credentials or row contents read.')
           PY
