@@ -1,0 +1,78 @@
+name: Profile existing staging host memory for an Airflow deployment
+on:
+  push:
+    branches: [qa/aws-airflow-runtime-inspection-20261211]
+    paths: [.github/workflows/qa-ecs-airflow-existing-host-memory.yml]
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/aws-airflow-runtime-inspection-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Measure actual host and running container memory without pausing anything
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, time
+          cluster="amaris-ecs-staging"
+          assert boto3.client("sts").get_caller_identity()["Account"]=="110156539003"
+          e=boto3.client("ecs");ssm=boto3.client("ssm")
+          ids=e.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          assert len(ids)==2
+          hosts=e.describe_container_instances(cluster=cluster,containerInstances=ids)["containerInstances"]
+          script=r'''set -e
+          awk '/^MemTotal:|^MemAvailable:|^SwapTotal:|^SwapFree:/ {print $1, int($2/1024), "MiB"}' /proc/meminfo
+          docker ps --format '{{.ID}}' | while read -r id; do
+              name=$(docker inspect --format '{{ index .Config.Labels "com.amazonaws.ecs.container-name" }}' "$id")
+              case "$name" in
+                  backend|frontend|cms|celery-worker|celery-beat) ;;
+                  *) name=other-container ;;
+              esac
+              printf '%s ' "$name"
+              docker stats --no-stream --format '{{.MemUsage}}' "$id"
+          done
+          ps -eo comm,rss --sort=-rss | head -12 | awk '{print $1, int($2/1024)}'
+          awk '/^MemAvailable:/ {print "MemAvailable after sample:", int($2/1024), "MiB"}' /proc/meminfo
+          '''
+          from textwrap import dedent
+          a,*b=script.splitlines(); script=a+"\n"+dedent("\n".join(b))
+          for i,h in enumerate(hosts,1):
+              node=h["ec2InstanceId"]
+              command=ssm.send_command(InstanceIds=[node],DocumentName="AWS-RunShellScript",
+                  Comment="Read-only existing Amaris staging host memory profile",
+                  Parameters={"commands":[script],"executionTimeout":["30"]},TimeoutSeconds=45)["Command"]["CommandId"]
+              for _ in range(24):
+                  try: result=ssm.get_command_invocation(CommandId=command,InstanceId=node)
+                  except ssm.exceptions.InvocationDoesNotExist: time.sleep(2);continue
+                  if result["Status"] not in ("Pending","InProgress","Delayed"):break
+                  time.sleep(2)
+              assert result["Status"]=="Success"
+              print("AIRFLOW_EXISTING_HOST",i,flush=True)
+              print(result["StandardOutputContent"])
+          PY
