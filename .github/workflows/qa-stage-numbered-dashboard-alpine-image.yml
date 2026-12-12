@@ -1,0 +1,103 @@
+name: Rebuild the dashboard candidate on a clean Alpine runtime without changing ECS
+on:
+  push:
+    branches: [feat/aws-staging-airflow-admin-ui-20261212]
+    paths: [.github/workflows/qa-stage-numbered-dashboard-alpine-image.yml]
+permissions: {}
+jobs:
+  build-staging-dashboard:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Build from the exact running staging Django image without touching the service
+        run: |
+          set -euo pipefail
+          owner="$(aws sts get-caller-identity --query Account --output text)"
+          test "$owner" = '110156539003'
+          reg="$owner.dkr.ecr.eu-north-1.amazonaws.com"
+          service="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --output json)"
+          task="$(jq -er '.services[] | select(.desiredCount==2 and .runningCount==2 and .pendingCount==0) | .taskDefinition' <<<"$service")"
+          [[ "$task" == */amaris-ecs-staging-alb-web:53 ]]
+          base="$(aws ecs describe-task-definition --task-definition "$task" | jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend" and .memory==8192) | .image')"
+          test "$(cut -d/ -f1 <<<"$base")" = "$reg"
+          [[ "$base" =~ @sha256:[a-f0-9]{64}$ ]]
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          cat > "$scratch/Dockerfile" <<'DOCKER'
+          ARG BASE
+          FROM $BASE AS previous
+          FROM python:3.13.15-alpine3.23 AS build
+          RUN apk add --no-cache build-base linux-headers postgresql-dev libffi-dev openssl-dev cargo
+          COPY requirements.txt /tmp/requirements.txt
+          RUN python -m venv /opt/amaris && /opt/amaris/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
+              && /opt/amaris/bin/pip install --no-cache-dir --upgrade "setuptools>=78.1.1" "msgpack>=1.2.1,<2.0" \
+              && /opt/amaris/bin/pip check \
+              && rm -rf /opt/amaris/lib/python3.13/site-packages/pip /opt/amaris/lib/python3.13/site-packages/pip-*.dist-info \
+              && rm -f /opt/amaris/bin/pip /opt/amaris/bin/pip3 /opt/amaris/bin/pip3.13
+          FROM python:3.13.15-alpine3.23
+          RUN apk upgrade --no-cache && apk add --no-cache libpq libstdc++ postgresql17-client tzdata ca-certificates \
+              && addgroup -S amaris && adduser -S -H -G amaris -h /app amaris \
+              && mkdir -p /app/staticfiles /app/media && chown -R amaris:amaris /app
+          COPY --from=build /opt/amaris /opt/amaris
+          COPY --from=previous /usr/local/bin/restic /usr/local/bin/restic
+          ENV PATH=/opt/amaris/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/app
+          WORKDIR /app
+          COPY --chown=amaris:amaris . /app/
+          RUN chmod +x /app/entrypoint.sh && restic version && psql --version
+          USER amaris
+          EXPOSE 8000
+          ENTRYPOINT ["/app/entrypoint.sh"]
+          CMD ["gunicorn","amaris_cms.asgi:application","--config","/app/gunicorn.conf.py"]
+          DOCKER
+          docker build --build-arg BASE="$base" -t amaris-workflow-admin:sealed -f "$scratch/Dockerfile" backend
+          docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=false amaris-workflow-admin:sealed /app/manage.py check
+          docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=false amaris-workflow-admin:sealed /app/manage.py collectstatic --noinput >/dev/null
+          docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true amaris-workflow-admin:sealed /app/manage.py test \
+            tests.test_airflow_admin_launch tests.test_monitoring_admin content.test_student_workflow_admin content.test_tutor_workflow_admin --verbosity 1
+          repo="$(cut -d/ -f2- <<<"$base" | cut -d@ -f1)"
+          tag="workflow-admin-$(cut -c1-12 <<<"$GITHUB_SHA")-$GITHUB_RUN_ID"
+          docker tag amaris-workflow-admin:sealed "$reg/$repo:$tag"
+          docker push "$reg/$repo:$tag" >/dev/null
+          digest="$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "STAGED_DASHBOARD_IMAGE: $reg/$repo@$digest"
+          for attempt in $(seq 1 30); do
+            if json="$(aws ecr describe-image-scan-findings --repository-name "$repo" --image-id imageDigest="$digest" 2>/dev/null)"; then
+              if jq -e '.imageScanStatus.status == "COMPLETE"' <<<"$json" >/dev/null; then
+                jq -c '.imageScanFindings.findingSeverityCounts' <<<"$json"
+                jq -e '[(.imageScanFindings.findingSeverityCounts.HIGH // 0),(.imageScanFindings.findingSeverityCounts.CRITICAL // 0)] == [0,0]' <<<"$json" >/dev/null
+                echo 'DASHBOARD_CANDIDATE_SCANNED_NO_DEPLOYMENT'
+                exit 0
+              fi
+            elif [ "$attempt" = 1 ]; then
+              aws ecr start-image-scan --repository-name "$repo" --image-id imageDigest="$digest" >/dev/null 2>&1 || true
+            fi
+            sleep 10
+          done
+          exit 1
