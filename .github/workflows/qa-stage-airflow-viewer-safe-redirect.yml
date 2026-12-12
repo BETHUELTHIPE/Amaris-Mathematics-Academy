@@ -1,0 +1,204 @@
+name: Verify actual native Airflow Viewer after the staging metadata isolation fix
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-airflow-viewer-safe-redirect.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify the real Airflow listener and safe operator login configuration
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/air-native"
+          "$RUNNER_TEMP/air-native/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/air-native/bin/python" -u - <<'PY'
+          import boto3,re,time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm,ec2=(svc(n) for n in ("ecs","ssm","ec2"))
+          svc_name="amaris-staging-airflow-private"
+          air,=ecs.describe_services(cluster=cluster,services=[svc_name])["services"]
+          assert air["taskDefinition"].endswith(":2") and (air["desiredCount"],air["runningCount"],air["pendingCount"])==(1,1,0)
+          defs=ecs.describe_task_definition(taskDefinition=air["taskDefinition"])["taskDefinition"]
+          print("AIRFLOW_HAS_CONTAINER_PORTS:",any(c.get("portMappings") for c in defs["containerDefinitions"]))
+          groups=air["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          sg=ec2.describe_security_groups(GroupIds=groups)["SecurityGroups"]
+          print("AIRFLOW_HAS_PRIVATE_TASK_INGRESS:",any(q["IpPermissions"] for q in sg))
+          a,=ecs.list_tasks(cluster=cluster,serviceName=svc_name)["taskArns"]
+          task,=ecs.describe_tasks(cluster=cluster,tasks=[a])["tasks"]
+          c,=task["containers"]
+          rid=c["runtimeId"]
+          assert re.fullmatch(r"[a-f0-9]{64}",rid)
+          host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+          code=r"""
+          set -eu
+          timeout 160 docker exec -i __CONTAINER__ python -u - <<'NATIVE'
+          from pathlib import Path
+          from html.parser import HTMLParser
+          import hmac,http.cookiejar,json,ssl,subprocess
+          import urllib.request,urllib.error,urllib.parse
+          import secrets,time,os,re
+          source="https://localhost:8443/airflow"
+          ca,=Path("/tmp").glob("amaris-ecs-airflow-runtime-*/local-ca.pem")
+          ctx=ssl.create_default_context(cafile=str(ca))
+          bucket=http.cookiejar.CookieJar()
+          class LocalOnly(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fd,code,msg,headers,new):
+                  next=urllib.parse.urlsplit(new)
+                  print("AIRFLOW_NATIVE_REDIRECT_CLASS:",code,next.scheme in {"https","http"},next.scheme=="https",
+                        next.netloc=="localhost:8443",next.hostname=="localhost",next.path in {"/","/airflow"},
+                        next.path.startswith("/airflow/"),next.path.startswith("/auth/"))
+                  if next.scheme!="https" or next.netloc!="localhost:8443" or next.username or next.fragment:
+                      raise RuntimeError("The native redirect was not on the same approved loopback origin")
+                  if next.path in {"/","/airflow"}:
+                      # Equivalent safe path behind the future strict Admin gateway.
+                      new=urllib.parse.urlunsplit(next._replace(path="/airflow/"))
+                  elif not next.path.startswith("/airflow/"):
+                      raise RuntimeError("The native redirect was outside the private Airflow path")
+                  return super().redirect_request(req,fd,code,msg,headers,new)
+          opener=urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),urllib.request.HTTPCookieProcessor(bucket),LocalOnly())
+          subject="stg-native-ui-"+secrets.token_hex(6)
+          password=secrets.token_urlsafe(32)
+          # The API child has the effective runtime configuration. Export only Airflow settings,
+          # never log values. A Docker exec process otherwise has only the original task inputs.
+          runtime={}
+          for entry in Path("/proc").iterdir():
+              if not entry.name.isdecimal():
+                  continue
+              try:
+                  argv=(entry/"cmdline").read_bytes().split(b"\x00")
+                  if not any(b"api-server" in arg or b"uvicorn" in arg for arg in argv):
+                      continue
+                  candidate=dict(part.split(b"=",1) for part in (entry/"environ").read_bytes().split(b"\x00") if part.startswith((b"AIRFLOW__",b"AIRFLOW_HOME=",b"SSL_CERT_FILE=")) and b"=" in part)
+                  if len(candidate)>len(runtime):
+                      runtime=candidate
+              except (OSError,ValueError):
+                  continue
+          child_env={**os.environ,**{k.decode():v.decode() for k,v in runtime.items()}}
+          print("AIRFLOW_NATIVE_TEST_CONFIG:",bool(runtime),b"AIRFLOW__DATABASE__SQL_ALCHEMY_CONN" in runtime,b"AIRFLOW__CORE__AUTH_MANAGER" in runtime)
+          import sys,tempfile
+          sys.path.insert(0,"/app/ops/shared_airflow")
+          from ecs_task import read_secrets,boot_environment,verify_metadata_role
+          phases=(("read_scoped_configuration",read_secrets),)
+          allow={"Wrong metadata scope","Wrong metadata host","Missing metadata credential","Missing Stockholm RDS CA bundle","Invalid Airflow runtime signing key","A separate PostgreSQL metadata credential is required","Airflow must not reuse the application's database role","Off-host metadata connections must require TLS","A dedicated private metadata schema is required","Airflow runtime secrets are missing","Airflow metadata role is overprivileged","Metadata role must own its private schema","Metadata role must default to its private schema and cannot create public tables","Metadata role can access application tables"}
+          with tempfile.TemporaryDirectory(prefix="amaris-airflow-scope-check-") as temp:
+              step="scoped_inputs"
+              try:
+                  cfg=read_secrets()
+                  step="private_runtime_config"
+                  boot_environment(cfg, Path(temp))
+                  step="database_role_scope"
+                  verify_metadata_role(cfg)
+                  print("AIRFLOW_NATIVE_TEST_CONFIG: isolated database role and private runtime verified")
+              except Exception as exc:
+                  print("AIRFLOW_NATIVE_TEST_FAILED: metadata guard",step,type(exc).__name__,str(exc) if str(exc) in allow else "unclassified")
+                  raise SystemExit(2) from None
+          def cli(*args):
+              p=subprocess.run(["python","/app/ops/shared_airflow/ecs_task.py","cli",*args],capture_output=True,text=True,timeout=45,env=child_env)
+              if p.returncode:
+                  message=(p.stdout+" "+p.stderr).lower()
+                  tags=[v for v in ("usage:","no such","invalid","email","permission denied","duplicate","certificate","connection","cannot","does not exist","authentication","secret","runtimeerror","alembic","integrityerror","not found","operationalerror") if v in message]
+                  classes=sorted(set(re.findall(r"(?m)^([A-Za-z][A-Za-z0-9_.]{0,100}(?:Error|Exception))(?=:)", p.stdout+"\n"+p.stderr)))
+                  markers=re.findall(r"(?m)^AIRFLOW_RUNTIME_STARTUP_FAILED ([A-Za-z][A-Za-z0-9_]{0,100})$",p.stdout)
+                  print("AIRFLOW_NATIVE_TEST_FAILED: cli",args[:2],p.returncode,tags,classes,markers, len(p.stdout),len(p.stderr))
+              return p.returncode
+          class Login(HTMLParser):
+              def __init__(self):
+                  super().__init__();self.forms=[];self.current=None
+              def handle_starttag(self,tag,attrs):
+                  pair=dict(attrs)
+                  if tag=="form":
+                      self.current={"action":pair.get("action",""),"method":pair.get("method","get").lower(),"fields":{}}
+                      self.forms.append(self.current)
+                  if tag=="input" and self.current is not None and pair.get("name"):
+                      self.current["fields"][pair["name"]]=pair.get("value","")
+              def handle_endtag(self,tag):
+                  if tag=="form":self.current=None
+          name=subject+"@example.invalid"
+          stage="create disposable Viewer"
+          attempted=False
+          try:
+              assert cli("users","create","--username",subject,"--firstname","Staging","--lastname","Canary",
+                         "--role","Viewer","--email",name,"--password",password)==0
+              attempted=True
+              stage="render native form over verified TLS"
+              with opener.open(source+"/auth/login/",timeout=12) as response:
+                  location=response.geturl()
+                  parser=Login();parser.feed(response.read(400000).decode("utf-8"))
+              options=[f for f in parser.forms if "username" in f["fields"] and "password" in f["fields"]]
+              form,=options
+              assert form["method"]=="post"
+              url=urllib.parse.urljoin(location,form["action"])
+              check=urllib.parse.urlsplit(url)
+              assert check.netloc=="localhost:8443" and check.scheme=="https" and check.path.startswith("/airflow/")
+              form["fields"].update(username=subject,password=password)
+              stage="submit native sign-in form"
+              auth=urllib.request.Request(url,data=urllib.parse.urlencode(form["fields"]).encode(),
+                   headers={"Content-Type":"application/x-www-form-urlencoded","Origin":"https://localhost:8443","Referer":location})
+              with opener.open(auth,timeout=12) as response:response.read(400000)
+              stage="verify authenticated view and expected cookie names"
+              with opener.open(source+"/api/v2/dags?limit=1",timeout=12) as response:
+                  assert response.status==200 and "dags" in json.load(response)
+              names=sorted({c.name for c in bucket})
+              print("AIRFLOW_NATIVE_TEST_CONFIG:","AIRFLOW_NATIVE_REDIRECT_CLASS:","AIRFLOW_NATIVE_COOKIE_NAMES:",[n for n in names if n in {"_token","session","csrf_token","_refresh_token"}])
+              assert "sessionid" not in names and "csrftoken" not in names
+              stage="deny mutation using disposable Viewer"
+              missing=source+"/api/v2/dags/amaris-isolated-nonexistent-readonly-candidate/dagRuns"
+              action=urllib.request.Request(missing,data=b'{"logical_date":null}',headers={"Content-Type":"application/json"})
+              try:
+                  opener.open(action,timeout=12).close()
+              except urllib.error.HTTPError as err:assert err.code==403
+              else:raise AssertionError("Viewer write denied check did not return 403")
+              print("REAL_AIRFLOW_NATIVE_VIEWER_HTML_LOGIN_COOKIE_AND_MUTATION_GATE_VERIFIED")
+          except Exception as ex:
+              print("AIRFLOW_NATIVE_TEST_FAILED:",stage,type(ex).__name__,getattr(ex,"code",""))
+              raise SystemExit(1) from None
+          finally:
+              if attempted:
+                  assert cli("users","delete","--username",subject)==0,"Disposable Viewer cleanup did not complete"
+                  print("AIRFLOW_DISPOSABLE_VIEWER_REMOVED")
+          NATIVE
+          """.replace("__CONTAINER__",rid)
+          i=host["ec2InstanceId"]
+          ref=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=175,
+               Parameters={"commands":[code],"executionTimeout":["165"]},Comment="Read-only Airflow native UI prerequisites")["Command"]["CommandId"]
+          for _ in range(88):
+              try: out=ssm.get_command_invocation(CommandId=ref,InstanceId=i)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+              if out["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+              for x in out["StandardOutputContent"].splitlines():
+                  if x.startswith(("AIRFLOW_NATIVE_TEST_CONFIG:","AIRFLOW_NATIVE_COOKIE_NAMES:","AIRFLOW_NATIVE_TEST_FAILED:","REAL_AIRFLOW_NATIVE_","AIRFLOW_DISPOSABLE_VIEWER_")):print(x)
+              assert out["Status"]=="Success"
+              break
+          else:raise TimeoutError("read-only Airflow check")
+          PY
