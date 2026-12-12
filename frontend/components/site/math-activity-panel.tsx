@@ -109,14 +109,33 @@ const journeyStatus = {
 } as const;
 
 function ActivityJourney({ item, video, expired }: { item: Item | null; video: boolean; expired: boolean }) {
+  const timeline = classJourney(item, video, expired);
+  const id = item?.id;
+  const previous = useRef<{ id: string | undefined; states: string[] } | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const signature = JSON.stringify(timeline);
+  useEffect(() => {
+    const steps = JSON.parse(signature) as ReturnType<typeof classJourney>;
+    const prior = previous.current;
+    previous.current = { id, states: steps.map(step => step.state) };
+    if (prior && prior.id === id) {
+      const completed = steps.filter((step, i) => step.state === "done" && prior.states[i] !== "done");
+      if (completed.length) setAnnouncement(completed.map(step => step.message).join(" "));
+    } else if (prior && !prior.id && id) {
+      setAnnouncement("Your activity questions are ready.");
+    } else {
+      setAnnouncement("");
+    }
+  }, [id, signature]);
   return <section aria-labelledby="math-activity-journey" className="rounded-2xl border border-[#dce4ef] bg-[#f7faff] p-4 sm:p-5">
     <p className="text-xs font-bold uppercase tracking-wider text-[#245aab]">From first question to feedback</p>
     <h3 id="math-activity-journey" className="mt-1 text-xl font-bold">Your activity journey</h3>
     <p className="mt-1 text-sm text-[#3b4d67]">{item ? <>Showing: <strong>{label(item.topic)}</strong></> : "The tracker updates as you work."}</p>
+    <p role="status" aria-live="polite" aria-atomic="true" className={announcement ? "mt-3 rounded-lg bg-[#eaf6ee] p-3 text-sm font-semibold text-[#173d2a]" : "sr-only"}>{announcement}</p>
     <ol className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-      {classJourney(item, video, expired).map((step, index) => <li key={step.title} className="min-w-0 rounded-lg border border-[#dce4ef] bg-white p-3">
+      {timeline.map((step, index) => <li key={step.title} className="min-w-0 rounded-lg border border-[#dce4ef] bg-white p-3">
         <div className="flex items-start gap-2">
-          <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#0b2a5b] text-xs font-bold text-white">{index + 1}</span>
+          <span aria-hidden="true" className="shrink-0 rounded-full bg-[#0b2a5b] px-2 py-1 text-xs font-bold text-white">STEP {index + 1}</span>
           <h4 className="min-w-0 flex-1 text-sm font-bold leading-5">{step.title}</h4>
         </div>
         <p className="mt-2 text-sm leading-5 text-[#3b4d67]">{step.message}</p>
