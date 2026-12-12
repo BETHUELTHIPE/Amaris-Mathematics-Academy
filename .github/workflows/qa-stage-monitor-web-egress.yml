@@ -1,0 +1,67 @@
+name: Check whether staging web egress can reach the native monitoring ports
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-monitor-web-egress.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-monitor-addressing-readback, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Inspect the exact staging web group egress and whether it covers the existing host
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/amaris-egress"
+          "$RUNNER_TEMP/amaris-egress/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/amaris-egress/bin/python" -u - <<'PY'
+          import boto3,ipaddress
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2=svc("ecs"),svc("ec2")
+          service,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert service["taskDefinition"].endswith(":56")
+          groups=service["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          web=ec2.describe_security_groups(GroupIds=groups)["SecurityGroups"]
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          instances=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          out=ec2.describe_instances(InstanceIds=[c["ec2InstanceId"] for c in instances if c["agentConnected"]])
+          host,=[x for row in out["Reservations"] for x in row["Instances"] if x["InstanceType"]=="t4g.xlarge" and x.get("PublicIpAddress")]
+          addr=ipaddress.IPv4Address(host["PrivateIpAddress"])
+          hostgroups={g["GroupId"] for g in host["SecurityGroups"]}
+          private=ec2.describe_security_groups(GroupIds=list(hostgroups))["SecurityGroups"]
+          for port in (3000,5555,9090):
+              eligible=[p for g in web for p in g["IpPermissionsEgress"] if p["IpProtocol"]=="-1" or (p["IpProtocol"]=="tcp" and p["FromPort"]<=port<=p["ToPort"])]
+              via_cidr=any(addr in ipaddress.IPv4Network(n["CidrIp"]) for p in eligible for n in p.get("IpRanges",[]))
+              via_group=any(n.get("GroupId") in hostgroups for p in eligible for n in p.get("UserIdGroupPairs",[]))
+              print("WEB_EGRESS_MONITOR_PORT",port,via_cidr,via_group)
+          print("SUPPORT_HOST_WEB_METRICS_TCP_8000_EGRESS_RULES",sum(p["IpProtocol"]=="-1" or (p["IpProtocol"]=="tcp" and p["FromPort"]<=8000<=p["ToPort"]) for g in private for p in g["IpPermissionsEgress"]))
+          PY
