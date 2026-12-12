@@ -1,0 +1,65 @@
+name: Identify the private Airflow staging gate result without changing services
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-airflow-charts-rollback-reason.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Read sanitized native deployment and exact private-gate probe failures
+        run: |
+          python -u - <<'PY'
+          import json,subprocess,re
+          def aws(*args):return json.loads(subprocess.check_output(["aws",*args,"--output","json"]))
+          assert aws("sts","get-caller-identity")["Account"]=="110156539003"
+          cl="amaris-ecs-staging"
+          web="amaris-web-staging-stateless"
+          info,=aws("ecs","describe-services","--cluster",cl,"--services",web)["services"]
+          print("WEB_SERVICE_STATE:",info["taskDefinition"].rsplit("/",1)[1],info["desiredCount"],info["runningCount"],info["pendingCount"])
+          refs=aws("ecs","list-service-deployments","--cluster",cl,"--service",web,"--max-results","2")["serviceDeployments"]
+          for deployment in aws("ecs","describe-service-deployments","--service-deployment-arns",*[x["serviceDeploymentArn"] for x in refs])["serviceDeployments"]:
+              reason=deployment.get("statusReason","").lower()
+              causes=[word for word in ("alarm","rollback","user","requested","timeout","health","failed","hook","circuit","target","manual") if word in reason]
+              print("NATIVE_GATE:",deployment["status"],deployment.get("lifecycleStage","-"),causes, deployment.get("alarms",{}).get("status",""))
+              for hook in deployment.get("lifecycleHookDetails",[]):
+                  print("NATIVE_HOOK:",hook.get("status"),hook.get("targetType"))
+          commands=aws("ssm","list-commands","--max-results","40")["Commands"]
+          for row in commands:
+              if row.get("Comment")!="Read-only private test of exact staging origin candidate" or row["RequestedDateTime"]<"2026-12-12T17:53:00":
+                  continue
+              for host in row["InstanceIds"]:
+                  found=aws("ssm","get-command-invocation","--command-id",row["CommandId"],"--instance-id",host)
+                  error=found.get("StandardErrorContent","")
+                  marks=[key for key in ("AssertionError","PermissionDenied","OperationalError","InsufficientPrivilege","AttributeError","ModuleNotFoundError","ConnectionRefusedError","TemplateSyntaxError","HttpResponse","DisallowedHost") if key in error]
+                  locations=[(name.split("/")[-1],int(number)) for name,number in re.findall(r'File "([^"]+)", line (\d+)',error)]
+                  print("PRIVATE_CHART_PROBE:",found["Status"],found["ResponseCode"],marks,locations[-12:])
+          PY
