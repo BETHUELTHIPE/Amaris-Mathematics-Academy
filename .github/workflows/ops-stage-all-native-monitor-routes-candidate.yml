@@ -1,0 +1,142 @@
+name: Assemble the exact staging candidate for all native console routes and logging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-all-native-monitor-routes-candidate.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-monitor-logging-candidates, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read, actions: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Require exact source and immutable image gates before registration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for run in 49035503550 49035534659; do
+            passed=0
+            for _ in $(seq 1 35); do
+              info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")"
+              state="$(jq -r .status <<<"$info")"
+              if [[ "$state" == completed ]]; then
+                test "$(jq -r .conclusion <<<"$info")" == success
+                passed=1
+                break
+              fi
+              sleep 8
+            done
+            test "$passed" = 1
+          done
+      - name: Register a full hard-limit candidate; do not deploy or reduce staging replicas
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/amaris-monitor-combined"
+          "$RUNNER_TEMP/amaris-monitor-combined/bin/pip" install --quiet boto3==1.44.22
+          cd deploy/aws/airflow-stage
+          "$RUNNER_TEMP/amaris-monitor-combined/bin/python" -u - <<'PY'
+          import boto3,copy,ipaddress,re
+          from pathlib import Path
+          from staging_gateway_assembly import render
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,iam,ecr=(svc(n) for n in ("ecs","ec2","iam","ecr"))
+          web,air,worker,relay,mon=("amaris-web-staging-stateless","amaris-staging-airflow-private","amaris-staging-singleton-jobs",
+                "amaris-staging-airflow-private-relay","amaris-staging-private-native-monitors-v1")
+          names=[web,air,worker,relay,mon]
+          rows={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=names)["services"]}
+          assert set(rows)==set(names)
+          for n,rev,want in [(web,":56",2),(air,":2",1),(worker,":19",1),(relay,":1",1),(mon,"",1)]:
+              r=rows[n]
+              assert r["taskDefinition"].endswith(rev) and (r["runningCount"],r["desiredCount"],r["pendingCount"])==(want,want,0)
+          live=ecs.describe_task_definition(taskDefinition=rows[web]["taskDefinition"])["taskDefinition"]
+          source=ecs.describe_task_definition(taskDefinition="amaris-staging-admin-3-native-logs-web-shadow:1")["taskDefinition"]
+          keys=set(ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members)-{"tags"}
+          base={k:copy.deepcopy(v) for k,v in source.items() if k in keys}
+          stable={k:copy.deepcopy(v) for k,v in live.items() if k in keys}
+          revert=copy.deepcopy(base); revert["family"]=stable["family"]
+          for candidate,actual in zip(revert["containerDefinitions"],stable["containerDefinitions"]):
+              candidate["logConfiguration"]=actual["logConfiguration"]
+              if candidate["name"]=="backend":candidate["environment"]=actual["environment"]
+          assert revert==stable
+          subtasks={}
+          for n in (relay,mon):
+              a,=ecs.list_tasks(cluster=cluster,serviceName=n,desiredStatus="RUNNING")["taskArns"]
+              sub,=ecs.describe_tasks(cluster=cluster,tasks=[a])["tasks"]
+              assert sub["lastStatus"]=="RUNNING"
+              subtasks[n]=sub
+          assert subtasks[relay]["containerInstanceArn"]==subtasks[mon]["containerInstanceArn"]
+          node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[subtasks[relay]["containerInstanceArn"]])["containerInstances"]
+          host,=[i for p in ec2.describe_instances(InstanceIds=[node["ec2InstanceId"]])["Reservations"] for i in p["Instances"]]
+          assert host["InstanceType"]=="t4g.xlarge" and host.get("PublicIpAddress") and ipaddress.IPv4Address(host["PrivateIpAddress"]).is_private
+          private=host["PrivateIpAddress"]
+          webgroup,=rows[web]["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          hosts=(g["GroupId"] for g in host["SecurityGroups"])
+          groups=ec2.describe_security_groups(GroupIds=list(hosts))["SecurityGroups"]
+          gateway,=[g for g in groups if g["GroupName"]=="amaris-staging-airflow-private-relay-host-access-v1"]
+          allow,=gateway["IpPermissions"]
+          assert (allow["IpProtocol"],allow["FromPort"],allow["ToPort"])==("tcp",8444,8444)
+          peer,=allow["UserIdGroupPairs"]
+          assert peer["GroupId"]==webgroup and not any(allow.get(k) for k in ("IpRanges","Ipv6Ranges","PrefixListIds"))
+          prefix=f"arn:aws:ssm:{region}:{account}:parameter/amaris/staging/airflow/private-ui-mtls/v1/"
+          role=base["executionRoleArn"].rsplit("/",1)[-1]
+          assert "staging" in role.lower() and "prod" not in role.lower()
+          policy=iam.get_role_policy(RoleName=role,PolicyName="AmarisStagingPrivateAirflowUiTrustV1")["PolicyDocument"]
+          sc,=policy["Statement"]
+          assert sc["Action"]=="ssm:GetParameters" and set(sc["Resource"])=={prefix+x for x in ("gateway-certificate","gateway-private-key","relay-ca")}
+          backend,=[c for c in base["containerDefinitions"] if c["name"]=="backend"]
+          assert set(v["value"] for v in backend["environment"] if v["name"] in {"MONITORING_GRAFANA_URL","MONITORING_PROMETHEUS_URL","MONITORING_FLOWER_URL"})=={f"http://{private}:{p}" for p in (3000,5555,9090)}
+          image_tag="staging-airflow-relative-admin-49035534659"
+          repo="amaris-staging-frontend"
+          image,=ecr.describe_images(repositoryName=repo,imageIds=[{"imageTag":image_tag}])["imageDetails"]
+          sha=image["imageDigest"]
+          assert re.fullmatch(r"sha256:[a-f0-9]{64}",sha)
+          scan=ecr.describe_image_scan_findings(repositoryName=repo,imageId={"imageDigest":sha})
+          assert scan["imageScanStatus"]["status"]=="COMPLETE"
+          assert not any(scan["imageScanFindings"].get("findingSeverityCounts",{}).get(x,0) for x in ("HIGH","CRITICAL"))
+          backend["image"]=f"{account}.dkr.ecr.{region}.amazonaws.com/{repo}@{sha}"
+          current={e["name"]:e["value"] for e in backend["environment"]}
+          assert current.get("AIRFLOW_UI_ENABLED","false").lower() in ("0","false","")
+          vals={"AIRFLOW_UI_ENABLED":"true","AIRFLOW_UI_URL":"/airflow/"}
+          backend["environment"]=[e for e in backend["environment"] if e["name"] not in vals]+[{"name":k,"value":v} for k,v in vals.items()]
+          cms,=[c for c in base["containerDefinitions"] if c["name"]=="cms"]
+          render(cms,private,prefix,Path.cwd())
+          assert {c["name"]:c["memory"] for c in base["containerDefinitions"]}=={"backend":8192,"cms":64,"frontend":4096}
+          assert all(c["logConfiguration"]["logDriver"]=="awslogs" for c in base["containerDefinitions"])
+          base["family"]="amaris-staging-admin-native-monitoring-full-candidate"
+          made=ecs.register_task_definition(**base,tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"no-traffic-yet"}])["taskDefinition"]
+          assert {k:v for k,v in made.items() if k in keys}==base
+          assert ecs.describe_services(cluster=cluster,services=[web])["services"][0]["taskDefinition"]==rows[web]["taskDefinition"]
+          print("ALL_STAGING_NATIVE_ROUTES_AND_CLOUDWATCH_CANDIDATE_REGISTERED",made["taskDefinitionArn"].rsplit("/",1)[-1])
+          print("NO_WEB_OR_WORKER_SERVICE_UPDATE_CANDIDATE_BROWSER_GATE_PENDING")
+          PY
