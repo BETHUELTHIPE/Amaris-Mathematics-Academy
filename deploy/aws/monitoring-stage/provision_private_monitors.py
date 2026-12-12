@@ -21,7 +21,7 @@ DIG={"grafana":"fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186
      "prometheus":"21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a",
      "adapter":"46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3"}
 PORTS=(3000,5555,9090)
-ROOT="/opt/amaris-staging/native-monitors-v1"
+ROOT="/opt/amaris-staging/native-monitors-v2"
 MOUNT="/amaris-monitor"
 HOST_ROUTE_PROOF=False
 
@@ -107,6 +107,7 @@ def stop(*_):
 
 signal.signal(signal.SIGINT,stop)
 signal.signal(signal.SIGTERM,stop)
+phase="prepare isolated host bind mounts"
 try:
     assembly=Path("deploy/aws/monitoring-stage")
     flower=(assembly/"flower_staging_observer.py").read_text()
@@ -143,24 +144,28 @@ providers:
            "config/dashboards/native-staging.json":json.dumps(dashboard)}
     sh=f"""set -eu
     umask 022
+    echo AMARIS_MONITOR_SUPPORT_BOOTSTRAP_BEGIN
     test ! -e {ROOT}
+    echo AMARIS_MONITOR_SUPPORT_BOOTSTRAP_PATH_NEW
     test "$(awk '/MemAvailable:/ {{print $2}}' /proc/meminfo)" -ge 6000000
+    echo AMARIS_MONITOR_SUPPORT_BOOTSTRAP_MEMORY_OK
     test -z "$(ss -ltnH | grep -E ':(3000|5555|9090|8877)([[:space:]]|$)' || true)"
+    echo AMARIS_MONITOR_SUPPORT_BOOTSTRAP_PORTS_CLEAR
     mkdir -m 0755 {ROOT}
     touch {ROOT}/AMARIS_STAGING_MONITOR_PROVISIONING_V1
     mkdir -p {ROOT}/config/provision/datasources {ROOT}/config/provision/dashboards {ROOT}/config/dashboards {ROOT}/runtime {ROOT}/data/grafana {ROOT}/data/prometheus
-    uid="$(docker run --rm --network none --entrypoint id '{backend["image"]}' -u)"
-    test "$uid" -ge 100
-    chown "$uid":"$uid" {ROOT}/runtime
+    chown 10001:10001 {ROOT}/runtime
     chmod 0755 {ROOT}/runtime
     chown 472:472 {ROOT}/data/grafana
     chown 65534:65534 {ROOT}/data/prometheus
     chmod 0750 {ROOT}/data/grafana {ROOT}/data/prometheus
+    echo AMARIS_MONITOR_SUPPORT_BOOTSTRAP_LAYOUT_READY
     """
     for path,data in files.items():
         sh+=f"\nprintf %s '{base64.b64encode(data.encode()).decode()}' | base64 -d >{ROOT}/{path}\n"
     files_owned=True
     invoke(sh)
+    phase="dedicated peer security group"
     created_sg=ec2.create_security_group(GroupName="amaris-staging-native-monitor-host-access-v1",VpcId=vpc,
         Description="Exact staging Django-to-native-monitor ports on existing approved host",
         TagSpecifications=[{"ResourceType":"security-group","Tags":[{"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"protected-native-monitors"}]}])["GroupId"]
@@ -168,15 +173,18 @@ providers:
     if sg["IpPermissionsEgress"]:ec2.revoke_security_group_egress(GroupId=created_sg,IpPermissions=sg["IpPermissionsEgress"])
     inbound=[{"IpProtocol":"tcp","FromPort":port,"ToPort":port,"UserIdGroupPairs":[{"GroupId":web_group}]} for port in PORTS]
     ec2.authorize_security_group_ingress(GroupId=created_sg,IpPermissions=inbound)
+    phase="authorize exact existing DB14 broker source"
     broker_ingress=ec2.authorize_security_group_ingress(GroupId=broker["GroupId"],IpPermissions=[{
         "IpProtocol":"tcp","FromPort":6379,"ToPort":6379,"UserIdGroupPairs":[{"GroupId":created_sg,"Description":"Staging native Flower observer only"}],
     }])["SecurityGroupRules"][0]["SecurityGroupRuleId"]
+    phase="attach exact staging-only peer group"
     ec2.modify_network_interface_attribute(NetworkInterfaceId=eni["NetworkInterfaceId"],Groups=[*groups,created_sg])
     eni_changed=True
     def component(name,dig,entry,cmd,env,ram,mount,secret=None):
         opts={"name":name,"image":REG+"@sha256:"+DIG[dig],"entryPoint":entry,"command":cmd,"memory":ram,"cpu":96,"essential":True,
             "environment":[{"name":k,"value":v} for k,v in env.items()],"mountPoints":mount,
             "logConfiguration":{"logDriver":"json-file","options":{"max-size":"5m","max-file":"2"}}}
+        if name=="discovery":opts["user"]="10001:10001"
         if secret:opts["secrets"]=secret
         return opts
     def m(source,path,readonly=True):
@@ -202,11 +210,13 @@ providers:
             "AWS_EC2_METADATA_DISABLED":"true"},224,[config],[{"name":"CELERY_BROKER_URL","valueFrom":ca_ref+"/celery-broker-fresh-url"},
             {"name":"FLOWER_BASIC_AUTH","valueFrom":ref},{"name":"AMARIS_SHARED_VALKEY_CA","valueFrom":ca_ref+"/trusted-ca"}]),
     ]
+    phase="register exact support task definition"
     definition=ecs.register_task_definition(family=FAMILY,requiresCompatibilities=["EC2"],networkMode="host",
         executionRoleArn=executionrole,taskRoleArn=adapter_role,runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},
         containerDefinitions=components,volumes=[{"name":name,"host":{"sourcePath":ROOT+"/"+src}} for name,src in (
             ("config","config"),("runtime","runtime"),("grafana","data/grafana"),("prometheus","data/prometheus"))],
         tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"protected-native-monitors"}])["taskDefinition"]["taskDefinitionArn"]
+    phase="place support task on approved existing host"
     action=ecs.create_service(cluster=C,serviceName=NAME,taskDefinition=definition,desiredCount=1,launchType="EC2",
         placementConstraints=[{"type":"memberOf","expression":"ec2InstanceId == "+host["InstanceId"]}],
         deploymentConfiguration={"minimumHealthyPercent":0,"maximumPercent":100,"deploymentCircuitBreaker":{"enable":True,"rollback":False}},
@@ -218,6 +228,7 @@ providers:
         if any(d.get("rolloutState")=="FAILED" for d in result["deployments"]):raise RuntimeError("Private support task failed to start")
         time.sleep(4)
     else:raise TimeoutError("Private support service did not start")
+    phase="verify local native monitor tool health"
     test=f"""set -eu
     for _ in $(seq 1 20); do
       if curl -fsS --max-time 4 http://{private}:3000/admin/monitoring/grafana/api/health >/dev/null &&
@@ -232,6 +243,7 @@ providers:
     exit 1
     """
     invoke(test,85)
+    phase="verify restricted connectivity from both staging replicas"
     for entry in ecs.describe_tasks(cluster=C,tasks=ecs.list_tasks(cluster=C,serviceName=WEB,desiredStatus="RUNNING")["taskArns"])["tasks"]:
         rid,=[c["runtimeId"] for c in entry["containers"] if c["name"]=="backend"]
         assert re.fullmatch(r"[a-f0-9]{64}",rid)
@@ -278,7 +290,7 @@ else:raise SystemExit(1)
     print("PRIVATE_STAGING_MONITOR_SUPPORT_INSTALLED_ON_EXISTING_HOST_NO_WEB_ROLLOUT")
 except Exception as error:
     status=error.response["Error"]["Code"] if isinstance(error,ClientError) else type(error).__name__
-    print("PROVISIONING_STAGE_MONITOR_FAILURE",status)
+    print("PROVISIONING_STAGE_MONITOR_FAILURE",phase,status)
     if service_started:
         ecs.update_service(cluster=C,service=NAME,desiredCount=0)
         ecs.delete_service(cluster=C,service=NAME,force=True)
