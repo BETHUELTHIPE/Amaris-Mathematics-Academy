@@ -37,7 +37,7 @@ def lesson_notice(kind, email, origin):
         line = "Well done for finishing your correction lesson. Thank you for learning with Amaris! When you feel ready, try a fresh activity on the same topic."
     elif kind == "reminder":
         subject = "Your Amaris correction lesson is ready to finish"
-        line = "You started a correction lesson and still have a little left. Pick it up whenever you’re ready."
+        line = "You started a correction lesson. Pick up where you left off whenever you’re ready."
     else:
         raise ValueError("Unknown lesson notice.")
     return official_letterhead_email(subject=subject, heading=subject,
