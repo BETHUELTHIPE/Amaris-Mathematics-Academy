@@ -105,13 +105,20 @@ class SyntheticSocket:
     def close(self, **_kwargs):
         pass
 
+_first_ocr = True
+
+
 def synthetic_ocr(path,payload,**_kwargs):
+    global _first_ocr
     assert path=="responses" and payload["store"] is False
     parts=payload["input"][0]["content"]
     assert any(p.get("image_url","").startswith("data:image/jpeg;base64,") for p in parts)
     answers=json.loads(STATE.read_text())
     assert len(answers)==5 and all(type(x) is int for x in answers)
     readings=[{"number":i,"final":x,"clear":True} for i,x in enumerate(answers,1)]
+    if _first_ocr and os.environ.get("AMARIS_E2E_LIVE_MONITOR") == "1":
+        readings[-1] = {"number":5,"final":None,"clear":False}
+        _first_ocr = False
     return json.dumps({"status":"completed","output":[{"type":"message","content":[
         {"type":"output_text","text":json.dumps({"answers":readings})},
     ]}]}).encode()
@@ -160,6 +167,13 @@ def serve():
     from django.utils import timezone
     from content import math_activity_views, math_tutor_realtime, math_tutor_vault, math_tutor_views
     from content.models import Course, CourseCategory, Enrollment, Payment, StudentRecord
+    if os.environ.get("AMARIS_E2E_LIVE_MONITOR") == "1":
+        from django.contrib.auth import get_user_model
+        get_user_model().objects.create_superuser(
+            username="monitor-fixture",
+            email="monitor-fixture@example.test",
+            password="loopback-only-admin-fixture-123",
+        )
     group=CourseCategory.objects.create(name="Fixture mathematics",slug="fixture-mathematics")
     course=Course.objects.create(category=group,title="Fixture classroom",slug="fixture-classroom",price=100)
     for session in sessions[:2]:

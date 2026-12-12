@@ -94,6 +94,61 @@ def release_extra(page, audit, peer, visitor):
     print("PASS browser PDF upload stays private, only one page reaches model fixture, two-step solution returns")
 
 
+def workflow_and_presence(page, browser, peer, visitor, unpaid):
+    """Verify real portal→Django→Admin presence, including voluntary withdrawal."""
+    admin_base = "http://127.0.0.1:3001"
+    data_url = admin_base + "/admin/operations/ai-tutor-live/data/"
+    admin = browser.new_context(viewport={"width": WIDTH, "height": 850})
+    operator = admin.new_page()
+    staff_path = "/admin/operations/ai-tutor-live/"
+    login_url = admin_base + "/admin/login/?next=" + staff_path
+    operator.goto(login_url, wait_until="domcontentloaded")
+    csrf = operator.locator('input[name="csrfmiddlewaretoken"]').input_value()
+    login = admin.request.post(login_url, form={"username": "monitor-fixture",
+                              "password": "loopback-only-admin-fixture-123", "csrfmiddlewaretoken": csrf,
+                              "next": staff_path}, headers={"Origin": admin_base, "Referer": login_url}, max_redirects=0)
+    assert login.status == 302 and urljoin(admin_base, login.headers["location"]).endswith(staff_path), (
+        login.status, login.headers.get("location"))
+    operator.goto(admin_base + staff_path, wait_until="domcontentloaded")
+    expect(operator.get_by_role("heading", name="AI Tutor live monitor", exact=True)).to_be_visible()
+    expect(operator.locator("#ai-ops-total")).to_have_text("0", timeout=20_000)
+
+    def metrics():
+        data = admin.request.get(data_url)
+        assert data.status == 200, (data.status, data.text()[:300])
+        assert "no-store" in data.headers["cache-control"]
+        return data.json()
+
+    before = metrics()
+    assert before["enabled"] and before["active_count"] == 0, before
+    assert visitor.request.get(data_url, max_redirects=0).status in (302, 403)
+    page.bring_to_front()
+    signal = PATH + "/presence"
+    for bad in (unpaid, visitor):
+        denied = bad.request.post(signal, data={}, headers={"Origin": BASE})
+        assert denied.status in (401, 403), (denied.status, denied.text())
+    with page.expect_response(lambda r: r.url == signal and r.request.method == "POST") as shared:
+        page.get_by_role("button", name="Share live status").click()
+    assert shared.value.status == 204, (shared.value.status, shared.value.text())
+    live = metrics()
+    assert live["active_count"] == 1 and len(live["active"]) == 1, live
+    assert live["window_seconds"] == 90
+    assert all(set(row) == {"learner_ref", "age_seconds"} for row in live["active"])
+    assert "@example.test" not in json.dumps(live)
+    operator.bring_to_front()
+    expect(operator.locator("#ai-ops-total")).to_have_text("1", timeout=20_000)
+    page.bring_to_front()
+    assert peer.request.post(signal, data={"answer":"not a presence payload"}, headers={"Origin": BASE}).status == 400
+    with page.expect_response(lambda r: r.url == signal and r.request.method == "POST") as stopped:
+        page.get_by_role("button", name="Stop sharing live status").click()
+    assert stopped.value.status == 204, (stopped.value.status, stopped.value.text())
+    assert metrics()["active_count"] == 0
+    operator.bring_to_front()
+    expect(operator.locator("#ai-ops-total")).to_have_text("0", timeout=20_000)
+    print("PASS real student opt-in shows one recent workspace in superuser Admin; unwanted data and unpaid denied; withdrawal clears the signal")
+
+
+
 def main():
     with urlopen("http://127.0.0.1:3002/fixture/sessions",timeout=3) as f:
         auth=json.load(f)
@@ -134,6 +189,14 @@ def main():
         assert assignment.status==201, (assignment.status,assignment.text())
         exercise=assignment.json()
         questions=exercise["questions"]
+        if os.environ.get("AMARIS_E2E_LIVE_MONITOR") == "1":
+            journey = page.get_by_role("region", name="Your activity journey")
+            for title in ("Get your activity", "Write in your book", "Upload your work", "Get your mark",
+                          "Review corrections", "Watch a correction lesson", "Celebrate your work"):
+                expect(journey.get_by_role("heading", name=title, exact=True)).to_be_visible()
+            with page.expect_response(lambda r: r.url == PATH + "/activities/writing") as writing:
+                page.get_by_role("button", name="I’m writing in my book").click()
+            assert writing.value.ok and writing.value.json()["workflow"]["writing_at"]
         assert len(questions)==5 and all(set(q)=={"number","question"} for q in questions)
         answers=[]
         for item in questions:
@@ -152,10 +215,25 @@ def main():
         page.get_by_label("Upload your handwritten activity").set_input_files({
             "name":"synthetic-classroom-work.jpg","mimeType":"image/jpeg","buffer":picture(answers),
         })
+        milestones = []
+        page.on("response", lambda r: milestones.append((r.url.rsplit("/", 1)[-1], r.status))
+                if r.url in (PATH + "/activities/submission", PATH + "/activities/mark") else None)
         with page.expect_response(lambda r: r.url==PATH+"/activities/mark" and r.request.method=="POST") as graded:
             page.get_by_role("button",name="Submit photo for marking").click()
         marked=graded.value
+        if os.environ.get("AMARIS_E2E_LIVE_MONITOR") == "1":
+            assert marked.status == 422 and milestones == [("submission", 200), ("mark", 422)], milestones
+            expect(journey.get_by_text("Your photo was uploaded successfully and received on time.", exact=True)).to_be_visible()
+            expect(page.get_by_text("Your uploaded photo is saved privately. You don’t need to upload it again.", exact=True)).to_be_visible()
+            with page.expect_response(lambda r: r.url == PATH + "/activities/mark" and r.request.method == "POST") as retry:
+                page.get_by_role("button", name="Mark my saved photo").click()
+            marked = retry.value
         assert marked.status==200, (marked.status,marked.text())
+        if os.environ.get("AMARIS_E2E_LIVE_MONITOR") == "1":
+            assert milestones == [("submission", 200), ("mark", 422), ("mark", 200)], milestones
+            workflow = marked.json()["workflow"]
+            assert workflow["submitted_at"] and workflow["submitted_on_time"] is True and not workflow["completed_at"]
+            expect(journey.get_by_text("Your photo was uploaded successfully and received on time.", exact=True)).to_be_visible()
         expect(page.get_by_role("heading",name="Your score: 3/5")).to_be_visible()
         assert not marked.json()["passed"]
         if PROGRESS:
@@ -169,6 +247,8 @@ def main():
             page.get_by_role("button",name="Now let’s do the corrections").click()
         info=reviewed.value
         assert info.status==200 and [x["number"] for x in info.json()["mistakes"]]==[4,5]
+        if os.environ.get("AMARIS_E2E_LIVE_MONITOR") == "1":
+            expect(journey.get_by_text("Well done! You submitted on time and opened your feedback.", exact=True)).to_be_visible()
         pdf=urljoin(BASE,page.get_by_role("link",name="Download your marked PDF").get_attribute("href"))
         doc=owner.request.get(pdf)
         assert (doc.status,doc.headers["content-type"])==(200,"application/pdf")
@@ -189,6 +269,13 @@ def main():
         expect(video).to_be_visible(timeout=75_000)
         page.wait_for_function("document.querySelector('video')?.readyState >= 2",timeout=30_000)
         assert voices==[(200,"audio/wav"),(200,"audio/wav")], voices
+        if os.environ.get("AMARIS_E2E_LIVE_MONITOR") == "1":
+            expect(journey.get_by_text("Your narrated lesson is ready in your private library.", exact=True)).to_be_visible()
+            chart = page.get_by_role("region", name="Your topic progress")
+            chart.get_by_role("button", name="At target", exact=True).click()
+            expect(chart.get_by_text("Latest score: 3/5", exact=True)).to_have_count(0)
+            chart.get_by_role("button", name="Practise next", exact=True).click()
+            expect(chart.get_by_text("Latest score: 3/5", exact=True)).to_be_visible()
         watched=urljoin(BASE,video.get_attribute("src"))
         byte_read=owner.request.get(watched,headers={"Range":"bytes=0-15"})
         assert byte_read.status==206 and byte_read.headers["content-range"].startswith("bytes 0-15/")
@@ -248,6 +335,8 @@ def main():
         print("PASS review hold visible in a fresh authenticated visit; original PDF access blocked")
         if RELEASE:
             release_extra(audit_page, audit, peer, visitor)
+        if os.environ.get("AMARIS_E2E_LIVE_MONITOR") == "1":
+            workflow_and_presence(audit_page, browser, peer, visitor, unpaid)
         browser.close()
 
 if __name__=="__main__":

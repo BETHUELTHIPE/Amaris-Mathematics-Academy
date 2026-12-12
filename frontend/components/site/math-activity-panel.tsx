@@ -33,7 +33,7 @@ type TopicMark = {
 type TopicProgress = { days: number; topics: TopicMark[] };
 type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string; progress?: TopicProgress };
 type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[] };
-type Corrections = { mistakes: Mistake[]; solution_token: string | null };
+type Corrections = { mistakes: Mistake[]; solution_token: string | null; activity?: Item };
 const held = (item: Item) => item.review?.status === "pending" || item.review?.status === "voided";
 
 async function call<T>(suffix = "", body?: Record<string, string>): Promise<T> {
@@ -126,9 +126,10 @@ function ActivityJourney({ item, video, expired }: { item: Item | null; video: b
   </section>;
 }
 
-export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
+export function MathActivityPanel({ onExplain, videoRevision = 0, savedCorrectionActivity }: {
   onExplain?: (item: Item, result: Corrections) => void;
   videoRevision?: number;
+  savedCorrectionActivity?: string | null;
 }) {
   const [state, setState] = useState<History | null>(null);
   const [track, setTrack] = useState("");
@@ -250,7 +251,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
   function openCorrections(item: Item) {
     return run(async () => {
       const result = await call<Corrections>("/corrections", { activity: item.id });
-      setMarked(previous => previous?.id === item.id ? previous : item); setCorrections(result);
+      setMarked(previous => result.activity ?? (previous?.id === item.id ? previous : item)); setCorrections(result);
       setFeedback("Your feedback is ready below.");
       await refresh();
     }, "Opening your corrections…");
@@ -265,8 +266,13 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
   }
 
   const remainingSeconds = active ? Math.max(0, Math.ceil((Date.parse(active.deadline_at) - clock) / 1000)) : 0;
-  const expired = Boolean(active && !remainingSeconds && !active.workflow?.submitted_at);
+  const liveTimer = Boolean(active && remainingSeconds);
+  const expired = Boolean(active && !liveTimer && !active.workflow?.submitted_at);
   const tracked = active ?? marked ?? state?.history[0] ?? null;
+  // The finalize endpoint already confirmed this exact signed correction was
+  // saved. Do not lose that receipt while the history request refreshes.
+  const journeyItem = tracked?.workflow && tracked.id === savedCorrectionActivity
+    ? { ...tracked, workflow: { ...tracked.workflow, correction_video_ready: true } } : tracked;
 
   return <section aria-labelledby="class-activity-title" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 text-[#0b2347] sm:p-6">
     <div>
@@ -277,7 +283,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
     </div>
     {tracked?.status === "final" && !marked && !held(tracked) && <button type="button" className={button} disabled={Boolean(busy)}
       onClick={() => openCorrections(tracked)}>Open feedback for this activity</button>}
-    {state && (!active || expired) && <form onSubmit={event => { event.preventDefault(); void begin({ track, level, topic }); }}>
+    {state && !liveTimer && <form onSubmit={event => { event.preventDefault(); void begin({ track, level, topic }); }}>
       <fieldset disabled={Boolean(busy)} className="grid gap-3 sm:grid-cols-3">
         <label>Which subject are you studying?
           <select className={select} value={track} onChange={event => { setTrack(event.target.value); setLevel(""); setTopic(""); }} required>
@@ -347,7 +353,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
         </div>
       </>}
     </div>}
-    <ActivityJourney item={tracked} video={Boolean(onExplain)} expired={expired} />
+    <ActivityJourney item={journeyItem} video={Boolean(onExplain)} expired={expired} />
     {state?.progress && <RecentTopicProgress progress={state.progress} />}
     {state && !state.progress && error && <button type="button" className={button} disabled={Boolean(busy)}
       onClick={() => void run(refresh, "Refreshing your topic progress…")}>Refresh topic progress</button>}
@@ -356,6 +362,10 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
       <ul className="mt-3 space-y-2">{state.history.map(item => <li className="flex flex-wrap items-center justify-between gap-2 text-sm" key={item.id}>
         <span>{new Date(item.started_at).toLocaleDateString("en-ZA")} · {label(item.topic)} · {item.status === "final"
           ? item.earned_marks + "/" + item.possible_marks : item.status === "expired" ? "Time ended, not graded" : "In progress"}</span>
+        {item.status === "open" && item.workflow?.photo_id && item.id !== active?.id && !liveTimer &&
+          <button type="button" className="min-h-11 font-semibold underline" disabled={Boolean(busy)} onClick={() => {
+            setActive(item); setMarked(null); setCorrections(null); setFile(null); setFeedback("");
+          }}>Resume saved photo</button>}
         {item.status === "final" && !held(item) && <button type="button" className="min-h-11 font-semibold underline" onClick={() => openCorrections(item)} disabled={Boolean(busy)}>Review corrections</button>}
         {item.status === "final" && item.id !== marked?.id && <MathMarkReviewControl review={item.review} busy={Boolean(busy)} onRequest={reason => requestReview(item, reason)} />}
       </li>)}</ul>
