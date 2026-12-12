@@ -18,9 +18,12 @@ location = /__amaris_airflow_operator_gate {
 # Execution APIs are not part of the operator portal.
 location = /airflow/execution { return 404; }
 location ^~ /airflow/execution/ { return 404; }
-location = /airflow { return 308 /airflow/; }
+location = /airflow { absolute_redirect off; return 308 /airflow/; }
 
 location /airflow/ {
+    # This hop speaks private HTTP. A relative Location must not be expanded
+    # to the internal HTTP scheme or port before reaching the HTTPS browser.
+    absolute_redirect off;
     # Reject cross-origin or absent browser provenance before proxying a POST.
     if ($amaris_airflow_bad_post = 1) { return 403; }
     auth_request /__amaris_airflow_operator_gate;
@@ -47,9 +50,9 @@ location /airflow/ {
     proxy_cookie_path ~^/$ /airflow/;
     # FAB may redirect to the origin root after a successful sign-in.
     # Rewrite only same-origin roots. Do not rewrite arbitrary redirect targets.
-    proxy_redirect ~^https://localhost:8443/(?:airflow)?$ /airflow/;
+    proxy_redirect ~^https?://(?:localhost|127[.]0[.]0[.]1):8443/(?:airflow/?)?$ /airflow/;
     proxy_redirect ~^/(?:airflow)?$ /airflow/;
-    proxy_redirect https://localhost:8443/airflow/ /airflow/;
+    proxy_redirect ~^https?://(?:localhost|127[.]0[.]0[.]1):8443(/airflow/.*)$ $1;
     proxy_redirect https://__AIRFLOW_RELAY_PRIVATE_IP__:8444/airflow/ /airflow/;
     proxy_hide_header Cache-Control;
     add_header Cache-Control "private, no-store" always;
