@@ -151,7 +151,20 @@ with sync_playwright() as p:
         if not user.is_visible():
             # The native landing may serve the UI shell, not its FAB form.
             # The form belongs to the same already-guarded /airflow/ origin.
-            status,_=hit(page,"/airflow/auth/login/")
+            # Stop the shell's asynchronous redirects before opening the
+            # FAB form in a clean tab. The browser context retains the
+            # original same-origin Django session; no auth check is bypassed.
+            shell_tab=page
+            page=ctx.new_page()
+            shell_tab.close()
+            try:
+                status,_=hit(page,"/airflow/auth/login/")
+            except Exception as error:
+                text=str(error)
+                classes=[v for v in ("ERR_ABORTED","ERR_TOO_MANY_REDIRECTS","ERR_CONNECTION_RESET",
+                    "ERR_TUNNEL_CONNECTION_FAILED","ERR_CONNECTION_CLOSED","Timeout") if v.lower() in text.lower()]
+                print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-login-navigation",type(error).__name__,classes,flush=True)
+                raise
             print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-login-http",status,flush=True)
             assert status==200,"Native FAB login did not open over the staging Admin relay"
             user=page.locator('input[name="username"],input[id="username"]').first
