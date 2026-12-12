@@ -1,0 +1,74 @@
+name: Verify staged Django host security settings on the exact ARM64 image
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-trusted-8-4-image-check.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+      - name: Validate real Django host and same-origin protections inside the exact staged image
+        run: |
+          set -euo pipefail
+          r=eu-north-1
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account" = '110156539003'
+          td="$(aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:52)"
+          image="$(jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend" and .memory==8192) | .image' <<<"$td")"
+          jq -e '.taskDefinition.containerDefinitions[] | select(.name=="frontend") | .memory==4096' <<<"$td" >/dev/null
+          hj="$(jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .environment[] | select(.name=="DJANGO_ALLOWED_HOSTS") | .value' <<<"$td")"
+          cj="$(jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .environment[] | select(.name=="DJANGO_CSRF_TRUSTED_ORIGINS") | .value' <<<"$td")"
+          test "$hj" = '16.171.164.5,51.20.206.175'
+          test "$cj" = 'https://16.171.164.5,https://51.20.206.175'
+          [[ "$image" =~ ^110156539003[.]dkr[.]ecr[.]eu-north-1[.]amazonaws[.]com/.+@sha256:[a-f0-9]{64}$ ]]
+          aws ecr get-login-password --region "$r" | docker login --username AWS --password-stdin "110156539003.dkr.ecr.eu-north-1.amazonaws.com" >/dev/null
+          docker pull "$image"
+          docker run --rm --network none --entrypoint python \
+            -e DJANGO_SETTINGS_MODULE=amaris_cms.settings -e DJANGO_DEBUG=true \
+            -e DJANGO_ALLOWED_HOSTS="$hj" -e DJANGO_CSRF_TRUSTED_ORIGINS="$cj" "$image" -c "
+          from django.conf import settings
+          from django.http.request import validate_host
+          from django.middleware.csrf import CsrfViewMiddleware
+          from django.test import RequestFactory
+          assert settings.ALLOWED_HOSTS == ['16.171.164.5','51.20.206.175']
+          assert [validate_host(x,settings.ALLOWED_HOSTS) for x in ('16.171.164.5','51.20.206.175','untrusted.example')] == [True, True, False]
+          assert settings.CSRF_TRUSTED_ORIGINS == ['https://16.171.164.5','https://51.20.206.175']
+          m=CsrfViewMiddleware(lambda request: None)
+          for header,result in [('https://16.171.164.5',True),('https://51.20.206.175',True),('https://untrusted.example',False)]:
+              req=RequestFactory().post('/admin/login/',secure=True,headers={'Host':'51.20.206.175','Origin':header})
+              assert m._origin_verified(req) is result
+          print('PASS_DJANGO_EXACT_STAGING_HOST_AND_CSRF_ALLOWLIST')
+          "
+          echo 'No live service, database, role, or proxy changes.'
