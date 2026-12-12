@@ -78,6 +78,7 @@ jobs:
           from pathlib import Path
           stage="validate private recovered broker settings"
           processes=[]
+          captures=[]
           try:
               uri=os.environ["CELERY_BROKER_URL"]
               p=urllib.parse.urlsplit(uri)
@@ -93,6 +94,12 @@ jobs:
                   # A separate database and random queue. Never subscribe to existing Academy work.
                   assert urllib.parse.urlsplit(broker).path=="/15"
                   os.environ.update(QA_BROKER_URL=broker,SSL_CERT_FILE=str(cert))
+                  stage="verify direct isolated Redis authentication and DB 15"
+                  import redis
+                  direct=redis.Redis(host=p.hostname,port=p.port or 6379,password=p.password,db=15,ssl=True,
+                       ssl_ca_certs=str(cert),ssl_check_hostname=True,ssl_cert_reqs="required",socket_connect_timeout=4,socket_timeout=4)
+                  assert direct.ping()
+                  print("ISOLATED_FLOWER_CANARY_BROKER_PING_VERIFIED")
                   queue="amaris.recovery.synthetic."+uuid.uuid4().hex
                   worker=queue+"@local"
                   path=Path(td)/"probe_app.py"
@@ -100,9 +107,12 @@ jobs:
                   stage="start disposable worker and authenticated Flower"
                   args=["celery","-A","probe_app:app"]
                   baseenv=dict(os.environ, PYTHONPATH=td)
-                  proc=subprocess.Popen(args+["worker","-Q",queue,"-n",worker,"--pool=solo","--concurrency=1","--without-gossip","--without-mingle","-E","--loglevel=WARNING"],env=baseenv,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  worker_log=tempfile.TemporaryFile()
+                  flower_log=tempfile.TemporaryFile()
+                  captures.extend((worker_log,flower_log))
+                  proc=subprocess.Popen(args+["worker","-Q",queue,"-n",worker,"--pool=solo","--concurrency=1","--without-gossip","--without-mingle","-E","--loglevel=WARNING"],env=baseenv,stdout=worker_log,stderr=subprocess.STDOUT)
                   processes.append(proc)
-                  flower=subprocess.Popen(args+["flower"],env={**baseenv,"FLOWER_ADDRESS":"127.0.0.1","FLOWER_PORT":"5555","FLOWER_URL_PREFIX":"admin/monitoring/flower","FLOWER_ENABLE_EVENTS":"False"},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  flower=subprocess.Popen(args+["flower"],env={**baseenv,"FLOWER_ADDRESS":"127.0.0.1","FLOWER_PORT":"5555","FLOWER_URL_PREFIX":"admin/monitoring/flower","FLOWER_ENABLE_EVENTS":"False"},stdout=flower_log,stderr=subprocess.STDOUT)
                   processes.append(flower)
                   auth=os.environ["FLOWER_BASIC_AUTH"]
                   assert ":" in auth
@@ -111,7 +121,12 @@ jobs:
                   stage="execute exactly one harmless synthetic sum task"
                   sys.path.insert(0,td)
                   from probe_app import app
-                  job=app.send_task("amaris.recovery.synthetic.sum",args=[2,3],queue=queue,countdown=1,expires=40)
+                  app.conf.broker_transport_options={"socket_timeout":4,"socket_connect_timeout":4}
+                  with app.connection_for_write() as link:
+                      stage="establish Kombu transport over verified TLS"
+                      link.ensure_connection(max_retries=0)
+                      stage="publish one synthetic Celery task in DB 15"
+                      job=app.send_task("amaris.recovery.synthetic.sum",args=[2,3],queue=queue,countdown=1,expires=40,connection=link,retry=False)
                   try:assert job.get(timeout=35)==5
                   finally:job.forget()
                   print("SYNTHETIC_STAGING_CELERY_TASK_RETURNED_EXPECTED_RESULT")
@@ -138,7 +153,15 @@ jobs:
                   print("PRIVATE_FLOWER_AUTHENTICATED_UI_AND_SYNTHETIC_WORKER_HEARTBEAT_VERIFIED")
           except Exception as error:
               text=str(error).lower()
-              hints=[k for k in ("ssl","certificate","connection refused","timeout","invalid password") if k in text]
+              tail=[]
+              for f in captures:
+                  try:
+                      f.seek(0);tail.append(f.read(32768).decode(errors="replace").lower())
+                  except OSError:pass
+              corpus=text+" "+" ".join(tail)
+              hints=[k for k in ("ssl","certificate","connection refused","timeout","invalid password","permission","noperm",
+                  "unknown command","error 111","error 99","no route","getaddrinfo","unexpected keyword","error 113","noauth","broken pipe",
+                  "setname","setinfo","redis connection","backend","unauthorized","redis connection","kombu.exceptions") if k in corpus]
               print("FLOWER_CANARY_FAILED:",stage,type(error).__name__,hints)
               raise SystemExit(1) from None
           finally:
@@ -147,6 +170,7 @@ jobs:
                       p.terminate()
                       try:p.wait(timeout=5)
                       except subprocess.TimeoutExpired:p.kill()
+              for capture in captures:capture.close()
           """
           job={"name":"flower-check","image":back["image"],"entryPoint":["python"],"command":["-u","-c",code],
               "essential":True,"memory":352,"cpu":128,"secrets":secrets,
@@ -174,7 +198,7 @@ jobs:
               c,=view["containers"]
               rid=c.get("runtimeId","")
               if re.fullmatch(r"[a-f0-9]{64}",rid):
-                  read=f"docker logs {rid} 2>&1 | grep -E '^(FLOWER_CANARY_FAILED:|FLOWER_CANARY_UI_STATE:|SYNTHETIC_STAGING_CELERY_TASK_RETURNED_EXPECTED_RESULT|PRIVATE_FLOWER_AUTHENTICATED_UI_AND_SYNTHETIC_WORKER_HEARTBEAT_VERIFIED)'"
+                  read=f"docker logs {rid} 2>&1 | grep -E '^(FLOWER_CANARY_FAILED:|FLOWER_CANARY_UI_STATE:|ISOLATED_FLOWER_CANARY_BROKER_PING_VERIFIED|SYNTHETIC_STAGING_CELERY_TASK_RETURNED_EXPECTED_RESULT|PRIVATE_FLOWER_AUTHENTICATED_UI_AND_SYNTHETIC_WORKER_HEARTBEAT_VERIFIED)'"
                   ref=ssm.send_command(InstanceIds=[host["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=32,
                        Parameters={"commands":[read],"executionTimeout":["24"]},Comment="Read only exact Flower canary success marker")["Command"]["CommandId"]
                   for _ in range(16):
