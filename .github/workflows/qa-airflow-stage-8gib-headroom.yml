@@ -1,0 +1,82 @@
+name: Check Airflow deployment headroom on the existing 8 GiB staging host
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-stage-8gib-headroom.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+      - name: Read host memory samples and readiness without provisioning Airflow
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-host-check"
+          "$RUNNER_TEMP/airflow-host-check/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-host-check/bin/python" -I -u - <<'PY'
+          import re,time,boto3
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2,ssm=(boto3.client(x,region_name=region) for x in ("ecs","ec2","ssm"))
+          active=[a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          h=ecs.describe_container_instances(cluster=cluster,containerInstances=active)["containerInstances"]
+          assert len(h)==2 and all(n["agentConnected"] for n in h)
+          raw=ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in h])["Reservations"]
+          types={i["InstanceId"]:i for r in raw for i in r["Instances"]}
+          target,=[n for n in h if types[n["ec2InstanceId"]]["InstanceType"]=="t4g.large"]
+          info=types[target["ec2InstanceId"]]
+          assert not info.get("PublicIpAddress") and info["Architecture"]=="arm64"
+          reserve=next(x["integerValue"] for x in target["remainingResources"] if x["name"]=="MEMORY")
+          print("VERIFIED_PRIVATE_8_GIB_CAPACITY_MIB_UNRESERVED:",reserve)
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert web["runningCount"]==web["desiredCount"]==2
+          td=ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          keys={v["name"] for c in td["containerDefinitions"] for field in ("environment","secrets") for v in c.get(field,[])
+                if "AIRFLOW" in v["name"]}
+          print("AIRFLOW_CONFIG_NAMES:",",".join(sorted(keys)) or "none")
+          cmd=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[info["InstanceId"]],TimeoutSeconds=60,
+                    Parameters={"commands":["for i in 1 2 3 4 5 6; do awk '/^MemAvailable:/ { print int($2/1024) }' /proc/meminfo; sleep 3; done"],"executionTimeout":["35"]},
+                    Comment="Read-only Airflow headroom samples on the private Amaris ECS staging host")["Command"]["CommandId"]
+          for _ in range(20):
+              try:
+                  v=ssm.get_command_invocation(CommandId=cmd,InstanceId=info["InstanceId"])
+              except ssm.exceptions.InvocationDoesNotExist:
+                  time.sleep(3);continue
+              if v["Status"] in ("Pending","InProgress","Delayed"):
+                  time.sleep(3);continue
+              assert v["Status"]=="Success"
+              free=[int(a) for a in v["StandardOutputContent"].splitlines() if re.fullmatch(r"[0-9]+",a)]
+              assert len(free)==6
+              print("AVAILABLE_RAM_MIB_SIX_SAMPLES:",free)
+              print("MIN_RAM_MIB:",min(free))
+              break
+          else:raise SystemExit("Staging host RAM sampling incomplete")
+          assert ecs.describe_services(cluster=cluster,services=[web["serviceName"]])["services"][0]["taskDefinition"]==web["taskDefinition"]
+          print("NO_AIRFLOW_SERVICE_PUBLIC_ENDPOINT_SITE_OR_DATABASE_CHANGE")
+          PY
