@@ -1,0 +1,139 @@
+name: Verify exact approved 8/4 task memory runtime on the new private 16 GiB host
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-8-4-isolated-runtime.yml]
+permissions: {}
+jobs:
+  staging-limits-isolated:
+    concurrency: {group: amaris-staging-existing-host-resize, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+      - name: Test approved memory-limited task without public or load-balancer traffic
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/amaris-8-4"
+          "$RUNNER_TEMP/amaris-8-4/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/amaris-8-4/bin/python" -I -u - <<'PY'
+          import boto3,time,re,urllib.request
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          web,jname="amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2,ssm=(boto3.client(x,region_name=region) for x in ("ecs","ec2","ssm"))
+          pair=ecs.describe_services(cluster=cluster,services=[web,jname])["services"]
+          cur,job=(next(s for s in pair if s["serviceName"]==n) for n in (web,jname))
+          assert cur["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49") and (cur["desiredCount"],cur["runningCount"],cur["pendingCount"])==(2,2,0)
+          assert (job["desiredCount"],job["runningCount"],job["pendingCount"])==(1,1,0)
+          before={name:set(ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]) for name in (web,jname)}
+          result=ec2.describe_instances(Filters=[{"Name":"tag:AmarisReplacement","Values":["staging-private-16gib-20261212"]},
+                    {"Name":"instance-state-name","Values":["running"]}])
+          server,=[i for r in result["Reservations"] for i in r["Instances"]]
+          assert server["InstanceType"]=="t4g.xlarge" and not server.get("PublicIpAddress")
+          hosts=[a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          assert len(hosts)==2
+          info,=[i for i in ecs.describe_container_instances(cluster=cluster,containerInstances=hosts)["containerInstances"] if i["ec2InstanceId"]==server["InstanceId"]]
+          assert info["agentConnected"] and info["pendingTasksCount"]==0 and info["runningTasksCount"]==1
+          remaining=next(v["integerValue"] for v in info["remainingResources"] if v["name"]=="MEMORY")
+          assert remaining>=12500
+          td=ecs.describe_task_definition(taskDefinition="amaris-ecs-staging-alb-web:51")["taskDefinition"]
+          cfg={c["name"]:c for c in td["containerDefinitions"]}
+          assert cfg["backend"]["memory"]==8192 and cfg["frontend"]["memory"]==4096
+          assert "memoryReservation" not in cfg["backend"] and "memoryReservation" not in cfg["frontend"]
+          assert any("map $http_host $amaris_staging_host" in s for s in cfg["cms"]["command"])
+          net=cur["networkConfiguration"]["awsvpcConfiguration"]
+          network=[x for x in ec2.describe_subnets(SubnetIds=net["subnets"])["Subnets"] if x["AvailabilityZone"]==server["Placement"]["AvailabilityZone"] and x["VpcId"]==server["VpcId"]]
+          assert network
+          request={"awsvpcConfiguration":{**net,"subnets":[x["SubnetId"] for x in network],"assignPublicIp":"DISABLED"}}
+          def wait(label,seconds,check):
+              end=time.monotonic()+seconds
+              while time.monotonic()<end:
+                  answer=check()
+                  if answer:return answer
+                  time.sleep(6)
+              raise RuntimeError("Timed out: "+label)
+          def current(t):
+              one,=ecs.describe_tasks(cluster=cluster,tasks=[t])["tasks"]
+              return one
+          t=None
+          try:
+              a=ecs.start_task(cluster=cluster,containerInstances=[info["containerInstanceArn"]],taskDefinition=td["taskDefinitionArn"],
+                    networkConfiguration=request,group="amaris-stage-isolated-memory-proof",startedBy="amaris-staging-memory-proof",
+                    enableExecuteCommand=False)
+              if a["failures"]:
+                  print("ISOLATED_PLACEMENT_BLOCKED:",[r.get("reason") for r in a["failures"]])
+              assert not a["failures"]
+              rec,=a["tasks"]
+              t=rec["taskArn"]
+              assert rec["containerInstanceArn"]==info["containerInstanceArn"]
+              def terminal_or_healthy():
+                  z=current(t)
+                  return z if z["lastStatus"]=="STOPPED" or (z["lastStatus"]=="RUNNING" and z["healthStatus"]=="HEALTHY") else None
+              z=wait("isolated memory-limited ECS task",255,terminal_or_healthy)
+              assert z["lastStatus"]=="RUNNING" and z["healthStatus"]=="HEALTHY"
+              assert {c["name"] for c in z["containers"] if c["lastStatus"]=="RUNNING"}=={"backend","cms","frontend"}
+              f,=[c for c in z["containers"] if c["name"]=="frontend"]
+              assert re.fullmatch("[a-f0-9]{64}",f["runtimeId"])
+              script=r"""
+          set -eu
+          timeout --kill-after=2 20 docker exec -i __CT__ node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          for (const host of ['16.171.164.5','51.20.206.175']) {
+            for (const path of ['/health/live/','/login']) {
+              const z=await fetch('http://127.0.0.1:8080'+path, {headers:{host,'x-forwarded-proto':'https'},redirect:'manual',signal:AbortSignal.timeout(3000)});
+              assert.equal(z.status,200); await z.body.cancel();
+            }
+          }
+          console.log('MEMORY_CANDIDATE_PRIVATE_SMOKE_OK');
+          JS
+          """.replace("__CT__",f["runtimeId"])
+              cmd=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[server["InstanceId"]],TimeoutSeconds=35,
+                    Parameters={"commands":[script],"executionTimeout":["26"]},Comment="Read-only isolated staging memory candidate endpoints")["Command"]["CommandId"]
+              def probe():
+                  try:
+                      y=ssm.get_command_invocation(CommandId=cmd,InstanceId=server["InstanceId"])
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      return False
+                  return y if y["Status"] not in ("Pending","InProgress","Delayed") else False
+              result=wait("local CMS readiness and sign-in page GETs",60,probe)
+              assert result["Status"]=="Success" and "MEMORY_CANDIDATE_PRIVATE_SMOKE_OK" in result["StandardOutputContent"]
+              print("ISOLATED_TASK_HEALTHY_WITH_BACKEND_8192_MIB_AND_FRONTEND_4096_MIB")
+          finally:
+              if t and current(t)["lastStatus"]!="STOPPED":
+                  ecs.stop_task(cluster=cluster,task=t,reason="No-traffic memory proof finished")
+                  wait("only isolated task stopped",150,lambda:current(t)["lastStatus"]=="STOPPED")
+              for name,ids in before.items():
+                  assert set(ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"])==ids
+              u="https://16.171.164.5/health/live/"
+              with urllib.request.urlopen(u,timeout=10) as r:
+                  assert r.status==200 and r.geturl()==u
+              print("CLEANUP_VERIFIED; ORIGINAL_PROTECTED_STAGING_SERVICE_UNCHANGED")
+          PY
