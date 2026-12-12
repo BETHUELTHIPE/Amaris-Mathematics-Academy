@@ -55,6 +55,24 @@ jobs:
           for j in e.describe_service_deployments(serviceDeploymentArns=[v["serviceDeploymentArn"] for v in d[:2]])["serviceDeployments"]:
               b=j.get("deploymentConfiguration",{}).get("bakeTimeInMinutes")
               print("LATEST_DEPLOYMENT:",j["status"],j.get("lifecycleStage"),str(j.get("startedAt")),b,j.get("statusReason",""))
+
+          import re,time
+          log=boto3.client("logs",region_name=region)
+          for hook in s["deploymentConfiguration"].get("lifecycleHooks",[]):
+              arn=hook.get("hookTargetArn","")
+              if ":lambda:" not in arn:continue
+              function=arn.split(":function:",1)[-1].split(":",1)[0]
+              assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",function)
+              try:
+                  q=log.filter_log_events(logGroupName="/aws/lambda/"+function,startTime=int((time.time()-1100)*1000),limit=100)
+                  for ev in q.get("events",[])[:25]:
+                      m=ev["message"].lower()
+                      tags=[x for x in ("failed","test","target","healthy","unhealthy","in_progress","error","timeout","passed","succeeded","exception","wait","403","404","502","503") if x in m]
+                      if tags:
+                          print("HOOK_LOG_CLASSIFICATION:",ev["timestamp"],",".join(tags))
+                  print("HOOK_EVENT_COUNT:",len(q.get("events",[])))
+              except Exception as er:
+                  print("HOOK_LOG_ACCESS:",type(er).__name__)
           for url in ("https://16.171.164.5/health/live/","https://51.20.206.175/health/live/"):
               with urllib.request.urlopen(url,timeout=10) as r:
                   print("HTTPS_HEALTH:",r.status,r.geturl()==url)
