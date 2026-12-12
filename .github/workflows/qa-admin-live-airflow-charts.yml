@@ -1,0 +1,97 @@
+name: Django Admin charts from real Airflow runs
+on:
+  push:
+    branches: [feat/amaris-admin-live-airflow-charts]
+    paths:
+      - .github/workflows/qa-admin-live-airflow-charts.yml
+      - backend/**
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  charts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_DB: charts_django, POSTGRES_USER: qa, POSTGRES_PASSWORD: qa-only-disposable}
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U qa -d charts_django" --health-interval 5s --health-timeout 3s --health-retries 8
+    env:
+      DATABASE_URL: postgresql://qa:qa-only-disposable@127.0.0.1:5432/charts_django
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://qa:qa-only-disposable@127.0.0.1:5432/charts_airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_SCHEMA: amaris_airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "3"
+      AIRFLOW_DASHBOARD_DATABASE_URL: postgresql://amaris_airflow_dashboard_reader:qa-restricted-fixture@127.0.0.1:5432/charts_airflow
+      DJANGO_DEBUG: "true"
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: backend/requirements.txt}
+      - name: Prepare independent application and Airflow databases
+        run: |
+          pip install -r requirements.txt 'playwright==1.60.0'
+          python -m venv /tmp/airflow-charts-venv
+          /tmp/airflow-charts-venv/bin/pip install -q 'apache-airflow==3.3.2' psycopg2-binary asyncpg --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.13.txt
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("CREATE DATABASE charts_airflow")
+          with psycopg.connect(os.environ["DATABASE_URL"].replace("charts_django", "charts_airflow")) as conn:
+              conn.execute("CREATE SCHEMA amaris_airflow")
+              conn.execute("CREATE SCHEMA airflow_dashboard")
+              conn.execute("ALTER ROLE qa IN DATABASE charts_airflow SET search_path TO amaris_airflow")
+              conn.execute("CREATE ROLE amaris_airflow_dashboard_reader LOGIN PASSWORD 'qa-restricted-fixture'")
+              conn.execute("REVOKE CONNECT ON DATABASE charts_airflow FROM PUBLIC")
+              conn.execute("GRANT CONNECT ON DATABASE charts_airflow TO amaris_airflow_dashboard_reader")
+          PY
+      - name: Record genuine success and failure through Airflow
+        run: |
+          export PGOPTIONS='-c search_path=amaris_airflow'
+          export AIRFLOW_HOME=/tmp/airflow-chart-runtime
+          export AIRFLOW__CORE__DAGS_FOLDER=/tmp/airflow-chart-dags
+          mkdir -p "$AIRFLOW__CORE__DAGS_FOLDER"
+          cp tests/fixtures/airflow_chart_fixture_dags.py "$AIRFLOW__CORE__DAGS_FOLDER/"
+          airflow=/tmp/airflow-charts-venv/bin/airflow
+          "$airflow" db migrate
+          "$airflow" dags reserialize
+          stamp="$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%S+00:00)"
+          "$airflow" dags test amaris_student_accounts_watch "$stamp"
+          "$airflow" dags test private-fixture "$stamp"
+          "$airflow" dags test amaris_tutor_live_classes_watch "$stamp" || true
+      - name: Install restricted views and verify genuine outcomes reached PostgreSQL
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          from ops.shared_airflow.dashboard_views import install_views
+          with psycopg.connect(os.environ["DATABASE_URL"].replace("charts_django", "charts_airflow")) as conn:
+              install_views(conn)
+              seen = dict(conn.execute("SELECT dag_id, run_state FROM airflow_dashboard.dags_v1"))
+              assert seen == {"amaris_student_accounts_watch": "success", "amaris_tutor_live_classes_watch": "failed"}, seen
+              pairs = conn.execute("SELECT dag_id, run_state FROM airflow_dashboard.trend_v1").fetchall()
+              assert set(pairs) == set(seen.items()), pairs
+              steps = conn.execute("SELECT task_id, task_state FROM airflow_dashboard.steps_v1 WHERE dag_id = %s",
+                                   ("amaris_tutor_live_classes_watch",)).fetchall()
+              assert dict(steps)["step_02"] == "failed", steps
+          PY
+      - name: Test Django permission gates and mobile Chromium refresh
+        env:
+          AIRFLOW_CHART_ARTIFACT_DIR: /tmp/amaris-airflow-chart-evidence
+        run: |
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          test -n "$CHROME"
+          python manage.py check
+          python manage.py collectstatic --noinput
+          python manage.py test tests.test_airflow_run_charts tests.test_airflow_admin_launch tests.test_monitoring_admin --verbosity 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Airflow-admin-chart-browser-evidence
+          path: /tmp/amaris-airflow-chart-evidence/*.png
+          if-no-files-found: error

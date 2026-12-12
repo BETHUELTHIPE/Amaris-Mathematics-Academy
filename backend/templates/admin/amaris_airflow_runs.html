@@ -1,0 +1,25 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'content/airflow-runs.css' %}">{% endblock %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'content/airflow-runs.js' %}"></script>{% endblock %}
+{% block content %}
+<div class="af-runs">
+  <header class="af-hero">
+    <div><p class="af-kicker">AMARIS OPERATIONS · APACHE AIRFLOW</p>
+      <h2>Workflow execution</h2>
+      <p>Track scheduled audits, see what failed, and pinpoint the last recorded task.</p>
+    </div>
+    <a href="{% url 'admin:amaris_monitoring_home' %}">Operations dashboard</a>
+  </header>
+  <nav class="af-tabs" aria-label="Workflow audience">
+    <a href="?audience=student"{% if report.audience == 'student' %} aria-current="page"{% endif %}>Student workflows</a>
+    <a href="?audience=tutor"{% if report.audience == 'tutor' %} aria-current="page"{% endif %}>Tutor workflows</a>
+  </nav>
+  <p class="af-note">Source: Airflow run metadata. This reports audit execution, not individual student activity, attendance, purchases or tutor presence. Refreshes every 15 seconds while visible.</p>
+  <section id="af-panel" aria-label="Airflow execution results"
+    data-url="{% url 'admin:amaris_airflow_runs_panel' %}?audience={{ report.audience }}">
+    {% include "admin/amaris_airflow_runs_panel.html" %}
+  </section>
+  <p id="af-refresh-error" class="af-note" role="status" hidden>Refresh interrupted. The figures above are the last loaded view.</p>
+</div>
+{% endblock %}
