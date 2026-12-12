@@ -19,7 +19,7 @@ from identities import django_users,delete_django,airflow_user,delete_airflow
 from transport import browser_transport
 
 A,R,C="110156539003","eu-north-1","amaris-ecs-staging"
-WEB,AIR,JOBS="amaris-web-staging-stateless","amaris-staging-airflow-private","amaris-staging-singleton-jobs"
+WEB,AIR,JOBS,RELAY="amaris-web-staging-stateless","amaris-staging-airflow-private","amaris-staging-singleton-jobs","amaris-staging-airflow-private-relay"
 FAMILY,REV="amaris-staging-admin-native-monitoring-full-candidate",2
 BROWSER_TEST=Path("acceptance/staging_monitor_private_browser.py").resolve()
 
@@ -30,9 +30,9 @@ def client(n):
 
 assert client("sts").get_caller_identity()["Account"]==A
 ecs,ec2,ssm,logs=(client(n) for n in ("ecs","ec2","ssm","logs"))
-names=[WEB,AIR,JOBS]
+names=[WEB,AIR,JOBS,RELAY]
 services={s["serviceName"]:s for s in ecs.describe_services(cluster=C,services=names)["services"]}
-for n,r,count in ((WEB,":56",2),(AIR,":2",1),(JOBS,":19",1)):
+for n,r,count in ((WEB,":56",2),(AIR,":2",1),(JOBS,":19",1),(RELAY,":1",1)):
     assert services[n]["taskDefinition"].endswith(r)
     assert (services[n]["desiredCount"],services[n]["runningCount"],services[n]["pendingCount"])==(count,count,0)
 web=services[WEB]
@@ -67,7 +67,7 @@ assert len(live)==2 and len({t["containerInstanceArn"] for t in live})==2 and al
 placed=[(t,*host_for(t)) for t in live]
 placed.sort(key=lambda values:bool(values[2].get("PublicIpAddress")),reverse=True)
 assert bool(placed[0][2].get("PublicIpAddress")) and not bool(placed[1][2].get("PublicIpAddress"))
-air,=tasks(AIR)
+air,=tasks(RELAY)
 _,airhost=host_for(air)
 airrid=runtime(air,"airflow")
 basehost=placed[0][2]["InstanceId"]
