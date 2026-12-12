@@ -27,7 +27,7 @@ from rest_framework.response import Response
 from .math_activity_bank import grade_items, make_items, passes, topics, tracks
 from .math_activity_models import MathTutorActivity as Activity
 from .math_activity_review import MathActivityReview, mark_on_hold
-from .math_tutor_assets import MathTutorAsset
+from .math_tutor_assets import MathTutorAsset, MathTutorGeneration
 from .math_tutor_quota import _clock
 from .math_tutor_vault import assets_bucket, aws_storage, build_key, private_source, s3
 from .math_tutor_views import MathTutorBase, SALT, Unavailable, prepare_document, provider, reserve_usage
@@ -115,7 +115,12 @@ def _ready_lesson(rows):
         generation__activity_id=OuterRef("pk"), student_id=OuterRef("student_id"),
         kind=MathTutorAsset.Kind.LESSON, status=MathTutorAsset.Status.READY,
     )
-    return rows.annotate(correction_video_ready=Exists(ready))
+    scope = MathTutorGeneration.objects.filter(activity_id=OuterRef("pk"), student_id=OuterRef("student_id"))
+    result = rows.annotate(correction_video_ready=Exists(ready), correction_video_requested=Exists(scope))
+    if getattr(settings, "AMARIS_MATH_CLASSROOM_WATCH_ENABLED", False):
+        result = result.annotate(correction_video_started=Exists(ready.filter(classroom_watch__isnull=False)),
+                                 correction_video_watched=Exists(ready.filter(classroom_watch__finished_at__isnull=False)))
+    return result
 
 
 def _summary(row, *, show_questions=False):
@@ -132,6 +137,9 @@ def _summary(row, *, show_questions=False):
                 "submitted_on_time": row.started_at <= row.submitted_at <= row.deadline_at if row.submitted_at else None,
                 "photo_id": str(row.submitted_photo_id) if row.submitted_photo_id else None,
                 "correction_video_ready": getattr(row, "correction_video_ready", False),
+                "correction_video_requested": getattr(row, "correction_video_requested", False),
+                "correction_video_started": getattr(row, "correction_video_started", False),
+                "correction_video_watched": getattr(row, "correction_video_watched", False),
             },
             "passed": None if row.marked_at is None else passes(row.earned_marks, row.possible_marks)}
     review = getattr(row, "mark_review", None)
