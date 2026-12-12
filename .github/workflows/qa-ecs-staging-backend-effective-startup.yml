@@ -1,0 +1,108 @@
+name: Locate effective Django startup override on staging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-backend-effective-startup.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+      - name: Compare exact task overrides, Docker startup, and Gunicorn process flags safely
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ecs-effective-startup"
+          "$RUNNER_TEMP/ecs-effective-startup/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/ecs-effective-startup/bin/python" -I -u - <<'PY'
+          import boto3,time,re,json
+          from urllib.request import urlopen
+          region,account,cl="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ssm=(boto3.client(x,region_name=region) for x in ("ecs","ssm"))
+          service,=ecs.describe_services(cluster=cl,services=["amaris-web-staging-stateless"])["services"]
+          print("RUNNING_STAGING_WEB:",service["taskDefinition"].rsplit("/",1)[1],service["desiredCount"],service["runningCount"],service["pendingCount"])
+          tasks=ecs.describe_tasks(cluster=cl,tasks=ecs.list_tasks(cluster=cl,serviceName=service["serviceName"],desiredStatus="RUNNING")["taskArns"])["tasks"]
+          candidates=[t for t in tasks if t["lastStatus"]=="RUNNING" and t["healthStatus"]=="HEALTHY" and t["taskDefinitionArn"]==service["taskDefinition"]]
+          assert candidates
+          task=candidates[0]
+          for v in task.get("overrides",{}).get("containerOverrides",[]):
+              if v.get("name")=="backend":
+                  print("BACKEND_TASK_OVERRIDE_KEYS:",sorted(v),sorted(r.get("name","") for r in v.get("environment",[]) if r.get("name","") in ("DJANGO_ALLOWED_HOSTS","DJANGO_CSRF_TRUSTED_ORIGINS","GUNICORN_CMD_ARGS")))
+          c,=[x for x in task["containers"] if x["name"]=="backend"]
+          assert re.fullmatch(r"[a-f0-9]{64}",c["runtimeId"])
+          n,=ecs.describe_container_instances(cluster=cl,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+          script=r"""
+          set -eu
+          docker inspect __ID__ | python3 -c '
+          import json,sys,re
+          a,=json.load(sys.stdin)
+          cfg=a["Config"]
+          for field,v in (("entrypoint",cfg.get("Entrypoint")),("cmd",cfg.get("Cmd")),("actual-path",a.get("Path")),("actual-args",a.get("Args"))):
+              s=json.dumps(v)
+              print("STARTUP_SHAPE:",field,"old_ip",s.count("16.171.164.5"),"new_ip",s.count("51.20.206.175"),
+                    "host_flag",s.count("DJANGO_ALLOWED_HOSTS"),"csrf_flag",s.count("DJANGO_CSRF_TRUSTED_ORIGINS"),
+                    "literal_sh_paths",re.findall(r"/(?:app|usr/local/bin)/[A-Za-z0-9_./-]+[.]sh",s))
+          for v in cfg.get("Env",[]):
+              key,_,value=v.partition("=")
+              if key in ("DJANGO_ALLOWED_HOSTS","DJANGO_CSRF_TRUSTED_ORIGINS","GUNICORN_CMD_ARGS"):
+                  print("DOCKER_ENV_PRESENCE:",key,"old", "16.171.164.5" in value,"new","51.20.206.175" in value,
+                        "contains_django_host_flag","DJANGO_ALLOWED_HOSTS" in value)
+          print("MOUNT_TARGET_SHAPES:", [x["Destination"] for x in a.get("Mounts",[]) if x.get("Destination","").startswith(("/app","/run","/etc","/usr/local/"))])
+          '
+          docker exec -i __ID__ python - <<'D'
+          from pathlib import Path
+          cmd=Path("/proc/1/cmdline").read_bytes()
+          for label,value in (("gunicorn",b"gunicorn"),("env_host_flag",b"DJANGO_ALLOWED_HOSTS"),("oldip",b"16.171.164.5"),("newip",b"51.20.206.175")):
+              print("MASTER_ARG_MARKER:",label,value in cmd)
+          D
+          """.replace("__ID__",c["runtimeId"])
+          cmd=ssm.send_command(InstanceIds=[n["ec2InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=35,
+             Parameters={"commands":[script],"executionTimeout":["25"]},Comment="Read only effective origin startup metadata on a single verified staging task")["Command"]["CommandId"]
+          for _ in range(14):
+              try:
+                  r=ssm.get_command_invocation(CommandId=cmd,InstanceId=n["ec2InstanceId"])
+              except ssm.exceptions.InvocationDoesNotExist:
+                  time.sleep(3);continue
+              if r["Status"] in ("Pending","InProgress","Delayed"):
+                  time.sleep(3);continue
+              assert r["Status"]=="Success"
+              for l in r["StandardOutputContent"].splitlines():
+                  if l.startswith(("STARTUP_SHAPE:","MOUNT_TARGET_SHAPES:","DOCKER_ENV_PRESENCE:","MASTER_ARG_MARKER:")):
+                      print(l)
+              break
+          else:raise SystemExit("Startup diagnostic did not complete")
+          url="https://16.171.164.5/health/live/"
+          with urlopen(url,timeout=12) as r:assert r.status==200 and r.geturl()==url
+          print("ORIGINAL_STAGING_HEALTHY; NO_LIVE_CONFIG_CHANGE")
+          PY
