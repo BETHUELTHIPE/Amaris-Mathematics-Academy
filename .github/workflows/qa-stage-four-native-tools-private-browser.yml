@@ -84,7 +84,23 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Verify the native Airflow shell and real DAG data with the exact revision 3 Viewer session
+      - name: Wait for the exact private HTTPS candidate registration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=045513b0863ec6e0472c546c42b8d35b23d066ad
+          for i in $(seq 1 24); do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha")"
+            state="$(jq -r '.workflow_runs[] | select(.path==".github/workflows/ops-stage-all-native-monitor-routes-candidate.yml") | (.status + ":" + (.conclusion // ""))' <<<"$result")"
+            case "$state" in
+              completed:success) exit 0 ;;
+              completed:*) exit 1 ;;
+            esac
+            sleep 6
+          done
+          exit 1
+      - name: Verify the native Airflow shell and DAG data with the exact revision 4 Viewer session
         run: |
           set -euo pipefail
           umask 077
