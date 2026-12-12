@@ -71,8 +71,8 @@ jobs:
           python -m venv "$work/venv"
           "$work/venv/bin/python" -m pip install --quiet 'boto3==1.44.22' 'psycopg[binary]==3.3.4'
           curl -fsS --connect-timeout 8 --max-time 20 https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem -o "$work/rds.pem"
-          curl -fsS --connect-timeout 8 --max-time 20 "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/767f858c54aea18f33f49e43f6837dee14dc27dc/deploy/aws/airflow-stage/metadata.py" -o metadata.py
-          test "$(git hash-object metadata.py)" = 'b22e32714e55e090bc049cc6f9373d978cb84ded'
+          curl -fsS --connect-timeout 8 --max-time 20 "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/c7b2f3683b14752fcd0d29c8327d7aa21d0cbf59/deploy/aws/airflow-stage/metadata.py" -o metadata.py
+          test "$(git hash-object metadata.py)" = '05e37e9e800a01efe73a8a08b73da3b3540e22f4'
       - name: Create and verify the dedicated database, then remove temporary access
         run: |
           set -euo pipefail
@@ -182,7 +182,11 @@ jobs:
                       def airflow_db(dbname):
                           assert dbname==m.DATABASE
                           return psycopg.connect(**conf,dbname=dbname,user=m.ROLE,password=stored["password"])
-                      m.provision(root,admin_db,airflow_db,stored["password"])
+                      def stage(value):
+                          global gate
+                          gate=value
+                          print("METADATA_SETUP_STEP:",value)
+                      m.provision(root,admin_db,airflow_db,stored["password"],stage)
                   print("VERIFIED_AIRFLOW_ONLY_METADATA_DB_AND_DEDICATED_LOGIN")
           except Exception as ex:
               # Connection and SQL errors may include private identifiers or user-supplied data.
@@ -192,7 +196,8 @@ jobs:
           finally:
               try:
                   if rule is not None:
-                      ec2.revoke_security_group_ingress(GroupId=group,SecurityGroupRuleIds=[rule])
+                      removed=ec2.revoke_security_group_ingress(GroupId=group,SecurityGroupRuleIds=[rule])
+                      assert removed.get("Return") is True
                       print("TEMPORARY_RDS_PRIVATE_RULE_REMOVED")
               finally:
                   if proc and proc.poll() is None:
