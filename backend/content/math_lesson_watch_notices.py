@@ -6,7 +6,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from .math_activity_review import mark_on_hold
@@ -69,7 +69,7 @@ def send_watch_notices(*, now=None, limit=20):
         due, asset__student__is_active=True, asset__status="ready", asset__kind="lesson",
         asset__generation__activity__isnull=False, asset__generation__activity__status="final",
     ).exclude(email_fingerprint="").select_related("asset__student", "asset__generation__activity")
-    ids = list(eligible_rows.order_by("-finished_at", "pk").values_list("pk", flat=True)[:max(1, min(limit, 50))])
+    ids = list(eligible_rows.order_by(F("finished_at").desc(nulls_last=True), "pk").values_list("pk", flat=True)[:max(1, min(limit, 50))])
     sent = 0
     for pk in ids:
         with transaction.atomic():
