@@ -84,7 +84,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Verify all four consoles and the private Airflow sign-in fix on exact revision 3
+      - name: Verify the native Airflow shell and real DAG data with the exact revision 3 Viewer session
         run: |
           set -euo pipefail
           umask 077
