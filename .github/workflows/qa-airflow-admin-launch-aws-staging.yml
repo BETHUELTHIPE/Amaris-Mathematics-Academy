@@ -103,10 +103,10 @@ jobs:
           from contextlib import redirect_stdout
           from pathlib import Path
           from tempfile import TemporaryDirectory
-          from airflow.models.dagbag import DagBag
+          from airflow.dag_processing.dagbag import DagBag
           from ops.shared_airflow.workflow_catalog import CATALOG,STATES
           file=Path("backend/ops/shared_airflow/ecs-dags/amaris_workflow_audits.py").resolve()
-          bag=DagBag(dag_folder=str(file),include_examples=False)
+          bag=DagBag(dag_folder=str(file),safe_mode=False)
           assert not bag.import_errors,bag.import_errors
           count=0
           for role,streams in CATALOG.items():
