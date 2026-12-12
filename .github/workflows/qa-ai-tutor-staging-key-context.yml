@@ -84,6 +84,26 @@ jobs:
                     "boundary=" + str(result.get("PermissionsBoundaryDecisionDetail", {}).get("AllowedByPermissionsBoundary", "not reported")),
                     "matched_types=" + (",".join(sorted({r["SourcePolicyType"] for r in result.get("MatchedStatements", [])})) or "none"))
           print("IAM_SIMULATION_ONLY; NETWORK, FULL_SESSION_CONTEXT, AND ECS STARTUP NOT TESTED")
+          import json
+          narrow_allow = json.dumps({"Version": "2012-10-17", "Statement": [{
+              "Effect": "Allow", "Action": action, "Resource": target,
+          }]})
+          other = target.rsplit("-", 1)[0] + "-Qa0001"
+          assert target != other
+          for request_action, test_resource, label in [
+              (action, target, "EXACT_SECRET_GET"),
+              (action, other, "OTHER_ARN_GET"),
+              ("secretsmanager:PutSecretValue", target, "EXACT_SECRET_WRITE"),
+          ]:
+              common = {"PolicySourceArn": role, "ActionNames": [request_action],
+                        "ResourceArns": [test_resource], "ContextEntries": context}
+              base, = iam.simulate_principal_policy(**common)["EvaluationResults"]
+              draft, = iam.simulate_principal_policy(**common, PolicyInputList=[narrow_allow])["EvaluationResults"]
+              print("DRAFT_ONLY", label, base["EvalDecision"] + " -> " + draft["EvalDecision"])
+              if label == "EXACT_SECRET_GET":
+                  assert draft["EvalDecision"] == "allowed"
+              else:
+                  assert draft["EvalDecision"] == base["EvalDecision"]
           final, = ecs.describe_services(cluster=cluster, services=[web])["services"]
           assert final["taskDefinition"] == service["taskDefinition"] and final["runningCount"] == service["runningCount"]
           print("UNCHANGED:", task["family"] + ":" + str(task["revision"]))
