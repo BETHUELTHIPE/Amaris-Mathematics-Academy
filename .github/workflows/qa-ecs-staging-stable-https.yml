@@ -1,0 +1,92 @@
+name: Check for an existing stable AWS staging HTTPS route
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-stable-https.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+      - name: Inspect stage ALB, regional certificates and verified public DNS metadata
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          region,account="eu-north-1","110156539003"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,elb,acm=(boto3.client(s,region_name=region) for s in ("ecs","elbv2","acm"))
+          app,=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"]
+          groups=[e["targetGroupArn"] for e in app["loadBalancers"]]
+          t=elb.describe_target_groups(TargetGroupArns=groups)["TargetGroups"]
+          ars=sorted({a for g in t for a in g["LoadBalancerArns"]})
+          l=elb.describe_load_balancers(LoadBalancerArns=ars)["LoadBalancers"]
+          people={r["DNSName"].lower().rstrip(".") for r in l}
+          for a in ars:
+              protocols={r["Protocol"] for p in elb.get_paginator("describe_listeners").paginate(LoadBalancerArn=a) for r in p["Listeners"]}
+              print("STAGING_ALB_PROTOCOLS:",",".join(sorted(protocols)))
+          try:
+              certs=[v for p in acm.get_paginator("list_certificates").paginate(CertificateStatuses=["ISSUED"]) for v in p["CertificateSummaryList"]]
+              print("STOCKHOLM_ISSUED_ACM_COUNT:",len(certs))
+              print("ISSUED_AMARIS_OR_STAGING_ACM_COUNT:",sum("amaris" in c["DomainName"].lower() or "staging" in c["DomainName"].lower() for c in certs))
+          except ClientError as e:
+              print("ACM_READ_UNAVAILABLE:",e.response["Error"]["Code"])
+          try:
+              route=boto3.client("route53",region_name="us-east-1")
+              zones=[z for p in route.get_paginator("list_hosted_zones").paginate() for z in p["HostedZones"] if not z["Config"]["PrivateZone"]]
+              print("RELATED_PUBLIC_HOSTED_ZONES:",sum("amaris" in z["Name"].lower() for z in zones))
+              linked=[]
+              for z in zones:
+                  if "amaris" not in z["Name"].lower() and not any(c.get("DomainName","").lstrip("*.").endswith(z["Name"].rstrip(".")) for c in locals().get("certs",[])):
+                      continue
+                  for p in route.get_paginator("list_resource_record_sets").paginate(HostedZoneId=z["Id"]):
+                      for r in p["ResourceRecordSets"]:
+                          values=[r.get("AliasTarget",{}).get("DNSName","")]+[x["Value"] for x in r.get("ResourceRecords",[])]
+                          if any(v.lower().rstrip(".").removeprefix("dualstack.") in people for v in values):
+                              linked.append(r["Type"])
+              print("RELATED_PUBLIC_DNS_LINKED_TO_STAGE_ALB:",len(linked))
+          except ClientError as e:
+              print("ROUTE53_READ_UNAVAILABLE:",e.response["Error"]["Code"])
+          try:
+              cf=boto3.client("cloudfront",region_name="us-east-1")
+              matched=[]
+              for p in cf.get_paginator("list_distributions").paginate():
+                  matched += [d for d in p.get("DistributionList",{}).get("Items",[]) if d["Enabled"] and
+                              any(o["DomainName"].lower().rstrip(".") in people for o in d.get("Origins",{}).get("Items",[]))]
+              print("ENABLED_CLOUDFRONT_TO_STAGE_ALB:",len(matched))
+          except ClientError as e:
+              print("CLOUDFRONT_READ_UNAVAILABLE:",e.response["Error"]["Code"])
+          print("NO_DNS_CERT_OR_ROUTING_CHANGES")
+          PY
