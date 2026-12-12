@@ -1,0 +1,119 @@
+name: Cache only the tested dashboard image on both existing staging ECS hosts
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-cache-tested-dashboard-image.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Warm the sealed ECR digest without touching the running site or auth state
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/dashboard-cache"
+          "$RUNNER_TEMP/dashboard-cache/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/dashboard-cache/bin/python" -I -u - <<'PY'
+          import boto3,re,time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          aws=lambda n:boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm,ecr=(aws(n) for n in ("ecs","ec2","ssm","ecr"))
+          web="amaris-web-staging-stateless"
+          s,=ecs.describe_services(cluster=cluster,services=[web])["services"]
+          assert s["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:53")
+          assert (s["desiredCount"],s["runningCount"],s["pendingCount"])==(2,2,0)
+          ids=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
+          running=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+          assert len(running)==2 and all((t["taskDefinitionArn"],t["lastStatus"],t["healthStatus"])==(s["taskDefinition"],"RUNNING","HEALTHY") for t in running)
+          ci={t["containerInstanceArn"] for t in running}
+          assert len(ci)==2
+          hosts=[n["ec2InstanceId"] for n in ecs.describe_container_instances(cluster=cluster,containerInstances=list(ci))["containerInstances"]
+                 if n["agentConnected"] and n["status"]=="ACTIVE"]
+          assert len(hosts)==2
+          details=[i for r in ec2.describe_instances(InstanceIds=hosts)["Reservations"] for i in r["Instances"]]
+          assert all(i["InstanceType"]=="t4g.xlarge" for i in details)
+          assert {x["Value"] for i in details for x in i.get("Tags",[]) if x["Key"]=="AmarisReplacement"}=={
+              "staging-public-16gib-20261212","staging-private-16gib-20261212"}
+          t=ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"]
+          rollback,=[c["image"] for c in t["containerDefinitions"] if c["name"]=="backend"]
+          assert re.fullmatch(r"110156539003[.]dkr[.]ecr[.]eu-north-1[.]amazonaws[.]com/amaris-staging-frontend@sha256:[a-f0-9]{64}",rollback)
+          digest="sha256:fb41bc2d60a9a5493ceade31ff7389b788f40ee277146345a692904d474dd245"
+          scan=ecr.describe_image_scan_findings(repositoryName="amaris-staging-frontend",imageId={"imageDigest":digest})
+          assert scan["imageScanStatus"]["status"]=="COMPLETE"
+          counts=scan.get("imageScanFindings",{}).get("findingSeverityCounts",{})
+          assert not any(counts.get(n,0) for n in ("HIGH","CRITICAL"))
+          script=r"""
+          set -eu
+          current='__ROLLBACK__'
+          image='110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend@sha256:fb41bc2d60a9a5493ceade31ff7389b788f40ee277146345a692904d474dd245'
+          registry='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
+          test "$(docker image inspect --format '{{.Architecture}}' "$current")" = arm64
+          available=$(df -P /var/lib/docker | awk 'NR==2 {print $4}')
+          test "$available" -gt 6000000
+          if docker image inspect "$image" >/dev/null 2>&1; then
+              echo DASHBOARD_IMAGE_ALREADY_CACHED
+          else
+              access=$(mktemp -d)
+              trap 'rm -rf "$access"' EXIT
+              chmod 700 "$access"
+              export DOCKER_CONFIG="$access"
+              export AWS_PAGER=''
+              test "$(aws sts get-caller-identity --query Account --output text)" = '110156539003'
+              aws ecr get-login-password --region eu-north-1 | docker login --username AWS --password-stdin "$registry" >/dev/null 2>&1
+              if ! timeout 780 docker pull "$image" >"$access/pull.log" 2>&1; then
+                  grep -iqE 'timeout|timed out|deadline' "$access/pull.log" && echo DASHBOARD_PULL_TIMEOUT
+                  grep -iqE 'no space|disk quota' "$access/pull.log" && echo DASHBOARD_PULL_DISK_LIMIT
+                  grep -iqE 'forbidden|unauthorized|access denied' "$access/pull.log" && echo DASHBOARD_PULL_AUTH_DENIED
+                  exit 1
+              fi
+          fi
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          test "$(docker image inspect --format '{{.Architecture}}' "$current")" = arm64
+          echo DASHBOARD_IMAGE_AND_ROLLBACK_BOTH_READY
+          """.replace("__ROLLBACK__",rollback)
+          cmd=ssm.send_command(InstanceIds=hosts,DocumentName="AWS-RunShellScript",TimeoutSeconds=860,
+                     Parameters={"commands":[script],"executionTimeout":["830"]},
+                     Comment="Cache only the approved dashboard image on both current EC2 hosts")["Command"]["CommandId"]
+          pending=set(hosts)
+          for _ in range(174):
+              for i in tuple(pending):
+                  try:r=ssm.get_command_invocation(CommandId=cmd,InstanceId=i)
+                  except ssm.exceptions.InvocationDoesNotExist:continue
+                  if r["Status"] in ("Pending","InProgress","Delayed"):continue
+                  for line in r["StandardOutputContent"].splitlines():
+                      if line.startswith("DASHBOARD_"):print(line)
+                  assert r["Status"]=="Success" and "DASHBOARD_IMAGE_AND_ROLLBACK_BOTH_READY" in r["StandardOutputContent"]
+                  pending.remove(i)
+              if not pending:break
+              time.sleep(5)
+          else:raise TimeoutError("Image cache check did not finish")
+          print("BOTH_CURRENT_16_GIB_HOSTS_WARM; RUNNING_SITE_UNCHANGED")
+          PY
