@@ -1,0 +1,116 @@
+name: Preflight approved private ECS staging host replacement
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-host-replacement-preflight.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+      - name: Verify exact EC2 shape, launch authorization and HTTPS endpoint options
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import base64
+          import json
+          import re
+          import boto3
+          from botocore.exceptions import ClientError
+          region, account, cluster = "eu-north-1", "110156539003", "amaris-ecs-staging"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs, ec2, lb = (boto3.client(s, region_name=region) for s in ("ecs","ec2","elbv2"))
+          arns = [a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          assert len(arns)==2
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          assert all(h["agentConnected"] and h["status"]=="ACTIVE" for h in hosts)
+          raw=ec2.describe_instances(InstanceIds=[h["ec2InstanceId"] for h in hosts])
+          candidates=[x for r in raw["Reservations"] for x in r["Instances"]]
+          old,=[x for x in candidates if x["Placement"]["AvailabilityZone"]=="eu-north-1a"]
+          other,=[x for x in candidates if x!=old]
+          assert old["InstanceType"]=="t4g.small" and old["Architecture"]=="arm64" and old["RootDeviceType"]=="ebs"
+          assert other.get("PublicIpAddress")=="16.171.164.5" and not old.get("PublicIpAddress")
+          assert not any(t["Key"]=="aws:autoscaling:groupName" for t in old.get("Tags",[]))
+          assert old.get("IamInstanceProfile",{}).get("Arn","").startswith(f"arn:aws:iam::{account}:instance-profile/")
+          print("PRIVATE_SOURCE:", old["Placement"]["AvailabilityZone"],old["InstanceType"],old["Architecture"])
+          old_user_data=ec2.describe_instance_attribute(InstanceId=old["InstanceId"],Attribute="userData").get("UserData",{}).get("Value","")
+          decoded=base64.b64decode(old_user_data).decode(errors="replace")
+          print("SOURCE_BOOT_SHAPE:",json.dumps({
+              "has_ecs_cluster_config":bool(re.search(r"ECS_CLUSTER\s*=\s*amaris-ecs-staging\b",decoded)),
+              "mentions_ecs_config":"/etc/ecs/ecs.config" in decoded,"uses_cfn_signal":"cfn-signal" in decoded,
+              "uses_docker_config":"/etc/docker" in decoded,
+              "ecs_custom_keys":sorted(set(re.findall(r"\b(ECS_[A-Z0-9_]+)\s*=",decoded))-{"ECS_CLUSTER"}),
+          },sort_keys=True))
+          image,=ec2.describe_images(ImageIds=[old["ImageId"]])["Images"]
+          print("SOURCE_AMI:", "aws_owned", image.get("ImageOwnerAlias")=="amazon",
+                "ecs_optimized", "ecs" in image.get("Name","").lower(), "arm64", image["Architecture"]=="arm64")
+          assert image.get("ImageOwnerAlias")=="amazon" and "ecs" in image.get("Name","").lower()
+          assert image["Architecture"]=="arm64" and image["State"]=="available"
+          root,=[v for v in old["BlockDeviceMappings"] if v["DeviceName"]==old["RootDeviceName"]]
+          vol,=ec2.describe_volumes(VolumeIds=[root["Ebs"]["VolumeId"]])["Volumes"]
+          print("SOURCE_VOLUME:",vol["Size"],vol["VolumeType"],"encrypted",vol["Encrypted"],"additional_volumes",len(old["BlockDeviceMappings"])-1)
+          assert len(old["BlockDeviceMappings"])==1 and vol["VolumeType"] in ("gp2","gp3")
+          app,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert (app["desiredCount"],app["runningCount"],app["pendingCount"])==(2,2,0)
+          for entry in app["loadBalancers"]:
+              group,=lb.describe_target_groups(TargetGroupArns=[entry["targetGroupArn"]])["TargetGroups"]
+              listener_protocols={x["Protocol"] for balancer in group["LoadBalancerArns"]
+                                  for p in lb.get_paginator("describe_listeners").paginate(LoadBalancerArn=balancer) for x in p["Listeners"]}
+              print("CURRENT_ALB_PROTOCOLS:",",".join(sorted(listener_protocols)))
+          profile=old["IamInstanceProfile"]["Arn"]
+          args={
+              "ImageId":old["ImageId"],"InstanceType":"t4g.large","MinCount":1,"MaxCount":1,
+              "IamInstanceProfile":{"Arn":profile},
+              "UserData":"#!/bin/bash\nset -eu\ninstall -d /etc/ecs\nprintf '%s\\n' ECS_CLUSTER=amaris-ecs-staging >> /etc/ecs/ecs.config\n",
+              "NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":old["SubnetId"],
+                                    "Groups":[g["GroupId"] for g in old["SecurityGroups"]],
+                                    "AssociatePublicIpAddress":False,"DeleteOnTermination":True}],
+              "MetadataOptions":{"HttpTokens":"required","HttpEndpoint":"enabled",
+                                 "HttpPutResponseHopLimit":old["MetadataOptions"]["HttpPutResponseHopLimit"]},
+              "BlockDeviceMappings":[{"DeviceName":old["RootDeviceName"],"Ebs":{
+                  "VolumeSize":vol["Size"],"VolumeType":"gp3","Encrypted":True,"DeleteOnTermination":True}}],
+              "TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"amaris-ecs-staging-private-8gib"},
+                   {"Key":"AmarisReplacement","Value":"staging-private-8gib-20261212"}]}],
+          }
+          try:
+              ec2.run_instances(DryRun=True,**args)
+          except ClientError as e:
+              code=e.response["Error"]["Code"]
+              print("REPLACEMENT_LAUNCH_DRY_RUN:",code)
+              if code!="DryRunOperation":
+                  raise SystemExit("Blocked: EC2 replacement launch was not authorized in dry run")
+          else:
+              raise SystemExit("Unexpected EC2 dry run result")
+          print("NO_NEW_HOST_NO_DRAIN_NO_DEPLOYMENT")
+          PY
