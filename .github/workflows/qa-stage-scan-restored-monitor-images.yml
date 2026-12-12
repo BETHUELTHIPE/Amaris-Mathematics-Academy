@@ -1,0 +1,77 @@
+name: Verify exact ARM64 images recovered for existing-host monitoring
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-scan-restored-monitor-images.yml]
+permissions: {}
+jobs:
+  build-staging-dashboard:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Seal and scan the ARM64 console images in the existing staging repository
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = '110156539003'
+          reg='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
+          repo='amaris-staging-frontend'
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
+          flower="$reg/$repo@sha256:d4adcd956772b023413fea16f0bc83c6646b94485295274648656a5b21e53e1f"
+          for name in grafana prometheus flower; do
+            case "$name" in
+              grafana) source='grafana/grafana@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101' ;;
+              prometheus) source='prom/prometheus@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9' ;;
+              flower) source="$flower" ;;
+            esac
+            docker pull --platform linux/arm64 "$source" >/dev/null
+            test "$(docker image inspect --format '{{.Architecture}}' "$source")" = arm64
+            tag="existing-monitor-$name-$GITHUB_RUN_ID"
+            docker tag "$source" "$reg/$repo:$tag"
+            docker push "$reg/$repo:$tag" >/dev/null
+            hash="$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+            [[ "$hash" =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "SEALED_MONITOR_IMAGE $name $hash"
+            printf '%s %s\n' "$name" "$hash" >> "$RUNNER_TEMP/monitor-image-digests"
+            aws ecr start-image-scan --repository-name "$repo" --image-id imageDigest="$hash" >/dev/null 2>&1 || true
+          done
+          fail=0
+          while read -r name hash; do
+            ready=0
+            for attempt in $(seq 1 30); do
+              if results="$(aws ecr describe-image-scan-findings --repository-name "$repo" --image-id imageDigest="$hash" 2>/dev/null)"; then
+                if jq -e '.imageScanStatus.status == "COMPLETE"' <<<"$results" >/dev/null; then ready=1; break; fi
+              fi
+              sleep 8
+            done
+            if (( !ready )); then echo "MONITOR_IMAGE_SCAN_NOT_COMPLETE $name"; fail=1; continue; fi
+            echo "MONITOR_IMAGE_SCAN_COUNTS $name $(jq -c '.imageScanFindings.findingSeverityCounts' <<<"$results")"
+            if ! jq -e '((.imageScanFindings.findingSeverityCounts.HIGH // 0)+(.imageScanFindings.findingSeverityCounts.CRITICAL // 0)) == 0' <<<"$results" >/dev/null; then
+              fail=1
+            fi
+          done < "$RUNNER_TEMP/monitor-image-digests"
+          if (( fail )); then echo 'Some legacy images did not pass the release scan'; exit 1; fi
