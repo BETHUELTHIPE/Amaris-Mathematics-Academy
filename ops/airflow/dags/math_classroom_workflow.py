@@ -34,6 +34,14 @@ def prune_presence(*, dag_run, **_):
     )
 
 
+def audit_viewing(*, dag_run, **_):
+    if getattr(dag_run.run_type, "value", dag_run.run_type) != "scheduled":
+        raise ValueError("Only scheduled Classroom audit runs are accepted.")
+    root = Path(os.environ["AMARIS_DJANGO_BACKEND_DIR"]).resolve(strict=True)
+    subprocess.run([sys.executable, str(root / "manage.py"), "audit_math_lesson_watch"],
+                   cwd=root, check=True, timeout=110)
+
+
 with DAG(
     dag_id="amaris_math_classroom_workflow_v1",
     schedule=CronDataIntervalTimetable("*/15 * * * *", timezone="Africa/Johannesburg"),
@@ -54,5 +62,11 @@ with DAG(
         python_callable=prune_presence,
         do_xcom_push=False,
         show_return_value_in_logs=False,
+        execution_timeout=timedelta(minutes=2),
+    )
+    PythonOperator(
+        task_id="audit_correction_video_progress",
+        task_display_name="STEP · Check correction video and notification evidence",
+        python_callable=audit_viewing, do_xcom_push=False, show_return_value_in_logs=False,
         execution_timeout=timedelta(minutes=2),
     )
