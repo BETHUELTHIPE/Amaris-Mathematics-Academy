@@ -1,0 +1,113 @@
+name: Verify the numbered dashboard image through the exact staging boot wrapper
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-numbered-dashboard-wrapper.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 9
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Check actual Gunicorn startup, both trusted IP addresses, CSS and the admin boundary
+        run: |
+          set -euo pipefail
+          python -u - <<'PY'
+          import json,os,re,subprocess,time
+          def aws(*args):
+              return json.loads(subprocess.check_output(["aws",*args,"--output","json"]))
+          region,aid,cl="eu-north-1","110156539003","amaris-ecs-staging"
+          assert aws("sts","get-caller-identity")["Account"]==aid
+          web,air=(next(v for v in aws("ecs","describe-services","--cluster",cl,"--services",s)["services"] if v["serviceName"]==s)
+              for s in ("amaris-web-staging-stateless","amaris-staging-airflow-private"))
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:53")
+          assert air["taskDefinition"].endswith("/amaris-staging-airflow-private:2")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          assert (air["desiredCount"],air["runningCount"],air["pendingCount"])==(1,1,0)
+          t=aws("ecs","describe-task-definition","--task-definition",web["taskDefinition"])["taskDefinition"]
+          c,=[v for v in t["containerDefinitions"] if v["name"]=="backend"]
+          assert c["memory"]==8192 and t["networkMode"]=="awsvpc"
+          argv=[*[v for v in c.get("entryPoint",[]) if v],*c["command"]]
+          assert argv[:2]==["/bin/sh","-ec"] and "AMARIS_RUNTIME_ENV" in argv[2]
+          assert "AMARIS_STAGING_WEB_ALLOWED_HOSTS" in argv[2] and 'exec "$@"' in argv[2]
+          assert argv[4:]==["/app/entrypoint.sh","gunicorn","amaris_cms.asgi:application","--config","/app/gunicorn.conf.py"]
+          registry=f"{aid}.dkr.ecr.{region}.amazonaws.com"
+          repo="amaris-staging-frontend"
+          digest="sha256:fb41bc2d60a9a5493ceade31ff7389b788f40ee277146345a692904d474dd245"
+          image=f"{registry}/{repo}@{digest}"
+          scan=aws("ecr","describe-image-scan-findings","--repository-name",repo,"--image-id","imageDigest="+digest)
+          assert scan["imageScanStatus"]["status"]=="COMPLETE"
+          severity=scan.get("imageScanFindings",{}).get("findingSeverityCounts",{})
+          assert severity.get("CRITICAL",0)==severity.get("HIGH",0)==0
+          ecr=subprocess.check_output(["aws","ecr","get-login-password","--region",region])
+          subprocess.run(["docker","login","--username","AWS","--password-stdin",registry],input=ecr,stdout=subprocess.DEVNULL,check=True)
+          subprocess.run(["docker","pull",image],check=True,stdout=subprocess.DEVNULL)
+          assert subprocess.check_output(["docker","image","inspect","--format","{{.Architecture}}",image],text=True).strip()=="arm64"
+          env=dict(os.environ)
+          env.update(
+              DJANGO_DEBUG="true",AIRFLOW_UI_ENABLED="false",WEB_CONCURRENCY="1",
+              AMARIS_RUNTIME_ENV="DJANGO_ALLOWED_HOSTS=16.171.164.5\nDJANGO_CSRF_TRUSTED_ORIGINS=https://16.171.164.5\n",
+              AMARIS_STAGING_WEB_ALLOWED_HOSTS="16.171.164.5,51.20.206.175",
+              AMARIS_STAGING_WEB_CSRF_ORIGINS="https://16.171.164.5,https://51.20.206.175",
+              AMARIS_SHARED_CELERY_BROKER_URL="redis://127.0.0.1:6379/0",AMARIS_SHARED_CELERY_RESULT_BACKEND="redis://127.0.0.1:6379/0",
+              AMARIS_SHARED_DJANGO_CACHE_URL="redis://127.0.0.1:6379/1",AMARIS_SHARED_DJANGO_PUBLIC_CACHE_URL="redis://127.0.0.1:6379/2")
+          test_variables=[k for k in env if k in {"DJANGO_DEBUG","AIRFLOW_UI_ENABLED","WEB_CONCURRENCY","AMARIS_RUNTIME_ENV"}
+                          or k.startswith(("AMARIS_STAGING_WEB_","AMARIS_SHARED_"))]
+          test=r'''
+          import http.client
+          for host in ("16.171.164.5","51.20.206.175","untrusted.example"):
+              cases=(("/health/live/",400),) if host=="untrusted.example" else (
+                  ("/health/live/",200),("/static/content/workflow-steps.css",200),
+                  ("/admin/monitoring/student-workflows/",302),("/admin/monitoring/tutor-workflows/",302),
+                  ("/admin/monitoring/airflow-access/",403))
+              for path,want in cases:
+                  conn=http.client.HTTPConnection("127.0.0.1",8000,timeout=4)
+                  conn.request("GET",path,headers={"Host":host,"X-Forwarded-Host":host,"X-Forwarded-Proto":"https"})
+                  response=conn.getresponse()
+                  body=response.read()
+                  assert response.status==want,(path,response.status,want)
+                  if path.endswith("workflow-steps.css"):assert b"amaris-step-track" in body
+                  if want==302:assert "/admin/login/" in response.getheader("location","")
+                  conn.close()
+          '''
+          name="amaris-numbered-dashboard-gunicorn-fixture"
+          cmd=["docker","run","-d","--network","none","--name",name,"--entrypoint","/bin/sh"]+[item for k in test_variables for item in ("-e",k)]+[image,*argv[1:]]
+          try:
+              subprocess.run(cmd,env=env,check=True,capture_output=True)
+              for _ in range(45):
+                  result=subprocess.run(["docker","exec",name,"python","-c",test],capture_output=True)
+                  if not result.returncode:break
+                  time.sleep(1)
+              else:
+                  raise SystemExit(result.stderr.decode().splitlines()[-1])
+              print("ARMS_STAGING_LAUNCHER_VERIFIED_DUAL_ORIGINS_CSS_AND_ADMIN_GATE")
+          finally:
+              subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          print("NO_WEBSITE_DATABASE_OR_SERVICE_CHANGES")
+          PY
