@@ -1,0 +1,159 @@
+name: Reconnect only the staging Celery worker to the fresh queue
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-reconnect-worker-fresh-queue.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    concurrency: {group: amaris-staging-worker-fresh-queue, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Roll the actual worker to empty DB 14, without Celery Beat or any old queue replay
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/fresh-worker"
+          "$RUNNER_TEMP/fresh-worker/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/fresh-worker/bin/python" -u - <<'PY'
+          import boto3,copy,signal,time,re
+          from urllib.parse import urlsplit
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n): return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,iam,ssm=(svc(n) for n in ("ecs","iam","ssm"))
+          name="amaris-staging-singleton-jobs"
+          def inventory():
+              out=ecs.describe_services(cluster=cluster,services=[name,"amaris-web-staging-stateless","amaris-staging-airflow-private"])
+              assert not out["failures"]
+              return {s["serviceName"]:s for s in out["services"]}
+          before=inventory()
+          worker=before[name]
+          assert worker["taskDefinition"].endswith(":15")
+          assert (worker["desiredCount"],worker["runningCount"],worker["pendingCount"])==(1,1,0)
+          web=before["amaris-web-staging-stateless"]
+          assert web["taskDefinition"].endswith(":55") and (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          air=before["amaris-staging-airflow-private"]
+          assert air["taskDefinition"].endswith(":2") and air["runningCount"]==1
+          assert worker["deploymentController"]["type"]=="ECS"
+          assert worker["deploymentConfiguration"].get("strategy","ROLLING")=="ROLLING"
+          old=worker["taskDefinition"]
+          original=ecs.describe_task_definition(taskDefinition=old)["taskDefinition"]
+          api=ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
+          def clean(t):return {k:copy.deepcopy(v) for k,v in t.items() if k in api and k!="tags"}
+          body=clean(original)
+          named={c["name"]:c for c in body["containerDefinitions"]}
+          assert set(named)=={"celery-worker","celery-beat"} and not named["celery-worker"].get("dependsOn")
+          body["containerDefinitions"]=[named["celery-worker"]]
+          role=iam.get_role(RoleName="amaris-staging-jobs-valkey-recovery-exec")["Role"]
+          assert role["Arn"]!=body["executionRoleArn"]
+          body["executionRoleArn"]=role["Arn"]
+          refs={"AMARIS_SHARED_DJANGO_CACHE_URL":"django-cache-url","AMARIS_SHARED_DJANGO_PUBLIC_CACHE_URL":"public-cache-url",
+                "AMARIS_SHARED_CELERY_BROKER_URL":"celery-broker-fresh-url","AMARIS_SHARED_CELERY_RESULT_BACKEND":"celery-result-backend",
+                "AMARIS_SHARED_VALKEY_CA":"trusted-ca"}
+          cfg=named["celery-worker"]["secrets"]
+          assert len([v for v in cfg if v["name"] in refs])==len(refs)
+          path="/amaris/staging/valkey-recovery/v1/"
+          basearn=f"arn:aws:ssm:{region}:{account}:parameter{path}"
+          fresh=ssm.get_parameter(Name=path+"celery-broker-fresh-url",WithDecryption=True)["Parameter"]["Value"]
+          assert urlsplit(fresh).scheme=="rediss" and urlsplit(fresh).path=="/14"
+          for v in cfg:
+              if v["name"] in refs:v["valueFrom"]=basearn+refs[v["name"]]
+          deployed=ecs.register_task_definition(**body)["taskDefinition"]
+          assert [c["name"] for c in deployed["containerDefinitions"]]==["celery-worker"]
+          assert deployed["executionRoleArn"]==role["Arn"]
+          target=deployed["taskDefinitionArn"]
+          print("FRESH_WORKER_REVISION",target.rsplit("/",1)[1])
+          def check_private(task):
+              c,=[c for c in task["containers"] if c["name"]=="celery-worker"]
+              rid=c["runtimeId"]
+              assert re.fullmatch(r"[a-f0-9]{64}",rid)
+              host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+              i=host["ec2InstanceId"]
+              script=r"""
+          set -eu
+          timeout 27 docker exec -i __RUNTIME__ python -u - <<'PROBE'
+          import os,urllib.parse
+          from pathlib import Path
+          prefix=(b"CELERY_BROKER_URL=",b"CELERY_RESULT_BACKEND=",b"SSL_CERT_FILE=",b"DJANGO_SETTINGS_MODULE=")
+          for pair in Path("/proc/1/environ").read_bytes().split(b"\x00"):
+              if pair.startswith(prefix):
+                  k,val=pair.split(b"=",1)
+                  os.environ[k.decode()]=val.decode()
+          url=os.environ["CELERY_BROKER_URL"]
+          parsed=urllib.parse.urlsplit(url)
+          assert parsed.scheme=="rediss" and parsed.path=="/14"
+          from celery import Celery
+          app=Celery("stage-readonly-probe",broker=url)
+          app.conf.broker_transport_options={"socket_timeout":4,"socket_connect_timeout":4}
+          hello=app.control.ping(timeout=6)
+          assert len(hello)==1 and all(any(v.get("ok")=="pong" for v in entry.values()) for entry in hello)
+          print("ACTUAL_STAGING_WORKER_CELERY_PING_PASSED_FRESH_DB14")
+          PROBE
+          """.replace("__RUNTIME__",rid)
+              ref=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=40,
+                   Parameters={"commands":[script],"executionTimeout":["34"]},Comment="Read-only ping of the actual staging worker on fresh broker DB 14")["Command"]["CommandId"]
+              for _ in range(24):
+                  try:result=ssm.get_command_invocation(InstanceId=i,CommandId=ref)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if result["Status"] in ("Pending","Delayed","InProgress"):time.sleep(2);continue
+                  if result["Status"]=="Success" and "ACTUAL_STAGING_WORKER_CELERY_PING_PASSED_FRESH_DB14" in result["StandardOutputContent"]:
+                      print("ACTUAL_STAGING_WORKER_CELERY_PING_PASSED_FRESH_DB14")
+                      return
+                  error=result.get("StandardErrorContent","")
+                  print("WORKER_PROBE_CATEGORY",result["Status"],[x for x in ("AssertionError","Timeout","OperationalError","ConnectionError","KeyError") if x in error])
+                  raise RuntimeError("Fresh worker failed authenticated ping")
+              raise TimeoutError("Fresh Celery worker ping did not complete")
+          started=False
+          def stop(*_):raise InterruptedError("cancel fresh worker activation")
+          signal.signal(signal.SIGTERM,stop)
+          signal.signal(signal.SIGINT,stop)
+          try:
+              started=True
+              ecs.update_service(cluster=cluster,service=name,taskDefinition=target)
+              for _ in range(88):
+                  now=inventory()
+                  assert now["amaris-web-staging-stateless"]["taskDefinition"]==web["taskDefinition"]
+                  assert now["amaris-staging-airflow-private"]["taskDefinition"]==air["taskDefinition"]
+                  app=now[name]
+                  if app["taskDefinition"]==target and (app["desiredCount"],app["runningCount"],app["pendingCount"])==(1,1,0) and len(app["deployments"])==1 and app["deployments"][0].get("rolloutState")=="COMPLETED":
+                      ids=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+                      t,=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+                      assert t["taskDefinitionArn"]==target and t["healthStatus"]=="HEALTHY"
+                      check_private(t)
+                      break
+                  time.sleep(6)
+              else:raise TimeoutError("Worker could not stabilize on existing staging capacity")
+              print("WORKER_LIVE_ON_FRESH_QUEUE;CELERY_BEAT_OFF;OLD_QUEUE_DO_NOT_REPLAY")
+          except BaseException:
+              if started:
+                  ecs.update_service(cluster=cluster,service=name,desiredCount=0)
+                  print("WORKER_SAFELY_HELD_AT_ZERO_AFTER_FAILED_GATE;BEAT_WAS_NOT_RESTARTED")
+              raise
+          PY
