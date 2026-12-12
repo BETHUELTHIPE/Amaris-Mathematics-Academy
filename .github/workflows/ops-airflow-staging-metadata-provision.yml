@@ -1,0 +1,202 @@
+name: Provision only the approved Airflow staging metadata database
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-airflow-staging-metadata-provision.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    concurrency: {group: amaris-airflow-staging-metadata, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Install signed AWS Session Manager tooling in the disposable runner
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/amaris-airflow-meta"
+          mkdir -p "$work/gpg"
+          cd "$work"
+          export GNUPGHOME="$work/gpg"
+          cat > signer.asc <<'KEY'
+          -----BEGIN PGP PUBLIC KEY BLOCK-----
+          
+          mFIEZ5ERQxMIKoZIzj0DAQcCAwQjuZy+IjFoYg57sLTGhF3aZLBaGpzB+gY6j7Ix
+          P7NqbpXyjVj8a+dy79gSd64OEaMxUb7vw/jug+CfRXwVGRMNtIBBV1MgU1NNIFNl
+          c3Npb24gTWFuYWdlciA8c2Vzc2lvbi1tYW5hZ2VyLXBsdWdpbi1zaWduZXJAYW1h
+          em9uLmNvbT4gKEFXUyBTeXN0ZW1zIE1hbmFnZXIgU2Vzc2lvbiBNYW5hZ2VyIFBs
+          dWdpbiBMaW51eCBTaWduZXIgS2V5KYkBAAQQEwgAqAUCZ5ERQ4EcQVdTIFNTTSBT
+          ZXNzaW9uIE1hbmFnZXIgPHNlc3Npb24tbWFuYWdlci1wbHVnaW4tc2lnbmVyQGFt
+          YXpvbi5jb20+IChBV1MgU3lzdGVtcyBNYW5hZ2VyIFNlc3Npb24gTWFuYWdlciBQ
+          bHVnaW4gTGludXggU2lnbmVyIEtleSkWIQR5WWNxJM4JOtUB1HosTUr/b2dX7gIe
+          AwIbAwIVCAAKCRAsTUr/b2dX7rO1AQCa1kig3lQ78W/QHGU76uHx3XAyv0tfpE9U
+          oQBCIwFLSgEA3PDHt3lZ+s6m9JLGJsy+Cp5ZFzpiF6RgluR/2gA861M=
+          =2DQm
+          -----END PGP PUBLIC KEY BLOCK-----
+          KEY
+          gpg --batch --import signer.asc
+          fingerprint="$(gpg --batch --with-colons --fingerprint 2C4D4AFF6F6757EE | awk -F: '$1=="fpr" {print $10;exit}')"
+          test "$fingerprint" = '7959637124CE093AD501D47A2C4D4AFF6F6757EE'
+          base='https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb'
+          curl -fsS --connect-timeout 8 --max-time 30 "$base" -o plugin.deb
+          curl -fsS --connect-timeout 8 --max-time 15 "$base.sig" -o plugin.sig
+          gpg --batch --verify plugin.sig plugin.deb
+          sudo dpkg -i plugin.deb
+          python -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install --quiet 'boto3==1.44.22' 'psycopg[binary]==3.3.4'
+          curl -fsS --connect-timeout 8 --max-time 20 https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem -o "$work/rds.pem"
+          curl -fsS --connect-timeout 8 --max-time 20 "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/767f858c54aea18f33f49e43f6837dee14dc27dc/deploy/aws/airflow-stage/metadata.py" -o metadata.py
+          test "$(git hash-object metadata.py)" = 'b22e32714e55e090bc049cc6f9373d978cb84ded'
+      - name: Create and verify the dedicated database, then remove temporary access
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/amaris-airflow-meta"
+          cd "$work"
+          "$work/venv/bin/python" -u - <<'PY'
+          import contextlib,io,json,os,re,secrets,signal,socket,subprocess,tempfile,time
+          import boto3,psycopg
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          import metadata as m
+          region,aid,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          name="/amaris/staging/airflow/metadata"
+          config=Config(connect_timeout=5,read_timeout=12,retries={"max_attempts":1})
+          def svc(n):return boto3.client(n,region_name=region,config=config)
+          assert svc("sts").get_caller_identity()["Account"]==aid
+          ec2,ecs,rds,ssm,sm=(svc(n) for n in ("ec2","ecs","rds","ssm","secretsmanager"))
+          ruby,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert ruby["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:53")
+          assert (ruby["desiredCount"],ruby["runningCount"],ruby["pendingCount"])==(2,2,0)
+          rr=ec2.describe_instances(Filters=[
+              {"Name":"tag:AmarisReplacement","Values":["staging-private-16gib-20261212"]},
+              {"Name":"instance-state-name","Values":["running"]}])["Reservations"]
+          host,=[i for r in rr for i in r["Instances"]]
+          assert not host.get("PublicIpAddress") and host["InstanceType"]=="t4g.xlarge"
+          import ipaddress
+          source=ipaddress.ip_address(host["PrivateIpAddress"])
+          vpc,=ec2.describe_vpcs(VpcIds=[host["VpcId"]])["Vpcs"]
+          assert source.is_private and source in ipaddress.ip_network(vpc["CidrBlock"])
+          db,=[x for p in rds.get_paginator("describe_db_instances").paginate() for x in p["DBInstances"]
+               if "amaris" in x["DBInstanceIdentifier"].lower() and "staging" in x["DBInstanceIdentifier"].lower()
+               and x["DBSubnetGroup"]["VpcId"]==host["VpcId"] and x["Engine"]=="postgres"]
+          assert not db["PubliclyAccessible"] and db["StorageEncrypted"] and db["DBInstanceStatus"]=="available"
+          assert db["BackupRetentionPeriod"]>=7 and db["Endpoint"]["Port"]==5432
+          group,=[s["VpcSecurityGroupId"] for s in db["VpcSecurityGroups"] if s["Status"]=="active"]
+          security,=ec2.describe_security_groups(GroupIds=[group])["SecurityGroups"]
+          assert security["VpcId"]==host["VpcId"]
+          assert not any(x.get("CidrIp")=="0.0.0.0/0" for p in security["IpPermissions"]
+              if p.get("IpProtocol")=="-1" or p.get("FromPort",0)<=5432<=p.get("ToPort",0) for x in p.get("IpRanges",[]))
+          endpoint=db["Endpoint"]["Address"]
+          master=db["MasterUserSecret"]
+          assert master["SecretStatus"]=="active" and re.fullmatch(r"[a-z0-9.-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+          ref=master["SecretArn"]
+          assert ref.startswith(f"arn:aws:secretsmanager:{region}:{aid}:secret:rds!")
+          if sm.describe_secret(SecretId=ref).get("DeletedDate"):raise ValueError("RDS admin secret is not active")
+          cidr=str(source)+"/32"
+          port=15439
+          args={"host":[endpoint],"portNumber":["5432"],"localPortNumber":[str(port)]}
+          perm={"IpProtocol":"tcp","FromPort":5432,"ToPort":5432,"IpRanges":[
+              {"CidrIp":cidr,"Description":"Temporary approved Amaris Airflow metadata setup"}]}
+          gate="tunnel authorization"
+          proc=None
+          rule=None
+          def cancelled(*_):raise InterruptedError("Provisioning cancelled")
+          signal.signal(signal.SIGTERM,cancelled)
+          signal.signal(signal.SIGINT,cancelled)
+          try:
+              with tempfile.TemporaryFile() as session_log:
+                  proc=subprocess.Popen(
+                    ["aws","ssm","start-session","--target",host["InstanceId"],"--document-name","AWS-StartPortForwardingSessionToRemoteHost",
+                     "--parameters",json.dumps(args),"--region",region],
+                    stdout=session_log,stderr=session_log,start_new_session=True)
+                  for _ in range(20):
+                      if proc.poll() is not None:raise PermissionError("SSM forwarding not available")
+                      session_log.seek(0)
+                      if b"Waiting for connections" in session_log.read():break
+                      time.sleep(1)
+                  else:raise TimeoutError("SSM did not establish a private tunnel")
+                  print("PRIVATE_SSM_TUNNEL_ESTABLISHED")
+                  gate="temporary RDS network rule"
+                  reply=ec2.authorize_security_group_ingress(GroupId=group,IpPermissions=[perm])
+                  row,=reply["SecurityGroupRules"]
+                  rule=row["SecurityGroupRuleId"]
+                  assert row.get("CidrIpv4")==cidr and row.get("GroupId")==group
+                  gate="verified PostgreSQL TLS"
+                  cmd=["openssl","s_client","-starttls","postgres","-connect",f"127.0.0.1:{port}","-servername",endpoint,
+                       "-verify_hostname",endpoint,"-verify_return_error","-CAfile","rds.pem","-brief"]
+                  for _ in range(4):
+                      try:
+                          t=subprocess.run(cmd,input=b"",capture_output=True,timeout=10,check=False)
+                          if b"Verification: OK" in t.stdout+t.stderr:break
+                      except subprocess.TimeoutExpired:pass
+                      time.sleep(2)
+                  else:raise RuntimeError("PostgreSQL TLS identity was not verified")
+                  print("PRIVATE_RDS_TLS_HOSTNAME_VERIFIED")
+                  gate="AWS-managed RDS administrator access"
+                  admin=json.loads(sm.get_secret_value(SecretId=ref)["SecretString"])
+                  assert admin["username"]==db["MasterUsername"]
+                  conf=dict(host=endpoint,hostaddr="127.0.0.1",port=port,sslmode="verify-full",sslrootcert=os.path.abspath("rds.pem"),
+                            connect_timeout=6,options="-c statement_timeout=20000 -c lock_timeout=4000")
+                  def admin_db(dbname,**kw):
+                      return psycopg.connect(**conf,dbname=dbname,user=admin["username"],password=admin["password"],**kw)
+                  gate="dedicated database and role"
+                  with admin_db("postgres",autocommit=True) as root:
+                      try:
+                          val=ssm.get_parameter(Name=name,WithDecryption=True)["Parameter"]
+                          assert val["Type"]=="SecureString"
+                          stored=json.loads(val["Value"])
+                      except ssm.exceptions.ParameterNotFound:
+                          assert m.scope_is_unused(root),"Refusing to reset an existing database/login"
+                          stored={"database":m.DATABASE,"username":m.ROLE,"schema":m.SCHEMA,"host":endpoint,
+                                  "password":secrets.token_urlsafe(39)}
+                          ssm.put_parameter(Name=name,Value=json.dumps(stored),Type="SecureString",Tier="Standard",Overwrite=False,
+                              Description="Private Amaris Airflow staging metadata runtime only")
+                      assert (stored["host"],stored["database"],stored["username"],stored["schema"])==(endpoint,m.DATABASE,m.ROLE,m.SCHEMA)
+                      def airflow_db(dbname):
+                          assert dbname==m.DATABASE
+                          return psycopg.connect(**conf,dbname=dbname,user=m.ROLE,password=stored["password"])
+                      m.provision(root,admin_db,airflow_db,stored["password"])
+                  print("VERIFIED_AIRFLOW_ONLY_METADATA_DB_AND_DEDICATED_LOGIN")
+          except Exception as ex:
+              # Connection and SQL errors may include private identifiers or user-supplied data.
+              code=(ex.response["Error"]["Code"] if isinstance(ex,ClientError) else getattr(ex,"sqlstate",None))
+              print("FAILED_GATE:",gate,type(ex).__name__,code or "")
+              raise SystemExit(1) from None
+          finally:
+              try:
+                  if rule is not None:
+                      ec2.revoke_security_group_ingress(GroupId=group,SecurityGroupRuleIds=[rule])
+                      print("TEMPORARY_RDS_PRIVATE_RULE_REMOVED")
+              finally:
+                  if proc and proc.poll() is None:
+                      os.killpg(proc.pid,signal.SIGTERM)
+                      with contextlib.suppress(subprocess.TimeoutExpired):proc.wait(timeout=6)
+          print("NO_STUDENT_DB_CHANGES_OR_AIRFLOW_UI_DEPLOYMENT")
+          PY
