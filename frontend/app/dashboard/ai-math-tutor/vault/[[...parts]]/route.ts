@@ -1,4 +1,4 @@
-import { getVerifiedStudentAccessToken, getVerifiedStudentMediaToken } from "@/lib/auth";
+import { getVerifiedStudentRequestToken } from "@/lib/auth";
 import { boundedBody } from "@/lib/library-http";
 import { LibraryError } from "@/lib/library-api";
 import { requestStudentMathVault } from "@/lib/student-api";
@@ -38,7 +38,7 @@ async function requestVault(request: Request, props: Props, method: "GET" | "POS
     return error("Sign in to the student dashboard to view this file.", 403);
   }
   try {
-    const token = watch ? await getVerifiedStudentMediaToken() : await getVerifiedStudentAccessToken();
+    const token = await getVerifiedStudentRequestToken();
     if (!token) return error("Sign in with your verified student account.", 401);
     const mime = request.headers.get("content-type")?.split(";")[0];
     if (method === "PUT" && mime !== "application/octet-stream" || method === "POST" && root && mime !== "application/json") {

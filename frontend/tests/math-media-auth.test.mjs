@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { after, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { hasTutorRequestAuthentication } from "../lib/math-tutor-auth-path.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const fixture = globalThis.__mathMediaAuthFixture = {};
@@ -34,7 +35,7 @@ const vite = await createServer({
     },
   }],
 });
-const { getVerifiedStudentMediaToken } = await vite.ssrLoadModule("/lib/auth.ts");
+const { getVerifiedStudentRequestToken } = await vite.ssrLoadModule("/lib/auth.ts");
 beforeEach(() => {
   fixture.received = [];
   fixture.session = { access_token: "fictional-access-token", user: { id: "fictional-owner" } };
@@ -49,20 +50,32 @@ after(async () => {
 });
 
 test("range authentication verifies the exact token once on the authoritative server", async () => {
-  assert.equal(await getVerifiedStudentMediaToken(), "fictional-access-token");
+  assert.equal(await getVerifiedStudentRequestToken(), "fictional-access-token");
   assert.deepEqual(fixture.received, ["fictional-access-token"]);
 });
 
 test("missing cookies, mismatched subjects, unverified emails and rejected tokens all fail closed", async () => {
   fixture.session = null;
-  assert.equal(await getVerifiedStudentMediaToken(), null);
+  assert.equal(await getVerifiedStudentRequestToken(), null);
   assert.deepEqual(fixture.received, []);
   fixture.session = { access_token: "fictional-access-token", user: { id: "fictional-owner" } };
   fixture.user = { id: "another-account", email_confirmed_at: "2026-01-01" };
-  assert.equal(await getVerifiedStudentMediaToken(), null);
+  assert.equal(await getVerifiedStudentRequestToken(), null);
   fixture.user = { id: "fictional-owner", email_confirmed_at: null };
-  assert.equal(await getVerifiedStudentMediaToken(), null);
+  assert.equal(await getVerifiedStudentRequestToken(), null);
   fixture.user.email_confirmed_at = "2026-01-01";
   fixture.error = { message: "Fixture rejection" };
-  assert.equal(await getVerifiedStudentMediaToken(), null);
+  assert.equal(await getVerifiedStudentRequestToken(), null);
+});
+
+
+
+test("only Tutor APIs that perform their own authentication skip the page session refresh", () => {
+  const root = "/dashboard/ai-math-tutor";
+  for (const path of [root + "/vault", root + "/vault/fixture/watch", root + "/activities", root + "/activities/fixture/pdf"]) {
+    assert.equal(hasTutorRequestAuthentication(path), true);
+  }
+  for (const path of [root, root + "/solve", root + "/guardian", root + "/vault-elsewhere", "/dashboard/library"]) {
+    assert.equal(hasTutorRequestAuthentication(path), false);
+  }
 });
