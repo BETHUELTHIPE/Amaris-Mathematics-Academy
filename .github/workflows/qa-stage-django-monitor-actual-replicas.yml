@@ -1,0 +1,129 @@
+name: Check current Django monitoring and private metrics on both ECS replicas
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-django-monitor-actual-replicas.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify actual read-only private monitor health from each Django replica
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-audit"
+          "$RUNNER_TEMP/monitor-audit/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-audit/bin/python" -u - <<'PY'
+          import boto3,time,re
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=(svc(n) for n in ("ecs","ssm"))
+          name="amaris-web-staging-stateless"
+          web,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:56")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          ids=ecs.list_tasks(cluster=cluster,serviceName=name)["taskArns"]
+          assert len(ids)==2
+          tasks=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+          for i,row in enumerate(tasks,1):
+              assert row["healthStatus"]=="HEALTHY"
+              backend,=[c for c in row["containers"] if c["name"]=="backend"]
+              rid=backend["runtimeId"]
+              assert re.fullmatch(r"[a-f0-9]{64}",rid)
+              host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+              script=r"""
+          set -eu
+          timeout 50 docker exec -i __CONTAINER__ python -u - <<'AUDIT'
+          import os
+          from pathlib import Path
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          # Only import the monitor-specific runtime env. Never print any values.
+          prefixes=(b"MONITORING_",b"AIRFLOW_",b"AMARIS_ADMIN_AWS_REGION=")
+          for v in Path("/proc/1/environ").read_bytes().split(b"\x00"):
+              if v.startswith(prefixes) and b"=" in v:
+                  k,value=v.split(b"=",1)
+                  os.environ[k.decode()]=value.decode()
+          import django
+          django.setup()
+          from amaris_cms.monitoring_admin import _airflow_ui_url,_aws_monitoring_links
+          from amaris_cms.monitoring_status import monitor_statuses
+          print("MONITOR_READY:",[(s["name"],s["status"]) for s in monitor_statuses()])
+          print("AIRFLOW_NATIVE_OPERATOR_LINK_CONFIGURED:",bool(_airflow_ui_url()))
+          print("AWS_CONSOLE_LINKS_CONFIGURED:",[row["title"] for row in _aws_monitoring_links()])
+          from amaris_cms.airflow_runs import snapshot
+          print("AIRFLOW_DAG_METADATA_STATE:",snapshot()["state"])
+          import urllib.request,urllib.error,socket
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          requestor=urllib.request.build_opener(NoRedirect())
+          for port,path in ((8000,"/metrics"),(8080,"/metrics"),(8080,"/admin/monitoring/")):
+              request=urllib.request.Request(f"http://127.0.0.1:{port}"+path,headers={"Host":"localhost","X-Forwarded-Proto":"https"})
+              try:
+                  with requestor.open(request,timeout=4) as response:
+                      data=response.read(512000)
+                      print("PRIVATE_METRICS_ROUTE:",port,path,response.status,b"django_" in data and b"# HELP" in data)
+              except urllib.error.HTTPError as e:
+                  print("PRIVATE_METRICS_ROUTE:",port,path,e.code,False)
+              except (OSError,ValueError) as e:
+                  print("PRIVATE_METRICS_ROUTE:",port,path,type(e).__name__,False)
+          from django.urls import get_resolver
+          def scan(resolver,prefix=""):
+              for p in resolver.url_patterns:
+                  route=prefix+str(p.pattern)
+                  if hasattr(p,"url_patterns"):
+                      scan(p,route)
+                  elif route.startswith("admin/") and any(n in route for n in ("monitor","workflow","operations","telemetry")):
+                      print("DJANGO_MONITOR_ROUTE:",route)
+          scan(get_resolver())
+          with socket.socket() as s:
+              s.settimeout(1)
+              try:
+                  address=socket.gethostbyname(socket.gethostname())
+                  s.connect((address,8000))
+                  print("BACKEND_METRICS_PRIVATE_ENI_LISTENER:",True)
+              except OSError:
+                  print("BACKEND_METRICS_PRIVATE_ENI_LISTENER:",False)
+          AUDIT
+          """.replace("__CONTAINER__",rid)
+              ihost=host["ec2InstanceId"]
+              command=ssm.send_command(InstanceIds=[ihost],DocumentName="AWS-RunShellScript",TimeoutSeconds=60,
+                  Parameters={"commands":[script],"executionTimeout":["55"]},Comment="Read-only admin monitoring health and availability")["Command"]["CommandId"]
+              for _ in range(32):
+                  try: value=ssm.get_command_invocation(CommandId=command,InstanceId=ihost)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if value["Status"] in {"Pending","InProgress","Delayed"}:time.sleep(2);continue
+                  assert value["Status"]=="Success"
+                  print("REPLICA:",i)
+                  for line in value["StandardOutputContent"].splitlines():
+                      if line.startswith(("MONITOR_READY:","AIRFLOW_NATIVE_OPERATOR_LINK_CONFIGURED:","AWS_CONSOLE_LINKS_CONFIGURED:","AIRFLOW_DAG_METADATA_STATE:","PRIVATE_METRICS_ROUTE:","DJANGO_MONITOR_ROUTE:","BACKEND_METRICS_PRIVATE_ENI_LISTENER:")):print(line)
+                  break
+              else:raise RuntimeError("Read-only runtime check timed out")
+          PY
