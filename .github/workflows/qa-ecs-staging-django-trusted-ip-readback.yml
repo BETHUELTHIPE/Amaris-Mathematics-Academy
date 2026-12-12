@@ -1,0 +1,101 @@
+name: Read the staging Django trusted host policy without changes
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-django-trusted-ip-readback.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+      - name: Check Django host and CSRF policy on the exact candidate without secrets or settings changes
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/django-host-readback"
+          "$RUNNER_TEMP/django-host-readback/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/django-host-readback/bin/python" -I -u - <<'PY'
+          import boto3,re,time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ssm=(boto3.client(s,region_name=region) for s in ("ecs","ssm"))
+          ids=ecs.list_tasks(cluster=cluster,serviceName="amaris-web-staging-stateless",desiredStatus="RUNNING")["taskArns"]
+          all=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+          rows=[t for t in all if t["taskDefinitionArn"].endswith("/amaris-ecs-staging-alb-web:51") and t["healthStatus"]=="HEALTHY"]
+          assert rows,"No healthy exact candidate available to inspect"
+          t=rows[0]
+          c,=[x for x in t["containers"] if x["name"]=="backend" and x["lastStatus"]=="RUNNING"]
+          assert re.fullmatch("[a-f0-9]{64}",c["runtimeId"])
+          n,=ecs.describe_container_instances(cluster=cluster,containerInstances=[t["containerInstanceArn"]])["containerInstances"]
+          script=r"""
+          set -eu
+          docker exec -i __ID__ python - <<'DIAG'
+          import os, urllib.request, urllib.error
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          from django.conf import settings
+          from django.http.request import validate_host
+          allowed=settings.ALLOWED_HOSTS
+          trust=settings.CSRF_TRUSTED_ORIGINS
+          print("HOST_POLICY:",len(allowed),validate_host("16.171.164.5",allowed),
+                validate_host("51.20.206.175",allowed),"*" in allowed)
+          print("CSRF_POLICY:",len(trust),"https://16.171.164.5" in trust,"https://51.20.206.175" in trust)
+          for port in (8000,8080):
+              for host in ("16.171.164.5","51.20.206.175"):
+                  url=f"http://127.0.0.1:{port}/health/live/"
+                  req=urllib.request.Request(url,headers={"Host":host,"X-Forwarded-Proto":"https"})
+                  try:
+                      with urllib.request.urlopen(req,timeout=4) as q:
+                          print("LOCAL_HEALTH:",port,host,q.status)
+                  except urllib.error.HTTPError as e:
+                      print("LOCAL_HEALTH:",port,host,e.code)
+                  except urllib.error.URLError as e:
+                      print("LOCAL_ERROR:",port,host,type(e.reason).__name__)
+          DIAG
+          """.replace("__ID__",c["runtimeId"])
+          r=ssm.send_command(InstanceIds=[n["ec2InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=45,
+                  Parameters={"commands":[script],"executionTimeout":["30"]},Comment="Read-only Django origin policy health trace on staged memory candidate")
+          cmd=r["Command"]["CommandId"]
+          for _ in range(16):
+              try:
+                  row=ssm.get_command_invocation(CommandId=cmd,InstanceId=n["ec2InstanceId"])
+              except ssm.exceptions.InvocationDoesNotExist:
+                  time.sleep(3);continue
+              if row["Status"] in ("Pending","InProgress","Delayed"):
+                  time.sleep(3);continue
+              print("HOST_TRACE_RESULT:",row["Status"])
+              for l in row["StandardOutputContent"].splitlines():
+                  if l.startswith(("HOST_POLICY:","CSRF_POLICY:","LOCAL_HEALTH:","LOCAL_ERROR:")):
+                      print(l)
+              break
+          else:raise SystemExit("Host readback timed out")
+          print("NO_POLICY_CHANGE")
+          PY
