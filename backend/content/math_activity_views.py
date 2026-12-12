@@ -33,6 +33,7 @@ from .models import StudentRecord
 
 LIMIT = 5
 MINUTES = 12
+PROGRESS_DAYS = 30
 
 
 class Unreadable(APIException):
@@ -184,6 +185,29 @@ class ActivityBase(MathTutorBase):
         return get_object_or_404(Activity.objects.select_related("student", "mark_review").filter(student=self.student), pk=activity)
 
 
+def _recent_progress(rows, day):
+    """Summarise eligible marks without reading any photo, rubric or correction."""
+    start = day - timedelta(days=PROGRESS_DAYS - 1)
+    eligible = rows.filter(
+        day__range=(start, day), status=Activity.Status.FINAL, possible_marks__gt=0,
+    ).exclude(mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED))
+    records = eligible.order_by("-marked_at", "-pk").values_list(
+        "track", "level", "topic", "earned_marks", "possible_marks",
+    )[:PROGRESS_DAYS * LIMIT]
+    by_topic = {}
+    for track, level, topic, earned, possible in records:
+        met = passes(earned, possible)
+        if (track, level, topic) not in by_topic:
+            by_topic[track, level, topic] = {
+                "track": track, "level": level, "topic": topic, "marked": 0, "met_target": 0,
+                "latest_earned": earned, "latest_possible": possible, "latest_met_target": met,
+            }
+        row = by_topic[track, level, topic]
+        row["marked"] += 1
+        row["met_target"] += int(met)
+    return {"days": PROGRESS_DAYS, "topics": list(by_topic.values())}
+
+
 @extend_schema(exclude=True)
 class ActivityView(ActivityBase):
     def get(self, request):
@@ -192,6 +216,7 @@ class ActivityView(ActivityBase):
         rows = Activity.objects.filter(student=self.student).select_related("mark_review")
         return Response({"limit": LIMIT, "remaining": LIMIT - rows.filter(day=day).count(), "reset_at": reset.isoformat(),
                          "options": {track: {level: topics(track, level) for level in levels} for track, levels in tracks().items()},
+                         "progress": _recent_progress(rows, day),
                          "history": [_summary(row, show_questions=row.status == "open" and row.deadline_at > now)
                                      for row in rows.order_by("-started_at")[:50]]})
 

@@ -8,6 +8,7 @@ from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.db import connection, connections
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.urls import reverse
@@ -19,7 +20,8 @@ from rest_framework.test import APIClient, APITestCase
 from .authentication import SupabaseStudentPrincipal
 from .math_activity_bank import grade_items, make_items, passes, topics, tracks
 from .math_activity_models import MathTutorActivity
-from .math_activity_views import _read_photo, Unreadable
+from .math_activity_review import MathActivityReview
+from .math_activity_views import _read_photo, _recent_progress, Unreadable
 from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration
 from .models import StudentRecord
 
@@ -120,6 +122,59 @@ class ActivityTests(APITestCase):
         self.assertEqual(self.start(attempt, **params).data["questions"], created.data["questions"])
         self.authenticate(self.other)
         self.assertEqual(self.client.get(endpoint, secure=True).data["history"], [])
+
+    def test_recent_progress_excludes_reviews_preserves_levels_and_never_shares(self):
+        endpoint = reverse("student-math-activities")
+        self.clock.return_value = datetime(2026, 12, 11, 22, 1, tzinfo=utc.utc)
+        today_sast = datetime(2026, 12, 12).date()
+
+        def grade(*, age, slot=1, mark=3, level="7", student=None, status="final"):
+            day = today_sast - timedelta(days=age)
+            finished = datetime(day.year, day.month, day.day, tzinfo=utc.utc) - timedelta(minutes=5)
+            return MathTutorActivity.objects.create(
+                student=student or self.owner, day=day, slot=slot, attempt=uuid.uuid4(),
+                track="caps-mathematics", level=level, topic="number-patterns",
+                status=status, earned_marks=mark if status == "final" else None, possible_marks=5,
+                started_at=finished - timedelta(minutes=4), deadline_at=finished + timedelta(minutes=8),
+                marked_at=finished if status == "final" else None, rubric=[], readings=[],
+            )
+
+        grade(age=30, mark=5)  # Outside the SAST window.
+        grade(age=29, mark=4)  # Exactly 80%, and exactly inside the window.
+        original = grade(age=2, mark=3)
+        withdrawn = grade(age=1, slot=1, mark=5)
+        grade(age=1, slot=2, mark=5, level="8")
+        grade(age=1, slot=3, mark=5, student=self.other)
+        grade(age=0, status="open")  # Unmarked attempts never enter progress.
+        moderator = get_user_model().objects.create(username="progress-reviewer")
+        MathActivityReview.objects.create(
+            activity=withdrawn, reason="Synthetic withdrawn mark", status="voided",
+            reviewed_at=self.clock.return_value, reviewed_by=moderator,
+        )
+        response = self.client.get(endpoint, secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        with self.assertNumQueries(1):
+            queried = _recent_progress(MathTutorActivity.objects.filter(student=self.owner), today_sast)
+        self.assertEqual(queried, response.data["progress"])
+        self.assertEqual(response.data["progress"], {"days": 30, "topics": [
+            {"track": "caps-mathematics", "level": "8", "topic": "number-patterns", "marked": 1,
+             "met_target": 1, "latest_earned": 5, "latest_possible": 5, "latest_met_target": True},
+            {"track": "caps-mathematics", "level": "7", "topic": "number-patterns", "marked": 2,
+             "met_target": 1, "latest_earned": 3, "latest_possible": 5, "latest_met_target": False},
+        ]})
+        review = MathActivityReview.objects.create(activity=original, reason="Synthetic pending mark")
+        pending = self.client.get(endpoint, secure=True).data["progress"]["topics"][1]
+        self.assertEqual((pending["marked"], pending["latest_earned"], pending["latest_met_target"]), (1, 4, True))
+        review.status, review.reviewed_at, review.reviewed_by = "confirmed", self.clock.return_value, moderator
+        review.save(update_fields=("status", "reviewed_at", "reviewed_by"))
+        confirmed = self.client.get(endpoint, secure=True).data["progress"]["topics"][1]
+        self.assertEqual((confirmed["marked"], confirmed["latest_earned"]), (2, 3))
+        self.authenticate(self.other)
+        peer = self.client.get(endpoint, secure=True).data["progress"]["topics"]
+        self.assertEqual([(x["level"], x["marked"], x["latest_earned"]) for x in peer], [("7", 1, 5)])
+        self.client.force_authenticate(None)
+        self.assertIn(self.client.get(endpoint, secure=True).status_code, (401, 403))
 
     def test_attempt_idempotence_and_daily_limit(self):
         attempt = uuid.uuid4()
