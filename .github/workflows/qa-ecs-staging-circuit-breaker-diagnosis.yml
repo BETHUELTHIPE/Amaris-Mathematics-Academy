@@ -1,0 +1,108 @@
+name: Read exact staging ECS gateway circuit-breaker reason
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-circuit-breaker-diagnosis.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+      - name: Read rollout events, service deployment reason, and redacted candidate logs
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/amaris-ecs-audit"
+          "$RUNNER_TEMP/amaris-ecs-audit/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/amaris-ecs-audit/bin/python" -I -u - <<'PY'
+          import boto3,re
+          from datetime import datetime,timezone
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          name="amaris-web-staging-stateless"
+          start=datetime(2026,12,12,12,12,tzinfo=timezone.utc)
+          stop=datetime(2026,12,12,12,17,tzinfo=timezone.utc)
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2,logs=(boto3.client(x,region_name=region) for x in ("ecs","ec2","logs"))
+          def redacted(s):
+              s=re.sub(r"arn:[^\s,);]+","<arn>",s or "")
+              s=re.sub(r"(?:\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b|https?://\S+|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b)","<address>",s)
+              s=re.sub(r"\b(?:i-[a-f0-9]{17}|[a-f0-9]{32,64})\b","<id>",s)
+              return s[:450]
+          service,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+          assert service["desiredCount"]==service["runningCount"]==2 and service["pendingCount"]==0
+          assert service["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+          for e in service["events"]:
+              if start<=e["createdAt"]<=stop:
+                  print("ECS_EVENT:",e["createdAt"].isoformat(),redacted(e["message"]))
+          try:
+              past=ecs.list_service_deployments(cluster=cluster,service=name,maxResults=10)["serviceDeployments"]
+              data=ecs.describe_service_deployments(serviceDeploymentArns=[v["serviceDeploymentArn"] for v in past])
+              for d in data["serviceDeployments"]:
+                  if start<=d["createdAt"]<=stop:
+                      print("DEPLOYMENT_REASON:",d["status"],redacted(d.get("statusReason")))
+                      print("CIRCUIT_BREAKER:",d.get("deploymentCircuitBreaker"))
+          except ClientError as e:
+              print("DEPLOYMENT_API_READ_ERROR:",e.response["Error"]["Code"])
+          ids=[a for p in ecs.get_paginator("list_tasks").paginate(cluster=cluster,serviceName=name,desiredStatus="STOPPED") for a in p["taskArns"]]
+          candidate_ids=set()
+          for i in range(0,len(ids),100):
+              for t in ecs.describe_tasks(cluster=cluster,tasks=ids[i:i+100])["tasks"]:
+                  if t["taskDefinitionArn"].endswith("/amaris-ecs-staging-alb-web:50"):
+                      candidate_ids.add(t["taskArn"].rsplit("/",1)[1])
+                      print("STOPPED_50:",t.get("stopCode"),redacted(t.get("stoppedReason")))
+                      for c in t["containers"]:
+                          print("STOPPED_CONTAINER:",c["name"],c.get("exitCode"),redacted(c.get("reason")))
+          candidate=ecs.describe_task_definition(taskDefinition="amaris-ecs-staging-alb-web:50")["taskDefinition"]
+          stable=ecs.describe_task_definition(taskDefinition="amaris-ecs-staging-alb-web:49")["taskDefinition"]
+          find=lambda d:{(x["name"],x.get("value","")) for x in d["requiresAttributes"]}
+          add=sorted(find(candidate)-find(stable))
+          missing=sorted(find(stable)-find(candidate))
+          print("REQUIRED_CAPABILITIES_CHANGED:",len(add),len(missing))
+          arns=[a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          for node in hosts:
+              supported={a["name"] for a in node["attributes"]}
+              print("ACTIVE_HOST_REQUIREMENT_GAPS:",sorted({k for k,v in (find(candidate))}-supported))
+          cms,=[c for c in candidate["containerDefinitions"] if c["name"]=="cms"]
+          logconf=cms.get("logConfiguration",{}).get("options",{})
+          if candidate_ids and logconf.get("awslogs-group") and logconf.get("awslogs-stream-prefix"):
+              for v in candidate_ids:
+                  stream=logconf["awslogs-stream-prefix"]+"/cms/"+v
+                  try:
+                      ev=logs.get_log_events(logGroupName=logconf["awslogs-group"],logStreamName=stream,limit=60)["events"]
+                  except logs.exceptions.ResourceNotFoundException:
+                      continue
+                  for row in ev:
+                      text=row["message"].lower()
+                      if any(k in text for k in ("emerg","failed","permission denied","duplicate","invalid","unknown directive","cannot")):
+                          print("CMS_50_STARTUP:",redacted(row["message"]))
+          print("NO_AWS_MUTATIONS")
+          PY
