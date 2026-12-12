@@ -84,6 +84,10 @@ jobs:
                   "printf 'HOST_443_PROCESS_TYPE: '; x=$(ss -H -ltnp '( sport = :443 )' 2>/dev/null); case \"$x\" in *docker-proxy*) echo docker-proxy;; *nginx*) echo nginx;; *haproxy*) echo haproxy;; *caddy*) echo caddy;; *python*) echo python;; *envoy*) echo envoy;; *) echo other;; esac",
                   "printf 'HOST_PROXY_CONTAINER_NAMES: '; docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | awk '/:443->|:80->/ {print $1}' | grep -xE '[a-zA-Z0-9_-]{1,120}' | paste -sd, - || true",
                   "printf 'HOST_ACME_CLIENT_SYSTEMD: '; systemctl list-unit-files --no-legend | awk 'tolower($1) ~ /acme|lego|certbot|tls|proxy/ {print $1}' | grep -xE '[a-zA-Z0-9_.@-]{1,120}' | paste -sd, - || true",
+
+                  "printf 'GATEWAY_IMAGE_KIND: '; img=$(docker inspect -f '{{.Config.Image}}' amaris-gateway 2>/dev/null); case \"$img\" in *nginx*) echo nginx;; *caddy*) echo caddy;; *haproxy*) echo haproxy;; *traefik*) echo traefik;; *) echo other;; esac",
+                  "printf 'GATEWAY_NGINX_FORWARD_RULES: '; docker exec amaris-gateway nginx -T 2>/dev/null | awk '/proxy_pass/ {n++; if($0 ~ /elb[.]amazonaws[.]com/) alb++; if($0 ~ /https:/) tls++;} END {print n+0,alb+0,tls+0}'",
+                  "printf 'GATEWAY_TLS_OFFLOAD_HEADERS: '; docker exec amaris-gateway nginx -T 2>/dev/null | awk '/proxy_set_header[[:space:]]+X-Forwarded-Proto/ {proto++} /proxy_set_header[[:space:]]+X-Forwarded-Port/ {port++} /proxy_set_header[[:space:]]+Host/ {host++} END {print proto+0,port+0,host+0}'",
                   "printf 'HOST_HAS_HTTPS_LISTENER: '; if ss -H -ltn '( sport = :443 )' | grep -q .; then echo yes; else echo no; fi",
                   "printf 'NGINX_PROXIES_TO_AWS_ALB: '; if grep -ERqs 'proxy_pass[[:space:]]+https?://[^;]*elb\\.amazonaws\\.com' /etc/nginx 2>/dev/null; then echo yes; else echo no; fi",
               ]
@@ -100,7 +104,7 @@ jobs:
                       time.sleep(3);continue
                   print("HOST_DIAG_STATUS:",result["Status"])
                   for ln in result["StandardOutputContent"].splitlines():
-                      if ln.startswith(("HOST_NGINX:","HOST_CADDY:","HOST_HAS_","HOST_RENEWAL_TIMERS:","NGINX_PROXIES_TO_AWS_ALB:","HOST_443_PROCESS_TYPE:","HOST_PROXY_CONTAINER_NAMES:","HOST_ACME_CLIENT_SYSTEMD:")):
+                      if ln.startswith(("HOST_NGINX:","HOST_CADDY:","HOST_HAS_","HOST_RENEWAL_TIMERS:","NGINX_PROXIES_TO_AWS_ALB:","HOST_443_PROCESS_TYPE:","HOST_PROXY_CONTAINER_NAMES:","HOST_ACME_CLIENT_SYSTEMD:","GATEWAY_")):
                           print(ln)
                   break
           except ClientError as e:
