@@ -43,7 +43,7 @@ class StudentWorkflowBrowserTests(LiveServerTestCase):
                 page.goto(start)
                 page.locator('input[name="username"]').fill("browser-operator")
                 page.locator('input[name="password"]').fill("qa-disposable-only-password")
-                page.locator('input[type="submit"]').click()
+                page.locator('input[name="password"]').press("Enter")
                 expect(page.get_by_role("link", name="Open Airflow UI")).to_have_attribute(
                     "href", "https://ops.example.test/airflow/"
                 )
