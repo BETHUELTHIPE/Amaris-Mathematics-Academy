@@ -1,0 +1,93 @@
+name: Complete cleanup of temporary native monitoring staging browser fixtures
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-finalize-native-browser-shadow-cleanup.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    concurrency: {group: amaris-staging-exact-native-private-chromium-gate, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Remove only exact orphaned staging shadow fixtures and extensionless roles
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/amaris-shadow-clean"
+          "$RUNNER_TEMP/amaris-shadow-clean/bin/pip" install --quiet boto3==1.44.22
+          PYTHONPATH=acceptance/staging-shadow "$RUNNER_TEMP/amaris-shadow-clean/bin/python" -u - <<'PY'
+          import boto3,re
+          from identities import delete_django,delete_airflow
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def cl(n):return boto3.client(n,region_name=region)
+          assert cl("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm=(cl(n) for n in ("ecs","ec2","ssm"))
+          w,a=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-airflow-private"])["services"]
+          rows={p["serviceName"]:p for p in (w,a)}
+          def running(name,container):
+              live=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+              tasks=ecs.describe_tasks(cluster=cluster,tasks=live)["tasks"]
+              assert tasks and all(t["lastStatus"]=="RUNNING" for t in tasks)
+              task=tasks[0]
+              rid,=[c["runtimeId"] for c in task["containers"] if c["name"]==container]
+              node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+              return node["ec2InstanceId"],rid
+          web="amaris-web-staging-stateless"
+          air="amaris-staging-airflow-private"
+          assert rows[web]["taskDefinition"].endswith(":56") and rows[web]["runningCount"]==2
+          assert rows[air]["taskDefinition"].endswith(":2") and rows[air]["runningCount"]==1
+          wh,wr=running(web,"backend")
+          ah,ar=running(air,"airflow")
+          webgroups=rows[web]["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          wsg=ec2.describe_security_groups(GroupIds=webgroups)["SecurityGroups"]
+          vpc,={g["VpcId"] for g in wsg}
+          groups=ec2.describe_security_groups(Filters=[
+              {"Name":"vpc-id","Values":[vpc]},{"Name":"group-name","Values":["amaris-staging-private-browser-shadow-*"]},
+              {"Name":"tag:Environment","Values":["staging"]},{"Name":"tag:Purpose","Values":["temporary-browser-shadow"]},
+          ])["SecurityGroups"]
+          assert len(groups)<=1,"Only the single known-run cleanup is in scope"
+          found=ecs.list_tasks(cluster=cluster,family="amaris-staging-private-native-browser-shadow",desiredStatus="RUNNING")["taskArns"]
+          assert not found
+          for g in groups:
+              m=re.fullmatch(r"amaris-staging-private-browser-shadow-([a-f0-9]{14})",g["GroupName"])
+              assert m and not g["IpPermissionsEgress"]
+              token=m[1]
+              delete_django(ssm,wh,wr,{role:f"qa_mon_{token}_{role}" for role in ("admin","staff")})
+              delete_airflow(ssm,ah,ar,"qa-stg-monitor-"+token)
+              ec2.delete_security_group(GroupId=g["GroupId"])
+              print("EXACT_ORPHANED_SHADOW_TEST_USERS_AND_TEMPORARY_RULES_REMOVED")
+          specs=ecs.list_task_definitions(familyPrefix="amaris-staging-private-native-browser-shadow",status="ACTIVE")["taskDefinitionArns"]
+          for spec in specs:
+              t=ecs.describe_task_definition(taskDefinition=spec,include=["TAGS"])
+              if t["taskDefinition"]["family"]=="amaris-staging-private-native-browser-shadow" and any(x["key"]=="Purpose" and x["value"]=="no-public-traffic-shadow" for x in t["tags"]):
+                  ecs.deregister_task_definition(taskDefinition=spec)
+          print("STAGING_SHADOW_CLEANUP_DONE_NO_EXISTING_SERVICES_CHANGED")
+          PY
