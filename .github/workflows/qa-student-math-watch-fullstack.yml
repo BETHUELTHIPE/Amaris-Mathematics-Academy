@@ -1,4 +1,4 @@
-name: Student correction video end-to-end private playback
+name: Student correction video end-to-end private playback and token verification
 on:
   push:
     branches: [feat/student-math-journey-20261212]
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {path: web, persist-credentials: false}
       - uses: actions/checkout@v4
-        with: {path: api, persist-credentials: false, ref: 6a9c3a7092d9d7f6fb558c25712c4b75aab87b64}
+        with: {path: api, persist-credentials: false, ref: 4500b1c6f264f1afdd04a2e4dc8681115092915d}
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
