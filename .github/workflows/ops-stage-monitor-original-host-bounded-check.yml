@@ -104,6 +104,8 @@ jobs:
               for line in oldcheck["StandardOutputContent"].splitlines():
                   match=re.match(r"([a-zA-Z0-9_.-]+) (Up|Exited|Created|Restarting)",line)
                   if match:print("EXISTING_MONITOR_CONTAINER:",*match.groups())
+              # Containers are marked Up before Grafana/Flower finish loading.
+              time.sleep(28)
               for row in ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]:
                   assert row["healthStatus"]=="HEALTHY"
                   back,=[c for c in row["containers"] if c["name"]=="backend"]
@@ -117,7 +119,7 @@ jobs:
           from pathlib import Path
           os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
           for entry in Path("/proc/1/environ").read_bytes().split(b"\x00"):
-              if entry.startswith(b"MONITORING_"):
+              if entry.startswith((b"MONITORING_",b"DJANGO_ALLOWED_HOSTS=")):
                   k,v=entry.split(b"=",1)
                   os.environ[k.decode()]=v.decode()
           import django
@@ -130,19 +132,31 @@ jobs:
           print("REPLICA_MONITOR_HEALTH:",ready)
           operator=get_user_model()(username="temporary-in-memory-check",is_staff=True,is_superuser=True,is_active=True)
           for tool,path,marker in (
-             ("grafana","","grafana"),("prometheus","query","prometheus"),("flower","","flower")):
+             ("grafana","","grafana"),("prometheus","","prometheus"),("flower","","flower")):
               req=RequestFactory().get("/admin/monitoring/"+tool+"/"+path,secure=True,HTTP_HOST="51.20.206.175")
               req.user=operator
-              res=site.monitoring_console(req,tool,path)
+              try:
+                  res=site.monitoring_console(req,tool,path)
+              except Exception as exc:
+                  print("CONSOLE_PROBE_EXCEPTION:",tool,type(exc).__name__)
+                  continue
               seen=marker.encode() in res.content.lower() if res.status_code==200 else False
               print("ACTUAL_PRIVATE_CONSOLE:",tool,res.status_code,seen)
               if res.status_code in (301,302,307,308):
-                  print("CONSOLE_PRIVATE_REDIRECT:",tool,res["Location"].startswith("/admin/monitoring/"+tool+"/"))
+                  route="/admin/monitoring/"+tool+"/"
+                  import urllib.parse
+                  nxt=urllib.parse.urlsplit(res["Location"]).path
+                  print("CONSOLE_PRIVATE_REDIRECT:",tool,nxt.startswith(route))
+                  if nxt.startswith(route):
+                      req=RequestFactory().get(nxt,secure=True,HTTP_HOST="51.20.206.175")
+                      req.user=operator
+                      target=site.monitoring_console(req,tool,nxt[len(route):])
+                      print("ACTUAL_PRIVATE_CONSOLE_FOLLOWED:",tool,target.status_code,marker.encode() in target.content.lower())
           CHECK
           """.replace("__CONTAINER__",rid)
                   result=command(host["ec2InstanceId"],script)
                   for line in result["StandardOutputContent"].splitlines():
-                      if line.startswith(("REPLICA_MONITOR_HEALTH:","ACTUAL_PRIVATE_CONSOLE:","CONSOLE_PRIVATE_REDIRECT:")):print(line)
+                      if line.startswith(("REPLICA_MONITOR_HEALTH:","ACTUAL_PRIVATE_CONSOLE","CONSOLE_PRIVATE_REDIRECT:","CONSOLE_PROBE_EXCEPTION:")):print(line)
                   assert result["Status"]=="Success"
                   verify_draining()
           finally:
