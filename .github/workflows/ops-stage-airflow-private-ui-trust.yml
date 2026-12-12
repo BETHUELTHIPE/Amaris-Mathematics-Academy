@@ -1,0 +1,115 @@
+name: Stage distinct private mutual-TLS trust for the Airflow UI
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-airflow-private-ui-trust.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-private-airflow-ui-trust, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Prepare staging-only relay and gateway leaf credentials; do not change a service
+        run: |
+          set -euo pipefail
+          umask 077
+          D="$(mktemp -d)"
+          trap 'rm -rf "$D"' EXIT
+          export D
+          for tier in relay gateway; do
+            openssl req -x509 -newkey rsa:2048 -nodes -days 395 -sha256 \
+              -subj "/CN=Amaris staging Airflow ${tier} CA" \
+              -keyout "$D/$tier-ca.key" -out "$D/$tier-ca.pem" \
+              -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+              -addext 'keyUsage=critical,keyCertSign,cRLSign' >/dev/null 2>&1
+          done
+          for tier in relay gateway; do
+            purpose=serverAuth
+            dns=airflow-relay.staging.amaris.internal
+            if [[ "$tier" == gateway ]]; then
+              purpose=clientAuth
+              dns=django-gateway.staging.amaris.internal
+            fi
+            printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' "extendedKeyUsage=$purpose" "subjectAltName=DNS:$dns" >"$D/$tier.ext"
+            openssl req -new -newkey rsa:2048 -nodes -sha256 -subj "/CN=$dns" -keyout "$D/$tier.key" -out "$D/$tier.csr" >/dev/null 2>&1
+            openssl x509 -req -in "$D/$tier.csr" -CA "$D/$tier-ca.pem" -CAkey "$D/$tier-ca.key" \
+              -CAcreateserial -out "$D/$tier.pem" -days 365 -sha256 -extfile "$D/$tier.ext" >/dev/null 2>&1
+          done
+          openssl verify -purpose sslserver -verify_hostname airflow-relay.staging.amaris.internal -CAfile "$D/relay-ca.pem" "$D/relay.pem" >/dev/null
+          openssl verify -purpose sslclient -CAfile "$D/gateway-ca.pem" "$D/gateway.pem" >/dev/null
+          ! openssl verify -purpose sslclient -CAfile "$D/gateway-ca.pem" "$D/relay.pem" >/dev/null 2>&1
+          ! openssl verify -purpose sslserver -CAfile "$D/relay-ca.pem" "$D/gateway.pem" >/dev/null 2>&1
+          python -m venv "$RUNNER_TEMP/airflow-stage-trust"
+          "$RUNNER_TEMP/airflow-stage-trust/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-stage-trust/bin/python" -u - <<'PY'
+          import boto3,os,hmac
+          from pathlib import Path
+          from botocore.exceptions import ClientError
+          region, account="eu-north-1","110156539003"
+          assert boto3.client("sts").get_caller_identity()["Account"]==account
+          ecs=boto3.client("ecs",region_name=region)
+          ssm=boto3.client("ssm",region_name=region)
+          names=["amaris-web-staging-stateless","amaris-staging-airflow-private"]
+          cluster="amaris-ecs-staging"
+          before={r["serviceName"]:r for r in ecs.describe_services(cluster=cluster,services=names)["services"]}
+          assert set(before)==set(names)
+          assert before[names[0]]["taskDefinition"].endswith(":56") and before[names[0]]["runningCount"]==2
+          assert before[names[1]]["taskDefinition"].endswith(":2") and before[names[1]]["runningCount"]==1
+          parent="/amaris/staging/airflow/private-ui-mtls/v1/"
+          directory=Path(os.environ["D"])
+          values={k:((directory/f).read_text(),t) for k,f,t in (
+                ("relay-ca","relay-ca.pem","String"),("gateway-ca","gateway-ca.pem","String"),
+                ("relay-certificate","relay.pem","String"),("gateway-certificate","gateway.pem","String"),
+                ("relay-private-key","relay.key","SecureString"),("gateway-private-key","gateway.key","SecureString"),
+          )}
+          for suffix,(v,t) in values.items():
+              assert len(v.encode())<4096 and v.startswith("-----BEGIN ") and ("PRIVATE KEY" in v)==(t=="SecureString")
+          for suffix in values:
+              try:ssm.get_parameter(Name=parent+suffix,WithDecryption=False)
+              except ssm.exceptions.ParameterNotFound:continue
+              raise SystemExit("Do not overwrite an existing staging TLS trust bundle")
+          made=[]
+          try:
+              for suffix,(value,kind) in values.items():
+                  name=parent+suffix
+                  ssm.put_parameter(Name=name,Value=value,Type=kind,Tier="Standard",Overwrite=False,
+                      Tags=[{"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"airflow-private-ui-mtls"}])
+                  made.append(name)
+                  actual=ssm.get_parameter(Name=name,WithDecryption=True)["Parameter"]
+                  assert actual["Type"]==kind and hmac.compare_digest(actual["Value"],value)
+              after={r["serviceName"]:r for r in ecs.describe_services(cluster=cluster,services=names)["services"]}
+              assert all(after[n]["taskDefinition"]==before[n]["taskDefinition"] and after[n]["runningCount"]==before[n]["runningCount"] for n in names)
+              print("STAGING_AIRFLOW_MUTUAL_TLS_TRUST_STAGED_WITH_SEPARATE_CERTIFICATE_AUTHORITIES_AND_ENCRYPTED_LEAF_KEYS")
+              print("NO_ROLE_GRANTS_NO_SERVICE_UPDATES_NO_AIRFLOW_DAG_CHANGES")
+          except Exception as e:
+              if isinstance(e,ClientError):print("STAGING_AIRFLOW_TRUST_AWS_STATUS",e.response["Error"]["Code"])
+              for name in reversed(made):ssm.delete_parameter(Name=name)
+              raise SystemExit(1) from None
+          PY
