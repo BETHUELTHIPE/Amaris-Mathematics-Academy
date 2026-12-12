@@ -1,0 +1,216 @@
+name: Start the dedicated Airflow staging ECS task with private database access
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-airflow-stage-private-ecs-service.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    concurrency: {group: amaris-staging-airflow-runtime, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify scanned digest, scope RDS access to one task security group, and start Airflow
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-stage"
+          "$RUNNER_TEMP/airflow-stage/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-stage/bin/python" -I -u - <<'PY'
+          import boto3,re,time,signal,urllib.request
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          aws=lambda n:boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,rds,ecr,iam,ssm=(aws(s) for s in ("ecs","ec2","rds","ecr","iam","ssm"))
+          image="110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend@sha256:ebcec8615f71873f7b396423f894581024506347017dec207a4a3f8d1b0147e5"
+          named=re.fullmatch(r"110156539003[.]dkr[.]ecr[.]eu-north-1[.]amazonaws[.]com/([a-z0-9_/-]+)@(sha256:[a-f0-9]{64})",image)
+          assert named
+          scan=ecr.describe_image_scan_findings(repositoryName=named[1],imageId={"imageDigest":named[2]})
+          assert scan["imageScanStatus"]["status"] in {"COMPLETE","ACTIVE"}
+          counts=scan.get("imageScanFindings",{}).get("findingSeverityCounts",{})
+          assert counts.get("CRITICAL",0)==counts.get("HIGH",0)==0
+          web_name,jobs_name="amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          def stable_website():
+              rr=ecs.describe_services(cluster=cluster,services=[web_name,jobs_name])["services"]
+              w,j=({v["serviceName"]:v for v in rr}[k] for k in (web_name,jobs_name))
+              assert w["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:53")
+              assert (w["desiredCount"],w["runningCount"],w["pendingCount"])==(2,2,0)
+              assert (j["desiredCount"],j["runningCount"],j["pendingCount"])==(1,1,0)
+              for ip in ("16.171.164.5","51.20.206.175"):
+                  u=f"https://{ip}/health/live/"
+                  with urllib.request.urlopen(u,timeout=10) as q:assert q.status==200 and q.geturl()==u
+              return w
+          web=stable_website()
+          service="amaris-staging-airflow-private"
+          rr=ecs.describe_services(cluster=cluster,services=[service])["services"]
+          assert not [r for r in rr if r["status"]!="INACTIVE"],"Refusing to replace an existing service"
+          hosts=ec2.describe_instances(Filters=[
+            {"Name":"tag:AmarisReplacement","Values":["staging-private-16gib-20261212"]},
+            {"Name":"instance-state-name","Values":["running"]}])["Reservations"]
+          host,=[i for r in hosts for i in r["Instances"]]
+          assert not host.get("PublicIpAddress") and host["InstanceType"]=="t4g.xlarge"
+          placement=[{"type":"memberOf","expression":"ec2InstanceId == "+host["InstanceId"]}]
+          selected,=ecs.list_container_instances(cluster=cluster,filter=placement[0]["expression"],status="ACTIVE")["containerInstanceArns"]
+          node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[selected])["containerInstances"]
+          free={r["name"]:r.get("integerValue") for r in node["remainingResources"]}
+          assert node["agentConnected"] and free["MEMORY"]>=3072 and free["CPU"]>=768
+          print("ECS_EXISTING_PRIVATE_HOST_CAPACITY_VERIFIED")
+          assert host["SubnetId"] in web["networkConfiguration"]["awsvpcConfiguration"]["subnets"]
+          db,=[r for p in rds.get_paginator("describe_db_instances").paginate() for r in p["DBInstances"]
+               if "amaris" in r["DBInstanceIdentifier"].lower() and "staging" in r["DBInstanceIdentifier"].lower()
+               and r["DBSubnetGroup"]["VpcId"]==host["VpcId"] and r["Engine"]=="postgres"]
+          assert db["StorageEncrypted"] and not db["PubliclyAccessible"] and db["Endpoint"]["Port"]==5432
+          db_sg,=[r["VpcSecurityGroupId"] for r in db["VpcSecurityGroups"] if r["Status"]=="active"]
+          role=iam.get_role(RoleName="AmarisStagingAirflowExecutionOnly")["Role"]
+          role_arn=role["Arn"]
+          assert role_arn==f"arn:aws:iam::{account}:role/AmarisStagingAirflowExecutionOnly"
+          assert not iam.list_attached_role_policies(RoleName=role["RoleName"])["AttachedPolicies"]
+          pol=iam.get_role_policy(RoleName=role["RoleName"],PolicyName="AmarisStagingAirflowAccess")["PolicyDocument"]
+          pars=[f"arn:aws:ssm:{region}:{account}:parameter/amaris/staging/airflow/{name}" for name in ("metadata","runtime")]
+          assert [s["Resource"] for s in pol["Statement"] if s["Action"]=="ssm:GetParameters"]==[pars]
+          subnet=host["SubnetId"]
+          group_name="amaris-staging-airflow-db-egress-only"
+          marker={"Key":"AmarisPurpose","Value":"stage-airflow-only"}
+          found=ec2.describe_security_groups(Filters=[{"Name":"group-name","Values":[group_name]},
+                    {"Name":"vpc-id","Values":[host["VpcId"]]}])["SecurityGroups"]
+          if found:
+              sg,=found
+              assert marker in sg.get("Tags",[]) and not sg["IpPermissions"]
+              source=sg["GroupId"]
+              assert not ec2.describe_network_interfaces(Filters=[{"Name":"group-id","Values":[source]}])["NetworkInterfaces"]
+          else:
+              source=ec2.create_security_group(GroupName=group_name,Description="Private ECS Airflow task only",
+                   VpcId=host["VpcId"],TagSpecifications=[{"ResourceType":"security-group","Tags":[marker]}])["GroupId"]
+              for _ in range(12):
+                  try:sg,=ec2.describe_security_groups(GroupIds=[source])["SecurityGroups"];break
+                  except ClientError as ex:
+                      if ex.response["Error"]["Code"]!="InvalidGroup.NotFound":raise
+                      time.sleep(2)
+              else:raise RuntimeError("Airflow security group did not become available")
+          permits={"IpProtocol":"tcp","FromPort":5432,"ToPort":5432,"UserIdGroupPairs":[{"GroupId":db_sg}]}
+          egress=sg["IpPermissionsEgress"]
+          if not (len(egress)==1 and egress[0].get("FromPort")==egress[0].get("ToPort")==5432
+                  and [r["GroupId"] for r in egress[0]["UserIdGroupPairs"]]==[db_sg]
+                  and not any(egress[0].get(k) for k in ("IpRanges","Ipv6Ranges","PrefixListIds"))):
+              if egress:ec2.revoke_security_group_egress(GroupId=source,IpPermissions=egress)
+              ec2.authorize_security_group_egress(GroupId=source,IpPermissions=[permits])
+          check,=ec2.describe_security_groups(GroupIds=[source])["SecurityGroups"]
+          rule,=check["IpPermissionsEgress"]
+          assert not check["IpPermissions"] and rule["IpProtocol"]=="tcp" and rule["FromPort"]==rule["ToPort"]==5432
+          assert [x["GroupId"] for x in rule["UserIdGroupPairs"]]==[db_sg]
+          assert not any(rule.get(k) for k in ("IpRanges","Ipv6Ranges","PrefixListIds"))
+          network={"awsvpcConfiguration":{"subnets":[subnet],"securityGroups":[source],"assignPublicIp":"DISABLED"}}
+          definition=ecs.register_task_definition(
+              family="amaris-staging-airflow-private",executionRoleArn=role_arn,networkMode="awsvpc",
+              requiresCompatibilities=["EC2"],runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},
+              cpu="512",memory="2048",placementConstraints=placement,
+              containerDefinitions=[{"name":"airflow","image":image,"essential":True,"cpu":512,"memory":2048,
+               "stopTimeout":40,"startTimeout":90,"portMappings":[],
+               "secrets":[{"name":"AMARIS_AIRFLOW_METADATA","valueFrom":pars[0]},{"name":"AMARIS_AIRFLOW_RUNTIME","valueFrom":pars[1]}],
+               "logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":"/aws/ecs/amaris-staging-airflow",
+                    "awslogs-region":region,"awslogs-stream-prefix":"airflow"}},
+               "healthCheck":{"command":["CMD","python","/app/ops/shared_airflow/ecs_task.py","health"],
+                    "interval":20,"timeout":6,"retries":4,"startPeriod":100}}])["taskDefinition"]
+          taskdef=definition["taskDefinitionArn"]
+          assert not definition.get("taskRoleArn")
+          inbound_rule=None
+          migration=None
+          created=False
+          confirmed=False
+          def interrupted(*_):raise InterruptedError
+          signal.signal(signal.SIGTERM,interrupted)
+          signal.signal(signal.SIGINT,interrupted)
+          try:
+              inbound={"IpProtocol":"tcp","FromPort":5432,"ToPort":5432,"UserIdGroupPairs":[
+                       {"GroupId":source,"Description":"Amaris staging Airflow ECS task only"}]}
+              reply=ec2.authorize_security_group_ingress(GroupId=db_sg,IpPermissions=[inbound])
+              r,=reply["SecurityGroupRules"]
+              inbound_rule=r["SecurityGroupRuleId"]
+              assert r["GroupId"]==db_sg and r["ReferencedGroupInfo"]["GroupId"]==source
+              assert not r.get("CidrIpv4") and not r.get("CidrIpv6")
+              print("RDS_ACCESS_RESTRICTED_TO_DEDICATED_AIRFLOW_TASK_SG")
+              result=ecs.run_task(cluster=cluster,taskDefinition=taskdef,launchType="EC2",count=1,
+                       networkConfiguration=network,startedBy="amaris-airflow-metadata-migrate",
+                       overrides={"containerOverrides":[{"name":"airflow","command":["migrate"]}]})
+              assert not result.get("failures"),[(x.get("reason","")[:80]) for x in result.get("failures",[])]
+              migration,=[t["taskArn"] for t in result["tasks"]]
+              for _ in range(72):
+                  t,=ecs.describe_tasks(cluster=cluster,tasks=[migration])["tasks"]
+                  if t["lastStatus"]=="STOPPED":
+                      c,=[x for x in t["containers"] if x["name"]=="airflow"]
+                      print("MIGRATION_TASK_RESULT:",t.get("stopCode",""),c.get("exitCode"))
+                      if c.get("exitCode")!=0:
+                          msg=(t.get("stoppedReason","")+" "+c.get("reason","")).lower()
+                          print("MIGRATION_FAILURE_CLASS:",[k for k in ("accessdenied","pull","parameter","secret","resource","unable","timeout","log") if k in msg])
+                      assert c.get("exitCode")==0
+                      break
+                  time.sleep(5)
+              else:raise TimeoutError("Airflow metadata migration not verified")
+              print("AIRFLOW_METADATA_MIGRATIONS_VERIFIED")
+              ecs.create_service(cluster=cluster,serviceName=service,taskDefinition=taskdef,desiredCount=1,launchType="EC2",
+                  deploymentConfiguration={"maximumPercent":100,"minimumHealthyPercent":0,
+                    "deploymentCircuitBreaker":{"enable":True,"rollback":False}},
+                  networkConfiguration=network,enableExecuteCommand=False,
+                  enableECSManagedTags=True)
+              created=True
+              for _ in range(80):
+                  w,=ecs.describe_services(cluster=cluster,services=[service])["services"]
+                  tasks=ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"]
+                  rows=ecs.describe_tasks(cluster=cluster,tasks=tasks)["tasks"] if tasks else []
+                  healthy=[t for t in rows if (t["taskDefinitionArn"],t["lastStatus"],t.get("healthStatus"))==(taskdef,"RUNNING","HEALTHY")]
+                  if len(healthy)==1 and w["runningCount"]==1 and w["pendingCount"]==0:break
+                  if any(d.get("rolloutState")=="FAILED" for d in w["deployments"]):
+                      raise RuntimeError("Private Airflow service circuit breaker stopped the rollout")
+                  time.sleep(6)
+              else:raise TimeoutError("Private Airflow service did not stabilize")
+              row,=healthy
+              assert row["containerInstanceArn"]==selected
+              c,=[x for x in row["containers"] if x["name"]=="airflow"]
+              assert c["imageDigest"]==named[2] and re.fullmatch("[a-f0-9]{64}",c["runtimeId"])
+              eni,=[d["value"] for a in row["attachments"] if a["type"]=="ElasticNetworkInterface"
+                    for d in a["details"] if d["name"]=="networkInterfaceId"]
+              nic,=ec2.describe_network_interfaces(NetworkInterfaceIds=[eni])["NetworkInterfaces"]
+              assert [g["GroupId"] for g in nic["Groups"]]==[source] and not nic.get("Association",{}).get("PublicIp")
+              stable_website()
+              confirmed=True
+              print("PRIVATE_AIRFLOW_SERVICE_HEALTHY:",taskdef.rsplit("/",1)[1])
+              print("AIRFLOW_LOOPBACK_ONLY_NO_PUBLIC_PORT; STAGING_WEB_AND_JOBS_HEALTHY")
+          finally:
+              if not confirmed:
+                  try:
+                      if created:ecs.update_service(cluster=cluster,service=service,desiredCount=0)
+                      if migration:
+                          task,=ecs.describe_tasks(cluster=cluster,tasks=[migration])["tasks"]
+                          if task["lastStatus"]!="STOPPED":
+                              ecs.stop_task(cluster=cluster,task=migration,reason="Private Airflow migration rollout failed")
+                  finally:
+                      if inbound_rule:
+                          assert ec2.revoke_security_group_ingress(GroupId=db_sg,SecurityGroupRuleIds=[inbound_rule])["Return"]
+                          print("DEDICATED_RDS_RULE_REMOVED_AFTER_FAILED_ROLLOUT")
+          PY
