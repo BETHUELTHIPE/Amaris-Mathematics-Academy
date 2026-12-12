@@ -1,0 +1,106 @@
+name: Prepare the exact staging-only CloudWatch stream destination
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-monitor-permanent-log-destination.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-permanent-log-destination, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Prepare scoped staging log streams without changing live services
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/amaris-log-dest"
+          "$RUNNER_TEMP/amaris-log-dest/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/amaris-log-dest/bin/python" -u - <<'PY'
+          import boto3,json,re
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,logs,iam=(svc(n) for n in ("ecs","logs","iam"))
+          group="/ecs/amaris-staging/monitored-apps-v1"
+          group_arn=f"arn:aws:logs:{region}:{account}:log-group:{group}"
+          cfg={
+              "amaris-web-staging-stateless":(":56",2,{"backend":"web","cms":"web","frontend":"web"}),
+              "amaris-staging-singleton-jobs":(":19",1,{"celery-worker":"worker"}),
+          }
+          before={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=list(cfg))["services"]}
+          assert before.keys()==cfg.keys()
+          for service,(revision,count,prefix) in cfg.items():
+              active=before[service]
+              assert active["taskDefinition"].endswith(revision)
+              assert (active["desiredCount"],active["runningCount"],active["pendingCount"])==(count,count,0)
+          bindings={}
+          for service,(_,_,prefix) in cfg.items():
+              td=ecs.describe_task_definition(taskDefinition=before[service]["taskDefinition"])["taskDefinition"]
+              assert {c["name"] for c in td["containerDefinitions"]}==prefix.keys()
+              role=td["executionRoleArn"].rsplit("/",1)[-1]
+              assert re.fullmatch(r"[A-Za-z0-9=,.@_+-]+",role)
+              assert "stag" in role.lower() and "prod" not in role.lower()
+              assert iam.get_role(RoleName=role)["Role"]["Arn"]==td["executionRoleArn"]
+              bindings.setdefault(role,set()).update(f"{group_arn}:log-stream:{layer}/{c}/*" for c,layer in prefix.items())
+          def policy_doc(streams):
+              return {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":sorted(streams)}]}
+          policy="AmarisStagingMonitoringCloudWatchStreamsV1"
+          todo={}
+          for role,streams in bindings.items():
+              doc=policy_doc(streams)
+              if policy in iam.list_role_policies(RoleName=role)["PolicyNames"]:
+                  assert iam.get_role_policy(RoleName=role,PolicyName=policy)["PolicyDocument"]==doc,"Do not replace another IAM policy"
+              else:todo[role]=doc
+          groups=[g for p in logs.get_paginator("describe_log_groups").paginate(logGroupNamePrefix=group) for g in p["logGroups"] if g["logGroupName"]==group]
+          tags={"Environment":"staging","Application":"amaris","Purpose":"monitoring-logs-v1"}
+          if groups:
+              assert groups[0]["retentionInDays"]==14 and logs.list_tags_for_resource(resourceArn=group_arn)["tags"]==tags
+          installed=[]
+          created=False
+          try:
+              if not groups:
+                  logs.create_log_group(logGroupName=group,tags=tags)
+                  created=True
+                  logs.put_retention_policy(logGroupName=group,retentionInDays=14)
+              for role,doc in todo.items():
+                  iam.put_role_policy(RoleName=role,PolicyName=policy,PolicyDocument=json.dumps(doc))
+                  installed.append(role)
+                  assert iam.get_role_policy(RoleName=role,PolicyName=policy)["PolicyDocument"]==doc
+              after={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=list(cfg))["services"]}
+              assert all(after[n]["taskDefinition"]==before[n]["taskDefinition"] and after[n]["runningCount"]==cfg[n][1] and not after[n]["pendingCount"] for n in cfg)
+              print("STAGING_LOG_DESTINATION_READY_14_DAY_RETENTION_SCOPED_STREAMS_ONLY",sum(map(len,bindings.values())))
+              print("NO_ECS_SERVICE_CHANGE_PERMANENT_LOG_ROUTES_NOT_YET_ENABLED")
+          except Exception as error:
+              if isinstance(error,ClientError):print("Staging log preparation AWS status",error.response["Error"]["Code"])
+              for role in reversed(installed):
+                  iam.delete_role_policy(RoleName=role,PolicyName=policy)
+              if created:logs.delete_log_group(logGroupName=group)
+              raise SystemExit(1) from None
+          PY
