@@ -1,0 +1,101 @@
+name: Verify the actual fresh staging worker with one synthetic task
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-worker-fresh-queue-synthetic-task.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify one non-email telemetry canary on the real DB14 worker
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/fresh-worker-proof"
+          "$RUNNER_TEMP/fresh-worker-proof/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/fresh-worker-proof/bin/python" -u - <<'PY'
+          import boto3,re,time,uuid
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=(svc(n) for n in ("ecs","ssm"))
+          name="amaris-staging-singleton-jobs"
+          active,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+          assert active["taskDefinition"].endswith(":19") and (active["desiredCount"],active["runningCount"],active["pendingCount"])==(1,1,0)
+          live=ecs.describe_task_definition(taskDefinition=active["taskDefinition"])["taskDefinition"]
+          assert [c["name"] for c in live["containerDefinitions"]]==["celery-worker"]
+          t,=ecs.list_tasks(cluster=cluster,serviceName=name)["taskArns"]
+          row,=ecs.describe_tasks(cluster=cluster,tasks=[t])["tasks"]
+          c,=row["containers"]
+          rid=c["runtimeId"]
+          assert re.fullmatch(r"[a-f0-9]{64}",rid)
+          ci,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+          i=ci["ec2InstanceId"]
+          key=uuid.uuid4().hex
+          shell=r"""
+          set -eu
+          timeout 24 docker exec -i __CONTAINER__ python -u - <<'VERIFY'
+          from pathlib import Path
+          import os,urllib.parse
+          env=dict(v.split(b"=",1) for v in Path("/proc/1/environ").read_bytes().split(b"\x00") if v.startswith(b"CELERY_BROKER_URL="))
+          value=env[b"CELERY_BROKER_URL"].decode()
+          info=urllib.parse.urlsplit(value)
+          assert info.scheme=="rediss" and info.path=="/14"
+          # The known registered task only emits a test trace and never touches student or mail state.
+          os.environ["CELERY_BROKER_URL"]=value
+          from celery import Celery
+          a=Celery("stage-fresh-queue-verification",broker=value)
+          a.conf.broker_transport_options={"socket_timeout":4,"socket_connect_timeout":4}
+          names=a.control.inspect(timeout=5).registered()
+          assert names and len(names)==1 and any("amaris.telemetry.canary" in task for tasks in names.values() for task in tasks)
+          a.send_task("amaris.telemetry.canary",task_id="__KEY__",queue="default",expires=25,ignore_result=True,retry=False)
+          print("EXACT_ONE_HARMLESS_STAGING_TELEMETRY_TASK_PUBLISHED")
+          VERIFY
+          for _ in $(seq 1 18); do
+            if docker logs --since 2m __CONTAINER__ 2>&1 | grep -F 'amaris.telemetry.canary[__KEY__] succeeded' >/dev/null; then
+              echo ACTUAL_FRESH_QUEUE_WORKER_PROCESSED_SYNTHETIC_TASK_WITH_BEAT_OFF
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+          """.replace("__CONTAINER__",rid).replace("__KEY__",key)
+          ref=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=55,
+              Parameters={"commands":[shell],"executionTimeout":["48"]},Comment="Prove one harmless synthetic task on the fresh staging worker without email")["Command"]["CommandId"]
+          for _ in range(30):
+              try:out=ssm.get_command_invocation(CommandId=ref,InstanceId=i)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+              if out["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+              for line in out["StandardOutputContent"].splitlines():
+                  if line.startswith(("EXACT_ONE_HARMLESS_","ACTUAL_FRESH_QUEUE_")):print(line)
+              assert out["Status"]=="Success"
+              break
+          else:raise TimeoutError("staging worker proof did not complete")
+          PY
