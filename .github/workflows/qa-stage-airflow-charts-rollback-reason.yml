@@ -52,9 +52,9 @@ jobs:
               print("NATIVE_GATE:",deployment["status"],deployment.get("lifecycleStage","-"),causes, deployment.get("alarms",{}).get("status",""))
               for hook in deployment.get("lifecycleHookDetails",[]):
                   print("NATIVE_HOOK:",hook.get("status"),hook.get("targetType"))
-          commands=aws("ssm","list-commands","--max-results","40")["Commands"]
+          commands=aws("ssm","list-commands","--max-results","50","--filters","key=InvokedAfter,value=2026-12-12T17:53:00Z")["Commands"]
           for row in commands:
-              if row.get("Comment")!="Read-only private test of exact staging origin candidate" or row["RequestedDateTime"]<"2026-12-12T17:53:00":
+              if "exact staging origin candidate" not in row.get("Comment","") and "PASS_PRIVATE_GATEWAY_BOTH_ORIGINS_AND_READ_ONLY_AIRFLOW_DASHBOARD" not in str(row.get("Parameters",{})):
                   continue
               for host in row["InstanceIds"]:
                   found=aws("ssm","get-command-invocation","--command-id",row["CommandId"],"--instance-id",host)
@@ -62,4 +62,5 @@ jobs:
                   marks=[key for key in ("AssertionError","PermissionDenied","OperationalError","InsufficientPrivilege","AttributeError","ModuleNotFoundError","ConnectionRefusedError","TemplateSyntaxError","HttpResponse","DisallowedHost") if key in error]
                   locations=[(name.split("/")[-1],int(number)) for name,number in re.findall(r'File "([^"]+)", line (\d+)',error)]
                   print("PRIVATE_CHART_PROBE:",found["Status"],found["ResponseCode"],marks,locations[-12:])
+                  print("PROBE_EXPECTED_MARKER:", "PASS_PRIVATE_GATEWAY_BOTH_ORIGINS_AND_READ_ONLY_AIRFLOW_DASHBOARD" in found.get("StandardOutputContent",""))
           PY

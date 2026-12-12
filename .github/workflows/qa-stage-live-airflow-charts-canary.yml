@@ -131,7 +131,7 @@ jobs:
               if re.fullmatch(r"[a-f0-9]{64}",rid):
                   command=f"docker logs {rid} 2>&1 | grep -E '^(CANARY_FAILURE:|ECS_TASK_SCOPED_RUNTIME_PRIVATE_TLS_AND_BOTH_AIRFLOW_PANELS_VERIFIED)'"
                   cmd=ssm.send_command(InstanceIds=[private["InstanceId"]],DocumentName="AWS-RunShellScript",
-                      Parameters={"commands":[command],"executionTimeout":["15"]},TimeoutSeconds=25,
+                      Parameters={"commands":[command],"executionTimeout":["15"]},TimeoutSeconds=30,
                       Comment="Read only marker from isolated Amaris Airflow chart canary")["Command"]["CommandId"]
                   for _ in range(12):
                       try:outcome=ssm.get_command_invocation(CommandId=cmd,InstanceId=private["InstanceId"])
