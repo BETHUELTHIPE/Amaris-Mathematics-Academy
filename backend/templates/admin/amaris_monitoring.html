@@ -1,6 +1,15 @@
 {% extends "admin/base_site.html" %}
 {% block content %}
   <h1>Amaris monitoring and operations</h1>
+  <section aria-labelledby="airflow-heading" style="border:1px solid var(--hairline-color,#d8dee8);border-radius:10px;margin:18px 0;padding:16px">
+    <h2 id="airflow-heading">Apache Airflow</h2>
+    {% if airflow_ui_url %}
+      <p>View workflow schedules and task runs. Sign in to Airflow with your own account.</p>
+      <p><a href="{{ airflow_ui_url }}" class="button" target="_blank" rel="noopener noreferrer">Open Airflow UI</a></p>
+    {% else %}
+      <p>Airflow UI is not connected to this deployment.</p>
+    {% endif %}
+  </section>
   {% if aws_monitoring_links %}
     <h2>AWS consoles</h2>
     <p>These links use your AWS sign-in and IAM permissions.</p>
