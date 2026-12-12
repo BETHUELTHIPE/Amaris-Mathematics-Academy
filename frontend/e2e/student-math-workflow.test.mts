@@ -11,8 +11,8 @@ const item = (workflow: ActivityWorkflow = pending, changes: Partial<JourneyActi
   status: "open", started_at: timestamp, earned_marks: null, possible_marks: 5, workflow, ...changes,
 });
 
-test("activity journey contains seven steps and asks the student to confirm writing", () => {
-  assert.equal(classJourney(null, true).length, 7);
+test("activity journey contains eight steps and asks the student to confirm writing", () => {
+  assert.equal(classJourney(null, true).length, 8);
   assert.deepEqual(classJourney(item(), true).slice(0, 2).map(step => step.state), ["done", "current"]);
   const steps = classJourney(item({ ...pending, writing_at: timestamp }), true);
   assert.match(steps[1].message, /You told us/);
@@ -50,4 +50,18 @@ test("opened feedback completes on-time work even when the optional video is not
   assert.equal(steps[6].state, "done");
   assert.equal(steps[5].state, "optional");
   assert.equal(classJourney(item({ ...done, correction_video_ready: true }, result), true)[5].state, "done");
+});
+
+test("request, available video, partial watch and finished watch are different evidence", () => {
+  const request = { ...pending, correction_video_requested: true };
+  const final = { status: "final", corrections_at: timestamp, earned_marks: 3 } as const;
+  assert.equal(classJourney(item(request, final), true)[5].state, "current");
+  assert.equal(classJourney(item(request, final), true)[7].state, "optional");
+  const ready = { ...request, correction_video_ready: true };
+  assert.equal(classJourney(item(ready, final), true)[7].state, "current");
+  const started = { ...ready, correction_video_started: true };
+  assert.match(classJourney(item(started, final), true)[7].message, /Pick up/);
+  const watched = { ...started, correction_video_watched: true };
+  assert.equal(classJourney(item(watched, final), true)[7].state, "done");
+  assert.match(classJourney(item(watched, final), true)[7].message, /Thanks for watching/);
 });
