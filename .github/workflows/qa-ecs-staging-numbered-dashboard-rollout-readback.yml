@@ -1,4 +1,4 @@
-name: Read warmed rollout public status at the traffic check
+name: Read ECS state after dashboard cutover
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
@@ -51,8 +51,9 @@ jobs:
           assert account=="110156539003"
           ecs=boto3.client("ecs",region_name=region)
           cluster,web,jobs="amaris-ecs-staging","amaris-web-staging-stateless","amaris-staging-singleton-jobs"
-          rows=ecs.describe_services(cluster=cluster,services=[web,jobs])["services"]
-          assert {v["serviceName"] for v in rows}=={web,jobs}
+          air="amaris-staging-airflow-private"
+          rows=ecs.describe_services(cluster=cluster,services=[web,jobs,air])["services"]
+          assert {v["serviceName"] for v in rows}=={web,jobs,air}
           for row in rows:
               print("SERVICE:",row["serviceName"],row["taskDefinition"].rsplit("/",1)[-1],row["desiredCount"],row["runningCount"],row["pendingCount"],
                    [d.get("rolloutState") for d in row["deployments"]])
