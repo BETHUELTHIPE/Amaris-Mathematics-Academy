@@ -1,0 +1,308 @@
+name: Verify fresh Prometheus scrapes and native Grafana with both actual staging replicas
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-fresh-prometheus-grafana-ecs.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-private-native-metrics, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Prove fresh Prometheus scrapes and an actual Grafana panel without a public console
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-ecs"
+          "$RUNNER_TEMP/monitor-ecs/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-ecs/bin/python" -u - <<'PY'
+          import base64
+          import datetime as dt
+          import ipaddress
+          import json
+          import re
+          import signal
+          import time
+          import uuid
+          import boto3
+          from botocore.config import Config
+          
+          REGION, ACCOUNT, CLUSTER = "eu-north-1", "110156539003", "amaris-ecs-staging"
+          REGISTRY = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend"
+          DIGESTS = {
+              "grafana": "fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186",
+              "prometheus": "21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a",
+              "probe": "46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3",
+          }
+          HOST_HEADERS = ("16.171.164.5", "51.20.206.175")
+          
+          
+          def client(name):
+              return boto3.client(name, region_name=REGION, config=Config(connect_timeout=4, read_timeout=12))
+          
+          
+          assert client("sts").get_caller_identity()["Account"] == ACCOUNT
+          ecs, ec2, ecr, ssm = [client(n) for n in ("ecs", "ec2", "ecr", "ssm")]
+          for label, digest in DIGESTS.items():
+              scan = ecr.describe_image_scan_findings(repositoryName="amaris-staging-frontend", imageId={"imageDigest": "sha256:" + digest})
+              severity = scan["imageScanFindings"].get("findingSeverityCounts", {})
+              assert scan["imageScanStatus"]["status"] == "COMPLETE" and all(severity.get(k, 0) == 0 for k in ("HIGH", "CRITICAL")), label
+          
+          web, = ecs.describe_services(cluster=CLUSTER, services=["amaris-web-staging-stateless"])["services"]
+          assert web["taskDefinition"].endswith(":56") and (web["desiredCount"], web["runningCount"], web["pendingCount"]) == (2, 2, 0)
+          defs = ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          assert defs["networkMode"] == "awsvpc"
+          webgroups = web["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          assert len(webgroups) == 1 and re.fullmatch(r"sg-[a-f0-9]+", webgroups[0])
+          webgroup, = ec2.describe_security_groups(GroupIds=webgroups)["SecurityGroups"]
+          assert "stag" in webgroup["GroupName"].lower() and "production" not in webgroup["GroupName"].lower()
+          taskids = ecs.list_tasks(cluster=CLUSTER, serviceName="amaris-web-staging-stateless")["taskArns"]
+          tasks = ecs.describe_tasks(cluster=CLUSTER, tasks=taskids)["tasks"]
+          assert len(tasks) == 2 and all(t["healthStatus"] == "HEALTHY" and t["taskDefinitionArn"] == web["taskDefinition"] for t in tasks)
+          targets = []
+          for t in sorted(tasks,key=lambda row:row["taskArn"]):
+              eni, = [dict((d["name"], d["value"]) for d in a["details"]) for a in t["attachments"] if a["type"] == "ElasticNetworkInterface"]
+              ip = ipaddress.IPv4Address(eni["privateIPv4Address"])
+              assert ip.is_private and not ip.is_loopback
+              targets.append(str(ip))
+          assert len(set(targets)) == 2
+          nodes = ecs.describe_container_instances(cluster=CLUSTER, containerInstances=ecs.list_container_instances(cluster=CLUSTER,status="ACTIVE")["containerInstanceArns"])["containerInstances"]
+          instances = ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in nodes if n["agentConnected"]])
+          host, = [i for group in instances["Reservations"] for i in group["Instances"] if i["InstanceType"]=="t4g.xlarge" and i.get("PublicIpAddress") and i["State"]["Name"]=="running"]
+          assert host["VpcId"] == webgroup["VpcId"]
+          node, = [n for n in nodes if n["ec2InstanceId"] == host["InstanceId"]]
+          assert next(a["integerValue"] for a in node["remainingResources"] if a["name"]=="MEMORY") >= 2100
+          suffix = uuid.uuid4().hex[:10]
+          root = "/var/tmp/amaris-monitor-telemetry-" + suffix
+          cutoff = time.time()
+          
+          # Exact two non-public targets are fixed for this temporary test only. No open proxy.
+          adapter = r'''
+          import http.client,re
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          HOSTS = __HOSTS__
+          TARGETS = __TARGETS__
+          class Handler(BaseHTTPRequestHandler):
+              def log_message(self,*_):
+                  return
+              def do_GET(self):
+                  matches=re.fullmatch(r"/(?:replica-([12]))/metrics",self.path)
+                  if not matches:
+                      self.send_error(404)
+                      return
+                  backend=http.client.HTTPConnection(TARGETS[int(matches[1])-1],8000,timeout=4)
+                  try:
+                      backend.request("GET","/metrics",headers={"Host":HOSTS[0],"X-Forwarded-Proto":"https","Accept":"text/plain;version=0.0.4"})
+                      with backend.getresponse() as response:
+                          body=response.read(4_194_305)
+                          assert response.status==200 and len(body)<=4_194_304 and b"# HELP django_" in body
+                          self.send_response(200)
+                          self.send_header("Content-Type","text/plain; version=0.0.4")
+                          self.send_header("Content-Length",str(len(body)))
+                          self.end_headers()
+                          self.wfile.write(body)
+                  except (OSError,ValueError,AssertionError,http.client.HTTPException):
+                      self.send_error(502)
+                  finally:
+                      backend.close()
+          ThreadingHTTPServer(("127.0.0.1",8877),Handler).serve_forever()
+          '''.replace("__HOSTS__",repr(HOST_HEADERS)).replace("__TARGETS__",repr(targets))
+          
+          prom = """global:
+            scrape_interval: 5s
+            scrape_timeout: 4s
+          scrape_configs:
+          """
+          for i in (1,2):
+              prom += f'''  - job_name: django-replica-{i}
+              metrics_path: /replica-{i}/metrics
+              static_configs:
+                - targets: ["127.0.0.1:8877"]
+                  labels: {{replica: "replica-{i}", environment: "staging"}}
+          '''
+          ds = '''apiVersion: 1
+          datasources:
+            - name: Amaris Staging Prometheus
+              type: prometheus
+              uid: amaris-prometheus
+              url: http://127.0.0.1:9090/admin/monitoring/prometheus/
+              access: proxy
+              isDefault: true
+              editable: false
+          '''
+          provision = """apiVersion: 1
+          providers:
+            - name: Staging
+              disableDeletion: true
+              allowUiUpdates: false
+              options: {path: /probe/dashboards}
+          """
+          expression = 'up{job=~"django-replica-[12]"}'
+          panel = {"title":"Staging Django scrape health","uid":"amaris-stage-fresh","schemaVersion":41,"version":1,"editable":False,"panels":[{"id":1,"title":"Live Django replicas","type":"timeseries","gridPos":{"x":0,"y":0,"w":24,"h":10},"datasource":{"type":"prometheus","uid":"amaris-prometheus"},"targets":[{"refId":"A","expr":expression,"legendFormat":"{{replica}}"}]}]}
+          
+          probe = r'''
+          import datetime as dt
+          import json
+          import time
+          from urllib.request import urlopen,Request
+          from urllib.parse import urlencode
+          P="http://127.0.0.1:9090/admin/monitoring/prometheus/"
+          G="http://127.0.0.1:3000/admin/monitoring/grafana/"
+          CUTOFF=__CUTOFF__
+          def read(url):
+              with urlopen(url,timeout=4) as r:return json.load(r)
+          for i in range(20):
+              try:
+                  with urlopen(P+"query",timeout=4) as r: assert r.status==200 and b"Prometheus" in r.read(500000)
+                  targets=read(P+"api/v1/targets")["data"]["activeTargets"]
+                  assert len(targets)==2 and {v["labels"]["replica"] for v in targets}=={"replica-1","replica-2"}
+                  assert all(v["health"]=="up" and dt.datetime.fromisoformat(v["lastScrape"].replace("Z","+00:00")).timestamp()>CUTOFF for v in targets)
+                  metrics=read(P+"api/v1/query?"+urlencode({"query":'count by (replica) ({__name__=~"django_.+"})'}))["data"]["result"]
+                  assert len(metrics)==2 and all(float(v["value"][1])>0 for v in metrics)
+                  print("FRESH_PROMETHEUS_SCRAPES_FROM_BOTH_ACTUAL_STAGING_DJANGO_REPLICAS",flush=True)
+                  break
+              except (OSError,KeyError,ValueError,AssertionError): time.sleep(3)
+          else:raise RuntimeError("Fresh Django metrics did not reach Prometheus")
+          for i in range(15):
+              try:
+                  dash=read(G+"api/dashboards/uid/amaris-stage-fresh")["dashboard"]
+                  with urlopen(G+"d/amaris-stage-fresh/staging-django-scrape-health",timeout=4) as r:
+                      assert r.status==200 and b"Grafana" in r.read(500000)
+                  panel=dash["panels"][0]
+                  assert panel["title"]=="Live Django replicas" and panel["datasource"]["uid"]=="amaris-prometheus"
+                  query=panel["targets"][0]["expr"]
+                  now=int(time.time()*1000)
+                  body={"from":str(int(CUTOFF*1000)),"to":str(now),"queries":[{"refId":"A","datasource":panel["datasource"],"expr":query,"instant":True,"range":False,"intervalMs":5000,"maxDataPoints":300}]}
+                  with urlopen(Request(G+"api/ds/query",data=json.dumps(body).encode(),headers={"Content-Type":"application/json"}),timeout=5) as resp:
+                      frames=json.load(resp)["results"]["A"]["frames"]
+                  assert len(frames)==2
+                  for frame in frames:
+                      timestamps,values=frame["data"]["values"]
+                      assert timestamps and timestamps[-1]>=int(CUTOFF*1000) and values[-1]==1
+                  print("NATIVE_GRAFANA_NAMED_PANEL_RETURNED_TWO_FRESH_ACTUAL_DJANGO_SERIES",flush=True)
+                  break
+              except (OSError,KeyError,ValueError,AssertionError):time.sleep(3)
+          else:raise RuntimeError("Grafana named panel did not return fresh live data")
+          '''.replace("__CUTOFF__",repr(cutoff))
+          
+          
+          def command(shell, secs=30):
+              i=host["InstanceId"]
+              ref=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=secs+5,Parameters={"commands":[shell],"executionTimeout":[str(secs)]},Comment="Bounded private ECS monitoring acceptance")["Command"]["CommandId"]
+              for _ in range(secs//2+8):
+                  try: out=ssm.get_command_invocation(CommandId=ref,InstanceId=i)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if out["Status"] in {"Pending","InProgress","Delayed"}:time.sleep(2);continue
+                  for line in out["StandardOutputContent"].splitlines():
+                      if line.startswith(("FRESH_PROMETHEUS_","NATIVE_GRAFANA_","ACTUAL_METRICS_CANARY_")): print(line)
+                  assert out["Status"]=="Success","Private host command did not pass"
+                  return
+              raise TimeoutError("Private host command timed out")
+          
+          
+          def guarded_abort(*_):
+              raise InterruptedError("Acceptance cancelled")
+          
+          
+          signal.signal(signal.SIGTERM,guarded_abort)
+          signal.signal(signal.SIGINT,guarded_abort)
+          sg=definition=task=rule=None
+          files_created=False
+          try:
+              mkdir=f"set -eu\numask 022\nmkdir -m 0755 {root}\nmkdir -p {root}/provision/datasources {root}/provision/dashboards {root}/dashboards\n"
+              files={"adapter.py":adapter,"verify.py":probe,"prometheus.yml":prom,"provision/datasources/prometheus.yml":ds,
+                     "provision/dashboards/amaris.yml":provision,"dashboards/probe.json":json.dumps(panel)}
+              for p,s in files.items():
+                  mkdir+=f"printf '%s' '{base64.b64encode(s.encode()).decode()}' | base64 -d > {root}/{p}\n"
+              files_created=True
+              command(mkdir)
+              sg=ec2.create_security_group(GroupName="amaris-staging-monitor-acceptance-"+suffix,Description="Temporary private monitor egress. No ingress.",VpcId=webgroup["VpcId"],
+                  TagSpecifications=[{"ResourceType":"security-group","Tags":[{"Key":"Environment","Value":"staging"},{"Key":"AmarisTemporary","Value":"monitor-acceptance"}]}])["GroupId"]
+              egress=ec2.describe_security_groups(GroupIds=[sg])["SecurityGroups"][0]["IpPermissionsEgress"]
+              if egress: ec2.revoke_security_group_egress(GroupId=sg,IpPermissions=egress)
+              permitted=[{"IpProtocol":"tcp","FromPort":8000,"ToPort":8000,"UserIdGroupPairs":[{"GroupId":webgroup["GroupId"]}]}]
+              ec2.authorize_security_group_egress(GroupId=sg,IpPermissions=permitted)
+              ingress=[{"IpProtocol":"tcp","FromPort":8000,"ToPort":8000,"UserIdGroupPairs":[{"GroupId":sg,"Description":"Temporary exact Amaris staging acceptance source"}]}]
+              rule=ec2.authorize_security_group_ingress(GroupId=webgroup["GroupId"],IpPermissions=ingress)["SecurityGroupRules"][0]["SecurityGroupRuleId"]
+              box=ec2.describe_security_groups(GroupIds=[sg])["SecurityGroups"][0]
+              assert not box["IpPermissions"],"Canary security group must have no ingress"
+              def container(name,memory,command,entry=None,env=None):
+                  c={"name":name,"image":REGISTRY+"@sha256:"+DIGESTS["probe" if name=="adapter" else name],"essential":True,"memory":memory,"cpu":96,
+                      "command":command,"mountPoints":[{"sourceVolume":"probe","containerPath":"/probe","readOnly":True}],
+                      "logConfiguration":{"logDriver":"json-file","options":{"max-size":"1m","max-file":"1"}}}
+                  if entry:c["entryPoint"]=entry
+                  if env:c["environment"]=[{"name":k,"value":v} for k,v in env.items()]
+                  return c
+              g=container("grafana",512,["server","--homepath","/usr/share/grafana"],["/usr/share/grafana/bin/grafana"],{
+                  "GF_PATHS_PROVISIONING":"/probe/provision","GF_SERVER_HTTP_ADDR":"127.0.0.1","GF_SERVER_ROOT_URL":"http://127.0.0.1:3000/admin/monitoring/grafana/",
+                  "GF_SERVER_SERVE_FROM_SUB_PATH":"true","GF_AUTH_ANONYMOUS_ENABLED":"true","GF_AUTH_ANONYMOUS_ORG_ROLE":"Viewer","GF_AUTH_DISABLE_LOGIN_FORM":"true",
+                  "GF_ANALYTICS_REPORTING_ENABLED":"false","GF_PLUGINS_PREINSTALL_DISABLED":"true","GF_PATHS_DATA":"/tmp/grafana-probe-state"})
+              p=container("prometheus",224,["--config.file=/probe/prometheus.yml","--storage.tsdb.path=/tmp/amaris-prom-probe","--web.listen-address=127.0.0.1:9090",
+                  "--web.route-prefix=/admin/monitoring/prometheus","--web.external-url=http://127.0.0.1:9090/admin/monitoring/prometheus/","--storage.tsdb.retention.time=2h"])
+              adapter=container("adapter",128,["-u","/probe/adapter.py"],["python"])
+              definition=ecs.register_task_definition(family="amaris-staging-native-fresh-metrics-canary",requiresCompatibilities=["EC2"],networkMode="awsvpc",
+                  runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},executionRoleArn=defs["executionRoleArn"],
+                  volumes=[{"name":"probe","host":{"sourcePath":root}}],containerDefinitions=[g,p,adapter])["taskDefinition"]["taskDefinitionArn"]
+              run=ecs.start_task(cluster=CLUSTER,taskDefinition=definition,containerInstances=[node["containerInstanceArn"]],
+                  networkConfiguration={"awsvpcConfiguration":{"subnets":[host["SubnetId"]],"securityGroups":[sg],"assignPublicIp":"DISABLED"}},startedBy="staging-native-monitor-acceptance")
+              assert not run["failures"],"Existing-host task placement did not succeed"
+              task,=[row["taskArn"] for row in run["tasks"]]
+              for _ in range(32):
+                  row,=ecs.describe_tasks(cluster=CLUSTER,tasks=[task])["tasks"]
+                  if row["lastStatus"]=="RUNNING":
+                      rid,=[c["runtimeId"] for c in row["containers"] if c["name"]=="adapter"]
+                      assert re.fullmatch(r"[a-f0-9]{64}",rid)
+                      break
+                  if row["lastStatus"]=="STOPPED":
+                      reason=" ".join([row.get("stoppedReason","")]+[c.get("reason","") for c in row["containers"]]).lower()
+                      print("Canary startup categories",[x for x in ("memory","image","network","resource","secret","pull") if x in reason],[(c["name"],c.get("exitCode")) for c in row["containers"]])
+                      raise AssertionError("Temporary monitor task stopped before acceptance")
+                  time.sleep(3)
+              else:raise TimeoutError("Temporary native monitoring task did not start")
+              command(f"timeout 145 docker exec {rid} python -u /probe/verify.py",150)
+          finally:
+              if rule: ec2.revoke_security_group_ingress(GroupId=webgroup["GroupId"],SecurityGroupRuleIds=[rule])
+              if task:
+                  ecs.stop_task(cluster=CLUSTER,task=task,reason="End private native monitor acceptance")
+                  for _ in range(22):
+                      row,=ecs.describe_tasks(cluster=CLUSTER,tasks=[task])["tasks"]
+                      if row["lastStatus"]=="STOPPED":break
+                      time.sleep(3)
+              if definition:ecs.deregister_task_definition(taskDefinition=definition)
+              if files_created:command(f"rm -rf -- {root}")
+              if sg:
+                  for attempt in range(18):
+                      try:
+                          ec2.delete_security_group(GroupId=sg)
+                          break
+                      except ec2.exceptions.ClientError as exc:
+                          if exc.response["Error"]["Code"]!="DependencyViolation" or attempt==17:raise
+                          time.sleep(3)
+              print("ACTUAL_METRICS_CANARY_CLEANED_UP")
+          PY
