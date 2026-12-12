@@ -12,6 +12,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
 from .monitoring_status import is_private_monitoring_url, monitor_statuses
@@ -145,6 +146,11 @@ class AmarisAdminSite(AdminSite):
                 name="amaris_monitoring_home",
             ),
             path(
+                "monitoring/airflow-access/",
+                never_cache(self.airflow_access),
+                name="amaris_airflow_access",
+            ),
+            path(
                 "monitoring/<slug:tool>/",
                 self.admin_view(self.monitoring_console),
                 name="amaris_monitoring_console",
@@ -180,6 +186,20 @@ class AmarisAdminSite(AdminSite):
         from content.video_workflow_admin import render_video_workflow
 
         return render_video_workflow(self, request)
+
+    def airflow_access(self, request):
+        """Status-only gate for a trusted HTTPS reverse proxy, not Airflow SSO."""
+        if request.method not in ("GET", "HEAD"):
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        user = request.user
+        allowed = (
+            user.is_authenticated
+            and user.is_active
+            and user.is_staff
+            and user.is_superuser
+            and _airflow_ui_url()
+        )
+        return HttpResponse(status=204 if allowed else 403)
 
     def monitoring_home(self, request):
         self._require_superuser(request)
