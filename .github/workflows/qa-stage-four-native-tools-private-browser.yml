@@ -84,7 +84,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Complete native Airflow first and check the actual Airflow charts heading in both viewports
+      - name: Diagnose the real native Airflow landing and verify the same-origin sign-in
         run: |
           set -euo pipefail
           umask 077
