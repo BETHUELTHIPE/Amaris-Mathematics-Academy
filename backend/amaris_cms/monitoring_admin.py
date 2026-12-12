@@ -83,6 +83,8 @@ class AmarisAdminSite(AdminSite):
 
     def get_urls(self):
         extra = [
+            path("operations/ai-tutor-live/", self.admin_view(self.ai_tutor_live), name="ai_tutor_live"),
+            path("operations/ai-tutor-live/data/", self.admin_view(self.ai_tutor_live_data), name="ai_tutor_live_data"),
             path(
                 "monitoring/tutor-workflows/",
                 self.admin_view(self.tutor_workflows),
@@ -131,6 +133,18 @@ class AmarisAdminSite(AdminSite):
         user = request.user
         if not (user.is_authenticated and user.is_active and user.is_staff and user.is_superuser):
             raise PermissionDenied("Monitoring is reserved for Django superusers.")
+
+    def ai_tutor_live(self, request):
+        self._require_superuser(request)
+        from content.math_tutor_presence_admin import render_ai_tutor_live
+
+        return render_ai_tutor_live(self, request)
+
+    def ai_tutor_live_data(self, request):
+        self._require_superuser(request)
+        from content.math_tutor_presence_admin import render_ai_tutor_live
+
+        return render_ai_tutor_live(self, request, data=True)
 
     def tutor_workflows(self, request):
         self._require_superuser(request)
