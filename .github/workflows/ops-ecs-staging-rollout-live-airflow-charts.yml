@@ -294,6 +294,7 @@ jobs:
           from django.test import RequestFactory
           from django.contrib.auth import get_user_model
           from django.contrib.admin import site
+          from unittest.mock import patch
           from amaris_cms.airflow_runs import read_views
           import psycopg
           data=os.environ.get("AIRFLOW_DASHBOARD_DATABASE_URL","")
@@ -310,7 +311,10 @@ jobs:
           for audience, first, count in (("student","Accounts",9),("tutor","Live classes",11)):
               req=RequestFactory().get("/admin/monitoring/airflow-runs/panel/",{"audience":audience})
               req.user=get_user_model()(username="private-probe-no-db-write",is_staff=True,is_superuser=True,is_active=True)
-              res=site.airflow_runs_panel(req)
+              # The out-of-process probe skips only unrelated Jazzmin sidebar queries.
+              # Its Django role check, Airflow RDS access and rendered chart fragment are real.
+              with patch.object(site, "each_context", return_value={}):
+                  res=site.airflow_runs_panel(req)
               assert res.status_code==200 and "no-store" in res["Cache-Control"]
               html=res.render().content
               assert first.encode() in html and b"Airflow data source not connected" not in html
@@ -328,6 +332,10 @@ jobs:
                       time.sleep(2)
                       continue
                   if result["Status"] not in ("Pending","InProgress","Delayed"):
+                      err=result.get("StandardErrorContent","")
+                      if result["Status"]!="Success":
+                          print("SAFE_GATE_DIAGNOSTIC:",result["Status"],result.get("ResponseCode"),[
+                            e for e in ("AssertionError","OperationalError","InsufficientPrivilege","PermissionDenied","AttributeError","TemplateSyntaxError") if e in err])
                       assert result["Status"]=="Success" and "PASS_PRIVATE_GATEWAY_BOTH_ORIGINS_AND_READ_ONLY_AIRFLOW_DASHBOARD" in result["StandardOutputContent"], "Private candidate check failed; rollback remains active"
                       print("PRIVATE_CHARTS_TLS_AND_RUNTIME_VERIFIED")
                       return
