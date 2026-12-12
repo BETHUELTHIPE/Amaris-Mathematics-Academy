@@ -14,6 +14,7 @@ jobs:
         budget: [2048]
     env:
       AMARIS_QA_AIRFLOW_MEMORY_MIB: '${{ matrix.budget }}'
+      AMARIS_QA_AIRFLOW_PREFIX: /airflow
       AMARIS_QA_AIRFLOW_IMAGE: amaris-airflow:lean-benchmark
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
