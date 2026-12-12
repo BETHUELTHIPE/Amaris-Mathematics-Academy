@@ -22,7 +22,12 @@ type Item = {
   review?: MarkReview;
 };
 type Choices = Record<string, Record<string, string[]>>;
-type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string };
+type TopicMark = {
+  track: string; level: string; topic: string; marked: number; met_target: number;
+  latest_earned: number; latest_possible: number; latest_met_target: boolean;
+};
+type TopicProgress = { days: number; topics: TopicMark[] };
+type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string; progress?: TopicProgress };
 type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[] };
 type Corrections = { mistakes: Mistake[]; solution_token: string | null };
 const held = (item: Item) => item.review?.status === "pending" || item.review?.status === "voided";
@@ -36,6 +41,28 @@ async function call<T>(suffix = "", body?: Record<string, string>): Promise<T> {
     throw new Error(typeof detail === "string" ? detail : "Could not open class activities. Try again.");
   }
   return parsed as T;
+}
+
+function RecentTopicProgress({ progress }: { progress: TopicProgress }) {
+  return <section aria-labelledby="recent-topic-progress" className="rounded-xl border border-[#dce4ef] bg-[#f7faff] p-4">
+    <h3 id="recent-topic-progress" className="text-lg font-bold">Your topic progress</h3>
+    <p className="mt-1 text-sm text-[#3b4d67]">Last {progress.days} South African calendar days. Marks under review or withdrawn aren’t counted.</p>
+    {progress.topics.length === 0
+      ? <p className="mt-3 text-sm font-semibold">No scored activities to show yet.</p>
+      : <ul aria-label="Recent scores by topic" className="mt-3 grid gap-2 sm:grid-cols-2">
+        {progress.topics.map(topic => <li className="min-w-0 rounded-lg border border-[#dce4ef] bg-white p-3" key={`${topic.track}:${topic.level}:${topic.topic}`}>
+          <p className="text-xs font-semibold text-[#3b4d67]">{subjects[topic.track] ?? topic.track} · {topic.track.startsWith("caps") ? "Grade" : "Level"} {topic.level}</p>
+          <h4 className="mt-1 break-words font-bold capitalize">{label(topic.topic)}</h4>
+          <p className="mt-1 text-sm font-semibold">Latest score: {topic.latest_earned}/{topic.latest_possible}</p>
+          <div aria-hidden="true" className="mt-2 h-2 overflow-hidden rounded-full bg-[#e4edf7]">
+            <div className={`h-full rounded-full ${topic.latest_met_target ? "bg-[#22714c]" : "bg-[#966310]"}`}
+              style={{ width: `${Math.min(100, 100 * topic.latest_earned / Math.max(1, topic.latest_possible))}%` }} />
+          </div>
+          <p className="mt-2 text-sm font-bold">{topic.latest_met_target ? "Reached the 80% target" : "More practice recommended"}</p>
+          <p className="mt-1 text-xs text-[#3b4d67]">{topic.met_target} of {topic.marked} marked {topic.marked === 1 ? "activity" : "activities"} at target</p>
+        </li>)}
+      </ul>}
+  </section>;
 }
 
 export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, result: Corrections) => void }) {
@@ -54,7 +81,8 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
   const ticket = useRef<{ key: string; attempt: string } | null>(null);
   const uploaded = useRef<{ file: File; id: string; activity: string } | null>(null);
 
-  async function refresh() {
+  async function refresh(invalidateProgress = false) {
+    if (invalidateProgress) setState(previous => previous && { ...previous, progress: undefined });
     const next = await call<History>();
     setState(next);
     setClock(Date.now());
@@ -113,7 +141,7 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
         setBusy("Reading and marking your answers…");
         const item = await call<Item>("/mark", { activity: active.id, photo: asset.id });
         setMarked(item); setCorrections(null); setFile(null); setActive(null);
-        await refresh();
+        await refresh(true);
       } finally { action.current = null; }
     }, "Saving your photo privately…");
   }
@@ -129,7 +157,7 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
     return run(async () => {
       const reviewed = await call<Item>("/review", { activity: item.id, reason });
       setMarked(reviewed); setCorrections(null);
-      await refresh();
+      await refresh(true);
     }, "Requesting an Amaris review…");
   }
 
@@ -205,6 +233,9 @@ export function MathActivityPanel({ onExplain }: { onExplain?: (item: Item, resu
         </div>
       </>}
     </div>}
+    {state?.progress && <RecentTopicProgress progress={state.progress} />}
+    {state && !state.progress && error && <button type="button" className={button} disabled={Boolean(busy)}
+      onClick={() => void run(refresh, "Refreshing your topic progress…")}>Refresh topic progress</button>}
     {!!state?.history.length && <details className="rounded-xl border border-[#dce4ef] p-3">
       <summary className="cursor-pointer font-bold">Your recent activities and marks</summary>
       <ul className="mt-3 space-y-2">{state.history.map(item => <li className="flex flex-wrap items-center justify-between gap-2 text-sm" key={item.id}>
