@@ -5,6 +5,9 @@ export type ActivityWorkflow = {
   photo_id: string | null;
   completed_at: string | null;
   correction_video_ready: boolean;
+  correction_video_requested?: boolean;
+  correction_video_started?: boolean;
+  correction_video_watched?: boolean;
 };
 export type JourneyActivity = {
   status: "open" | "final" | "expired";
@@ -55,15 +58,22 @@ export function classJourney(item: JourneyActivity | null, accessibleVideo: bool
       state: held ? "paused" : reviewed ? "done" : marked ? "current" : "waiting",
       message: held ? "Corrections are unavailable for this mark." : reviewed ? "You opened your feedback."
         : "See the correct answers and the steps to get there." },
-    { title: "Watch a correction lesson",
-      state: held ? "paused" : w?.correction_video_ready ? "done" : "optional",
+    { title: "Create a correction video",
+      state: held ? "paused" : w?.correction_video_ready ? "done" : w?.correction_video_requested ? "current" : "optional",
       message: held ? "New correction lessons are paused for this mark." : w?.correction_video_ready
-        ? "Your narrated lesson is ready in your private library." : perfect ? "No mistakes to turn into a lesson."
+        ? "Your narrated lesson is ready in your private library." : w?.correction_video_requested ? "You requested a lesson. It will appear here once saved." : perfect ? "No mistakes to turn into a lesson."
         : !accessibleVideo ? "Video is not available right now." : "Optional: request a narrated whiteboard lesson after reviewing mistakes." },
     { title: "Celebrate your work",
       state: held ? "paused" : complete ? "done" : onTime ? "current" : "waiting",
       message: held ? "This mark is not counted in progress." : complete ? "Well done! You submitted on time and opened your feedback."
         : onTime ? "Well done on submitting on time! Open your feedback to finish this activity."
         : "An on-time submission and opened feedback complete this activity." },
+    { title: "Watch your correction video",
+      state: held ? "paused" : w?.correction_video_watched ? "done" : w?.correction_video_ready ? "current" : "optional",
+      message: held ? "This mark is being reviewed." : w?.correction_video_watched
+        ? "Thanks for watching and learning with Amaris! Try a fresh question when you’re ready."
+        : w?.correction_video_started ? "Your progress is saved. Pick up where you left off."
+        : w?.correction_video_ready ? "Your lesson is ready. Watch it in your private library."
+        : "This step is optional. It opens if you request a correction video." },
   ];
 }
