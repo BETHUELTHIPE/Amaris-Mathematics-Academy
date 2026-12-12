@@ -1,4 +1,4 @@
-name: Locate effective Django startup override on staging
+name: Trace which startup layer selects staging Django origins
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
@@ -59,6 +59,11 @@ jobs:
           for v in task.get("overrides",{}).get("containerOverrides",[]):
               if v.get("name")=="backend":
                   print("BACKEND_TASK_OVERRIDE_KEYS:",sorted(v),sorted(r.get("name","") for r in v.get("environment",[]) if r.get("name","") in ("DJANGO_ALLOWED_HOSTS","DJANGO_CSRF_TRUSTED_ORIGINS","GUNICORN_CMD_ARGS")))
+          definition=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          backend,=[c for c in definition["containerDefinitions"] if c["name"]=="backend"]
+          keys={"DJANGO_ALLOWED_HOSTS","DJANGO_CSRF_TRUSTED_ORIGINS"}
+          for field in ("environment","secrets","environmentFiles"):
+              print("ECS_POLICY_SOURCE:",field,len(backend.get(field,[])),sorted(x.get("name") for x in backend.get(field,[]) if x.get("name") in keys))
           c,=[x for x in task["containers"] if x["name"]=="backend"]
           assert re.fullmatch(r"[a-f0-9]{64}",c["runtimeId"])
           n,=ecs.describe_container_instances(cluster=cl,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
@@ -68,6 +73,12 @@ jobs:
           import json,sys,re
           a,=json.load(sys.stdin)
           cfg=a["Config"]
+          for i,arg in enumerate([a.get("Path","")]+a.get("Args",[])):
+              tags=[p for p in ["exec","eval","export","source","set -a","/tmp/","/app/","/run/","/bin/sh","-ec","printenv","envsubst","base64","gunicorn","bootstrap","secrets","ssm","&&","$@"] if p in arg]
+              refs=re.findall(r"/(?:app|run|tmp|opt|usr/local/bin|etc)/[A-Za-z0-9_./-]+",arg)
+              safe=[p for p in refs if re.fullmatch(r"/(?:app|run|tmp|opt|usr/local/bin|etc)/(?:[a-zA-Z_-]+/)*(?:[a-zA-Z_-]+)?(?:[.](?:sh|env|py))?",p)]
+              keys=sorted(set(re.findall(r"(?:\$\{?|(?:^|\s)(?=[A-Z_]+\s*=))([A-Z][A-Z_]{3,60})",arg)))
+              print("WRAPPER_ARG:",i,len(arg),tags,safe,keys)
           for field,v in (("entrypoint",cfg.get("Entrypoint")),("cmd",cfg.get("Cmd")),("actual-path",a.get("Path")),("actual-args",a.get("Args"))):
               s=json.dumps(v)
               print("STARTUP_SHAPE:",field,"old_ip",s.count("16.171.164.5"),"new_ip",s.count("51.20.206.175"),
@@ -96,6 +107,13 @@ jobs:
           for field in (b"DJANGO_ALLOWED_HOSTS",b"DJANGO_CSRF_TRUSTED_ORIGINS",b"GUNICORN_CMD_ARGS"):
               valid=[x.split(b"=",1)[1] for x in raw if x.startswith(field+b"=")]
               print("MASTER_POLICY_VALUES:",field.decode(),len(valid),any(b"16.171.164.5" in v for v in valid),any(b"51.20.206.175" in v for v in valid))
+          for path in ("/app/.env","/.env","/run/amaris","/tmp/amaris","/app/ops"):
+              candidate=Path(path)
+              if candidate.is_file():
+                  data=candidate.read_bytes()
+                  print("BOOT_SUPPORT:",path,"file",b"DJANGO_ALLOWED_HOSTS" in data,b"DJANGO_CSRF_TRUSTED_ORIGINS" in data)
+              elif candidate.is_dir():
+                  print("BOOT_SUPPORT:",path,"directory",len(list(candidate.iterdir())))
           cmd=Path("/proc/1/cmdline").read_bytes()
           for label,value in (("gunicorn",b"gunicorn"),("env_host_flag",b"DJANGO_ALLOWED_HOSTS"),("oldip",b"16.171.164.5"),("newip",b"51.20.206.175")):
               print("MASTER_ARG_MARKER:",label,value in cmd)
@@ -112,7 +130,7 @@ jobs:
                   time.sleep(3);continue
               assert r["Status"]=="Success"
               for l in r["StandardOutputContent"].splitlines():
-                  if l.startswith(("STARTUP_SHAPE:","MOUNT_TARGET_SHAPES:","DOCKER_ENV_PRESENCE:","MASTER_ARG_MARKER:","MASTER_POLICY_VALUES:","ACTIVE_BOOT_FILE:","LAUNCH_RECOGNIZED_TOKENS:")):
+                  if l.startswith(("WRAPPER_ARG:","BOOT_SUPPORT:","STARTUP_SHAPE:","MOUNT_TARGET_SHAPES:","DOCKER_ENV_PRESENCE:","MASTER_ARG_MARKER:","MASTER_POLICY_VALUES:","ACTIVE_BOOT_FILE:","LAUNCH_RECOGNIZED_TOKENS:")):
                       print(l)
               break
           else:raise SystemExit("Startup diagnostic did not complete")
