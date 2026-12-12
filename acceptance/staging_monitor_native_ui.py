@@ -14,6 +14,7 @@ BASE=os.environ["AMARIS_MONITOR_STAGING_BASE"].rstrip("/")
 allowed={"16.171.164.5","51.20.206.175"}
 parsed=urlsplit(BASE)
 assert parsed.scheme=="https" and parsed.hostname in allowed and parsed.path=="" and not parsed.username
+assert os.environ.get("AMARIS_MONITOR_EXPECTED_TASK_REVISION"), "Identify the candidate task revision before running acceptance"
 secrets={k:os.environ[k] for k in ("AMARIS_MONITOR_ADMIN_USER","AMARIS_MONITOR_ADMIN_PASSWORD","AMARIS_MONITOR_STAFF_USER",
     "AMARIS_MONITOR_STAFF_PASSWORD","AMARIS_MONITOR_AIRFLOW_VIEWER_USER","AMARIS_MONITOR_AIRFLOW_VIEWER_PASSWORD")}
 ROOT="/admin/monitoring/"
@@ -41,7 +42,8 @@ def login(page,uk,pk):
 def same_origin(path):
     if path.startswith("/"):return path
     parsed=urlsplit(path)
-    assert parsed.scheme=="https" and parsed.hostname in allowed
+    expected=urlsplit(BASE)
+    assert parsed.scheme==expected.scheme and parsed.netloc==expected.netloc
     return parsed.path
 
 
@@ -83,6 +85,15 @@ with sync_playwright() as p:
                 expect(page).to_have_title(re.compile(label,re.I),timeout=10000)
             else:
                 expect(page.get_by_role("heading").first).to_be_visible()
+            if label=="Grafana":
+                proof=ctx.request.get(BASE+ROOT+"grafana/api/dashboards/uid/amaris-stage-fresh",timeout=10000)
+                assert proof.status==200 and any(v.get("title")=="Live Django replicas" for v in proof.json()["dashboard"]["panels"])
+            elif label=="Prometheus":
+                proof=ctx.request.get(BASE+ROOT+"prometheus/api/v1/targets",timeout=10000)
+                assert proof.status==200 and sum(v.get("health")=="up" and v.get("labels",{}).get("environment")=="staging" for v in proof.json()["data"]["activeTargets"])>=2
+            elif label=="Flower":
+                proof=ctx.request.get(BASE+ROOT+"flower/api/workers?status=true",timeout=10000)
+                assert proof.status==200 and any(v is True for v in proof.json().values())
             results[label]=round(1000*(time.monotonic()-t))
             assert hit(page,ROOT)[0]==200
         for text in ("ECS services","CloudWatch logs","CloudWatch alarms","X-Ray traces"):
@@ -104,6 +115,9 @@ with sync_playwright() as p:
         expect(page).to_have_title(re.compile("Airflow",re.I),timeout=12000)
         from pathlib import PurePosixPath
         assert "login" not in PurePosixPath(urlsplit(page.url).path).parts
+        dags=ctx.request.get(BASE+"/airflow/api/v2/dags?limit=1",timeout=10000)
+        assert dags.status==200 and isinstance(dags.json().get("dags"),list)
+        assert ctx.request.get(BASE+"/airflow/execution",timeout=10000).status in (403,404)
         print(json.dumps({"width":viewport["width"],"native_routes_domcontentloaded_ms":results,
           "django_staff_denied":True,"anonymous_denied":True,"native_airflow_viewer_logged_in":True},sort_keys=True))
         ctx.close()
