@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -187,3 +187,52 @@ class StudentWorkflowAdminTests(TestCase):
         second = self.client.get(accounts, {"page": 2}, secure=True)
         self.assertEqual(len(second.context["sections"][0]["rows"]), 5)
         self.assertContains(second, 'data-poll-url="?fragment=1&amp;page=2"')
+
+    def test_student_filter_applies_to_all_streams_and_live_polls(self):
+        self.client.force_login(self.admin)
+        other = StudentRecord.objects.create(
+            supabase_user_id=uuid.uuid4(), email="unrelated@example.test", first_name="Unrelated", last_name="Learner"
+        )
+        Enrollment.objects.create(student=other, course=self.course, status="pending")
+        home = reverse("admin:amaris_student_workflows")
+        details = reverse("admin:amaris_student_workflow_detail", args=["course-progress"])
+        response = self.client.get(home, {"student": self.student.pk}, secure=True)
+        self.assertContains(response, "Showing workflows for profile")
+        self.assertContains(response, "BOOK-DEMO")
+        self.assertContains(response, "INV-DEMO")
+        self.assertContains(response, "Course payment notifications")
+        self.assertNotContains(response, "Unrelated Learner")
+        self.assertNotContains(response, "Fixture worksheet")
+        self.assertContains(response, f'{details}?student={self.student.pk}')
+        self.assertContains(response, f'data-poll-url="?fragment=1&amp;student={self.student.pk}"')
+        frag = self.client.get(details, {"student": self.student.pk, "fragment": "1"}, secure=True)
+        self.assertContains(frag, "Demo Learner")
+        self.assertNotContains(frag, "Unrelated Learner")
+        self.assertIn("no-store", frag["Cache-Control"])
+        self.assertEqual(frag["X-Amaris-Workflow-Fragment"], "1")
+
+    def test_invalid_filter_and_academy_wide_tracker_are_not_silently_unfiltered(self):
+        self.client.force_login(self.admin)
+        home = reverse("admin:amaris_student_workflows")
+        for value in ("-1", "unknown", "9223372036854775808", "1.0"):
+            with self.subTest(value=value):
+                self.assertEqual(self.client.get(home, {"student": value, "fragment": "1"}, secure=True).status_code, 400)
+        library = reverse("admin:amaris_student_workflow_detail", args=["library"])
+        self.assertEqual(self.client.get(library, {"student": self.student.pk}, secure=True).status_code, 404)
+
+    @override_settings(AIRFLOW_UI_ENABLED=True, AIRFLOW_UI_URL="https://ops.example.test/airflow/")
+    def test_dashboard_and_airflow_link_are_gated_by_django_superuser(self):
+        home = reverse("admin:amaris_student_workflows")
+        self.assertEqual(self.client.get(home, secure=True).status_code, 302)
+        self.client.force_login(self.staff)
+        self.assertNotContains(self.client.get(home, secure=True), "Open Airflow UI", status_code=403)
+        self.client.force_login(self.admin)
+        response = self.client.get(home, secure=True)
+        self.assertContains(response, "Open Airflow UI")
+        self.assertContains(response, 'href="https://ops.example.test/airflow/"')
+        self.assertContains(response, 'rel="noopener noreferrer"')
+        self.assertNotContains(response, "<iframe")
+        with override_settings(AIRFLOW_UI_ENABLED=False):
+            response = self.client.get(home, secure=True)
+            self.assertContains(response, "Airflow UI is not connected")
+            self.assertNotContains(response, "https://ops.example.test/airflow/")
