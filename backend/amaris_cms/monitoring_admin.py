@@ -62,6 +62,10 @@ def _airflow_ui_url():
     if not settings.AIRFLOW_UI_ENABLED:
         return ""
     value = settings.AIRFLOW_UI_URL
+    # Only this one relative route is safe: it keeps the Django session on
+    # the same staging origin while the protected gateway challenges Airflow.
+    if value == "/airflow/":
+        return value
     if not value or len(value) > 512 or not re.fullmatch(r"[A-Za-z0-9:/._~-]+", value):
         return ""
     try:
