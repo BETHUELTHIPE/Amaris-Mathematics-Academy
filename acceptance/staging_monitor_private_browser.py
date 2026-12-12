@@ -104,8 +104,9 @@ with sync_playwright() as p:
             assert path_now.startswith(ROOT+path) or path_now.rstrip("/")==(ROOT+path).rstrip("/"),label
             if label in {"Grafana","Prometheus","Flower"}:
                 expect(page).to_have_title(re.compile(label,re.I),timeout=10000)
-            else:
-                expect(page.get_by_role("heading").first).to_be_visible()
+            elif label=="Airflow charts":
+                expect(page.get_by_role("heading",name="Workflow execution",exact=True)).to_be_visible()
+                expect(page.get_by_role("region",name="Airflow execution results")).to_be_visible()
             if label=="Grafana":
                 proof=api(page,ROOT+"grafana/api/dashboards/uid/amaris-stage-fresh")
                 assert proof.status==200 and any(v.get("title")=="Live Django replicas" for v in proof.json()["dashboard"]["panels"])
@@ -116,6 +117,7 @@ with sync_playwright() as p:
                 proof=api(page,ROOT+"flower/api/workers?status=true")
                 assert proof.status==200 and any(v is True for v in proof.json().values())
             results[label]=round(1000*(time.monotonic()-t))
+            print("STAGE_BROWSER_GATE_CHECKPOINT passed",label,flush=True)
             assert hit(page,ROOT)[0]==200
         for text in ("ECS services","CloudWatch logs","CloudWatch alarms","X-Ray traces"):
             link=page.get_by_role("link",name=re.compile(re.escape(text),re.I)).first
