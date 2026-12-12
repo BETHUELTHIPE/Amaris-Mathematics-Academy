@@ -164,7 +164,7 @@ def student_steps(stream, row):
                    e(bool(row.enrollment_id))]
     elif stream == "course-progress":
         enabled = row.has_verified_purchase and row.status in (Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED)
-        signals = [e(True), e(enabled, "" if enabled else "Paid course access not enabled"),
+        signals = [e(True), e(enabled, "Paid course access enabled" if enabled else "Paid course access not enabled"),
                    e(bool(row.progress_updated_at), f"{row.progress_percent}% recorded progress", row.progress_updated_at),
                    e(bool(row.completed_at) and enabled, at=row.completed_at)]
     elif stream == "videos":
