@@ -1,0 +1,74 @@
+name: Classify temporary staging IP host rejection after the memory rollout
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-51-https-host-check.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+      - name: Inspect exact endpoint health and trusted-host setting names without secret reads
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/web-readback"
+          "$RUNNER_TEMP/web-readback/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/web-readback/bin/python" -I -u - <<'PY'
+          import boto3,urllib.request,urllib.error,re
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs=boto3.client("ecs",region_name=region)
+          svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          print("STAGE_REV_COUNTS:",svc["taskDefinition"].rsplit("/",1)[1],[svc["desiredCount"],svc["runningCount"],svc["pendingCount"]])
+          for d in svc["deployments"]:
+              print("WEB_DEPLOYMENT:",d["status"],d.get("rolloutState"),d["taskDefinition"].rsplit("/",1)[1])
+          for rev in (49,51):
+              t=ecs.describe_task_definition(taskDefinition=f"amaris-ecs-staging-alb-web:{rev}")["taskDefinition"]
+              for c in t["containerDefinitions"]:
+                  for field in ("environment","secrets"):
+                      fleet=[x["name"] for x in c.get(field,[]) if re.search(r"HOST|ORIGIN|CSRF|SITE_URL|BASE_URL|DJANGO_DEBUG",x["name"]) and
+                              not re.search(r"PASS|KEY|TOKEN|SECRET",x["name"])]
+                      if fleet:print("HOST_CONFIG_NAMES:",rev,c["name"],field,sorted(fleet))
+          for address in ("16.171.164.5","51.20.206.175"):
+              for path in ("/health/live/","/","/login"):
+                  base=f"https://{address}"+path
+                  try:
+                      with urllib.request.urlopen(base,timeout=8) as v:
+                          print("PUBLIC_CHECK:",address,path,v.status,v.geturl()==base)
+                  except urllib.error.HTTPError as err:
+                      s=err.read(12000).decode(errors="replace").lower()
+                      found=[p for p in ("bad request","invalid http_host","disallowedhost","host header","invalid request","nginx","invalid host","csrf","forbidden") if p in s]
+                      print("PUBLIC_CHECK_ERROR:",address,path,err.code,err.headers.get("Content-Type"),found)
+                  except urllib.error.URLError as e:
+                      print("PUBLIC_NETWORK_EXCEPTION:",address,path,type(e.reason).__name__)
+          print("NO_CHANGES")
+          PY
