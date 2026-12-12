@@ -1,0 +1,91 @@
+name: Test protected Airflow gateway with real cookie names and sign-in redirects
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-airflow-verified-cookie-gateway.yml, deploy/aws/airflow-stage/operator-gateway.nginx.template]
+permissions: {contents: read}
+jobs:
+  proxy-boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Test both auth boundaries, trusted upstream TLS and credential separation without AWS access
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f amaris-gateway-fixture >/dev/null 2>&1 || true; if [ -n "${fixture:-}" ]; then kill "$fixture" 2>/dev/null || true; fi; rm -rf "$tmp"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$tmp/native.key" -out "$tmp/native.pem" -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' >/dev/null 2>&1
+          cat > "$tmp/test.py" <<'PY'
+          from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+          import ssl,threading,sys
+          class Gate(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  good=self.path=="/admin/monitoring/airflow-access/" and self.headers.get("Cookie","").startswith("sessionid=fixture-admin")
+                  assert self.headers.get("Authorization","")=="" and self.headers.get("X-Forwarded-Proto")=="https"
+                  self.send_response(204 if good else 403);self.end_headers()
+          class Native(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  assert self.path.startswith("/airflow/")
+                  cookies=self.headers.get("Cookie","")
+                  assert "sessionid=" not in cookies and "csrftoken=" not in cookies
+                  if self.path=="/airflow/redirect":
+                      self.send_response(302);self.send_header("Location","https://localhost:8443/airflow/");self.end_headers();return
+                  if self.path=="/airflow/redirect-root":
+                      self.send_response(302);self.send_header("Location","https://localhost:8443/");self.end_headers();return
+                  if self.path=="/airflow/both":
+                      assert cookies=="_token=fixture.jwt; session=fixture-airflow" and self.headers.get("Authorization","")==""
+                  if cookies not in {"session=fixture-airflow","_token=fixture.jwt; session=fixture-airflow"}:
+                      self.send_response(401);self.end_headers();return
+                  self.send_response(200)
+                  self.send_header("Set-Cookie","session=reissued; Path=/; HttpOnly")
+                  self.end_headers();self.wfile.write(b"isolated native fixture")
+          path=sys.argv[1]
+          gate=ThreadingHTTPServer(("127.0.0.1",18881),Gate)
+          threading.Thread(target=gate.serve_forever,daemon=True).start()
+          ui=ThreadingHTTPServer(("127.0.0.1",8443),Native)
+          context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          context.load_cert_chain(path+"/native.pem",path+"/native.key")
+          ui.socket=context.wrap_socket(ui.socket,server_side=True)
+          ui.serve_forever()
+          PY
+          python "$tmp/test.py" "$tmp" >"$tmp/fixture.log" 2>&1 &
+          fixture=$!
+          sed -e 's/__DJANGO_INTERNAL_GATEWAY__/127.0.0.1:18881/g' \
+            -e 's/__STAGING_HTTPS_HOST__/staging.example.test/g' \
+            -e 's/__AIRFLOW_TASK_PRIVATE_IP__/127.0.0.1/g' \
+            -e 's#__AIRFLOW_TASK_CA_PATH__#/fixture/native.pem#g' \
+            deploy/aws/airflow-stage/operator-gateway.nginx.template > "$tmp/gateway.inc"
+          cp deploy/aws/airflow-stage/native-airflow-cookies.nginx.template "$tmp/cookies.inc"
+          cat > "$tmp/nginx.conf" <<'NGINX'
+          events {}
+          http {
+            include /fixture/cookies.inc;
+            server {
+              listen 127.0.0.1:18880;
+              include /fixture/gateway.inc;
+            }
+          }
+          NGINX
+          docker run --rm --network host -v "$tmp:/fixture:ro" nginx:1.29-alpine nginx -t -c /fixture/nginx.conf
+          docker run -d --name amaris-gateway-fixture --network host -v "$tmp:/fixture:ro" nginx:1.29-alpine nginx -g 'daemon off;' -c /fixture/nginx.conf >/dev/null
+          for i in $(seq 1 12); do curl -s -o /dev/null http://127.0.0.1:18880/airflow/ && break; sleep 1; done
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          uri='http://127.0.0.1:18880/airflow/'
+          test "$(code "$uri")" = 403
+          test "$(code --cookie 'sessionid=fixture-staff' "$uri")" = 403
+          test "$(code --cookie 'sessionid=fixture-admin' "$uri")" = 401
+          test "$(code --cookie 'sessionid=fixture-admin; session=fixture-airflow; csrftoken=fixture-django' "$uri")" = 200
+          test "$(code --cookie 'sessionid=fixture-admin; session=fixture-airflow' "${uri}execution/")" = 404
+          test "$(code 'http://127.0.0.1:18880/__amaris_airflow_operator_gate')" = 404
+          curl -sf -D "$tmp/out" --cookie 'sessionid=fixture-admin; session=fixture-airflow' "$uri" > "$tmp/html"
+          grep -q 'isolated native fixture' "$tmp/html"
+          grep -qi 'Set-Cookie: session=reissued; Path=/airflow/;.*Secure' "$tmp/out"
+          grep -qi 'Cache-Control: private, no-store' "$tmp/out"
+          test "$(code --cookie 'sessionid=fixture-admin; session=fixture-airflow; _token=fixture.jwt; csrftoken=fixture-django' -H 'Authorization: Basic do-not-forward' "${uri}both")" = 200
+          test "$(code --cookie 'sessionid=fixture-admin; session=fixture-airflow' "${uri}execution")" = 404
+          curl -sS -D "$tmp/root-redirect" -o /dev/null --cookie 'sessionid=fixture-admin' "${uri}redirect-root"
+          grep -qi '^Location: .*/airflow/' "$tmp/root-redirect"
+          grep -qiv '^Location: https://localhost:8443/' "$tmp/root-redirect"
+          echo 'GATEWAY_NATIVE_COOKIE_ISOLATION_ROOT_REDIRECT_AND_ACCESS_BOUNDARIES_VERIFIED'
