@@ -87,3 +87,21 @@ class AirflowAdminLaunchTests(TestCase):
         self.assertEqual(self.client.get(url, secure=True).status_code, 302)
         self.client.force_login(self.staff)
         self.assertEqual(self.client.get(url, secure=True).status_code, 403)
+
+    @override_settings(AIRFLOW_UI_ENABLED=True, AIRFLOW_UI_URL="https://staging.example.com/airflow/")
+    def test_proxy_access_is_status_only_and_requires_current_superuser(self):
+        url = reverse("admin:amaris_airflow_access")
+        self.assertEqual(self.client.get(url, secure=True).status_code, 403)
+        self.client.force_login(self.staff)
+        self.assertEqual(self.client.get(url, secure=True).status_code, 403)
+        self.client.force_login(self.superuser)
+        for method in (self.client.get, self.client.head):
+            response = method(url, secure=True)
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(response.content, b"")
+            self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(self.client.post(url, secure=True).status_code, 405)
+        with override_settings(AIRFLOW_UI_ENABLED=False):
+            self.assertEqual(self.client.get(url, secure=True).status_code, 403)
+        with override_settings(AIRFLOW_UI_URL="http://staging.example.com/airflow/"):
+            self.assertEqual(self.client.get(url, secure=True).status_code, 403)
