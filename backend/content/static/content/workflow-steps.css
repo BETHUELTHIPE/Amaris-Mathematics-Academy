@@ -8,3 +8,7 @@
 .amaris-step--attention{border-inline-start-color:#b54708;background:#fff4e5;color:#70310b}
 .amaris-step--not-applicable{border-inline-start-color:#748294;background:#edf0f3;color:#384659}
 @media(max-width:580px){.amaris-step-track{grid-template-columns:1fr}.amaris-workflow-steps-cell{min-width:12rem}}
+
+.amaris-workflow-overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.6rem;list-style:none;padding:0;margin:.7rem 0 0}
+.amaris-workflow-overview li{padding:.55rem .7rem;border:1px solid #d5dfeb;border-radius:.4rem}
+.amaris-workflow-overview meter{display:block;width:100%;height:.8rem;accent-color:#157451}
