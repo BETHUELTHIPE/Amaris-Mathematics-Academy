@@ -41,7 +41,9 @@ jobs:
           reg='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
           repo='amaris-staging-frontend'
           aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
-          flower="$reg/$repo@sha256:d4adcd956772b023413fea16f0bc83c6646b94485295274648656a5b21e53e1f"
+          flower="$reg/$repo@sha256:46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3"
+          docker pull --platform linux/arm64 "$flower" >/dev/null
+          docker run --rm --network none --entrypoint python "$flower" -c 'import flower, celery; print("FLOWER_AND_CELERY_PRESENT_IN_SEALED_STAGING_IMAGE")'
           for name in grafana prometheus flower; do
             case "$name" in
               grafana) source='grafana/grafana@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101' ;;
