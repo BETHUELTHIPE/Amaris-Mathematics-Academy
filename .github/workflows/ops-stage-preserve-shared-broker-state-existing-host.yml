@@ -117,7 +117,7 @@ jobs:
           export OLD_MON_IP="__OLD_IP__"
           export NEW_MON_IP="__NEW_IP__"
           python3 -u - <<'INSPECT'
-          import hashlib,os,stat,subprocess,tempfile,shutil
+          import hashlib,os,re,stat,subprocess,tempfile,shutil
           from pathlib import Path
           root=Path(os.environ["MON_MOUNT"])
           data=root/"opt/amaris-staging/shared-valkey"
@@ -187,7 +187,7 @@ jobs:
                   import re
                   frames=re.findall(r'File "<stdin>", line (\d+)',error)
                   print("BROKER_COPY_FAILURE_CATEGORY",out.get("ResponseCode"),frames,
-                        [k for k in ("AssertionError","PermissionError","ValueError","No such file","unknown filesystem","device","mount") if k in error])
+                        [k for k in ("AssertionError","PermissionError","NameError","ValueError","No such file","unknown filesystem","device","mount") if k in error])
               assert out["Status"]=="Success","Scoped broker persistence copy failed"
           finally:
               try:
