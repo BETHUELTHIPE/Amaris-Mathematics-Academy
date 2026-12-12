@@ -1,0 +1,80 @@
+name: Stage exact Django trust for the approved temporary staging address
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-register-8-4-trusted-host-candidate.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+      - name: Register a candidate with only the two exact staging IP hosts and HTTPS origins
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ecs-trusted-candidate"
+          "$RUNNER_TEMP/ecs-trusted-candidate/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/ecs-trusted-candidate/bin/python" -I -u - <<'PY'
+          import boto3,copy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          family,web="amaris-ecs-staging-alb-web","amaris-web-staging-stateless"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs=boto3.client("ecs",region_name=region)
+          current,=ecs.describe_services(cluster=cluster,services=[web])["services"]
+          assert current["taskDefinition"].endswith(("/"+family+":49","/"+family+":51"))
+          known=ecs.describe_task_definition(taskDefinition=family+":51")["taskDefinition"]
+          allowed=ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
+          body=lambda d:{k:copy.deepcopy(v) for k,v in d.items() if k in allowed and k!="tags"}
+          stable=body(known)
+          candidate=copy.deepcopy(stable)
+          front,=[c for c in candidate["containerDefinitions"] if c["name"]=="frontend"]
+          backend,=[c for c in candidate["containerDefinitions"] if c["name"]=="backend"]
+          assert backend["memory"]==8192 and front["memory"]==4096
+          hosts={"DJANGO_ALLOWED_HOSTS":"16.171.164.5,51.20.206.175",
+                 "DJANGO_CSRF_TRUSTED_ORIGINS":"https://16.171.164.5,https://51.20.206.175"}
+          assert not set(hosts)&{r["name"] for field in ("environment","secrets") for r in backend.get(field,[])}
+          backend.setdefault("environment",[]).extend({"name":k,"value":v} for k,v in hosts.items())
+          replay=copy.deepcopy(candidate)
+          restored,=[c for c in replay["containerDefinitions"] if c["name"]=="backend"]
+          restored["environment"]=[v for v in restored["environment"] if v["name"] not in hosts]
+          if "environment" not in next(c for c in stable["containerDefinitions"] if c["name"]=="backend"):
+              assert not restored["environment"]
+              del restored["environment"]
+          assert replay==stable
+          refs=ecs.list_task_definitions(familyPrefix=family,sort="DESC",maxResults=8)["taskDefinitionArns"]
+          match=[t for a in refs if a.split("/")[-1].startswith(family+":")
+                 if body(t:=ecs.describe_task_definition(taskDefinition=a)["taskDefinition"])==candidate]
+          new=match[0] if match else ecs.register_task_definition(**candidate)["taskDefinition"]
+          assert body(new)==candidate
+          print("TRUSTED_8_4_CANDIDATE:",new["taskDefinitionArn"].rsplit("/",1)[1])
+          print("ONLY_TWO_EXACT_DJANGO_HOST_AND_CSRF_VALUES_ADDED; NO_WILDCARD; NOT_DEPLOYED")
+          PY
