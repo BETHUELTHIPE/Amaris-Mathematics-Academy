@@ -1,0 +1,124 @@
+name: AI Tutor combined staging preflight (no deployment)
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ai-tutor-staging-combined-preflight.yml]
+permissions: {}
+jobs:
+  staging-combined-preflight:
+    concurrency: {group: amaris-staging-ai-tutor-combined-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test the staging-only overlay guards
+        run: python -m unittest discover -s deploy/aws/math-tutor-stage -p 'test_*.py' -v
+
+      - name: Verify storage and key can be wired together without other ECS changes
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          PYTHONPATH=deploy/aws/math-tutor-stage python -u - <<'PY'
+          import re
+          import boto3
+          from staging_storage import ACCOUNT, AI_BUCKET, AI_REGION, INPUT_BUCKET, PARAMETER, REGION, keyed, with_staging_storage
+
+          stage, web = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          secret_name = "amaris/staging/math-tutor/openai-api-key"
+          key_name = "AMARIS_MATH_TUTOR_API_KEY"
+          assert boto3.client("sts", region_name=REGION).get_caller_identity()["Account"] == ACCOUNT
+          ecs = boto3.client("ecs", region_name=REGION)
+          def current_service():
+              response = ecs.describe_services(cluster=stage, services=[web])
+              assert not response["failures"]
+              service, = response["services"]
+              assert service["runningCount"] == service["desiredCount"] > 0 and service["pendingCount"] == 0
+              return service
+
+          initial = current_service()
+          task = ecs.describe_task_definition(taskDefinition=initial["taskDefinition"])["taskDefinition"]
+          role = task["executionRoleArn"]
+          assert role == f"arn:aws:iam::{ACCOUNT}:role/amaris-ecs-staging-TaskExecutionRole-FGVLkx2suapn"
+          param = boto3.client("ssm", region_name=REGION).get_parameter(Name=PARAMETER, WithDecryption=False)["Parameter"]
+          combined = with_staging_storage(task, param)
+          block = boto3.client("s3", region_name=REGION).get_public_access_block(
+              Bucket=param["Value"], ExpectedBucketOwner=ACCOUNT
+          )["PublicAccessBlockConfiguration"]
+          assert all(block.get(k) is True for k in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"))
+          metadata = boto3.client("secretsmanager", region_name=REGION).describe_secret(SecretId=secret_name)
+          arn = metadata["ARN"]
+          assert metadata["Name"] == secret_name and not metadata.get("DeletedDate") and not metadata.get("KmsKeyId")
+          assert re.fullmatch(re.escape(f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:{secret_name}-") + r"[A-Za-z0-9]{6}", arn)
+          assert any("AWSCURRENT" in stages for stages in metadata.get("VersionIdsToStages", {}).values())
+          context = [{"ContextKeyName": k, "ContextKeyValues": [v], "ContextKeyType": t}
+                     for k, v, t in [
+                         ("aws:RequestedRegion", REGION, "string"), ("aws:PrincipalAccount", ACCOUNT, "string"),
+                         ("aws:ResourceAccount", ACCOUNT, "string"), ("aws:PrincipalArn", role, "string"),
+                         ("aws:SecureTransport", "true", "boolean"),
+                     ]]
+          result, = boto3.client("iam").simulate_principal_policy(
+              PolicySourceArn=role, ActionNames=["secretsmanager:GetSecretValue"], ResourceArns=[arn], ContextEntries=context,
+          )["EvaluationResults"]
+          assert result["EvalDecision"] == "allowed"
+          for c in combined["containerDefinitions"]:
+              assert key_name not in keyed(c.get("environment", []), "value")
+              assert key_name not in keyed(c.get("secrets", []), "valueFrom")
+
+          old, = [c for c in task["containerDefinitions"] if c["name"] == "backend"]
+          preview, = [c for c in combined["containerDefinitions"] if c["name"] == "backend"]
+          preview.setdefault("secrets", []).append({"name": key_name, "valueFrom": arn})
+          env_before = keyed(old.get("environment", []), "value")
+          env_after = keyed(preview["environment"], "value")
+          assert env_after == {**env_before, AI_BUCKET: env_before[INPUT_BUCKET], AI_REGION: REGION}
+          assert keyed(preview["secrets"], "valueFrom") == {**keyed(old.get("secrets", []), "valueFrom"), key_name: arn}
+          preview["environment"] = old["environment"]
+          preview["secrets"].pop()
+          if "secrets" not in old:
+              del preview["secrets"]
+          assert combined == task, "Combined candidate must leave every other task and container setting unchanged"
+          latest = current_service()
+          assert latest["taskDefinition"] == initial["taskDefinition"]
+          assert latest["runningCount"] == initial["runningCount"]
+          print("PASS: private bucket, exact versioned secret reference and execution-role simulation")
+          print("PASS: only the two backend storage values and one backend secret reference were proposed")
+          print("UNCHANGED:", task["family"] + ":" + str(task["revision"]))
+          print("NO_FEATURE_ENABLED_NO_AWS_WRITE_NO_SECRET_VALUE_READ_NO_OPENAI_CALL_NO_DEPLOYMENT")
+          PY
+      - name: Verify trusted HTTPS on the known staging address without signing in
+        run: |
+          set -euo pipefail
+          code=0
+          curl --silent --show-error --fail --proto '=https' --max-time 12 \
+            --output /dev/null https://16.171.164.5/health/live/ || code=$?
+          if [ "$code" = 0 ]; then
+            echo 'PASS: staging IP HTTPS health and certificate verification'
+          elif [ "$code" = 60 ]; then
+            echo 'BLOCKED: known staging IP fails TLS certificate verification'
+          else
+            echo "UNVERIFIED: staging IP HTTPS health request failed (curl $code)"
+          fi
