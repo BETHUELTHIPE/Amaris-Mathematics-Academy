@@ -60,7 +60,8 @@ jobs:
               for r in existing:
                   print("OPTION_STATE:",r["Engine"],r["DBInstanceStatus"],"public",r["PubliclyAccessible"],
                         "encrypted",r["StorageEncrypted"],"staging_vpc",r["DBSubnetGroup"]["VpcId"] in vpc,
-                        "backup_retention_days",r["BackupRetentionPeriod"],"storage_gib",r.get("AllocatedStorage",0))
+                        "backup_retention_days",r["BackupRetentionPeriod"],"storage_gib",r.get("AllocatedStorage",0),
+                        "managed_admin_secret_present",bool(r.get("MasterUserSecret")),"postgres_major",r["EngineVersion"].split(".")[0])
           except ClientError as e:
               print("RDS_METADATA_ACCESS:",e.response["Error"]["Code"])
           print("NO_DB_HOST_UI_OR_ADDITIONAL_RESOURCE_CREATED")
