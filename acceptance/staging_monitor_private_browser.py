@@ -86,6 +86,8 @@ with sync_playwright() as p:
         login(page,"AMARIS_MONITOR_ADMIN_USER","AMARIS_MONITOR_ADMIN_PASSWORD")
         assert hit(page,ROOT)[0]==200
         for label,path in PATHS.items():
+            if label not in {"Grafana","Prometheus","Flower"}:
+                continue
             print("STAGE_BROWSER_GATE_CHECKPOINT admin",label,flush=True)
             link=page.locator(f'a[href="{ROOT+path}"]')
             t=time.monotonic()
@@ -149,6 +151,15 @@ with sync_playwright() as p:
         dags=api(page,"/airflow/api/v2/dags?limit=1")
         assert dags.status==200 and isinstance(dags.json().get("dags"),list)
         assert api(page,"/airflow/execution").status in (403,404)
+        print("STAGE_BROWSER_GATE_CHECKPOINT passed native-Airflow",flush=True)
+        for label in ("Airflow charts","Student workflows","Tutor workflows","Video requests"):
+            print("STAGE_BROWSER_GATE_CHECKPOINT auxiliary",label,flush=True)
+            status,duration=hit(page,ROOT+PATHS[label])
+            assert status==200,label
+            if label=="Airflow charts":
+                expect(page.locator("#af-panel")).to_be_visible()
+                expect(page.get_by_role("heading",name="Workflow execution",exact=True)).to_be_visible()
+            results[label]=duration
         print(json.dumps({"private_shadow_signed_in":True,"width":viewport["width"],"native_routes_domcontentloaded_ms":results,
           "django_staff_denied":True,"anonymous_denied":True,"native_airflow_viewer_logged_in":True},sort_keys=True))
         ctx.close()
