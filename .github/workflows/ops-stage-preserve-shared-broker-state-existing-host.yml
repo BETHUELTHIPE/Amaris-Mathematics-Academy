@@ -153,7 +153,10 @@ jobs:
               os.chown(directory,owner.st_uid,owner.st_gid)
               # Only preserve database files. Do not copy the retired TLS private keys or host settings.
               def sha(p):
-                  with p.open("rb") as stream:return hashlib.file_digest(stream,"sha256").digest()
+                  digest=hashlib.sha256()
+                  with p.open("rb") as stream:
+                      for chunk in iter(lambda:stream.read(1024*1024),b""):digest.update(chunk)
+                  return digest.digest()
               for relative,original,expected in persistence:
                   copy=directory/relative
                   copy.parent.mkdir(parents=True,exist_ok=True)
@@ -187,7 +190,7 @@ jobs:
                   import re
                   frames=re.findall(r'File "<stdin>", line (\d+)',error)
                   print("BROKER_COPY_FAILURE_CATEGORY",out.get("ResponseCode"),frames,
-                        [k for k in ("AssertionError","PermissionError","NameError","ValueError","No such file","unknown filesystem","device","mount") if k in error])
+                        [k for k in ("AssertionError","PermissionError","NameError","AttributeError","ValueError","No such file","unknown filesystem","device","mount") if k in error])
               assert out["Status"]=="Success","Scoped broker persistence copy failed"
           finally:
               try:
