@@ -53,9 +53,13 @@ def record_playback(asset, values, email_hash, now):
             if values["start_ms"] > GAP_MS or values["end_ms"] > 6500:
                 return None
             return Watch.objects.create(asset=asset, email_fingerprint=email_hash, started_at=now,
-                                        last_advance_at=now, prefix_ms=values["end_ms"])
+                                        last_advance_at=now, prefix_ms=values["end_ms"], duration_ms=values["duration_ms"])
         if watch.finished_at:
             return watch
+        reported_duration = values["duration_ms"]
+        if watch.duration_ms and reported_duration and abs(watch.duration_ms - reported_duration) > 750:
+            return watch
+        duration = watch.duration_ms or reported_duration
         prefix = watch.prefix_ms
         endpoint = values["end_ms"]
         # A seek past the watched prefix is not continuous playback. Limit new
@@ -65,14 +69,18 @@ def record_playback(asset, values, email_hash, now):
                 and endpoint - prefix <= max(2500, elapsed_ms * 2.25 + 500)):
             watch.prefix_ms = endpoint
             watch.last_advance_at = now
-        duration = values["duration_ms"]
+        if duration and endpoint > duration + 750:
+            return watch
+        if duration and not watch.duration_ms:
+            watch.duration_ms = duration
         if (values["ended"] and duration >= 1000 and endpoint >= duration - GAP_MS
+                and values["start_ms"] <= prefix + GAP_MS and endpoint >= watch.prefix_ms - GAP_MS
                 and watch.prefix_ms >= duration * .95
                 and (now - watch.started_at).total_seconds() * 1000 >= duration * .40):
             watch.finished_at = now
         if email_hash and email_hash != watch.email_fingerprint:
             watch.email_fingerprint = email_hash
-        watch.save(update_fields=["prefix_ms", "last_advance_at", "finished_at", "email_fingerprint"])
+        watch.save(update_fields=["prefix_ms", "last_advance_at", "finished_at", "email_fingerprint", "duration_ms"])
         return watch
 
 
