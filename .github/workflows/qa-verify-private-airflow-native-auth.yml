@@ -1,0 +1,140 @@
+name: Verify existing native Airflow TLS and authorization without enabling ingress
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-verify-private-airflow-native-auth.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify the real Airflow listener and safe operator login configuration
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/air-native"
+          "$RUNNER_TEMP/air-native/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/air-native/bin/python" -u - <<'PY'
+          import boto3,re,time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm,ec2=(svc(n) for n in ("ecs","ssm","ec2"))
+          svc_name="amaris-staging-airflow-private"
+          air,=ecs.describe_services(cluster=cluster,services=[svc_name])["services"]
+          assert air["taskDefinition"].endswith(":2") and (air["desiredCount"],air["runningCount"],air["pendingCount"])==(1,1,0)
+          defs=ecs.describe_task_definition(taskDefinition=air["taskDefinition"])["taskDefinition"]
+          print("AIRFLOW_HAS_CONTAINER_PORTS:",any(c.get("portMappings") for c in defs["containerDefinitions"]))
+          groups=air["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          sg=ec2.describe_security_groups(GroupIds=groups)["SecurityGroups"]
+          print("AIRFLOW_HAS_PRIVATE_TASK_INGRESS:",any(q["IpPermissions"] for q in sg))
+          a,=ecs.list_tasks(cluster=cluster,serviceName=svc_name)["taskArns"]
+          task,=ecs.describe_tasks(cluster=cluster,tasks=[a])["tasks"]
+          c,=task["containers"]
+          rid=c["runtimeId"]
+          assert re.fullmatch(r"[a-f0-9]{64}",rid)
+          host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+          code=r"""
+          set -eu
+          timeout 20 docker exec -i __CONTAINER__ python -u - <<'NATIVE'
+          from pathlib import Path
+          import re,urllib.request,urllib.error,ssl,subprocess
+          src=Path("/app/ops/shared_airflow/ecs_task.py").read_text()
+          print("AIRFLOW_SOURCE_LOOPBACK_ONLY:",bool(re.search(r"127\.0\.0\.1|localhost",src)))
+          print("AIRFLOW_NATIVE_UI_CONFIG_REFERENCES:",[k for k in ("AUTH_MANAGER","SIMPLE_AUTH_MANAGER_ALL_ADMINS","SIMPLE_AUTH_MANAGER_USERS","BASE_URL","api-server") if k in src])
+          ports=[]
+          for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+              parts=line.split()
+              if parts[3]=="0A" and parts[1].split(":")[0] in ("0100007F","00000000"):
+                  port=int(parts[1].split(":")[1],16)
+                  if port>=1024:ports.append(port)
+          ports=sorted(set(ports))
+          assert len(ports)<=6
+          print("AIRFLOW_LOCAL_UI_LISTENERS:",ports)
+          # Establish identity against the certificate trusted by the task's own health check.
+          print("AIRFLOW_LOCAL_SERVICE_HEALTH:",subprocess.run(
+              ["python","/app/ops/shared_airflow/ecs_task.py","health"],capture_output=True,timeout=8).returncode)
+          import os
+          candidates=set()
+          for proc in Path("/proc").iterdir():
+              if not proc.name.isdigit():continue
+              try:
+                  args=(proc/"cmdline").read_bytes().split(b"\x00")
+                  env=(proc/"environ").read_bytes().split(b"\x00")
+              except (OSError,PermissionError):continue
+              if b"api-server" not in args:continue
+              for item in env:
+                  if item.startswith((b"AIRFLOW__API__SSL_CERT=",b"SSL_CERT_FILE=")):
+                      path=item.split(b"=",1)[1].decode()
+                      if re.fullmatch(r"/[A-Za-z0-9_./-]+\.(?:crt|pem)",path):candidates.add(path)
+              for i,arg in enumerate(args[:-1]):
+                  if arg in (b"--ssl-certfile",b"--ssl-cert"):
+                      path=args[i+1].decode()
+                      if re.fullmatch(r"/[A-Za-z0-9_./-]+\.(?:crt|pem)",path):candidates.add(path)
+          match=sorted(set(re.findall(r"(/[a-zA-Z0-9_./-]+\.(?:crt|pem))",src)))
+          certs=[p for p in sorted(candidates | set(match)) if p.endswith(".crt") or ("cert" in p and "key" not in p)]
+          context=None
+          for cert in certs:
+              if os.path.isfile(cert):
+                  try:
+                      context=ssl.create_default_context(cafile=cert)
+                      break
+                  except (OSError,ssl.SSLError):continue
+          print("AIRFLOW_LOCAL_UI_CA_FROM_HEALTH_SOURCE:",bool(context))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+          for port in [p for p in ports if p==8443]:
+           for path in ("/api/v2/monitor/health","/","/auth/login","/api/v2/dags"):
+              # Local-only checks use the already-present private certificate, if discoverable.
+              # If not, the normal certificate verification stays on and an untrusted issuer is reported.
+              try:
+                  opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=context))
+                  with opener.open(f"https://127.0.0.1:{port}"+path,timeout=2) as resp:
+                      content=resp.read(4096).lower()
+                      print("AIRFLOW_LOCAL_UI:",port,path,resp.status,"html","text/html" in resp.headers.get("Content-Type",""),
+                           "airflow_marker",b"airflow" in content)
+              except Exception as e:
+                  from urllib.parse import urlsplit
+                  redirect=urlsplit(e.headers.get("Location","")).path if isinstance(e,urllib.error.HTTPError) else ""
+                  print("AIRFLOW_LOCAL_UI:",port,path,getattr(e,"code",type(e).__name__),type(getattr(e,"reason",None)).__name__,"login_redirect", "login" in redirect)
+          NATIVE
+          """.replace("__CONTAINER__",rid)
+          i=host["ec2InstanceId"]
+          ref=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=32,
+               Parameters={"commands":[code],"executionTimeout":["26"]},Comment="Read-only Airflow native UI prerequisites")["Command"]["CommandId"]
+          for _ in range(18):
+              try: out=ssm.get_command_invocation(CommandId=ref,InstanceId=i)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+              if out["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+              assert out["Status"]=="Success"
+              for x in out["StandardOutputContent"].splitlines():
+                  if x.startswith(("AIRFLOW_SOURCE_","AIRFLOW_NATIVE_UI_","AIRFLOW_LOCAL_UI","AIRFLOW_LOCAL_SERVICE_HEALTH:")):print(x)
+              break
+          else:raise TimeoutError("read-only Airflow check")
+          PY
