@@ -1,0 +1,95 @@
+name: Diagnose the exact staging dashboard candidate on its assigned host
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-staging-dashboard-pending-task-host-readback.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Read candidate startup categories without changing the running host
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/dashboard-pending"
+          "$RUNNER_TEMP/dashboard-pending/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/dashboard-pending/bin/python" -I -u - <<'PY'
+          import boto3,re,time
+          region,cl="eu-north-1","amaris-ecs-staging"
+          svc=lambda n:boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs,ssm=(svc(n) for n in ("ecs","ssm"))
+          service="amaris-web-staging-stateless"
+          ids=ecs.list_tasks(cluster=cl,serviceName=service,desiredStatus="RUNNING")["taskArns"]
+          target=[t for t in ecs.describe_tasks(cluster=cl,tasks=ids)["tasks"] if t["taskDefinitionArn"].endswith("/amaris-ecs-staging-alb-web:54")]
+          if not target:
+              print("NO_RUNNING_OR_PENDING_CANDIDATE_TO_INSPECT")
+              raise SystemExit(0)
+          t,=target[:1]
+          task_id=t["taskArn"].rsplit("/",1)[1]
+          assert re.fullmatch(r"[a-f0-9]{32}",task_id)
+          node,=ecs.describe_container_instances(cluster=cl,containerInstances=[t["containerInstanceArn"]])["containerInstances"]
+          script=r"""
+          set -eu
+          id=__TASK_ID__
+          df -P /var/lib/docker | awk 'NR==2{print "DOCKER_DISK_FREE_KIB:",$4,"used-percent",$5}'
+          docker ps -a --filter "label=com.amazonaws.ecs.task-arn" --format '{{.ID}}' | while read -r cid; do
+            tid=$(docker inspect --format '{{index .Config.Labels "com.amazonaws.ecs.task-arn"}}' "$cid")
+            case "$tid" in */$id) docker inspect --format 'DOCKER_CANDIDATE: {{index .Config.Labels "com.amazonaws.ecs.container-name"}} {{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid";; esac
+          done
+          if test -r /var/log/ecs/ecs-agent.log; then
+          python3 - "$id" <<'READ'
+          from collections import Counter
+          import sys
+          p="/var/log/ecs/ecs-agent.log"
+          keywords=("pulling image","pull image","image pull","download","container","unable","no space","disk","error","timeout","permission","resourceinitializationerror","network","cni","mount","health")
+          c=Counter()
+          with open(p,"rb") as f:
+              data=f.read()[-4000000:].decode(errors="replace")
+          for line in data.splitlines():
+              if sys.argv[1] in line:
+                  c.update(x for x in keywords if x in line.lower())
+          print("ECS_AGENT_CANDIDATE_LOG_MARKERS:",dict(c))
+          READ
+          fi
+          """.replace("__TASK_ID__",task_id)
+          host=node["ec2InstanceId"]
+          cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=45,
+                  Parameters={"commands":[script],"executionTimeout":["35"]},Comment="Read only assigned dashboard task status")["Command"]["CommandId"]
+          for _ in range(22):
+              try:r=ssm.get_command_invocation(CommandId=cmd,InstanceId=host)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(3);continue
+              if r["Status"] in ("Pending","Delayed","InProgress"):time.sleep(3);continue
+              print("PENDING_READBACK_STATUS:",r["Status"],t["lastStatus"])
+              for l in r["StandardOutputContent"].splitlines():
+                  if l.startswith(("DOCKER_DISK_FREE_KIB:","DOCKER_CANDIDATE:","ECS_AGENT_CANDIDATE_LOG_MARKERS:")):print(l)
+              break
+          else:raise TimeoutError
+          PY
