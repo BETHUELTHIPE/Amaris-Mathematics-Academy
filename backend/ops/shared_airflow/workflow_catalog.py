@@ -52,3 +52,16 @@ def steps(role, stream, evidence):
 def evidence(done, detail="", at=None, *, attention=False, applicable=True):
     state = "not-applicable" if not applicable else "attention" if attention else "done" if done else "waiting"
     return state, detail, at
+
+
+def add_stage_totals(sections):
+    """Count only the displayed sample, excluding explicitly inapplicable stages."""
+    for section in sections:
+        states = [step.state for row in section["rows"] for step in row["steps"]]
+        section["step_totals"] = {
+            "sample": len(section["rows"]),
+            "applicable": len(states) - states.count("not-applicable"),
+            "done": states.count("done"),
+            "attention": states.count("attention"),
+        }
+    return sections
