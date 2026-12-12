@@ -73,8 +73,8 @@ jobs:
               "uses_docker_config":"/etc/docker" in decoded,
               "ecs_custom_keys":sorted(set(re.findall(r"\b(ECS_[A-Z0-9_]+)\s*=",decoded))-{"ECS_CLUSTER"}),
           },sort_keys=True))
-          image,=ec2.describe_images(ImageIds=[old["ImageId"]])["Images"]
-          print("SOURCE_AMI:", "aws_owned", image.get("ImageOwnerAlias")=="amazon",
+          image,=ec2.describe_images(ImageIds=[other["ImageId"]])["Images"]
+          print("REPLACEMENT_AMI:", "aws_owned", image.get("ImageOwnerAlias")=="amazon",
                 "ecs_optimized", "ecs" in image.get("Name","").lower(), "arm64", image["Architecture"]=="arm64")
           assert image.get("ImageOwnerAlias")=="amazon" and "ecs" in image.get("Name","").lower()
           assert image["Architecture"]=="arm64" and image["State"]=="available"
@@ -91,9 +91,9 @@ jobs:
               print("CURRENT_ALB_PROTOCOLS:",",".join(sorted(listener_protocols)))
           profile=old["IamInstanceProfile"]["Arn"]
           args={
-              "ImageId":old["ImageId"],"InstanceType":"t4g.large","MinCount":1,"MaxCount":1,
+              "ImageId":other["ImageId"],"InstanceType":"t4g.large","MinCount":1,"MaxCount":1,
               "IamInstanceProfile":{"Arn":profile},
-              "UserData":"#!/bin/bash\nset -eu\ninstall -d /etc/ecs\nprintf '%s\\n' ECS_CLUSTER=amaris-ecs-staging >> /etc/ecs/ecs.config\n",
+              "UserData":"#!/bin/bash\nset -eu\ninstall -d /etc/ecs\nprintf '%s\\n' ECS_CLUSTER=amaris-ecs-staging ECS_ENABLE_TASK_ENI=true ECS_AWSVPC_BLOCK_IMDS=true >> /etc/ecs/ecs.config\n",
               "NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":old["SubnetId"],
                                     "Groups":[g["GroupId"] for g in old["SecurityGroups"]],
                                     "AssociatePublicIpAddress":False,"DeleteOnTermination":True}],
