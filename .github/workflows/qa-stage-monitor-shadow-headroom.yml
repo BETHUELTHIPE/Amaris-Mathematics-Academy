@@ -1,0 +1,84 @@
+name: Measure real staging container memory without changing ECS limits
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-monitor-shadow-headroom.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Read memory use of existing staging workloads and check rollback reserve
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/memory-probe"
+          "$RUNNER_TEMP/memory-probe/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/memory-probe/bin/python" -u - <<'PY'
+          import time,re,boto3
+          def svc(n):return boto3.client(n,region_name="eu-north-1")
+          assert svc("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs,ec2,ssm=(svc(n) for n in ("ecs","ec2","ssm"))
+          cluster="amaris-ecs-staging"
+          names=["amaris-web-staging-stateless","amaris-staging-singleton-jobs","amaris-staging-airflow-private"]
+          cs=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          approved={}
+          for x in ecs.describe_container_instances(cluster=cluster,containerInstances=cs)["containerInstances"]:
+              i,=[i for r in ec2.describe_instances(InstanceIds=[x["ec2InstanceId"]])["Reservations"] for i in r["Instances"]]
+              if i["InstanceType"]=="t4g.xlarge" and x["agentConnected"] and i["State"]["Name"]=="running":
+                  approved[x["containerInstanceArn"]]=(i["InstanceId"],bool(i.get("PublicIpAddress")))
+          assert len(approved)==2
+          tasks=[v for n in names for v in ecs.list_tasks(cluster=cluster,serviceName=n,desiredStatus="RUNNING")["taskArns"]]
+          rows=ecs.describe_tasks(cluster=cluster,tasks=tasks)["tasks"]
+          assert len(rows)==4
+          for host,(iid,public) in approved.items():
+              group=[(c["name"],c["runtimeId"]) for t in rows if t.get("containerInstanceArn")==host for c in t.get("containers",[])]
+              assert group and all(re.fullmatch("[a-z-]+",n) and re.fullmatch("[a-f0-9]{64}",i) for n,i in group)
+              args=" ".join(i for _,i in group)
+              names=" ".join(n for n,_ in group)
+              s=f'''set -eu
+          printf 'HOST_FREE_OS_MIB '
+          awk '/MemAvailable:/ {{print int($2/1024)}}' /proc/meminfo
+          for sample in 1 2 3; do
+            docker stats --no-stream --format '{{{{.MemUsage}}}}' {args} | sed "s/^/MEM_SAMPLE $sample /"
+            sleep 3
+          done
+          '''
+              r=ssm.send_command(InstanceIds=[iid],DocumentName="AWS-RunShellScript",TimeoutSeconds=38,Parameters={"commands":[s],"executionTimeout":["32"]})["Command"]["CommandId"]
+              for _ in range(22):
+                  try:v=ssm.get_command_invocation(CommandId=r,InstanceId=iid)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if v["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+                  assert v["Status"]=="Success"
+                  print("APPROVED_HOST_MEASUREMENT",public,names)
+                  for line in v["StandardOutputContent"].splitlines():
+                      if line.startswith(("HOST_FREE_OS_MIB ","MEM_SAMPLE ")):print(line)
+                  break
+              else:raise TimeoutError("Host memory readback timed out")
+          PY
