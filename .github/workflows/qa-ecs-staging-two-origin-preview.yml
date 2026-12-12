@@ -62,29 +62,46 @@ jobs:
           ix,=indexes
           shell=original[ix]
           # Only alter the existing, quoted here-doc writing a local nginx include.
-          marker=re.search(r"""(?m)^.*<<\s*['"]([A-Za-z0-9_]+)['"].*(?:\r?\n)""",shell)
-          if not marker:
-              print("CMS_WRITER_STYLE:", "unquoted-heredoc" if "<<" in shell else "printf-or-other")
-              raise SystemExit("Unexpected CMS config writer; no changes")
-          end=re.search(r"(?m)^"+re.escape(marker.group(1))+r"\s*(?:\r?$)",shell[marker.end():])
-          assert end
-          config=shell[marker.end():marker.end()+end.start()]
-          replacement,count=re.subn(r"(?m)(\bproxy_set_header\s+(?:Host|X-Forwarded-Host)\s+)"+re.escape(old)+r";",r"\g<1>$amaris_staging_host;",config)
-          assert count==5 and config.count(old)==5 and config.count(new)==0
-          assert re.search(r"(?m)^\s*server\s*\{",replacement)
+          marker=re.compile(r"""(?m)^(?P<line>.*<<\s*['"](?P<term>[A-Za-z0-9_]+)['"].*)(?:\r?\n)""")
+          docs=[]
+          start=0
+          while (m:=marker.search(shell,start)):
+              z=re.search(r"(?m)^"+re.escape(m.group("term"))+r"\s*(?:\r?$)",shell[m.end():])
+              assert z is not None
+              content=shell[m.end():m.end()+z.start()]
+              file=re.search(r"/etc/nginx/conf[.]d/([A-Za-z0-9_.-]+)",m.group("line"))
+              docs.append((m.end(),m.end()+z.start(),file.group(1) if file else "",content))
+              start=m.end()+z.end()
+          print("CMS_NGINX_DOCUMENTS:",[(name,s.count(old)) for _,_,name,s in docs])
+          assert docs and all(name for _,_,name,_ in docs)
+          old_hosts=r"(?m)(\bproxy_set_header\s+(?:Host|X-Forwarded-Host)\s+)"+re.escape(old)+r";"
+          assert sum(s.count(old) for _,_,_,s in docs)==shell.count(old)==5
           map_block=("map $http_host $amaris_staging_host {\n"
                      "  default "+old+";\n"
                      "  "+old+" "+old+";\n"
                      "  "+new+" "+new+";\n"
                      "}\n")
-          projected=map_block+replacement
-          updated=shell[:marker.end()]+projected+shell[marker.end()+end.start():]
+          configs={}
+          updates=[]
+          count=0
+          found_map=False
+          for s,e,name,config in docs:
+              changed,n=re.subn(old_hosts,r"\g<1>$amaris_staging_host;",config)
+              count+=n
+              if name.endswith(".conf") and not found_map:
+                  changed=map_block+changed
+                  found_map=True
+              configs[name]=changed
+              updates.append((s,e,changed))
+          assert count==5 and found_map
+          updated=shell
+          for s,e,changed in reversed(updates):
+              updated=updated[:s]+changed+updated[e:]
           subprocess.run(["sh","-n"],input=updated,text=True,check=True,capture_output=True)
           with tempfile.TemporaryDirectory() as tmp:
-              p=Path(tmp)/"default.conf"
-              p.write_text(projected)
-              # Runtime proxy is nginx; run the reviewed candidate through its parser without bringing up an app.
-              r=subprocess.run(["docker","run","--rm","--network","none","-v",str(p)+":/etc/nginx/conf.d/default.conf:ro",
+              for name,config in configs.items():
+                  (Path(tmp)/name).write_text(config)
+              r=subprocess.run(["docker","run","--rm","--network","none","-v",tmp+":/etc/nginx/conf.d:ro",
                  "nginx:1.30.7-alpine","nginx","-t"],text=True,capture_output=True)
               if r.returncode:
                   msg=r.stderr.lower()
