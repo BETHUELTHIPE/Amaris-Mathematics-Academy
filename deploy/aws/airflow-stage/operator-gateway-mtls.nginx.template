@@ -1,0 +1,57 @@
+# Staging operator-only candidate. Render on the existing HTTPS gateway with
+# immutable allowlisted addresses and the staging Airflow relay TLS trust mounted from protected parameters.
+# Never install this fragment without testing both Django and Airflow login gates.
+location = /__amaris_airflow_operator_gate {
+    internal;
+    proxy_pass http://__DJANGO_INTERNAL_GATEWAY__/admin/monitoring/airflow-access/;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host __STAGING_HTTPS_HOST__;
+    proxy_set_header X-Forwarded-Host __STAGING_HTTPS_HOST__;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header Authorization "";
+    proxy_intercept_errors off;
+}
+
+# Execution APIs are not part of the operator portal.
+location = /airflow/execution { return 404; }
+location ^~ /airflow/execution/ { return 404; }
+location = /airflow { return 308 /airflow/; }
+
+location /airflow/ {
+    auth_request /__amaris_airflow_operator_gate;
+    proxy_pass https://__AIRFLOW_RELAY_PRIVATE_IP__:8444/airflow/;
+    proxy_ssl_verify on;
+    proxy_ssl_server_name on;
+    proxy_ssl_name airflow-relay.staging.amaris.internal;
+    proxy_ssl_trusted_certificate __AIRFLOW_RELAY_CA_PATH__;
+    proxy_ssl_certificate __AIRFLOW_GATEWAY_CERT_PATH__;
+    proxy_ssl_certificate_key __AIRFLOW_GATEWAY_KEY_PATH__;
+    proxy_ssl_verify_depth 2;
+    proxy_set_header Host __STAGING_HTTPS_HOST__;
+    proxy_set_header X-Forwarded-Host __STAGING_HTTPS_HOST__;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    # Do not pass Django session or CSRF cookies to Airflow.
+    proxy_set_header Cookie $amaris_native_airflow_cookies;
+    proxy_set_header Authorization $amaris_native_airflow_authorization;
+    proxy_set_header X-Forwarded-User "";
+    proxy_set_header X-Remote-User "";
+    proxy_cookie_flags ~ secure samesite=lax;
+    proxy_cookie_path / /airflow/;
+    # FAB may redirect to the origin root after a successful sign-in.
+    # Rewrite only same-origin roots. Do not rewrite arbitrary redirect targets.
+    proxy_redirect ~^https://localhost:8443/(?:airflow)?$ /airflow/;
+    proxy_redirect ~^/(?:airflow)?$ /airflow/;
+    proxy_redirect https://localhost:8443/airflow/ /airflow/;
+    proxy_redirect https://__AIRFLOW_RELAY_PRIVATE_IP__:8444/airflow/ /airflow/;
+    proxy_hide_header Cache-Control;
+    add_header Cache-Control "private, no-store" always;
+    client_max_body_size 256k;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 25s;
+}
+
+# Include native-airflow-cookies.nginx.template at http scope. Keep incoming Authorization disabled.
