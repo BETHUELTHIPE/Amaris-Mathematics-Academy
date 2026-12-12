@@ -1,0 +1,86 @@
+name: Keep the healthy staging replica available after rollback
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-keep-healthy-spare.yml]
+permissions: {}
+jobs:
+  staging-origin-isolated:
+    concurrency: {group: amaris-staging-existing-host-resize, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+      - name: Preserve the running replica; cancel only the incomplete spare drain if needed
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ecs-staging-hold"
+          "$RUNNER_TEMP/ecs-staging-hold/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/ecs-staging-hold/bin/python" -I -u - <<'PY'
+          import boto3,urllib.request
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ec2,ecs=(boto3.client(v,region_name=region) for v in ("ec2","ecs"))
+          web,jobs="amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          def verify():
+              ss=ecs.describe_services(cluster=cluster,services=[web,jobs])
+              assert not ss["failures"]
+              w,j=(next(v for v in ss["services"] if v["serviceName"]==x) for x in (web,jobs))
+              assert w["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+              assert w["desiredCount"]==2 and w["runningCount"]>=2
+              assert len(w["deployments"])==1 and w["deployments"][0]["rolloutState"]=="COMPLETED"
+              assert (j["desiredCount"],j["runningCount"],j["pendingCount"])==(1,1,0)
+              url="https://16.171.164.5/health/live/"
+              with urllib.request.urlopen(url,timeout=10) as r:
+                  assert r.status==200 and r.geturl()==url
+              return w
+          stable=verify()
+          candidate,=ec2.describe_addresses(Filters=[{"Name":"tag:AmarisReplacement","Values":["staging-public-8gib-20261212"]}])["Addresses"]
+          assert candidate["PublicIp"]=="51.20.206.175" and candidate.get("AssociationId")
+          refs={a for mode in ("ACTIVE","DRAINING") for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status=mode) for a in p["containerInstanceArns"]}
+          rows=ecs.describe_container_instances(cluster=cluster,containerInstances=sorted(refs))["containerInstances"]
+          n,=[v for v in rows if v["ec2InstanceId"]==candidate["InstanceId"]]
+          wids=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
+          data=ecs.describe_tasks(cluster=cluster,tasks=wids)["tasks"]
+          healthy=[t for t in data if (t["lastStatus"],t["healthStatus"],t["taskDefinitionArn"])==("RUNNING","HEALTHY",stable["taskDefinition"])]
+          assert len(healthy)==2
+          if not any(t["containerInstanceArn"]==n["containerInstanceArn"] for t in healthy):
+              print("DO_NOTHING: no active web replica needs the spare")
+          elif n["status"]=="DRAINING":
+              r=ecs.update_container_instances_state(cluster=cluster,containerInstances=[n["containerInstanceArn"]],status="ACTIVE")
+              assert not r["failures"] and r["containerInstances"][0]["status"]=="ACTIVE"
+              print("HEALTHY_SPARE_KEPT_ACTIVE; NO_TASK_STOPPED")
+          else:
+              assert n["status"]=="ACTIVE" and n["agentConnected"]
+              print("DO_NOTHING: serving spare is already ACTIVE")
+          after=verify()
+          print("OLD_HTTPS_AVAILABLE; TWO_HEALTHY_WEB_AND_SINGLETON; PENDING_COUNT:",after["pendingCount"])
+          PY
