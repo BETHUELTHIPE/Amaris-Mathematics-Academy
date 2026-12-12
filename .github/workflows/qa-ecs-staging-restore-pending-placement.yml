@@ -1,0 +1,78 @@
+name: Trace pending original staging web replica
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-restore-pending-placement.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+      - name: Check exact pending task placement and host network state without mutations
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ecs-read-pending"
+          "$RUNNER_TEMP/ecs-read-pending/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/ecs-read-pending/bin/python" -I -u - <<'PY'
+          import boto3,re
+          from datetime import datetime,timezone,timedelta
+          reg,ac,cl,web="eu-north-1","110156539003","amaris-ecs-staging","amaris-web-staging-stateless"
+          assert boto3.client("sts",region_name=reg).get_caller_identity()["Account"]==ac
+          ecs,ec2=(boto3.client(s,region_name=reg) for s in ("ecs","ec2"))
+          w,=ecs.describe_services(cluster=cl,services=[web])["services"]
+          print("WEB_COUNTERS:",w["taskDefinition"].rsplit("/",1)[1],w["desiredCount"],w["runningCount"],w["pendingCount"])
+          roles=["ACTIVE","DRAINING"]
+          refs=sorted({a for st in roles for q in ecs.get_paginator("list_container_instances").paginate(cluster=cl,status=st) for a in q["containerInstanceArns"]})
+          hosts=ecs.describe_container_instances(cluster=cl,containerInstances=refs)["containerInstances"]
+          ec2rows={i["InstanceId"]:i for r in ec2.describe_instances(InstanceIds=sorted({h["ec2InstanceId"] for h in hosts}))["Reservations"] for i in r["Instances"]}
+          labels={}
+          for h in hosts:
+              z=ec2rows[h["ec2InstanceId"]]
+              name=z["InstanceType"]+"-"+z["Placement"]["AvailabilityZone"]
+              labels[h["containerInstanceArn"]]=name
+              print("HOST_NET:",name,h["status"],z["State"]["Name"],
+                  "attached_network_interfaces",len(z["NetworkInterfaces"]),
+                  "registered_eni_limit",next((x["integerValue"] for x in h["registeredResources"] if x["name"]=="ENI"),None),
+                  "remaining_eni_limit",next((x["integerValue"] for x in h["remainingResources"] if x["name"]=="ENI"),None))
+          for kind in ("RUNNING","STOPPED"):
+              refs=[a for p in ecs.get_paginator("list_tasks").paginate(cluster=cl,serviceName=web,desiredStatus=kind) for a in p["taskArns"]]
+              if not refs:continue
+              for t in ecs.describe_tasks(cluster=cl,tasks=refs[:40])["tasks"]:
+                  if kind=="STOPPED" and t.get("stoppedAt",datetime(2000,1,1,tzinfo=timezone.utc))<datetime.now(timezone.utc)-timedelta(minutes=9):
+                      continue
+                  print("TASK_NET:",labels.get(t.get("containerInstanceArn"),"unknown"),t["lastStatus"],t.get("healthStatus"),
+                        [(a["type"],a["status"]) for a in t.get("attachments",[])],
+                        "task_connectivity",t.get("connectivity"),t.get("stopCode"),t.get("createdAt"))
+                  if t.get("stopCode"):
+                      message=re.sub(r"arn:[^\s,);]+|(?:https?://\S+)|\b[a-f0-9]{16,64}\b","<id>",t.get("stoppedReason") or "")
+                      print("STOP_REASON:",message[:300])
+          print("NO_CHANGES")
+          PY
