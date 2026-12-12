@@ -1,4 +1,4 @@
-name: Read back both staging dashboard replicas and registered private Airflow DAGs
+name: Verify both dashboard replicas after the cached native ECS retry
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
