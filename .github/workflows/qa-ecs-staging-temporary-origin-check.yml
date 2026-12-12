@@ -82,5 +82,40 @@ jobs:
               print("ORDINARY_LOGIN_POST_NO_CREDENTIALS:",label,status,"server",headers.get("Server","-"),
                     "waf_action",bool(headers.get("x-amzn-waf-action")),"origin_message",b"origin" in body,
                     "csrf_message",b"csrf" in body,"forbidden_message",b"forbidden" in body)
+
+          import time
+          ssm=boto3.client("ssm",region_name=rg)
+          ids=ecs.list_tasks(cluster=cl,serviceName=svc["serviceName"],desiredStatus="RUNNING")["taskArns"]
+          tasks=ecs.describe_tasks(cluster=cl,tasks=ids)["tasks"]
+          assert len(tasks)==2
+          task=tasks[0]
+          host_info,=ecs.describe_container_instances(cluster=cl,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+          print("STAGING_CONTAINER_ROLES:",sorted(c["name"] for c in task["containers"]))
+          for container in task["containers"]:
+              if not re.fullmatch(r"[a-f0-9]{64}",container.get("runtimeId","")):
+                  continue
+              if container["name"] not in {"proxy","nginx","gateway","web","backend","frontend"}:
+                  continue
+              runtime=container["runtimeId"]
+              shell=f"""set -eu
+          printf 'ORIGIN_PROOF_COUNTS: ';
+          docker exec {runtime} nginx -T 2>/dev/null | awk '{{l=tolower($0); if(l ~ /return 403/) deny++; if(l ~ /51[.]20[.]206[.]175/) n++; if(l ~ /16[.]171[.]164[.]5/) o++; if(l ~ /http_origin|forwarded_host|server_actions/) t++}} END{{print deny+0,n+0,o+0,t+0}}'
+          """
+              try:
+                  call=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[host_info["ec2InstanceId"]],Parameters={"commands":[shell],"executionTimeout":["20"]},
+                       TimeoutSeconds=30,Comment="Read only origin guard classification on running staging task container")
+                  for _ in range(10):
+                      try:
+                          v=ssm.get_command_invocation(CommandId=call["Command"]["CommandId"],InstanceId=host_info["ec2InstanceId"])
+                      except ssm.exceptions.InvocationDoesNotExist:
+                          time.sleep(2);continue
+                      if v["Status"] in ("Pending","InProgress","Delayed"):
+                          time.sleep(2);continue
+                      for ln in v["StandardOutputContent"].splitlines():
+                          if ln.startswith("ORIGIN_PROOF_COUNTS:"):
+                              print("CONTAINER_RULE_COUNTS:",container["name"],ln.split(":",1)[1].strip())
+                      break
+              except ClientError as e:
+                  print("CONTAINER_RULE_METADATA_UNAVAILABLE:",e.response["Error"]["Code"])
           print("NO_ORIGIN_ALLOWLIST_APP_OR_WAF_CHANGES")
           PY
