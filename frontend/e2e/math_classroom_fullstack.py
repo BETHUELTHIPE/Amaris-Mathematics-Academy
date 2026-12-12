@@ -20,6 +20,7 @@ from playwright.sync_api import expect, sync_playwright
 BASE="http://127.0.0.1:3000"
 PATH=BASE+"/dashboard/ai-math-tutor"
 STATE=Path("/tmp/amaris-classroom-flow-reads.json")
+PROGRESS=os.environ.get("AMARIS_E2E_PROGRESS")=="1"
 NCV=os.environ.get("AMARIS_E2E_NCV")=="1"
 
 def picture(answers):
@@ -107,6 +108,13 @@ def main():
         assert marked.status==200, (marked.status,marked.text())
         expect(page.get_by_role("heading",name="Your score: 3/5")).to_be_visible()
         assert not marked.json()["passed"]
+        if PROGRESS:
+            summary = page.get_by_role("region", name="Your topic progress")
+            expect(summary.get_by_text("Latest score: 3/5", exact=True)).to_be_visible()
+            expect(summary.get_by_text("More practice recommended", exact=True)).to_be_visible()
+            data = peer.request.get(PATH + "/activities")
+            assert data.status == 200 and data.json()["progress"]["topics"] == []
+            assert "no-store" in data.headers["cache-control"]
         with page.expect_response(lambda r: r.url==PATH+"/activities/corrections") as reviewed:
             page.get_by_role("button",name="Now let’s do the corrections").click()
         info=reviewed.value
@@ -180,6 +188,12 @@ def main():
         audit_page.goto(PATH,wait_until="domcontentloaded")
         open_history(audit_page)
         expect(audit_page.get_by_text("Mark under review",exact=True)).to_be_visible()
+        if PROGRESS:
+            summary = audit_page.get_by_role("region", name="Your topic progress")
+            expect(summary.get_by_text("No scored activities to show yet.", exact=True)).to_be_visible()
+            expect(summary.get_by_text("Latest score: 3/5", exact=True)).to_have_count(0)
+            assert audit_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            print("PASS topic progress appears after marking; never shared to peer and removed while on review")
         assert audit_page.get_by_role("button",name="Review corrections").count()==0
         print("PASS review hold visible in a fresh authenticated visit; original PDF access blocked")
         browser.close()
