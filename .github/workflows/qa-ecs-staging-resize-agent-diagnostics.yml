@@ -1,0 +1,104 @@
+name: Check ECS agent reconnect evidence and staging endpoint protection
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-resize-agent-diagnostics.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+      - name: Read narrowly scoped ECS boot evidence and IP association metadata
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3, json, time
+          from botocore.exceptions import ClientError
+          region, account, cluster = "eu-north-1", "110156539003", "amaris-ecs-staging"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs, ec2, ssm, lb = (boto3.client(s, region_name=region) for s in ("ecs","ec2","ssm","elbv2"))
+          arns = [a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          assert len(arns)==2
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          assert all(h["agentConnected"] for h in hosts)
+          raw=ec2.describe_instances(InstanceIds=[h["ec2InstanceId"] for h in hosts])
+          candidates=[x for r in raw["Reservations"] for x in r["Instances"]]
+          target,=[x for x in candidates if x["Placement"]["AvailabilityZone"]=="eu-north-1a"]
+          survivor,=[x for x in candidates if x!=target]
+          assert target["InstanceType"]==survivor["InstanceType"]=="t4g.small"
+          assert survivor.get("PublicIpAddress")=="16.171.164.5"!=target.get("PublicIpAddress")
+          for x in candidates:
+              persistent_ip=any(bool(n.get("Association",{}).get("AllocationId")) for n in x.get("NetworkInterfaces",[]))
+              print("ENDPOINT_METADATA:", x["Placement"]["AvailabilityZone"], "eip", persistent_ip,
+                    "known_staging_ip", x.get("PublicIpAddress")=="16.171.164.5")
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          for x in web["loadBalancers"]:
+              group,=lb.describe_target_groups(TargetGroupArns=[x["targetGroupArn"]])["TargetGroups"]
+              for balancer in lb.describe_load_balancers(LoadBalancerArns=group["LoadBalancerArns"])["LoadBalancers"]:
+                  print("STAGING_LB:", balancer["Scheme"],balancer["State"]["Code"])
+          try:
+              info=ssm.describe_instance_information(Filters=[{"Key":"InstanceIds","Values":[target["InstanceId"]]}])["InstanceInformationList"]
+              print("SSM_MANAGEMENT:", [i["PingStatus"] for i in info])
+              if not any(i["PingStatus"]=="Online" for i in info):
+                  raise SystemExit("No SSM-managed online target: cannot read retained host logs with this connection")
+              commands = [
+                  "set -eu",
+                  "printf 'AGENT_CURRENT_STATE: '; systemctl is-active ecs || true",
+                  "printf 'ECS_BOOT_ERROR_COUNTS: '; journalctl --utc -u ecs -u docker --since '2026-12-12 11:20:48 UTC' --until '2026-12-12 11:23:58 UTC' --no-pager -o cat 2>/dev/null | awk 'BEGIN{IGNORECASE=1} {n++; if(tolower($0) ~ /timeout|timed out/) t++; if(tolower($0) ~ /failed|error/) e++; if(tolower($0) ~ /ecs.*start|start.*ecs/) s++} END{print n+0,t+0,e+0,s+0}'",
+                  "printf 'AGENT_LOG_WINDOW_COUNTS: '; zcat -f /var/log/ecs/ecs-agent.log* 2>/dev/null | awk '/2026-12-12T11:(20:([45][0-9])|21:[0-5][0-9]|22:[0-5][0-9]|23:[0-5][0-9])/ {n++; q=tolower($0); if(q ~ /register|registered/) r++; if(q ~ /timeout|timed out/) t++; if(q ~ /error|failed/) e++; if(q ~ /credential|instance metadata/) m++; if(q ~ /websocket|acs.*connect/) c++} END{print n+0,r+0,t+0,e+0,m+0,c+0}'",
+                  "printf 'DOCKER_ECS_AUTOSTART: '; systemctl is-enabled ecs docker | tr '\\n' ' '; echo",
+              ]
+              call=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[target["InstanceId"]],
+                   Parameters={"commands":commands,"executionTimeout":["30"]},
+                   TimeoutSeconds=45,Comment="Read only ECS agent diagnostics for the approved Amaris staging resize")
+              command=call["Command"]["CommandId"]
+              for _ in range(12):
+                  try:
+                      q=ssm.get_command_invocation(CommandId=command,InstanceId=target["InstanceId"])
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(3)
+                      continue
+                  if q["Status"] in ("Pending","InProgress","Delayed"):
+                      time.sleep(3)
+                      continue
+                  print("SSM_DIAGNOSTIC_STATUS:",q["Status"])
+                  for line in q["StandardOutputContent"].splitlines():
+                      if line.startswith(("AGENT_CURRENT_STATE:","ECS_BOOT_ERROR_COUNTS:","AGENT_LOG_WINDOW_COUNTS:","DOCKER_ECS_AUTOSTART:")):
+                          print(line)
+                  break
+              else:
+                  print("SSM_DIAGNOSTIC_TIMED_OUT")
+          except ClientError as e:
+              print("SSM_DIAGNOSTICS_UNAVAILABLE:",e.response["Error"]["Code"])
+          print("NO_RESIZE_NO_RESTART_NO_SERVICE_CHANGES")
+          PY
