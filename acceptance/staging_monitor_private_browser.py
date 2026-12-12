@@ -172,8 +172,26 @@ with sync_playwright() as p:
         expect(user).to_be_visible(timeout=12000)
         user.fill(secrets["AMARIS_MONITOR_AIRFLOW_VIEWER_USER"])
         password.fill(secrets["AMARIS_MONITOR_AIRFLOW_VIEWER_PASSWORD"])
-        page.locator('button[type="submit"],input[type="submit"]').first.click()
-        page.wait_for_url(re.compile(r"/airflow/(?!auth/login)"),timeout=12000)
+        form=password.locator("xpath=ancestor::form[1]")
+        assert form.count()==1 and form.locator('input[name="csrf_token"]').count()==1
+        # Only submit the documented native form to its own same-origin route.
+        form_path=page.evaluate("""() => new URL(document.querySelector('input[name=password]').form.action).origin
+            === location.origin ? new URL(document.querySelector('input[name=password]').form.action).pathname : null""")
+        assert form_path in ("/airflow/auth/login", "/airflow/auth/login/"), "Unexpected native sign-in form target"
+        submit=form.locator('button[type="submit"],input[type="submit"]').first
+        with page.expect_response(lambda r: r.request.method=="POST"
+                and urlsplit(r.url).path==form_path, timeout=12000) as posted:
+            submit.click()
+        print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-login-post",posted.value.status,flush=True)
+        try:
+            page.wait_for_url(re.compile(r"/airflow/(?!auth/login)"),timeout=12000,wait_until="commit")
+        except Exception:
+            details=page.evaluate("""() => ({stillLogin:location.pathname.includes('/auth/login'),
+                formVisible:!!document.querySelector('input[name=password]'),
+                invalidCredentials:/invalid login|invalid credentials/i.test(document.body?.innerText || ''),
+                csrfError:/csrf token|csrf validation/i.test(document.body?.innerText || '')})""")
+            print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-login-result",json.dumps(details,sort_keys=True),flush=True)
+            raise
         expect(page).to_have_title(re.compile("Airflow",re.I),timeout=12000)
         from pathlib import PurePosixPath
         assert "login" not in PurePosixPath(urlsplit(page.url).path).parts
