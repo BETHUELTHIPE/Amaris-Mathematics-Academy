@@ -23,7 +23,7 @@ jobs:
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       AMARIS_E2E_LOCAL: '1'
-      AMARIS_E2E_WATCH: '1'  # Uses an eight-second two-step fixture, not a subsecond smoke clip.
+      AMARIS_E2E_WATCH: '1'  # Uses an eight-second two-step fixture, streamed as bounded deltas.
       AMARIS_MATH_CLASSROOM_WATCH_ENABLED: 'true'
       DJANGO_DEBUG: 'true'
       ENVIRONMENT: development
