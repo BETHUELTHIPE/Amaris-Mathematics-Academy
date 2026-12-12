@@ -1,0 +1,139 @@
+name: Find the staging AI Tutor execution-role deny (read only)
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ai-tutor-staging-key-policy-source.yml]
+permissions: {}
+jobs:
+  staging-key-policy-source:
+    concurrency: {group: amaris-staging-ai-tutor-key-policy-source, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Attribute the deny without reading the credential
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import fnmatch
+          import re
+          import boto3
+          from botocore.exceptions import ClientError
+
+          region, account = "eu-north-1", "110156539003"
+          cluster, web = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          name = "amaris/staging/math-tutor/openai-api-key"
+          action = "secretsmanager:GetSecretValue"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs = boto3.client("ecs", region_name=region)
+          before = ecs.describe_services(cluster=cluster, services=[web])
+          assert not before["failures"] and len(before["services"]) == 1
+          service, = before["services"]
+          assert service["runningCount"] == service["desiredCount"] > 0 and service["pendingCount"] == 0
+          task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          assert task["family"] == "amaris-ecs-staging-alb-web"
+          role = task["executionRoleArn"]
+          assert role.startswith(f"arn:aws:iam::{account}:role/")
+          role_name = role.rsplit("/", 1)[1]
+          secret = boto3.client("secretsmanager", region_name=region).describe_secret(SecretId=name)
+          assert secret["Name"] == name and not secret.get("DeletedDate")
+          target = secret["ARN"]
+          assert re.fullmatch(re.escape(f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-") + r"[A-Za-z0-9]{6}", target)
+          iam = boto3.client("iam")
+          decision, = iam.simulate_principal_policy(
+              PolicySourceArn=role, ActionNames=[action], ResourceArns=[target]
+          )["EvaluationResults"]
+          print("EXECUTION_ROLE:", role_name)
+          print("DECISION:", decision["EvalDecision"])
+          print("BOUNDARY_DECISION:", decision.get("PermissionsBoundaryDecisionDetail", {}).get("AllowedByPermissionsBoundary", "not reported"))
+          print("ORGANIZATIONS_DECISION:", decision.get("OrganizationsDecisionDetail", {}).get("AllowedByOrganizations", "not reported"))
+          print("CONTEXT_KEYS_MISSING:", ",".join(decision.get("MissingContextValues", [])) or "none")
+          matches = decision.get("MatchedStatements", [])
+          for item in matches:
+              policy = item.get("SourcePolicyId", "")
+              category = item.get("SourcePolicyType", "")
+              line = item.get("StartPosition", {}).get("Line", 0)
+              end = item.get("EndPosition", {}).get("Line", 0)
+              print("MATCHED_POLICY:", category, policy.replace(account, "<staging-account>"), f"lines={line}-{end}")
+
+          def read_only(label, function):
+              try:
+                  return function()
+              except ClientError as failure:
+                  print("POLICY_METADATA_UNAVAILABLE:", label, failure.response["Error"]["Code"])
+                  return None
+
+          def values(value):
+              if isinstance(value, str):
+                  return [value]
+              return value or []
+
+          def inspect(label, document):
+              for i, row in enumerate(values(document.get("Statement")) if not isinstance(document.get("Statement"), dict) else [document["Statement"]], 1):
+                  if row.get("Effect") != "Deny":
+                      continue
+                  action_patterns = values(row.get("NotAction" if "NotAction" in row else "Action"))
+                  matched_action = any(fnmatch.fnmatchcase(action.lower(), p.lower()) for p in action_patterns)
+                  if matched_action == ("NotAction" in row):
+                      continue
+                  resource_field = "NotResource" if "NotResource" in row else "Resource"
+                  resources = values(row.get(resource_field))
+                  matched_resource = any(fnmatch.fnmatchcase(target, r) for r in resources)
+                  # Only publish metadata for relevant rules; never the policy body.
+                  if matched_resource == (resource_field == "NotResource") and not any("${" in r for r in resources):
+                      continue
+                  conditions = sorted({k for block in row.get("Condition", {}).values() if isinstance(block, dict) for k in block})
+                  print("RELEVANT_DENY:", label.replace(account, "<staging-account>"),
+                        "sid=" + str(row.get("Sid", f"statement-{i}")),
+                        "scope=" + resource_field,
+                        "condition_keys=" + (",".join(conditions) or "none"))
+
+          details = read_only("role or permissions boundary", lambda: iam.get_role(RoleName=role_name))
+          boundary = (details or {}).get("Role", {}).get("PermissionsBoundary", {}).get("PermissionsBoundaryArn")
+          if boundary:
+              print("BOUNDARY_POLICY:", boundary.replace(account, "<staging-account>"))
+          inline = read_only("inline policy list", lambda: list(iam.get_paginator("list_role_policies").paginate(RoleName=role_name)))
+          for p in (p for page in (inline or []) for p in page["PolicyNames"]):
+              record = read_only("inline policy", lambda: iam.get_role_policy(RoleName=role_name, PolicyName=p))
+              if record:
+                  inspect(p, record["PolicyDocument"])
+          managed = read_only("attached policy list", lambda: list(iam.get_paginator("list_attached_role_policies").paginate(RoleName=role_name)))
+          arns = {p["PolicyArn"] for page in (managed or []) for p in page["AttachedPolicies"]}
+          if boundary:
+              arns.add(boundary)
+          for arn in sorted(arns):
+              policy = read_only("managed policy metadata", lambda: iam.get_policy(PolicyArn=arn))
+              if policy:
+                  version = policy["Policy"]["DefaultVersionId"]
+                  doc = read_only("managed policy document", lambda: iam.get_policy_version(PolicyArn=arn, VersionId=version))
+                  if doc:
+                      inspect(arn, doc["PolicyVersion"]["Document"])
+          final, = ecs.describe_services(cluster=cluster, services=[web])["services"]
+          assert final["taskDefinition"] == service["taskDefinition"] and final["runningCount"] == service["runningCount"]
+          print("UNCHANGED:", task["family"] + ":" + str(task["revision"]))
+          print("NO_IAM_WRITES_NO_ECS_WRITES_NO_SECRET_VALUE_READ")
+          PY
