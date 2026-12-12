@@ -1,4 +1,4 @@
-name: Benchmark Airflow-only within current staging memory headroom
+name: Retest ARM64 Airflow in a 2 GiB isolated budget
 on:
   push:
     branches: [qa/airflow-existing-host-lean-test-20261211]
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        budget: [352, 768]
+        budget: [2048]
     env:
       AMARIS_QA_AIRFLOW_MEMORY_MIB: '${{ matrix.budget }}'
       AMARIS_QA_AIRFLOW_IMAGE: amaris-airflow:lean-benchmark
