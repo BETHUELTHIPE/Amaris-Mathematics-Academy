@@ -1,0 +1,126 @@
+name: Prove staging origin fix through the real Gunicorn startup wrapper
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-wrapped-origin-regression.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+      - name: Reproduce the startup override and prove exact dual-origin policy in isolated ARM64 Gunicorn
+        run: |
+          python -I -u - <<'PY'
+          import json,os,re,subprocess,time
+          def aws(*args):return json.loads(subprocess.check_output(["aws",*args,"--output","json"]))
+          account="110156539003"
+          assert aws("sts","get-caller-identity")["Account"]==account
+          service,=aws("ecs","describe-services","--cluster","amaris-ecs-staging","--services","amaris-web-staging-stateless")["services"]
+          assert service["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:52")
+          td=aws("ecs","describe-task-definition","--task-definition",service["taskDefinition"])["taskDefinition"]
+          b,=[x for x in td["containerDefinitions"] if x["name"]=="backend"]
+          f,=[x for x in td["containerDefinitions"] if x["name"]=="frontend"]
+          assert b["memory"]==8192 and f["memory"]==4096
+          old,new="16.171.164.5","51.20.206.175"
+          host,csrf="DJANGO_ALLOWED_HOSTS","DJANGO_CSRF_TRUSTED_ORIGINS"
+          originals={host:old,csrf:"https://"+old}
+          allowed={host:old+","+new,csrf:"https://"+old+",https://"+new}
+          assert {x["name"]:x["value"] for x in b["environment"] if x["name"] in allowed}==allowed
+          assert any(x["name"]=="AMARIS_RUNTIME_ENV" for x in b["secrets"])
+          command=b["command"]
+          cmd=list(command)
+          assert b["entryPoint"]==["/bin/sh","-ec"] or (b["entryPoint"]==["/bin/sh"] and cmd.pop(0)=="-ec")
+          wrapper=cmd[0]
+          tail='exec "$@"'
+          assert wrapper.rstrip().endswith(tail) and wrapper.count(tail)==1 and "AMARIS_RUNTIME_ENV" in wrapper
+          assert cmd[2:]==["/app/entrypoint.sh","gunicorn","amaris_cms.asgi:application","--config","/app/gunicorn.conf.py"]
+          prefix=wrapper[:wrapper.rindex(tail)]
+          assert not set(allowed).intersection(re.findall(r"\bAMARIS_STAGING_WEB_[A-Z_]+",wrapper))
+          # Preserve the runtime loader; put narrowly scoped, deployment-owned routing
+          # settings after that loader so it cannot restore the old staging URL.
+          fixed=prefix+'export DJANGO_ALLOWED_HOSTS="$AMARIS_STAGING_WEB_ALLOWED_HOSTS" DJANGO_CSRF_TRUSTED_ORIGINS="$AMARIS_STAGING_WEB_CSRF_ORIGINS"\n'+tail
+          assert re.fullmatch(r"110156539003[.]dkr[.]ecr[.]eu-north-1[.]amazonaws[.]com/.+@sha256:[a-f0-9]{64}",b["image"])
+          registry=b["image"].split("/")[0]
+          ecr=subprocess.check_output(["aws","ecr","get-login-password","--region","eu-north-1"])
+          subprocess.run(["docker","login","--username","AWS","--password-stdin",registry],input=ecr,stdout=subprocess.DEVNULL,check=True)
+          subprocess.run(["docker","pull",b["image"]],check=True,stdout=subprocess.DEVNULL)
+          inner=r'''
+          import http.client,sys
+          for host,expected in ((sys.argv[1],200),(sys.argv[2],int(sys.argv[3])),("untrusted.example",400)):
+              c=http.client.HTTPConnection("127.0.0.1",8000,timeout=3)
+              c.request("GET","/health/live/",headers={"Host":host,"X-Forwarded-Proto":"https"})
+              r=c.getresponse()
+              assert r.status==expected,(host,r.status,expected)
+              r.read()
+              c.close()
+          '''
+          csrf_check=r'''
+          import os,sys
+          os.environ["DJANGO_SETTINGS_MODULE"]="amaris_cms.settings"
+          from django.conf import settings
+          from django.middleware.csrf import CsrfViewMiddleware
+          from django.test import RequestFactory
+          m=CsrfViewMiddleware(lambda request:None)
+          for h,expected in ((sys.argv[1],True),(sys.argv[2],True),("untrusted.example",False)):
+              # A different Host ensures the explicit trusted-origin list is tested,
+              # rather than Django's separate same-origin shortcut.
+              req=RequestFactory().post("/admin/login/",secure=True,headers={"Host":"origin-check.invalid","Origin":"https://"+h})
+              assert m._origin_verified(req) is expected
+          assert settings.ALLOWED_HOSTS==sys.argv[1:3]
+          assert settings.CSRF_TRUSTED_ORIGINS==["https://"+x for x in sys.argv[1:3]]
+          '''
+          env=dict(os.environ)
+          env.update(allowed)
+          env.update(DJANGO_DEBUG="true",WEB_CONCURRENCY="1",AMARIS_RUNTIME_ENV="\n".join(f"{k}={v}" for k,v in originals.items())+"\n",
+                     AMARIS_STAGING_WEB_ALLOWED_HOSTS=allowed[host],AMARIS_STAGING_WEB_CSRF_ORIGINS=allowed[csrf],
+                     AMARIS_SHARED_CELERY_BROKER_URL="redis://127.0.0.1:6379/0",AMARIS_SHARED_CELERY_RESULT_BACKEND="redis://127.0.0.1:6379/0",
+                     AMARIS_SHARED_DJANGO_CACHE_URL="redis://127.0.0.1:6379/1",AMARIS_SHARED_DJANGO_PUBLIC_CACHE_URL="redis://127.0.0.1:6379/2")
+          launch=["docker","run","--network","none","--entrypoint","/bin/sh"]+[q for k in [*allowed,"DJANGO_DEBUG","WEB_CONCURRENCY","AMARIS_RUNTIME_ENV",*[v for v in env if v.startswith(("AMARIS_SHARED_","AMARIS_STAGING_WEB_"))]] for q in ("-e",k)]+[b["image"],"-ec"]
+          for patched,script in ((False,wrapper),(True,fixed)):
+              name="staging-origin-"+("fixed" if patched else "baseline")
+              try:
+                  subprocess.run(launch[:2]+["-d","--name",name]+launch[2:]+[script,*cmd[1:]],env=env,check=True,capture_output=True)
+                  for _ in range(40):
+                      result=subprocess.run(["docker","exec",name,"python","-c",inner,old,new,"200" if patched else "400"],capture_output=True)
+                      if result.returncode==0:break
+                      time.sleep(1)
+                  else:
+                      raise SystemExit(f"Gunicorn health assertion failed for {name}: "+result.stderr.decode().splitlines()[-1])
+                  print("REAL_GUNICORN_HOST_GATE_PASSED",name)
+              finally:subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          result=subprocess.run(launch+[fixed,cmd[1],"python","-c",csrf_check,old,new],env=env,capture_output=True)
+          assert result.returncode==0,"Explicit Django CSRF allowlist assertion failed"
+          print("CSRF_EXACT_MATCH_BOTH_ORIGINS_AND_FOREIGN_REJECTED")
+          print("NO_LIVE_RUNTIME_SECRET_READ_OR_LIVE_SERVICE_CHANGE")
+          PY
