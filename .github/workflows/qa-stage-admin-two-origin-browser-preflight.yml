@@ -1,0 +1,74 @@
+name: Verify both exact staging browser origins before using credentials
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-admin-two-origin-browser-preflight.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-admin-browser-preflight, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify certificate, private Admin route responses and deployed replica identity
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import concurrent.futures,json,ssl,subprocess
+          from urllib import request,error
+          origins=("https://16.171.164.5","https://51.20.206.175")
+          def aws(*args):return json.loads(subprocess.check_output(["aws",*args,"--output","json"]))
+          cluster="amaris-ecs-staging"
+          svc="amaris-web-staging-stateless"
+          service,=aws("ecs","describe-services","--cluster",cluster,"--services",svc)["services"]
+          assert (service["desiredCount"],service["runningCount"],service["pendingCount"])==(2,2,0)
+          taskids=aws("ecs","list-tasks","--cluster",cluster,"--service-name",svc)["taskArns"]
+          tasks=aws("ecs","describe-tasks","--cluster",cluster,"--tasks",*taskids)["tasks"]
+          assert len(tasks)==2 and all(t["healthStatus"]=="HEALTHY" for t in tasks)
+          print("BOTH_EXPECTED_ECS_WEB_TASKS_HEALTHY",service["taskDefinition"].rsplit("/",1)[-1])
+          class NoRedirect(request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          def route(base):
+              client=request.build_opener(NoRedirect(),request.HTTPSHandler(context=ssl.create_default_context()))
+              rows={}
+              for path in ("/health/live/","/admin/login/","/admin/monitoring/","/admin/monitoring/airflow-runs/","/airflow/","/metrics"):
+                  try:
+                      with client.open(base+path, timeout=7) as resp:
+                          rows[path]=resp.status
+                  except error.HTTPError as e:rows[path]=e.code
+                  except (error.URLError,TimeoutError) as e:
+                      reason=getattr(e,"reason",e)
+                      if isinstance(reason,ssl.SSLCertVerificationError):rows[path]="certificate-validation-failure"
+                      else:rows[path]=type(reason).__name__
+              return rows
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              outcomes=list(pool.map(route,origins))
+          for idx,out in enumerate(outcomes,1):print("BROWSER_ORIGIN_PREFLIGHT",idx,json.dumps(out,sort_keys=True))
+          assert all(o.get("/health/live/")==200 and o.get("/admin/login/")==200 and o.get("/admin/monitoring/") in (302,401,403) and o.get("/metrics") in (403,404) for o in outcomes),"Do not send login credentials to an unverified or unexpected browser origin"
+          PY
