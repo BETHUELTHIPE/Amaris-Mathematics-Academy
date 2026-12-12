@@ -1,0 +1,136 @@
+name: Apply approved read access to one staging AI Tutor key
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ai-tutor-staging-key-read-grant.yml]
+permissions: {}
+jobs:
+  staging-key-read-grant:
+    concurrency: {group: amaris-staging-ai-tutor-key-policy-source, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Apply and verify one exact-ARN staging grant
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import json
+          import time
+          import re
+          import boto3
+          from botocore.exceptions import ClientError
+
+          region, account = "eu-north-1", "110156539003"
+          cluster, web = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          name = "amaris/staging/math-tutor/openai-api-key"
+          action = "secretsmanager:GetSecretValue"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs = boto3.client("ecs", region_name=region)
+          before = ecs.describe_services(cluster=cluster, services=[web])
+          assert not before["failures"] and len(before["services"]) == 1
+          service, = before["services"]
+          assert service["runningCount"] == service["desiredCount"] > 0 and service["pendingCount"] == 0
+          task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          assert task["family"] == "amaris-ecs-staging-alb-web"
+          role = task["executionRoleArn"]
+          assert role.startswith(f"arn:aws:iam::{account}:role/")
+          role_name = role.rsplit("/", 1)[1]
+          secret = boto3.client("secretsmanager", region_name=region).describe_secret(SecretId=name)
+          assert secret["Name"] == name and not secret.get("DeletedDate")
+          target = secret["ARN"]
+          assert re.fullmatch(re.escape(f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-") + r"[A-Za-z0-9]{6}", target)
+          iam = boto3.client("iam")
+          context = [
+              {"ContextKeyName": "aws:RequestedRegion", "ContextKeyValues": [region], "ContextKeyType": "string"},
+              {"ContextKeyName": "aws:PrincipalAccount", "ContextKeyValues": [account], "ContextKeyType": "string"},
+              {"ContextKeyName": "aws:ResourceAccount", "ContextKeyValues": [account], "ContextKeyType": "string"},
+              {"ContextKeyName": "aws:PrincipalArn", "ContextKeyValues": [role], "ContextKeyType": "string"},
+              {"ContextKeyName": "aws:SecureTransport", "ContextKeyValues": ["true"], "ContextKeyType": "boolean"},
+          ]
+
+          if role_name != "amaris-ecs-staging-TaskExecutionRole-FGVLkx2suapn":
+              raise SystemExit("Blocked: staging service execution role changed since approval")
+          if not any("AWSCURRENT" in stages for stages in secret.get("VersionIdsToStages", {}).values()):
+              raise SystemExit("Blocked: staging secret has no current version")
+          if secret.get("KmsKeyId"):
+              raise SystemExit("Blocked: unexpected custom KMS key requires separate review")
+          policy_name = "AmarisMathTutorReadOneStagingSecret"
+          policy = {"Version": "2012-10-17", "Statement": [{
+              "Sid": "ReadOnlyTheApprovedAiTutorStagingKey", "Effect": "Allow",
+              "Action": action, "Resource": target,
+          }]}
+          data = json.dumps(policy, sort_keys=True)
+          other = target.rsplit("-", 1)[0] + "-Qa0001"
+          assert other != target
+          def decision(op, arn, **extra):
+              v, = iam.simulate_principal_policy(
+                  PolicySourceArn=role, ActionNames=[op], ResourceArns=[arn], ContextEntries=context, **extra
+              )["EvaluationResults"]
+              return v["EvalDecision"], v.get("OrganizationsDecisionDetail", {}).get("AllowedByOrganizations")
+          controls = [(action, other), ("secretsmanager:PutSecretValue", target)]
+          negatives = [decision(*c)[0] for c in controls]
+          if any(x == "allowed" for x in negatives):
+              raise SystemExit("Blocked: the live role's negative controls changed")
+          base, org = decision(action, target)
+          if org is not True or base == "explicitDeny":
+              raise SystemExit("Blocked: live policy simulation no longer matches the approved plan")
+          if decision(action, target, PolicyInputList=[data])[0] != "allowed":
+              raise SystemExit("Blocked: exact-ARN draft would not grant access")
+          def read_policy():
+              try:
+                  return iam.get_role_policy(RoleName=role_name, PolicyName=policy_name)["PolicyDocument"]
+              except iam.exceptions.NoSuchEntityException:
+                  return None
+          def unchanged():
+              fresh, = ecs.describe_services(cluster=cluster, services=[web])["services"]
+              assert fresh["taskDefinition"] == service["taskDefinition"]
+              assert fresh["runningCount"] == service["runningCount"]
+              assert fresh["pendingCount"] == service["pendingCount"]
+          stored = read_policy()
+          if stored is None:
+              if base != "implicitDeny":
+                  raise SystemExit("Blocked: live access was granted elsewhere; no extra permission applied")
+              unchanged()
+              iam.put_role_policy(RoleName=role_name, PolicyName=policy_name, PolicyDocument=data)
+              print("APPLIED: inline grant for one exact staging secret; no IAM role replacement")
+          elif stored == policy:
+              print("ALREADY_PRESENT: exact approved policy; no overwrite")
+          else:
+              raise SystemExit("Blocked: inline policy name already in use; no overwrite")
+          for i in range(8):
+              if read_policy() == policy and decision(action, target)[0] == "allowed":
+                  break
+              time.sleep(3)
+          else:
+              raise SystemExit("Grant submitted, but exact policy readback or simulation did not verify")
+          assert [decision(*c)[0] for c in controls] == negatives
+          unchanged()
+          print("VERIFIED: only GetSecretValue for approved staging ARN; other ARN read and key write still denied")
+          print("UNCHANGED_ECS_REVISION:", task["family"] + ":" + str(task["revision"]))
+          print("NO_SECRET_VALUE_READ_NO_OPENAI_CALL_NO_ECS_TASK_OR_SERVICE_CHANGE")
+          PY
