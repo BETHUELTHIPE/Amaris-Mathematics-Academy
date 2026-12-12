@@ -55,7 +55,7 @@ jobs:
           w,j=(next(v for v in ss["services"] if v["serviceName"]==x) for x in (web,jobs))
           assert (w["desiredCount"],w["runningCount"],w["pendingCount"])==(2,2,0)
           assert (j["desiredCount"],j["runningCount"],j["pendingCount"])==(1,1,0)
-          assert w["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:51")
+          assert w["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:52")
           ids=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
           rows=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
           assert len(rows)==2 and all(t["lastStatus"]=="RUNNING" and t["healthStatus"]=="HEALTHY" and t["taskDefinitionArn"]==w["taskDefinition"] for t in rows)
