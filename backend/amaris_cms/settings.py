@@ -587,7 +587,8 @@ JAZZMIN_SETTINGS = {
         {"model": "content.contactenquiry"},
     ],
     "show_sidebar": True,
-    "navigation_expanded": True,
+    "navigation_expanded": False,
+    "custom_css": "content/admin-workspace.css",
     "order_with_respect_to": [
         "content",
         "content.sitesettings",

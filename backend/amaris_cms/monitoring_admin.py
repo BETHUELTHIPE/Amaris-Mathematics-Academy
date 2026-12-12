@@ -15,7 +15,7 @@ from django.urls import path, reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
-from .monitoring_status import is_private_monitoring_url, monitor_statuses
+from .monitoring_status import TOOL_SPECS, is_private_monitoring_url, monitor_statuses
 
 AWS_MONITORING_LINKS = (
     ("ECS services", "ecs", "/v2", "Running tasks, deployment history and service health."),
@@ -141,6 +141,11 @@ class AmarisAdminSite(AdminSite):
                 name="amaris_monitoring_query",
             ),
             path(
+                "monitoring/status/",
+                self.admin_view(self.monitoring_status_panel),
+                name="amaris_monitoring_status",
+            ),
+            path(
                 "monitoring/",
                 self.admin_view(self.monitoring_home),
                 name="amaris_monitoring_home",
@@ -193,7 +198,7 @@ class AmarisAdminSite(AdminSite):
 
         audience = "tutor" if request.GET.get("audience") == "tutor" else "student"
         context = {
-            **self.each_context(request),
+            **({} if panel else self.each_context(request)),
             "title": "Live Airflow workflow runs",
             "report": report(snapshot(), audience),
         }
@@ -244,13 +249,26 @@ class AmarisAdminSite(AdminSite):
                 "title": "Monitoring and operations",
                 "aws_monitoring_links": _aws_monitoring_links(),
                 "airflow_ui_url": _airflow_ui_url(),
-                "monitoring_services": (
-                    [row for row in monitor_statuses() if row["configured"]]
+                "monitoring_services": [
+                    {"name": name, "title": title,
+                     "configured": bool(settings.MONITORING_CONSOLE_ENABLED and getattr(settings, setting, "")),
+                     "status": "checking" if settings.MONITORING_CONSOLE_ENABLED and getattr(settings, setting, "") else "unconfigured"}
+                    for name, title, setting, _ in TOOL_SPECS
                     if settings.MONITORING_CONSOLE_ENABLED
-                    else []
-                ),
+                ],
+                "airflow_reader_configured": bool(settings.AIRFLOW_DASHBOARD_DATABASE_URL),
             },
         )
+
+    def monitoring_status_panel(self, request):
+        self._require_superuser(request)
+        if request.method not in {"GET", "HEAD"}:
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        response = TemplateResponse(request, "admin/amaris_monitoring_console_cards.html",
+                                    {"monitoring_services": monitor_statuses()})
+        response["Cache-Control"] = "private, no-store"
+        response["X-Amaris-Monitoring-Panel"] = "1"
+        return response
 
     @csrf_exempt
     def monitoring_query(self, request):
