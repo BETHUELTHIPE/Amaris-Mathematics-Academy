@@ -1,0 +1,159 @@
+name: Temporarily test restored private monitoring on its existing staging host
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-monitor-original-host-bounded-check.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: {group: amaris-staging-monitor-original-host, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify the original drained host and actual console pages; stop it again
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-test"
+          "$RUNNER_TEMP/monitor-test/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-test/bin/python" -u - <<'PY'
+          import boto3,re,time,signal,ipaddress
+          from botocore.config import Config
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region,config=Config(connect_timeout=4,read_timeout=12))
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm,auto=(svc(n) for n in ("ecs","ec2","ssm","autoscaling"))
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert web["taskDefinition"].endswith(":55") and (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          def candidates():
+              return [i for p in ec2.get_paginator("describe_instances").paginate(Filters=[
+                  {"Name":"tag:Name","Values":["amaris-ecs-staging-second-host"]},{"Name":"tag:Environment","Values":["staging"]},
+                  {"Name":"instance-state-name","Values":["stopped","pending","running","stopping"]}]) for r in p["Reservations"] for i in r["Instances"]]
+          old,=candidates()
+          node=old["InstanceId"]
+          assert old["State"]["Name"]=="stopped" and old["InstanceType"]=="t4g.small" and not old.get("PublicIpAddress")
+          assert not auto.describe_auto_scaling_instances(InstanceIds=[node])["AutoScalingInstances"]
+          subnet,=ec2.describe_subnets(SubnetIds=[old["SubnetId"]])["Subnets"]
+          assert not subnet["MapPublicIpOnLaunch"]
+          web_subnets=ec2.describe_subnets(SubnetIds=web["networkConfiguration"]["awsvpcConfiguration"]["subnets"])["Subnets"]
+          assert old["VpcId"] in {v["VpcId"] for v in web_subnets}
+          groups=ec2.describe_security_groups(GroupIds=[x["GroupId"] for x in old["SecurityGroups"]])["SecurityGroups"]
+          for group in groups:
+              for rule in group["IpPermissions"]:
+                  if rule.get("IpProtocol")=="-1" or any(rule.get("FromPort",0)<=p<=rule.get("ToPort",0) for p in (3000,9090,5555)):
+                      assert not rule.get("Ipv6Ranges") and all(ipaddress.ip_network(x["CidrIp"]).is_private for x in rule.get("IpRanges",[]))
+          draining=ecs.list_container_instances(cluster=cluster,status="DRAINING")["containerInstanceArns"]
+          inst,=[i for i in ecs.describe_container_instances(cluster=cluster,containerInstances=draining)["containerInstances"] if i["ec2InstanceId"]==node]
+          assert (inst["status"],inst["runningTasksCount"],inst["pendingTasksCount"])==("DRAINING",0,0)
+          def verify_draining():
+              current,=ecs.describe_container_instances(cluster=cluster,containerInstances=[inst["containerInstanceArn"]])["containerInstances"]
+              assert (current["status"],current["runningTasksCount"],current["pendingTasksCount"])==("DRAINING",0,0)
+          def command(host,script):
+              ref=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=45,
+                  Parameters={"commands":[script],"executionTimeout":["36"]},Comment="Bounded authenticated staging monitoring UI test")["Command"]["CommandId"]
+              for _ in range(25):
+                  try: row=ssm.get_command_invocation(CommandId=ref,InstanceId=host)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if row["Status"] not in {"Pending","Delayed","InProgress"}:return row
+                  time.sleep(2)
+              raise TimeoutError("monitor command timed out")
+          def stop(*_):raise InterruptedError("Stopped bounded test")
+          signal.signal(signal.SIGTERM,stop)
+          signal.signal(signal.SIGINT,stop)
+          ids=ecs.list_tasks(cluster=cluster,serviceName=web["serviceName"])["taskArns"]
+          assert len(ids)==2
+          started=False
+          try:
+              started=True
+              ec2.start_instances(InstanceIds=[node])
+              print("STARTED_EXISTING_PRIVATE_DRAINED_MONITOR_HOST_FOR_BOUNDED_CHECK")
+              for _ in range(32):
+                  verify_draining()
+                  curr,=candidates()
+                  assert not curr.get("PublicIpAddress")
+                  online=ssm.describe_instance_information(Filters=[{"Key":"InstanceIds","Values":[node]}])["InstanceInformationList"]
+                  if curr["State"]["Name"]=="running" and any(row["PingStatus"]=="Online" for row in online):break
+                  time.sleep(5)
+              else:raise TimeoutError("existing private monitor host did not come online")
+              oldcheck=command(node,"docker ps -a --format '{{.Names}} {{.Status}}' | grep -Ei 'grafana|prometheus|flower' || true")
+              for line in oldcheck["StandardOutputContent"].splitlines():
+                  match=re.match(r"([a-zA-Z0-9_.-]+) (Up|Exited|Created|Restarting)",line)
+                  if match:print("EXISTING_MONITOR_CONTAINER:",*match.groups())
+              for row in ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]:
+                  assert row["healthStatus"]=="HEALTHY"
+                  back,=[c for c in row["containers"] if c["name"]=="backend"]
+                  rid=back["runtimeId"]
+                  assert re.fullmatch(r"[a-f0-9]{64}",rid)
+                  host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+                  script=r"""
+          set -eu
+          timeout 30 docker exec -i __CONTAINER__ python -u - <<'CHECK'
+          import os
+          from pathlib import Path
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          for entry in Path("/proc/1/environ").read_bytes().split(b"\x00"):
+              if entry.startswith(b"MONITORING_"):
+                  k,v=entry.split(b"=",1)
+                  os.environ[k.decode()]=v.decode()
+          import django
+          django.setup()
+          from django.contrib.auth import get_user_model
+          from django.contrib.admin import site
+          from django.test import RequestFactory
+          from amaris_cms.monitoring_status import monitor_statuses
+          ready={x["name"]:x["status"] for x in monitor_statuses()}
+          print("REPLICA_MONITOR_HEALTH:",ready)
+          operator=get_user_model()(username="temporary-in-memory-check",is_staff=True,is_superuser=True,is_active=True)
+          for tool,path,marker in (
+             ("grafana","","grafana"),("prometheus","query","prometheus"),("flower","","flower")):
+              req=RequestFactory().get("/admin/monitoring/"+tool+"/"+path,secure=True,HTTP_HOST="51.20.206.175")
+              req.user=operator
+              res=site.monitoring_console(req,tool,path)
+              seen=marker.encode() in res.content.lower() if res.status_code==200 else False
+              print("ACTUAL_PRIVATE_CONSOLE:",tool,res.status_code,seen)
+              if res.status_code in (301,302,307,308):
+                  print("CONSOLE_PRIVATE_REDIRECT:",tool,res["Location"].startswith("/admin/monitoring/"+tool+"/"))
+          CHECK
+          """.replace("__CONTAINER__",rid)
+                  result=command(host["ec2InstanceId"],script)
+                  for line in result["StandardOutputContent"].splitlines():
+                      if line.startswith(("REPLICA_MONITOR_HEALTH:","ACTUAL_PRIVATE_CONSOLE:","CONSOLE_PRIVATE_REDIRECT:")):print(line)
+                  assert result["Status"]=="Success"
+                  verify_draining()
+          finally:
+              if started:
+                  ec2.stop_instances(InstanceIds=[node])
+                  print("TEMPORARY_PRIVATE_MONITOR_HOST_STOP_REQUESTED")
+                  for _ in range(18):
+                      check,=candidates()
+                      if check["State"]["Name"]=="stopped":
+                          print("TEMPORARY_PRIVATE_MONITOR_HOST_STOPPED_AGAIN")
+                          break
+                      time.sleep(5)
+                  else:raise RuntimeError("Stop request not yet confirmed")
+          PY
