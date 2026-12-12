@@ -44,3 +44,12 @@ body .content-wrapper { background:var(--ama-bg); }
 @media (prefers-reduced-motion:reduce) {
   .ama-workspace *, .ama-workspace *::before, .ama-workspace *::after { animation:none!important; transition:none!important; }
 }
+
+@media (max-width:575px) {
+  .content-wrapper .container-fluid,.content-wrapper .content { min-width:0; max-width:100%; }
+  .content-wrapper .content-header .row > div,.content-wrapper .content .row > div { min-width:0; }
+  .content-wrapper .card-body { min-width:0; max-width:100%; overflow-x:auto; }
+  .content-wrapper .card-body :is(a,td,th,.list-group-item) { white-space:normal; overflow-wrap:anywhere; }
+  .content-wrapper .card-header { min-width:0; flex-wrap:wrap; overflow-wrap:anywhere; }
+  .main-header .navbar-nav { min-width:0; flex-wrap:wrap; }
+}

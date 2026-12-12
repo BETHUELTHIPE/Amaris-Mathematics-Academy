@@ -26,8 +26,8 @@
     {% endif %}
     {% if request.user.is_active and request.user.is_staff and request.user.is_superuser %}
     <nav class="ama-pill-nav" aria-label="Live operations shortcuts">
-      <a href="{% url 'admin:amaris_student_workflows' %}">Student workflows</a>
-      <a href="{% url 'admin:amaris_tutor_workflows' %}">Tutor workflows</a>
+      <a href="{% url 'admin:amaris_student_workflows' %}">Student workflow trackers</a>
+      <a href="{% url 'admin:amaris_tutor_workflows' %}">Tutor Workflows</a>
       <a href="{% url 'admin:amaris_airflow_runs' %}">Airflow workflow runs</a>
       <a href="{% url 'admin:amaris_video_workflow' %}">Video request tracker</a>
     </nav>

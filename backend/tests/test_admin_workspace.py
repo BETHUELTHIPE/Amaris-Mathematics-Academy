@@ -131,7 +131,12 @@ class WorkspaceBrowserTests(LiveServerTestCase):
                     page.set_viewport_size({"width":width,"height":860})
                     for route in ("admin:index","admin:amaris_monitoring_home","admin:content_announcement_changelist"):
                         page.goto(root+reverse(route))
-                        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (width,route))
+                        if not page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"):
+                            culprits=page.evaluate("""() => [...document.querySelectorAll("body *")]
+                                .map(e => [e.tagName, String(e.className).slice(0,80), Math.round(e.getBoundingClientRect().right), e.scrollWidth])
+                                .filter(r=>r[2]>innerWidth+2).sort((a,b)=>b[2]-a[2]).slice(0,12)""")
+                            page.screenshot(path=str(output/f"overflow-{width}.png"))
+                            self.fail((width,route,culprits))
                 page.set_viewport_size({"width":390,"height":860})
                 page.goto(root+reverse("admin:amaris_monitoring_home"))
                 expect(page.get_by_text("Console status updated.")).to_be_visible()
