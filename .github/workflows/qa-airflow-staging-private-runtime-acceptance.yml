@@ -84,7 +84,7 @@ jobs:
               h={"Content-Type":"application/json"}
               if token:h["Authorization"]="Bearer "+token
               req=request.Request(base+path,headers=h,data=json.dumps(data).encode() if data is not None else None)
-              with request.urlopen(req,context=context,timeout=12) as res:return json.load(res)
+              with request.urlopen(req,context=context,timeout=18) as res:return json.load(res)
           with request.urlopen(base+"/",context=context,timeout=15) as r:
               assert r.status==200 and parse.urlsplit(r.geturl()).path.startswith("/airflow/")
               assert b"<html" in r.read().lower()
@@ -110,18 +110,30 @@ jobs:
                   except error.HTTPError as ex:assert ex.code==status
                   else:raise AssertionError("An unauthenticated or read-only user was not denied")
               print("AIRFLOW_ANONYMOUS_DENIED_AND_VIEWER_CANNOT_TRIGGER_JOBS")
+              def read_poll(fn,seconds):
+                  end=time.monotonic()+seconds
+                  while time.monotonic()<end:
+                      try:
+                          value=fn()
+                          if value:return value
+                      except TimeoutError:pass
+                      time.sleep(3)
+                  raise AssertionError("Airflow read did not complete within the bounded check")
+              listing=endpoint+"/dagRuns?limit=5&order_by=-start_date"
+              existing=read_poll(lambda: {"runs":call(listing,token)["dag_runs"]},40)
+              seen={r["dag_run_id"] for r in existing["runs"]}
               command("dags","unpause",dag)
               enabled=True
-              for _ in range(52):
-                  jobs=call(endpoint+"/dagRuns?limit=1&order_by=-start_date",token)["dag_runs"]
-                  if jobs and jobs[0]["state"]=="success" and jobs[0]["run_type"]=="scheduled":
-                      result=jobs[0]
-                      break
-                  time.sleep(3)
-              else:raise AssertionError("A successful synthetic scheduled run was not recorded")
-              tasks=call(endpoint+"/dagRuns/"+parse.quote(result["dag_run_id"],safe="")+"/taskInstances",token)
-              records=tasks.get("task_instances") or []
-              assert [(r["task_id"],r["state"]) for r in records]==[("smoke","success")]
+              def successful_run():
+                  rows=call(listing,token)["dag_runs"]
+                  return next((r for r in rows if r["state"]=="success" and r["run_type"]=="scheduled"
+                               and r["dag_run_id"] not in seen),None)
+              result=read_poll(successful_run,168)
+              suffix=endpoint+"/dagRuns/"+parse.quote(result["dag_run_id"],safe="")+"/taskInstances"
+              def task_success():
+                  tasks=call(suffix,token).get("task_instances") or []
+                  return [(r["task_id"],r["state"]) for r in tasks]==[("smoke","success")]
+              assert read_poll(task_success,45)
               print("LIVE_STAGING_SYNTHETIC_SCHEDULED_DAG_AND_TASK_VERIFIED")
           finally:
               try:
@@ -132,10 +144,10 @@ jobs:
           CHECK
           """.replace("__DOCKER_ID__",c["runtimeId"])
           host=node["ec2InstanceId"]
-          cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=390,
-             Parameters={"commands":[inner],"executionTimeout":["360"]},
+          cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=440,
+             Parameters={"commands":[inner],"executionTimeout":["410"]},
              Comment="Verify exact dedicated Airflow task; synthetic DAG and disposable Viewer only")["Command"]["CommandId"]
-          for _ in range(125):
+          for _ in range(146):
               try:r=ssm.get_command_invocation(CommandId=cmd,InstanceId=host)
               except ssm.exceptions.InvocationDoesNotExist:
                   time.sleep(3);continue
