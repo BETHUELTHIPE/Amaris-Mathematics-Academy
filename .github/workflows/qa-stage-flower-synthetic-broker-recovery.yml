@@ -1,0 +1,195 @@
+name: Verify Flower with an isolated synthetic Celery worker on the recovered staging broker
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-flower-synthetic-broker-recovery.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify actual Flower login, UI and worker heartbeat without any public port or worker controls
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/flower-ecs"
+          "$RUNNER_TEMP/flower-ecs/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/flower-ecs/bin/python" -u - <<'PY'
+          import boto3,time,re,signal
+          from copy import deepcopy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ecr,ssm=(svc(n) for n in ("ecs","ec2","ecr","ssm"))
+          service,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert service["taskDefinition"].endswith(":55") and (service["desiredCount"],service["runningCount"],service["pendingCount"])==(2,2,0)
+          td=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          back,=[c for c in td["containerDefinitions"] if c["name"]=="backend"]
+          digest="sha256:46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3"
+          assert back["image"].endswith("@"+digest)
+          scan=ecr.describe_image_scan_findings(repositoryName="amaris-staging-frontend",imageId={"imageDigest":digest})
+          assert scan["imageScanStatus"]["status"]=="COMPLETE"
+          severity=scan["imageScanFindings"].get("findingSeverityCounts",{})
+          assert severity.get("HIGH",0)==severity.get("CRITICAL",0)==0
+          params={r["name"]:r["valueFrom"] for r in back["secrets"]}
+          prefix=f"arn:aws:ssm:{region}:{account}:parameter/amaris/staging/valkey-recovery/v1"
+          secrets=[{"name":"CELERY_BROKER_URL","valueFrom":prefix+"/celery-broker-url"},
+                   {"name":"FLOWER_BASIC_AUTH","valueFrom":params["MONITORING_FLOWER_BASIC_AUTH"]},
+                   {"name":"AMARIS_SHARED_VALKEY_CA","valueFrom":prefix+"/trusted-ca"}]
+          print("REUSED_ONLY_EXISTING_STAGING_SECRET_REFERENCES")
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          nodes=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          host,=[i for p in ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in nodes if n.get("agentConnected")])["Reservations"]
+                for i in p["Instances"] if i["InstanceType"]=="t4g.xlarge" and not i.get("PublicIpAddress")]
+          node,=[n for n in nodes if n["ec2InstanceId"]==host["InstanceId"]]
+          assert next(v["integerValue"] for v in node["remainingResources"] if v["name"]=="MEMORY")>=500
+          net=deepcopy(service["networkConfiguration"])
+          assert host["SubnetId"] in net["awsvpcConfiguration"]["subnets"]
+          net["awsvpcConfiguration"]["subnets"]=[host["SubnetId"]]
+          net["awsvpcConfiguration"]["assignPublicIp"]="DISABLED"
+          code=r"""
+          import base64,json,os,re,subprocess,time,urllib.request,urllib.error,urllib.parse,sys,tempfile,ssl,socket,uuid
+          from pathlib import Path
+          stage="validate private recovered broker settings"
+          processes=[]
+          try:
+              uri=os.environ["CELERY_BROKER_URL"]
+              p=urllib.parse.urlsplit(uri)
+              assert p.scheme=="rediss" and p.path=="/2" and p.hostname and p.password
+              mode=dict(urllib.parse.parse_qsl(p.query))
+              assert mode.get("ssl_cert_reqs") in {"required","CERT_REQUIRED"}
+              pem=os.environ["AMARIS_SHARED_VALKEY_CA"]
+              if "-----BEGIN CERTIFICATE-----" not in pem:pem=base64.b64decode(pem,validate=True).decode()
+              with tempfile.TemporaryDirectory() as td:
+                  cert=Path(td)/"ca.pem";cert.write_text(pem)
+                  mode["ssl_ca_certs"]=str(cert)
+                  broker=urllib.parse.urlunsplit(p._replace(path="/15",query=urllib.parse.urlencode(mode)))
+                  # A separate database and random queue. Never subscribe to existing Academy work.
+                  assert urllib.parse.urlsplit(broker).path=="/15"
+                  os.environ.update(QA_BROKER_URL=broker,SSL_CERT_FILE=str(cert))
+                  queue="amaris.recovery.synthetic."+uuid.uuid4().hex
+                  worker=queue+"@local"
+                  path=Path(td)/"probe_app.py"
+                  path.write_text("import os\nfrom celery import Celery\napp=Celery('isolated_probe',broker=os.environ['QA_BROKER_URL'],backend=os.environ['QA_BROKER_URL'])\n@app.task(name='amaris.recovery.synthetic.sum')\ndef add(a,b): return a+b\n")
+                  stage="start disposable worker and authenticated Flower"
+                  args=["celery","-A","probe_app:app"]
+                  baseenv=dict(os.environ, PYTHONPATH=td)
+                  proc=subprocess.Popen(args+["worker","-Q",queue,"-n",worker,"--pool=solo","--concurrency=1","--without-gossip","--without-mingle","-E","--loglevel=WARNING"],env=baseenv,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  processes.append(proc)
+                  flower=subprocess.Popen(args+["flower"],env={**baseenv,"FLOWER_ADDRESS":"127.0.0.1","FLOWER_PORT":"5555","FLOWER_URL_PREFIX":"admin/monitoring/flower","FLOWER_ENABLE_EVENTS":"False"},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  processes.append(flower)
+                  auth=os.environ["FLOWER_BASIC_AUTH"]
+                  assert ":" in auth
+                  header={"Authorization":"Basic "+base64.b64encode(auth.encode()).decode()}
+                  url="http://127.0.0.1:5555/admin/monitoring/flower/"
+                  stage="execute exactly one harmless synthetic sum task"
+                  sys.path.insert(0,td)
+                  from probe_app import app
+                  job=app.send_task("amaris.recovery.synthetic.sum",args=[2,3],queue=queue,countdown=1,expires=40)
+                  try:assert job.get(timeout=35)==5
+                  finally:job.forget()
+                  print("SYNTHETIC_STAGING_CELERY_TASK_RETURNED_EXPECTED_RESULT")
+                  stage="confirm Flower shows authenticated native HTML and recognizes the isolated worker"
+                  ready=False
+                  for _ in range(22):
+                      assert flower.poll() is None and proc.poll() is None
+                      try:
+                          with urllib.request.urlopen(urllib.request.Request(url,headers=header),timeout=3) as resp:
+                              html=resp.status==200 and b"flower" in resp.read(150000).lower()
+                          with urllib.request.urlopen(urllib.request.Request(url+"api/workers?status=true",headers=header),timeout=3) as resp:
+                              status=json.load(resp)
+                              found=isinstance(status,dict) and status.get(worker) is True
+                          if html and found:
+                              ready=True
+                              break
+                      except OSError:pass
+                      time.sleep(2)
+                  assert ready
+                  stage="verify anonymous access denied"
+                  try:
+                      with urllib.request.urlopen(url,timeout=3):raise AssertionError("Flower opens without authentication")
+                  except urllib.error.HTTPError as e:assert e.code==401
+                  print("PRIVATE_FLOWER_AUTHENTICATED_UI_AND_SYNTHETIC_WORKER_HEARTBEAT_VERIFIED")
+          except Exception as error:
+              text=str(error).lower()
+              hints=[k for k in ("ssl","certificate","connection refused","timeout","invalid password") if k in text]
+              print("FLOWER_CANARY_FAILED:",stage,type(error).__name__,hints)
+              raise SystemExit(1) from None
+          finally:
+              for p in reversed(processes):
+                  if p.poll() is None:
+                      p.terminate()
+                      try:p.wait(timeout=5)
+                      except subprocess.TimeoutExpired:p.kill()
+          """
+          job={"name":"flower-check","image":back["image"],"entryPoint":["python"],"command":["-u","-c",code],
+              "essential":True,"memory":352,"cpu":128,"secrets":secrets,
+              "logConfiguration":{"logDriver":"json-file","options":{"max-size":"1m","max-file":"1"}}}
+          created=None
+          task=None
+          def abort(*_):raise InterruptedError("cancelled")
+          signal.signal(signal.SIGTERM,abort)
+          signal.signal(signal.SIGINT,abort)
+          try:
+              created=ecs.register_task_definition(family="amaris-staging-flower-private-canary",executionRoleArn=td["executionRoleArn"],
+                      requiresCompatibilities=["EC2"],runtimePlatform=td["runtimePlatform"],networkMode="awsvpc",
+                      containerDefinitions=[job])["taskDefinition"]["taskDefinitionArn"]
+              response=ecs.start_task(cluster=cluster,taskDefinition=created,containerInstances=[node["containerInstanceArn"]],
+                     networkConfiguration=net,startedBy="private-stage-flower-test")
+              if response["failures"]:
+                  print("CANDIDATE_PLACEMENT_REASON",[(f.get("reason","")[:40]) for f in response["failures"]])
+              assert not response["failures"]
+              task,=[v["taskArn"] for v in response["tasks"]]
+              for _ in range(75):
+                  view,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                  if view["lastStatus"]=="STOPPED":break
+                  time.sleep(3)
+              else:raise TimeoutError("Flower private acceptance deadline")
+              c,=view["containers"]
+              rid=c.get("runtimeId","")
+              if re.fullmatch(r"[a-f0-9]{64}",rid):
+                  read=f"docker logs {rid} 2>&1 | grep -E '^(FLOWER_CANARY_FAILED:|FLOWER_CANARY_UI_STATE:|SYNTHETIC_STAGING_CELERY_TASK_RETURNED_EXPECTED_RESULT|PRIVATE_FLOWER_AUTHENTICATED_UI_AND_SYNTHETIC_WORKER_HEARTBEAT_VERIFIED)'"
+                  ref=ssm.send_command(InstanceIds=[host["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=32,
+                       Parameters={"commands":[read],"executionTimeout":["24"]},Comment="Read only exact Flower canary success marker")["Command"]["CommandId"]
+                  for _ in range(16):
+                      try: out=ssm.get_command_invocation(CommandId=ref,InstanceId=host["InstanceId"])
+                      except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                      if out["Status"] in {"Pending","InProgress","Delayed"}:time.sleep(2);continue
+                      print(out["StandardOutputContent"].strip())
+                      break
+              else:
+                  why=" ".join((view.get("stoppedReason",""),c.get("reason",""))).lower()
+                  print("TASK_INIT_CATEGORY:",[w for w in ("pull","secret","network","memory","permission","resource","timeout") if w in why])
+              assert c.get("exitCode")==0
+          finally:
+              if task:
+                  state,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                  if state["lastStatus"]!="STOPPED":ecs.stop_task(cluster=cluster,task=task,reason="End private Flower acceptance")
+              if created:ecs.deregister_task_definition(taskDefinition=created)
+          PY
