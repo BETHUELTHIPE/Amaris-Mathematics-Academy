@@ -41,7 +41,7 @@ MARK_RETRY_WINDOW = timedelta(days=1)
 
 class Unreadable(APIException):
     status_code = 422
-    default_detail = "I couldn’t read all five final answers clearly. Please take a brighter photo with the question numbers and final answers visible. No mark was recorded."
+    default_detail = "Your photo is saved, but I couldn’t read all five answers clearly. No mark was recorded. You can retry the saved photo or start a new activity after this timer ends."
 
 
 class StartInput(serializers.Serializer):
