@@ -1,0 +1,81 @@
+name: Verify ECS frontend and backend memory and placement layout
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-backend-frontend-memory-layout.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Inventory bundled web task limits, active hosts and priced alternatives
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ecs-memory-layout"
+          "$RUNNER_TEMP/ecs-memory-layout/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/ecs-memory-layout/bin/python" -I -u - <<'PY'
+          import boto3,json
+          from decimal import Decimal
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2=(boto3.client(x,region_name=region) for x in ("ecs","ec2"))
+          active=[a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=active)["containerInstances"]
+          ids={n["ec2InstanceId"] for n in hosts}
+          vals=ec2.describe_instances(InstanceIds=sorted(ids))["Reservations"]
+          sizes={i["InstanceId"]:i["InstanceType"] for r in vals for i in r["Instances"]}
+          for n in hosts:
+              mem=lambda k:next(w["integerValue"] for w in n[k] if w["name"]=="MEMORY")
+              print("STAGING_HOST_MEMORY:",sizes[n["ec2InstanceId"]],mem("registeredResources"),mem("remainingResources"))
+          svc_refs=[a for p in ecs.get_paginator("list_services").paginate(cluster=cluster) for a in p["serviceArns"]]
+          services=[v for i in range(0,len(svc_refs),10) for v in ecs.describe_services(cluster=cluster,services=svc_refs[i:i+10])["services"]]
+          for s in services:
+              if not s["desiredCount"] and not s["runningCount"]:
+                  continue
+              d=ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"]
+              print("STAGING_ACTIVE_SERVICE:",s["serviceName"],[s["desiredCount"],s["runningCount"],s["pendingCount"]],
+                    d["family"]+":"+str(d["revision"]),d["networkMode"],
+                    s["deploymentConfiguration"].get("strategy"), [x["type"] for x in s["placementConstraints"]])
+              for c in d["containerDefinitions"]:
+                  print("TASK_CONTAINER_BUDGET:",c["name"],"MiB hard",c.get("memory"),"MiB reservation",c.get("memoryReservation"),"CPU units",c.get("cpu"))
+              print("SERVICE_LOAD_BALANCER_TARGETS:",[(l["containerName"],l["containerPort"]) for l in s["loadBalancers"]])
+          prod,=ecs.describe_clusters(clusters=["amaris-ecs-production"])["clusters"]
+          print("PRODUCTION_REGISTERED_AND_RUNNING:",prod["registeredContainerInstancesCount"],prod["runningTasksCount"])
+          pricing=boto3.client("pricing",region_name="us-east-1")
+          for size in ("t4g.small","t4g.medium","t4g.large","t4g.xlarge"):
+              clauses={"regionCode":region,"instanceType":size,"tenancy":"Shared","operatingSystem":"Linux","preInstalledSw":"NA","capacitystatus":"Used"}
+              rows=pricing.get_products(ServiceCode="AmazonEC2",Filters=[{"Type":"TERM_MATCH","Field":k,"Value":v} for k,v in clauses.items()])
+              amounts={Decimal(d["pricePerUnit"]["USD"]) for r in rows["PriceList"] for t in json.loads(r)["terms"].get("OnDemand",{}).values()
+                       for d in t["priceDimensions"].values() if d["unit"]=="Hrs" and Decimal(d["pricePerUnit"]["USD"])>0}
+              assert len(amounts)==1 and not rows.get("NextToken")
+              p,=amounts
+              print("STOCKHOLM_LINUX_ESTIMATE_730H_USD:",size,p*730)
+          print("READ_ONLY; NO_HOST_RESIZE_OR_SERVICE_SPLIT")
+          PY
