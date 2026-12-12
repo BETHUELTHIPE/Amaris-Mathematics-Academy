@@ -28,6 +28,8 @@ jobs:
       ENVIRONMENT: development
       DATABASE_URL: postgresql://amaris:isolated-only@127.0.0.1:5432/amaris
       DATABASE_CONN_MAX_AGE: '0'
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/2
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/3
       DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
       DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
     steps:
@@ -41,4 +43,5 @@ jobs:
       - run: |
           python manage.py check
           python manage.py makemigrations --check --dry-run
+          python manage.py collectstatic --noinput --verbosity 0
           python manage.py test content -v 1

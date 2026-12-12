@@ -24,11 +24,14 @@ from .services.reconciliation import reconcile_verified_payments
 
 
 class AdminRegistrationTests(TestCase):
-    def test_every_content_model_is_registered(self):
-        unregistered = [
+    def test_private_workflow_models_are_not_exposed_as_general_admin_tables(self):
+        intentionally_private = {
+            "MathTutorAsset", "MathTutorGeneration", "MathTutorActivity", "MathTutorGuardianAuthorization",
+        }
+        unregistered = {
             model.__name__ for model in apps.get_app_config("content").get_models() if model not in admin.site._registry
-        ]
-        self.assertEqual(unregistered, [])
+        }
+        self.assertEqual(unregistered, intentionally_private)
 
     def test_jazzmin_admin_index_loads(self):
         user = get_user_model().objects.create_superuser(

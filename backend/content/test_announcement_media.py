@@ -127,7 +127,7 @@ class MarketingMediaTests(TestCase):
         file.size = 50 * 1024 * 1024 + 1
         obj = AnnouncementMedia(announcement=self.announcement, kind="pdf", title="Oversize")
         obj.file = file
-        with self.assertRaisesMessage(ValidationError, "Maximum file size is 50 MB"):
+        with self.assertRaisesMessage(ValidationError, "Maximum announcement file size is 50 MB"):
             obj.full_clean()
 
     def test_reject_non_video_file_disguised_as_mp4(self):
