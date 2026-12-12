@@ -99,6 +99,7 @@ jobs:
               runtime=container["runtimeId"]
               shell=f"""set -eu
           printf 'OCI_REVISION: '; docker inspect -f '{{{{index .Config.Labels "org.opencontainers.image.revision"}}}}' {runtime} | grep -xE '[a-f0-9]{{40}}' || true
+          docker exec {runtime} nginx -T 2>/dev/null | awk '/16[.]171[.]164[.]5/ {{line=$0; sub(/^[[:space:]]+/, "", line); if (line ~ /^(server_name|proxy_set_header[[:space:]]+(Host|X-Forwarded-Host|X-Forwarded-Proto|Origin)|return)[[:space:]]/) {{split(line,a," "); if(a[1]=="proxy_set_header") print "FIXED_HOST_DIRECTIVE:",a[1],a[2]; else print "FIXED_HOST_DIRECTIVE:",a[1];}}}}'
           printf 'ORIGIN_PROOF_COUNTS: ';
           docker exec {runtime} nginx -T 2>/dev/null | awk '{{l=tolower($0); if(l ~ /return 403/) deny++; if(l ~ /51[.]20[.]206[.]175/) n++; if(l ~ /16[.]171[.]164[.]5/) o++; if(l ~ /http_origin|forwarded_host|server_actions/) t++}} END{{print deny+0,n+0,o+0,t+0}}'
           """
@@ -113,7 +114,7 @@ jobs:
                       if v["Status"] in ("Pending","InProgress","Delayed"):
                           time.sleep(2);continue
                       for ln in v["StandardOutputContent"].splitlines():
-                          if ln.startswith(("ORIGIN_PROOF_COUNTS:","OCI_REVISION:")):
+                          if ln.startswith(("ORIGIN_PROOF_COUNTS:","OCI_REVISION:","FIXED_HOST_DIRECTIVE:")):
                               print("CONTAINER_METADATA:",container["name"],ln)
                       break
               except ClientError as e:
