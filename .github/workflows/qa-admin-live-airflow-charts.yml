@@ -46,6 +46,7 @@ jobs:
               conn.execute("CREATE DATABASE charts_airflow")
           with psycopg.connect(os.environ["DATABASE_URL"].replace("charts_django", "charts_airflow")) as conn:
               conn.execute("CREATE SCHEMA amaris_airflow")
+              conn.execute("CREATE SCHEMA airflow_dashboard")
               conn.execute("CREATE ROLE amaris_airflow_dashboard_reader LOGIN PASSWORD 'qa-restricted-fixture'")
               conn.execute("REVOKE CONNECT ON DATABASE charts_airflow FROM PUBLIC")
               conn.execute("GRANT CONNECT ON DATABASE charts_airflow TO amaris_airflow_dashboard_reader")

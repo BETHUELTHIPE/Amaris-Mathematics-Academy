@@ -9,7 +9,7 @@ DAG_IDS = [f"amaris_{role}_{name.replace('-', '_')}_watch" for role, streams in 
 def install_views(owner):
     allowlist = sql.SQL(",").join(map(sql.Literal, DAG_IDS))
     with owner.transaction():
-        owner.execute("CREATE SCHEMA IF NOT EXISTS airflow_dashboard")
+        owner.execute("SET LOCAL lock_timeout = '2s'")
         owner.execute("REVOKE ALL ON SCHEMA airflow_dashboard FROM PUBLIC")
         owner.execute(sql.SQL("""
             CREATE OR REPLACE VIEW airflow_dashboard.dags_v1 AS
