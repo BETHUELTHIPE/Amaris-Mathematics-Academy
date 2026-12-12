@@ -135,10 +135,14 @@ jobs:
                                           print("MONITOR_HOST_INGRESS_CLASS:",rule.get("FromPort"),rule.get("ToPort"),"public_ipv4_count",sources.count(False),
                                                 "ipv6_count",len(rule.get("Ipv6Ranges",[])),"sg_sources",len(rule.get("UserIdGroupPairs",[])))
                               subnet,=ec2.describe_subnets(SubnetIds=[owner["SubnetId"]])["Subnets"]
-                              ni,=owner["NetworkInterfaces"]
+                              ni,=[x for x in owner["NetworkInterfaces"] if x.get("Attachment",{}).get("DeviceIndex")==0]
                               print("STOPPED_MONITOR_HOST_SUBNET_AUTO_PUBLIC:",subnet["MapPublicIpOnLaunch"],"network_public_association",bool(ni.get("Association")))
-                              inst=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+                              inst=sorted({a for status in ("ACTIVE","DRAINING") for a in ecs.list_container_instances(cluster=cluster,status=status)["containerInstanceArns"]})
                               for x in ecs.describe_container_instances(cluster=cluster,containerInstances=inst)["containerInstances"]:
+                                  if x["ec2InstanceId"]==owner["InstanceId"]:
+                                      print("STOPPED_MONITOR_ECS_REGISTRATION:",x["status"],x["agentConnected"],x["runningTasksCount"],x["pendingTasksCount"])
+                                      continue
+                                  if not x["agentConnected"]: continue
                                   remain={v["name"]:v.get("integerValue") for v in x["remainingResources"]}
                                   print("STAGING_ECS_HEADROOM:",remain.get("MEMORY"),remain.get("CPU"),remain.get("ENI"))
                               break
