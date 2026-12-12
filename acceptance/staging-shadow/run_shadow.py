@@ -216,6 +216,19 @@ try:
                         homes=[(int(m[1]),m[2]) for s in trail if "staging_monitor_private_browser.py" in s and (m:=re.search(r'line ([0-9]+), in ([a-zA-Z_<>]+)',s))]
                         safe=[s.split(":")[0] for s in trail if re.match(r"^(?:AssertionError|TimeoutError|Error|ValueError|RuntimeError):?",s)]
                         print("SHADOW_BROWSER_FAILURE_LOCATION",number,homes[-2:],safe[-2:],flush=True)
+                        # Examine only this temporary CMS task's exact stream. No URLs,
+                        # account content, cookies or exception details leave the check.
+                        stream="web/cms/"+current.rsplit("/",1)[-1]
+                        try:
+                            source=logs.get_log_events(logGroupName="/ecs/amaris-staging/monitored-apps-v1",
+                                logStreamName=stream,startFromHead=False,limit=100)["events"]
+                            lines=[row["message"].lower() for row in source]
+                            categories=("certificate verify failed","upstream prematurely closed","connect() failed",
+                                "upstream timed out","auth request unexpected status","no live upstreams",
+                                "ssl_do_handshake() failed","no required ssl certificate was sent"," 502 "," 403 ")
+                            print("SHADOW_CMS_SAFE_ERROR_COUNTS",number,{k:sum(k in v for v in lines) for k in categories},flush=True)
+                        except logs.exceptions.ResourceNotFoundException:
+                            print("SHADOW_CMS_SAFE_ERROR_COUNTS stream-pending",flush=True)
                         raise RuntimeError("Signed-in private staging browser gate did not pass")
                     print("EXACT_CANDIDATE_PRIVATE_SIGNED_IN_GATE_PASSED_ON_EXISTING_HOST",number,flush=True)
                 for service_name,group in (("cms","web"),("backend","web"),("frontend","web")):
