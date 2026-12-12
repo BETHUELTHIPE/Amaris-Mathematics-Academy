@@ -93,7 +93,9 @@ jobs:
                   broker=urllib.parse.urlunsplit(p._replace(path="/15",query=urllib.parse.urlencode(mode)))
                   # A separate database and random queue. Never subscribe to existing Academy work.
                   assert urllib.parse.urlsplit(broker).path=="/15"
-                  os.environ.update(QA_BROKER_URL=broker,SSL_CERT_FILE=str(cert))
+                  # Celery gives these environment variables precedence over its constructor settings.
+                  # Set both to the isolated database before importing Celery or starting subprocesses.
+                  os.environ.update(QA_BROKER_URL=broker,CELERY_BROKER_URL=broker,CELERY_RESULT_BACKEND=broker,SSL_CERT_FILE=str(cert))
                   stage="verify direct isolated Redis authentication and DB 15"
                   import redis
                   direct=redis.Redis(host=p.hostname,port=p.port or 6379,password=p.password,db=15,ssl=True,
@@ -121,6 +123,8 @@ jobs:
                   stage="execute exactly one harmless synthetic sum task"
                   sys.path.insert(0,td)
                   from probe_app import app
+                  assert urllib.parse.urlsplit(app.conf.broker_url).path=="/15"
+                  assert urllib.parse.urlsplit(app.conf.result_backend).path=="/15"
                   app.conf.broker_transport_options={"socket_timeout":4,"socket_connect_timeout":4}
                   with app.connection_for_write() as link:
                       stage="establish Kombu transport over verified TLS"
@@ -161,8 +165,9 @@ jobs:
               corpus=text+" "+" ".join(tail)
               hints=[k for k in ("ssl","certificate","connection refused","timeout","invalid password","permission","noperm",
                   "unknown command","error 111","error 99","no route","getaddrinfo","unexpected keyword","error 113","noauth","broken pipe",
-                  "setname","setinfo","redis connection","backend","unauthorized","redis connection","kombu.exceptions") if k in corpus]
-              print("FLOWER_CANARY_FAILED:",stage,type(error).__name__,hints)
+                  "setname","setinfo","redis connection","backend","unauthorized","no such file","kombu.exceptions") if k in corpus]
+              kinds=[type(e).__name__ for e in (error.__cause__,error.__context__) if e is not None]
+              print("FLOWER_CANARY_FAILED:",stage,type(error).__name__,kinds,hints)
               raise SystemExit(1) from None
           finally:
               for p in reversed(processes):
