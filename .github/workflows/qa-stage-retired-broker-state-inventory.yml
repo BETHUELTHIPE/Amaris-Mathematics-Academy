@@ -1,0 +1,172 @@
+name: Verify the retired staging broker state without booting it
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-retired-broker-state-inventory.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    concurrency: {group: amaris-staging-monitor-storage-inventory, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Inspect only the exact three private monitor container definitions with the retired host stopped
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-volume"
+          "$RUNNER_TEMP/monitor-volume/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-volume/bin/python" -u - <<'PY'
+          import boto3,time,signal
+          from botocore.config import Config
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region,config=Config(connect_timeout=4,read_timeout=12))
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm=(svc(n) for n in ("ecs","ec2","ssm"))
+          retired,=[i for p in ec2.get_paginator("describe_instances").paginate(Filters=[
+              {"Name":"tag:Name","Values":["amaris-ecs-staging-second-host"]},{"Name":"tag:Environment","Values":["staging"]},
+              {"Name":"instance-state-name","Values":["stopped"]}]) for r in p["Reservations"] for i in r["Instances"]]
+          assert retired["InstanceType"]=="t4g.small" and not retired.get("PublicIpAddress")
+          root,=[d["Ebs"]["VolumeId"] for d in retired["BlockDeviceMappings"] if d["DeviceName"]==retired["RootDeviceName"]]
+          vol,=ec2.describe_volumes(VolumeIds=[root])["Volumes"]
+          assert vol["State"]=="in-use" and vol["Size"]<=80 and vol["Attachments"][0]["InstanceId"]==retired["InstanceId"]
+          # Never attach the original disk: a short-lived clone keeps the stopped host recoverable.
+          # An unencrypted source snapshot remains private; the working clone is explicitly encrypted.
+          active=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          hosts=[i for i in ecs.describe_container_instances(cluster=cluster,containerInstances=active)["containerInstances"] if i["agentConnected"]]
+          ids=[i["ec2InstanceId"] for i in hosts]
+          servers=[i for x in ec2.describe_instances(InstanceIds=ids)["Reservations"] for i in x["Instances"]]
+          candidates=[i for i in servers if i["VpcId"]==retired["VpcId"] and i["InstanceType"]=="t4g.xlarge" and i["State"]["Name"]=="running"]
+          assert len(candidates)==2
+          host=max(candidates,key=lambda i:next(v["integerValue"] for x in hosts if x["ec2InstanceId"]==i["InstanceId"] for v in x["remainingResources"] if v["name"]=="MEMORY"))
+          iid=host["InstanceId"]
+          assert not any(d["DeviceName"] in ("sdf","/dev/sdf") for d in host["BlockDeviceMappings"])
+          snap=None
+          copy=None
+          attach=False
+          def abort(*_):raise InterruptedError("Cancelled read-only inventory")
+          signal.signal(signal.SIGINT,abort)
+          signal.signal(signal.SIGTERM,abort)
+          def wait(what,limit,check):
+              until=time.monotonic()+limit
+              while time.monotonic()<until:
+                  v=check()
+                  if v:return v
+                  time.sleep(5)
+              raise TimeoutError(what)
+          def tags(kind):
+              return [{"ResourceType":kind,"Tags":[{"Key":"Project","Value":"Amaris"},{"Key":"Environment","Value":"staging"},
+                  {"Key":"Purpose","Value":"temporary-private-broker-read-only-inventory"}]}]
+          try:
+              snap=ec2.create_snapshot(VolumeId=root,Description="Temporary private read-only staging broker recovery inventory",TagSpecifications=tags("snapshot"))["SnapshotId"]
+              print("TEMPORARY_PRIVATE_SNAPSHOT_CREATED")
+              def done():
+                  s,=ec2.describe_snapshots(SnapshotIds=[snap],OwnerIds=["self"])["Snapshots"]
+                  assert s["State"]!="error"
+                  return s if s["State"]=="completed" else None
+              wait("snapshot did not finish",820,done)
+              copy=ec2.create_volume(SnapshotId=snap,AvailabilityZone=host["Placement"]["AvailabilityZone"],VolumeType="gp3",
+                      Encrypted=True,TagSpecifications=tags("volume"))["VolumeId"]
+              status=lambda:ec2.describe_volumes(VolumeIds=[copy])["Volumes"][0]
+              wait("clone volume not ready",90,lambda:status()["State"]=="available")
+              attach=True
+              ec2.attach_volume(VolumeId=copy,InstanceId=iid,Device="/dev/sdf")
+              wait("clone volume not attached",90,lambda:status()["Attachments"] and status()["Attachments"][0]["State"]=="attached")
+              shell=r"""
+          set -eu
+          base=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store___VOLID__
+          for i in $(seq 1 15); do test ! -e "$base" || break; sleep 1; done
+          test -e "$base"
+          disk="$(readlink -f "$base")"
+          test -b "$disk"
+          set -- $(lsblk -rpno NAME,FSTYPE "$disk" | awk '$2=="xfs" || $2=="ext4" {print $1, $2}')
+          test "$#" = 2
+          mountpoint="$(mktemp -d /run/amaris-monitor-inventory.XXXXXX)"
+          trap 'umount "$mountpoint" 2>/dev/null || true; rmdir "$mountpoint" 2>/dev/null || true' EXIT
+          flags='ro,nodev,nosuid,noexec'
+          case "$2" in xfs) flags="$flags,norecovery,nouuid";; ext4) flags="$flags,noload";; *) exit 1;; esac
+          mount -t "$2" -o "$flags" "$1" "$mountpoint"
+          export MON_MOUNT="$mountpoint"
+          python3 -u - <<'INSPECT'
+          import json,os,re,stat
+          from pathlib import Path
+          root=Path(os.environ["MON_MOUNT"])
+          found=[]
+          for p in (root/"var/lib/docker/containers").glob("*/config.v2.json"):
+              v=json.loads(p.read_text())
+              name=v.get("Name","").lstrip("/")
+              image=v.get("Config",{}).get("Image","")
+              if not re.search(r"valkey|redis",name,re.I) and not re.search(r"valkey/valkey|redis[:@]",image,re.I):continue
+              mounts=[]
+              for m in v.get("MountPoints",{}).values():
+                  src=m.get("Source","");dst=m.get("Destination","")
+                  if not re.fullmatch(r"/[a-zA-Z0-9_./-]+",src) or not re.fullmatch(r"/[a-zA-Z0-9_./-]+",dst):continue
+                  local=root/src.lstrip("/")
+                  if not local.exists() or not local.resolve().is_relative_to(root):continue
+                  db=[]
+                  if local.is_dir():
+                      for f in local.rglob("*"):
+                          if f.is_file() and not f.is_symlink() and (f.name.endswith((".rdb",".aof",".manifest")) or f.name=="appendonly.aof"):
+                              db.append((f.suffix,f.stat().st_size))
+                  mounts.append((m.get("Type"),src,dst,bool(m.get("RW")),db))
+              cfg=v.get("Config",{})
+              events=[key.split("=",1)[0] for key in cfg.get("Env",[]) if re.fullmatch(r"[A-Z0-9_]+",key.split("=",1)[0])]
+              print("STAGING_BROKER_RETIRED_IMAGE:",name,image)
+              print("STAGING_BROKER_MOUNT_STATE:",mounts)
+              print("STAGING_BROKER_CONFIG_KEY_NAMES:",sorted(events))
+              found.append(name)
+          assert len(found)==1
+          print("RETIRED_BROKER_INVENTORY_READ_ONLY_COMPLETE")
+          INSPECT
+          """.replace("__VOLID__",copy.replace("-",""))
+              ref=ssm.send_command(InstanceIds=[iid],DocumentName="AWS-RunShellScript",TimeoutSeconds=65,
+                   Parameters={"commands":[shell],"executionTimeout":["58"]},Comment="Read only private monitor container inventory on encrypted EBS clone")["Command"]["CommandId"]
+              def result():
+                  try: x=ssm.get_command_invocation(CommandId=ref,InstanceId=iid)
+                  except ssm.exceptions.InvocationDoesNotExist:return None
+                  return x if x["Status"] not in {"Pending","InProgress","Delayed"} else None
+              out=wait("private inventory SSM timeout",80,result)
+              for row in out["StandardOutputContent"].splitlines():
+                  if row.startswith(("STAGING_BROKER_","RETIRED_BROKER_")):print(row)
+              assert out["Status"]=="Success","Read-only attachment or Docker metadata check failed"
+          finally:
+              try:
+                  if attach and copy and status()["Attachments"]:
+                      ec2.detach_volume(VolumeId=copy,InstanceId=iid)
+                      wait("clone detach not confirmed; do not force detach",100,lambda:status()["State"]=="available")
+                  if copy:
+                      ec2.delete_volume(VolumeId=copy)
+                      print("TEMPORARY_ENCRYPTED_CLONE_DELETED")
+              finally:
+                  if snap:
+                      ec2.delete_snapshot(SnapshotId=snap)
+                      print("TEMPORARY_PRIVATE_SNAPSHOT_DELETED")
+          still,=[i for x in ec2.describe_instances(InstanceIds=[retired["InstanceId"]])["Reservations"] for i in x["Instances"]]
+          assert still["State"]["Name"]=="stopped"
+          print("RETIRED_HOST_REMAINED_STOPPED")
+          PY
