@@ -1,0 +1,83 @@
+name: Verify AWS permissions for private Airflow metadata setup without network writes
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-stage-private-provisioning-permissions.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Confirm exact role, private SSM tunnel, and dry-run authorization without credentials
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-metadata-readiness"
+          "$RUNNER_TEMP/airflow-metadata-readiness/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-metadata-readiness/bin/python" -I -u - <<'PY'
+          import boto3,re,ipaddress
+          from botocore.exceptions import ClientError
+          region="eu-north-1"
+          svc=lambda n:boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]=="110156539003"
+          ec2,rds,ssm,sm=(svc(x) for x in ("ec2","rds","ssm","secretsmanager"))
+          rs=ec2.describe_instances(Filters=[
+            {"Name":"tag:AmarisReplacement","Values":["staging-private-16gib-20261212"]},
+            {"Name":"instance-state-name","Values":["running"]}])["Reservations"]
+          host,=[i for r in rs for i in r["Instances"]]
+          assert not host.get("PublicIpAddress")
+          db,=[x for p in rds.get_paginator("describe_db_instances").paginate() for x in p["DBInstances"]
+               if "amaris" in x["DBInstanceIdentifier"].lower() and "staging" in x["DBInstanceIdentifier"].lower()
+               and x["DBSubnetGroup"]["VpcId"]==host["VpcId"] and x["Engine"]=="postgres"]
+          assert not db["PubliclyAccessible"] and db["StorageEncrypted"] and db["Endpoint"]["Port"]==5432
+          endpoint=db["Endpoint"]["Address"]
+          assert re.fullmatch(r"[a-z0-9.-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+          group,=[s["VpcSecurityGroupId"] for s in db["VpcSecurityGroups"] if s["Status"]=="active"]
+          ip=ipaddress.ip_address(host["PrivateIpAddress"])
+          assert ip.is_private
+          perms=[{"IpProtocol":"tcp","FromPort":5432,"ToPort":5432,"IpRanges":[{"CidrIp":str(ip)+"/32"}]}]
+          for label,f in (
+            ("AUTHORIZE_SINGLE_PRIVATE_IP_DRY_RUN",lambda:ec2.authorize_security_group_ingress(GroupId=group,IpPermissions=perms,DryRun=True)),
+            ("REVOKE_SINGLE_PRIVATE_IP_DRY_RUN",lambda:ec2.revoke_security_group_ingress(GroupId=group,IpPermissions=perms,DryRun=True)),
+            ("RDS_MANAGED_SECRET_DESCRIBE",lambda:sm.describe_secret(SecretId=db["MasterUserSecret"]["SecretArn"])),
+          ):
+              try:f(); status="OK"
+              except ClientError as e:status=e.response["Error"]["Code"]
+              print(label+":",status)
+          try:
+              session=ssm.start_session(Target=host["InstanceId"],DocumentName="AWS-StartPortForwardingSessionToRemoteHost",
+                     Reason="Read-only authorization test for private Airflow setup",
+                     Parameters={"host":[endpoint],"portNumber":["5432"],"localPortNumber":["15439"]})
+          except ClientError as e:
+              print("SSM_PORT_FORWARD_AUTHORIZATION:",e.response["Error"]["Code"])
+          else:
+              ssm.terminate_session(SessionId=session["SessionId"])
+              print("SSM_PORT_FORWARD_AUTHORIZATION: VERIFIED_AND_CLOSED_WITHOUT_OPENING_CONNECTION")
+          print("NO_DATABASE_CONNECTION_OR_AWS_NETWORK_CHANGE")
+          PY
