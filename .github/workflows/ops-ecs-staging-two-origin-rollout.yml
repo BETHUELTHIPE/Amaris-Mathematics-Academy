@@ -1,0 +1,200 @@
+name: Roll out exact two-address CMS gateway on staging with rollback
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-two-origin-rollout.yml]
+permissions: {}
+jobs:
+  staging-origin-rollout:
+    concurrency: {group: amaris-staging-existing-host-resize, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+
+      - name: Roll out only the tested staging CMS origin map and verify both URLs
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3,re,subprocess,tempfile,os,time,signal,urllib.request
+          from pathlib import Path
+          from copy import deepcopy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          old,new="16.171.164.5","51.20.206.175"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs=boto3.client("ecs",region_name=region)
+          svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert svc["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+          assert (svc["desiredCount"],svc["runningCount"],svc["pendingCount"])==(2,2,0)
+          td=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+          c,=[v for v in td["containerDefinitions"] if v["name"]=="cms"]
+          original=c["command"]
+          indexes=[i for i,part in enumerate(original) if "proxy_set_header Host "+old+";" in part]
+          ix,=indexes
+          shell=original[ix]
+          # Only alter the existing, quoted here-doc writing a local nginx include.
+          marker=re.compile(r"""(?m)^(?P<line>.*<<\s*['"](?P<term>[A-Za-z0-9_]+)['"].*)(?:\r?\n)""")
+          docs=[]
+          start=0
+          while (m:=marker.search(shell,start)):
+              z=re.search(r"(?m)^"+re.escape(m.group("term"))+r"\s*(?:\r?$)",shell[m.end():])
+              assert z is not None
+              content=shell[m.end():m.end()+z.start()]
+              file=re.search(r"/etc/nginx/conf[.]d/([A-Za-z0-9_.-]+)",m.group("line"))
+              docs.append((m.end(),m.end()+z.start(),file.group(1) if file else "",content))
+              start=m.end()+z.end()
+          print("CMS_NGINX_DOCUMENTS:",[(name,s.count(old)) for _,_,name,s in docs])
+          assert docs and all(name for _,_,name,_ in docs)
+          old_hosts=r"(?m)(\bproxy_set_header\s+(?:Host|X-Forwarded-Host)\s+)"+re.escape(old)+r";"
+          assert sum(s.count(old) for _,_,_,s in docs)==shell.count(old)==5
+          map_block=("map $http_host $amaris_staging_host {\n"
+                     "  default "+old+";\n"
+                     "  "+old+" "+old+";\n"
+                     "  "+new+" "+new+";\n"
+                     "}\n")
+          configs={}
+          updates=[]
+          count=0
+          found_map=False
+          for s,e,name,config in docs:
+              changed,n=re.subn(old_hosts,r"\g<1>$amaris_staging_host;",config)
+              count+=n
+              if name.endswith(".conf") and not found_map:
+                  changed=map_block+changed
+                  found_map=True
+              configs[name]=changed
+              updates.append((s,e,changed))
+          assert count==5 and found_map
+          updated=shell
+          for s,e,changed in reversed(updates):
+              updated=updated[:s]+changed+updated[e:]
+          subprocess.run(["sh","-n"],input=updated,text=True,check=True,capture_output=True)
+          with tempfile.TemporaryDirectory() as tmp:
+              for name,config in configs.items():
+                  (Path(tmp)/name).write_text(config)
+              r=subprocess.run(["docker","run","--rm","--network","none","-v",tmp+":/etc/nginx/conf.d:ro",
+                 "nginx:1.30.7-alpine","nginx","-t"],text=True,capture_output=True)
+              if r.returncode:
+                  msg=r.stderr.lower()
+                  print("NGINX_SYNTAX_CHECK_FAILED:", "host_not_found" if "host not found" in msg else "image" if "pull" in msg else "other")
+                  raise SystemExit(1)
+          v=deepcopy(td)
+          vc,=[x for x in v["containerDefinitions"] if x["name"]=="cms"]
+          vc["command"][ix]=updated
+          vc["command"][ix]=shell
+          assert v==td
+
+          assert svc["deploymentController"]["type"]=="ECS" and svc["deploymentConfiguration"].get("strategy","ROLLING")=="ROLLING"
+          assert svc["deploymentConfiguration"]["minimumHealthyPercent"]==100
+          assert len(svc["deployments"])==1 and svc["deployments"][0].get("rolloutState")=="COMPLETED"
+          assert [x["type"] for x in svc["placementConstraints"]]==["distinctInstance"]
+          ec2=boto3.client("ec2",region_name=region)
+          addr,=ec2.describe_addresses(Filters=[{"Name":"tag:AmarisReplacement","Values":["staging-public-8gib-20261212"]}])["Addresses"]
+          assert addr["PublicIp"]==new and addr.get("AssociationId")
+          arns=[a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="DRAINING") for a in p["containerInstanceArns"]]
+          nodes=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          candidate,=[x for x in nodes if x["ec2InstanceId"]==addr["InstanceId"]]
+          assert candidate["agentConnected"] and candidate["runningTasksCount"]==candidate["pendingTasksCount"]==0
+          assert next(x["integerValue"] for x in candidate["registeredResources"] if x["name"]=="MEMORY")>=7000
+          job_name="amaris-staging-singleton-jobs"
+          job,=ecs.describe_services(cluster=cluster,services=[job_name])["services"]
+          assert (job["desiredCount"],job["runningCount"],job["pendingCount"])==(1,1,0)
+          job_running=ecs.list_tasks(cluster=cluster,serviceName=job_name,desiredStatus="RUNNING")["taskArns"]
+          assert len(job_running)==1
+          previous=svc["taskDefinition"]
+          service=svc["serviceName"]
+          def old_and_new_health():
+              for endpoint in (old,new):
+                  url=f"https://{endpoint}/health/live/"
+                  with urllib.request.urlopen(url,timeout=10) as r:
+                      assert r.status==200 and r.geturl()==url
+          def wait(label,seconds,check):
+              end=time.monotonic()+seconds
+              while time.monotonic()<end:
+                  value=check()
+                  if value:
+                      return value
+                  time.sleep(8)
+              raise RuntimeError("Timed out: "+label)
+          def state(needed):
+              s,=ecs.describe_services(cluster=cluster,services=[service])["services"]
+              primary=next((p for p in s["deployments"] if p["status"]=="PRIMARY"),{})
+              if primary.get("rollbackReason") or primary.get("rolloutState")=="FAILED":
+                  raise RuntimeError("ECS marked staging rollout failed")
+              if (s["taskDefinition"]!=needed or len(s["deployments"])!=1 or primary.get("rolloutState")!="COMPLETED"
+                  or (s["desiredCount"],s["runningCount"],s["pendingCount"])!=(2,2,0)):
+                  return False
+              ids=ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"]
+              if len(ids)!=2:return False
+              tasks=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+              return len(tasks)==2 and all(t["taskDefinitionArn"]==needed and t["lastStatus"]=="RUNNING" and t["healthStatus"]=="HEALTHY" for t in tasks)
+          old_and_new_health()
+          vc["command"][ix]=updated
+          accepted=ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
+          args={k:x for k,x in v.items() if k in accepted and k!="tags"}
+          original={k:x for k,x in td.items() if k in accepted and k!="tags"}
+          restore=deepcopy(args)
+          restored_cms,=[x for x in restore["containerDefinitions"] if x["name"]=="cms"]
+          restored_cms["command"][ix]=shell
+          assert restore==original and args["family"]=="amaris-ecs-staging-alb-web"
+          assert "EC2" in args["requiresCompatibilities"]
+          def interrupt(signum,frame):
+              raise RuntimeError("Interrupted; attempt staging rollback")
+          signal.signal(signal.SIGTERM,interrupt)
+          signal.signal(signal.SIGINT,interrupt)
+          new_revision=ecs.register_task_definition(**args)["taskDefinition"]["taskDefinitionArn"]
+          print("REGISTERED_STAGING_CMS_CONFIGURATION_ONLY:",new_revision.rsplit("/",1)[1])
+          candidate_active=False
+          requested=False
+          try:
+              activate=ecs.update_container_instances_state(cluster=cluster,containerInstances=[candidate["containerInstanceArn"]],status="ACTIVE")
+              assert not activate["failures"] and activate["containerInstances"][0]["status"]=="ACTIVE"
+              candidate_active=True
+              requested=True
+              ecs.update_service(cluster=cluster,service=service,taskDefinition=new_revision)
+              wait("two healthy updated staging web replicas",540,lambda:state(new_revision))
+              old_and_new_health()
+              assert ecs.list_tasks(cluster=cluster,serviceName=job_name,desiredStatus="RUNNING")["taskArns"]==job_running
+              print("BOTH_HTTPS_URLS_HEALTHY; STAGING_ORIGIN_GATEWAY_COMPLETE; AUTH_ACCEPTANCE_STILL_PENDING")
+              print("SINGLETON_UNCHANGED; NO_OLD_HOST_RETIRED_OR_PRODUCTION_CHANGED")
+          except BaseException:
+              if requested:
+                  ecs.update_service(cluster=cluster,service=service,taskDefinition=previous)
+              if candidate_active:
+                  ecs.update_container_instances_state(cluster=cluster,containerInstances=[candidate["containerInstanceArn"]],status="DRAINING")
+              if requested:
+                  wait("two healthy original staging replicas after rollback",540,lambda:state(previous))
+                  old_and_new_health()
+                  print("ORIGINAL_STAGING_REVISION_RESTORED")
+              raise
+          PY
