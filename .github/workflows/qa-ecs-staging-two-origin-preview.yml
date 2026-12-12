@@ -1,0 +1,100 @@
+name: Validate exact two-address staging origin configuration without rollout
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-two-origin-preview.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+
+      - name: Build and validate a two-address CMS proxy config preserving its previous defaults
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3,re,subprocess,tempfile,os
+          from pathlib import Path
+          from copy import deepcopy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          old,new="16.171.164.5","51.20.206.175"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs=boto3.client("ecs",region_name=region)
+          svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert svc["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+          assert (svc["desiredCount"],svc["runningCount"],svc["pendingCount"])==(2,2,0)
+          td=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+          c,=[v for v in td["containerDefinitions"] if v["name"]=="cms"]
+          original=c["command"]
+          indexes=[i for i,part in enumerate(original) if "proxy_set_header Host "+old+";" in part]
+          ix,=indexes
+          shell=original[ix]
+          # Only alter the existing, quoted here-doc writing a local nginx include.
+          marker=re.search(r"""(?m)^.*<<\s*['"]([A-Za-z0-9_]+)['"].*(?:\r?\n)""",shell)
+          if not marker:
+              print("CMS_WRITER_STYLE:", "unquoted-heredoc" if "<<" in shell else "printf-or-other")
+              raise SystemExit("Unexpected CMS config writer; no changes")
+          end=re.search(r"(?m)^"+re.escape(marker.group(1))+r"\s*(?:\r?$)",shell[marker.end():])
+          assert end
+          config=shell[marker.end():marker.end()+end.start()]
+          replacement,count=re.subn(r"(?m)(\bproxy_set_header\s+(?:Host|X-Forwarded-Host)\s+)"+re.escape(old)+r";",r"\g<1>$amaris_staging_host;",config)
+          assert count==5 and config.count(old)==5 and config.count(new)==0
+          assert re.search(r"(?m)^\s*server\s*\{",replacement)
+          map_block=("map $http_host $amaris_staging_host {\n"
+                     "  default "+old+";\n"
+                     "  "+old+" "+old+";\n"
+                     "  "+new+" "+new+";\n"
+                     "}\n")
+          projected=map_block+replacement
+          updated=shell[:marker.end()]+projected+shell[marker.end()+end.start():]
+          subprocess.run(["sh","-n"],input=updated,text=True,check=True,capture_output=True)
+          with tempfile.TemporaryDirectory() as tmp:
+              p=Path(tmp)/"default.conf"
+              p.write_text(projected)
+              # Runtime proxy is nginx; run the reviewed candidate through its parser without bringing up an app.
+              r=subprocess.run(["docker","run","--rm","--network","none","-v",str(p)+":/etc/nginx/conf.d/default.conf:ro",
+                 "nginx:1.30.7-alpine","nginx","-t"],text=True,capture_output=True)
+              if r.returncode:
+                  msg=r.stderr.lower()
+                  print("NGINX_SYNTAX_CHECK_FAILED:", "host_not_found" if "host not found" in msg else "image" if "pull" in msg else "other")
+                  raise SystemExit(1)
+          v=deepcopy(td)
+          vc,=[x for x in v["containerDefinitions"] if x["name"]=="cms"]
+          vc["command"][ix]=updated
+          vc["command"][ix]=shell
+          assert v==td
+          print("CMS_HOST_UPDATE_READY:",count,"fixed header directives; the old host remains the default")
+          print("NGINX_SYNTAX_AND_SHELL_PARSE_PASSED; NO_AUTH_CHECK_BYPASS_OR_ECS_WRITE")
+          PY
