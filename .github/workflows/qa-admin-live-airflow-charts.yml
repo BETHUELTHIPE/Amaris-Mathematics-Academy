@@ -37,7 +37,7 @@ jobs:
         run: |
           pip install -r requirements.txt 'playwright==1.60.0'
           python -m venv /tmp/airflow-charts-venv
-          /tmp/airflow-charts-venv/bin/pip install -q 'apache-airflow==3.3.2' psycopg2-binary --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.13.txt
+          /tmp/airflow-charts-venv/bin/pip install -q 'apache-airflow==3.3.2' psycopg2-binary asyncpg --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.13.txt
           python - <<'PY'
           import os
           import psycopg
@@ -46,6 +46,7 @@ jobs:
           with psycopg.connect(os.environ["DATABASE_URL"].replace("charts_django", "charts_airflow")) as conn:
               conn.execute("CREATE SCHEMA amaris_airflow")
               conn.execute("CREATE SCHEMA airflow_dashboard")
+              conn.execute("ALTER ROLE qa IN DATABASE charts_airflow SET search_path TO amaris_airflow")
               conn.execute("CREATE ROLE amaris_airflow_dashboard_reader LOGIN PASSWORD 'qa-restricted-fixture'")
               conn.execute("REVOKE CONNECT ON DATABASE charts_airflow FROM PUBLIC")
               conn.execute("GRANT CONNECT ON DATABASE charts_airflow TO amaris_airflow_dashboard_reader")
