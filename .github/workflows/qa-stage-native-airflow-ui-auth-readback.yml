@@ -81,7 +81,7 @@ jobs:
           print("AIRFLOW_LOCAL_SERVICE_HEALTH:",subprocess.run(
               ["python","/app/ops/shared_airflow/ecs_task.py","health"],capture_output=True,timeout=8).returncode)
           import os
-          match=sorted(set(re.findall(r"""['"](/[^'" ]+\.(?:crt|pem))['"]""",src)))
+          match=sorted(set(re.findall(r"(/[a-zA-Z0-9_./-]+\.(?:crt|pem))",src)))
           certs=[p for p in match if p.endswith(".crt") or ("cert" in p and "key" not in p)]
           context=None
           for cert in certs:
