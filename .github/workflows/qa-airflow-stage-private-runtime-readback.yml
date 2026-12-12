@@ -1,0 +1,78 @@
+name: Check current private Airflow ECS startup and staging web health
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-stage-private-runtime-readback.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Read exact staging task state and redacted log classifications
+        run: |
+          set -euo pipefail
+          python -u - <<'PY'
+          import json,subprocess,urllib.request
+          def aws(*args):
+              z=subprocess.run(["aws",*args,"--output","json"],capture_output=True)
+              return json.loads(z.stdout) if z.returncode==0 else {}
+          assert aws("sts","get-caller-identity")["Account"]=="110156539003"
+          cluster="amaris-ecs-staging"
+          server,=aws("ecs","describe-services","--cluster",cluster,"--services","amaris-web-staging-stateless")["services"]
+          assert server["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:53")
+          print("WEBSITE:",server["runningCount"],server["pendingCount"])
+          with urllib.request.urlopen("https://51.20.206.175/health/live/",timeout=10) as r:
+              print("STAGING_HTTPS:",r.status)
+          jobs=aws("ecs","describe-services","--cluster",cluster,"--services","amaris-staging-airflow-private")
+          print("AIRFLOW_SERVICE:",[(s["status"],s["desiredCount"],s["runningCount"],s["pendingCount"]) for s in jobs.get("services",[])])
+          tasks=set()
+          for state in ("RUNNING","STOPPED"):
+              for args in (("--service-name","amaris-staging-airflow-private"),("--started-by","amaris-airflow-metadata-migrate")):
+                  # ECS only allows started-by by itself; the migration's RUNNING list uses the default desired status.
+                  query=["ecs","list-tasks","--cluster",cluster,*args]
+                  if args[0]=="--service-name":query.extend(("--desired-status",state))
+                  elif state=="STOPPED":continue
+                  tasks.update(aws(*query).get("taskArns",[]))
+          for t in sorted(tasks):
+              row,=aws("ecs","describe-tasks","--cluster",cluster,"--tasks",t)["tasks"]
+              msg=" ".join([row.get("stoppedReason","")]+[c.get("reason","") for c in row.get("containers",[])]).lower()
+              print("AIRFLOW_TASK:",row["lastStatus"],row.get("healthStatus"),row.get("stopCode"),[c.get("exitCode") for c in row.get("containers",[])],
+                    [k for k in ("secret","parameter","accessdenied","unable","network","pull","resource","timeout","log") if k in msg])
+          logs=aws("logs","describe-log-streams","--log-group-name","/aws/ecs/amaris-staging-airflow",
+                   "--order-by","LastEventTime","--descending","--limit","3")
+          for stream in logs.get("logStreams",[]):
+              result=aws("logs","get-log-events","--log-group-name","/aws/ecs/amaris-staging-airflow",
+                         "--log-stream-name",stream["logStreamName"],"--limit","25")
+              events=result.get("events",[])
+              categories=["AIRFLOW_RUNTIME_STARTUP_FAILED","ModuleNotFoundError","OperationalError","AirflowConfigException",
+                          "TimeoutError","out of memory","running upgrade","migration","Ignoring DAG","permission denied"]
+              hits=[k for k in categories if any(k.casefold() in e["message"].casefold() for e in events)]
+              print("AIRFLOW_REDACTED_LOG_MARKERS:",hits,"event_count",len(events))
+          PY
