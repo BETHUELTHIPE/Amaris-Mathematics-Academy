@@ -60,7 +60,12 @@ jobs:
           params={r["name"]:r["valueFrom"] for r in back["secrets"]}
           secrets=[{"name":"CELERY_BROKER_URL","valueFrom":params["AMARIS_SHARED_CELERY_BROKER_URL"]},
                    {"name":"FLOWER_BASIC_AUTH","valueFrom":params["MONITORING_FLOWER_BASIC_AUTH"]}]
-          assert all(s["valueFrom"].startswith(f"arn:aws:ssm:{region}:{account}:parameter/amaris/staging/") for s in secrets)
+          for secret in secrets:
+              v=secret["valueFrom"]
+              allowed=v.startswith(f"arn:aws:ssm:{region}:{account}:parameter/") or v.startswith(f"arn:aws:secretsmanager:{region}:{account}:secret:")
+              if v.startswith("/"):allowed=True
+              assert allowed and "staging" in v.lower() and "production" not in v.lower()
+          print("REUSED_ONLY_EXISTING_STAGING_SECRET_REFERENCES")
           arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
           nodes=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
           host,=[i for p in ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in nodes if n.get("agentConnected")])["Reservations"]

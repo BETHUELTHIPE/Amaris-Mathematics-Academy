@@ -66,55 +66,9 @@ jobs:
           test "$(awk '/MemAvailable/ {print $2; exit}' /proc/meminfo)" -gt 1500000
           src=/opt/amaris-staging/monitor-migration-v1
           test -f "$src/AMARIS_PRIVATE_MONITOR_COPY_READY"
-          test -z "$(docker ps -a --format '{{.Names}}' | grep -E '^amaris-monitor-canary-(grafana|prometheus)
-          cp -a "$src/grafana-data" "$src/prometheus-data" "$work/"
-          scope='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
-          AWS_REGION=eu-north-1 aws ecr get-login-password | DOCKER_CONFIG="$scratch" docker login --username AWS --password-stdin "$scope" >/dev/null
-          gf="$scope/amaris-staging-frontend@sha256:fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186"
-          prom="$scope/amaris-staging-frontend@sha256:21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a"
-          DOCKER_CONFIG="$scratch" timeout 85 docker pull "$gf" >/dev/null
-          DOCKER_CONFIG="$scratch" timeout 85 docker pull "$prom" >/dev/null
-          rm -rf "$scratch"
-          docker run -d --name amaris-monitor-canary-grafana --network none --cpus .6 --memory 512m \
-            -e GF_SERVER_HTTP_ADDR=127.0.0.1 -e GF_SERVER_ROOT_URL=http://127.0.0.1:3000/admin/monitoring/grafana/ \
-            -e GF_SERVER_SERVE_FROM_SUB_PATH=true -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
-            -e GF_AUTH_DISABLE_LOGIN_FORM=true -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_PLUGINS_PREINSTALL_DISABLED=true \
-            -v "$work/grafana-data:/var/lib/grafana" -v "$src/grafana-provisioning:/etc/grafana/provisioning:ro" \
-            -v "$src/dashboards:/var/lib/grafana/dashboards:ro" "$gf" >/dev/null
-          docker run -d --name amaris-monitor-canary-prometheus --network none --cpus .3 --memory 192m \
-            -v "$work/prometheus-data:/prometheus" -v "$src/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
-            -v "$src/prometheus-secret:/etc/prometheus/flower:ro" "$prom" \
-            --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus \
-            --web.listen-address=127.0.0.1:9090 --web.external-url=http://127.0.0.1:9090/admin/monitoring/prometheus/ \
-            --web.route-prefix=/admin/monitoring/prometheus >/dev/null
-          for i in $(seq 1 22); do
-            if docker exec amaris-monitor-canary-grafana sh -c 'wget -qO- http://127.0.0.1:3000/admin/monitoring/grafana/ | grep -qi grafana' 2>/dev/null &&
-              docker exec amaris-monitor-canary-prometheus sh -c 'wget -qO- http://127.0.0.1:9090/admin/monitoring/prometheus/query | grep -qi Prometheus' 2>/dev/null; then
-                echo "COPIED_GRAFANA_AND_PROMETHEUS_NATIVE_HTML_VERIFIED_IN_ISOLATION"
-                exit 0
-            fi
-            sleep 3
-          done
-          echo "ISOLATED_CONSOLE_START_STATUS"
-          for c in amaris-monitor-canary-grafana amaris-monitor-canary-prometheus; do docker inspect -f '{{.Name}} {{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$c"; done
-          exit 1
-          """
-          ref=ssm.send_command(InstanceIds=[target],DocumentName="AWS-RunShellScript",TimeoutSeconds=335,
-              Parameters={"commands":[script],"executionTimeout":["315"]},Comment="Isolated read-only monitor portability canary")["Command"]["CommandId"]
-          for _ in range(80):
-              try: value=ssm.get_command_invocation(CommandId=ref,InstanceId=target)
-              except ssm.exceptions.InvocationDoesNotExist:time.sleep(4);continue
-              if value["Status"] in ("Pending","Delayed","InProgress"):time.sleep(4);continue
-              for line in value["StandardOutputContent"].splitlines():
-                  if line.startswith(("COPIED_GRAFANA_","ISOLATED_CONSOLE_","/amaris-monitor-canary-")):print(line)
-              assert value["Status"]=="Success","Isolated task did not render both native consoles"
-              break
-          else:raise TimeoutError("Isolated console runtime timed out")
-          PY
- || true)"
+          test -z "$(docker ps -a --format '{{.Names}}' | grep -E '^amaris-monitor-canary-(grafana|prometheus)$' || true)"
           work="$(mktemp -d /var/tmp/amaris-monitor-canary.XXXXXX)"
-          scratch="$(mktemp -d /run/amaris-ecr-canary.XXXXXX)"
-          trap 'docker rm -f amaris-monitor-canary-grafana amaris-monitor-canary-prometheus >/dev/null 2>&1 || true; rm -rf "$work" "$scratch"' EXIT
+          trap 'docker rm -f amaris-monitor-canary-grafana amaris-monitor-canary-prometheus >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
           cp -a "$src/grafana-data" "$src/prometheus-data" "$work/"
           scope='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
           scratch="$(mktemp -d /run/amaris-ecr-canary.XXXXXX)"
