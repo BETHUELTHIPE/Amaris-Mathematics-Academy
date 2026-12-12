@@ -21,7 +21,7 @@ DIG={"grafana":"fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186
      "prometheus":"21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a",
      "adapter":"46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3"}
 PORTS=(3000,5555,9090)
-ROOT="/opt/amaris-staging/native-monitors-v4"
+ROOT="/opt/amaris-staging/native-monitors-v5"
 MOUNT="/amaris-monitor"
 HOST_ROUTE_PROOF=False
 
@@ -79,6 +79,7 @@ rules=ec2.describe_security_groups(GroupIds=groups)["SecurityGroups"]
 assert not any(p["IpProtocol"]=="-1" or (p["IpProtocol"]=="tcp" and any(p["FromPort"]<=v<=p["ToPort"] for v in PORTS+(8877,))) for g in rules for p in g["IpPermissions"])
 created_sg=None
 broker_ingress=None
+web_egress=[]
 eni_changed=False
 definition=None
 service_started=False
@@ -178,6 +179,16 @@ providers:
     if sg["IpPermissionsEgress"]:ec2.revoke_security_group_egress(GroupId=created_sg,IpPermissions=sg["IpPermissionsEgress"])
     inbound=[{"IpProtocol":"tcp","FromPort":port,"ToPort":port,"UserIdGroupPairs":[{"GroupId":web_group}]} for port in PORTS]
     ec2.authorize_security_group_ingress(GroupId=created_sg,IpPermissions=inbound)
+    phase="authorize exact Django-to-monitor peer egress"
+    # Staging web uses a deny-by-default egress group. Permit only these three
+    # TCP ports to this one tagged monitor peer, not the whole subnet/Internet.
+    existing_egress=[{"IpProtocol":"tcp","FromPort":port,"ToPort":port,
+        "UserIdGroupPairs":[{"GroupId":created_sg,"Description":"Amaris Django Admin private native monitor"}]}
+        for port in PORTS]
+    reply=ec2.authorize_security_group_egress(GroupId=web_group,IpPermissions=existing_egress)
+    web_egress=[rule["SecurityGroupRuleId"] for rule in reply["SecurityGroupRules"]]
+    assert len(web_egress)==len(PORTS) and set(PORTS)=={r["FromPort"] for r in reply["SecurityGroupRules"]}
+    print("EXACT_STAGING_DJANGO_TO_NATIVE_MONITOR_EGRESS_CONFIGURED_ONLY")
     phase="authorize exact existing DB14 broker source"
     broker_ingress=ec2.authorize_security_group_ingress(GroupId=broker["GroupId"],IpPermissions=[{
         "IpProtocol":"tcp","FromPort":6379,"ToPort":6379,"UserIdGroupPairs":[{"GroupId":created_sg,"Description":"Staging native Flower observer only"}],
@@ -325,6 +336,7 @@ except Exception as error:
     if definition:ecs.deregister_task_definition(taskDefinition=definition)
     if eni_changed:ec2.modify_network_interface_attribute(NetworkInterfaceId=eni["NetworkInterfaceId"],Groups=groups)
     if broker_ingress:ec2.revoke_security_group_ingress(GroupId=broker["GroupId"],SecurityGroupRuleIds=[broker_ingress])
+    if web_egress:ec2.revoke_security_group_egress(GroupId=web_group,SecurityGroupRuleIds=web_egress)
     if created_sg:ec2.delete_security_group(GroupId=created_sg)
     # Retain candidate files if a task may have started; it is not referenced
     # after rollback and does not replace the preserved monitor archive.
