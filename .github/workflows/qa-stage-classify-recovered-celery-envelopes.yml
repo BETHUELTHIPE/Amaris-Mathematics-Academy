@@ -134,7 +134,11 @@ jobs:
               if re.search(r"payment|settle|invoice|payout|refund|payfast|paystack",n):return shape,"finance_work"
               if re.search(r"video|render|upload|storage",n):return shape,"media_work"
               if re.search(r"cache|maintenance|sync",n):return shape,"maintenance"
-              return shape,"other_task"
+              known={"content.tasks.expire_unpaid_video_requests":"expire_unpaid_video_requests",
+                     "content.tasks.publish_scheduled_content":"publish_scheduled_content",
+                     "content.tasks.refresh_homepage_metrics":"refresh_homepage_metrics",
+                     "amaris.telemetry.canary":"synthetic_telemetry_canary"}
+              return shape,known.get(n,"other_task")
           for db in range(16):
               c=redis.Redis(unix_socket_path="/audit/broker.sock",db=db,socket_timeout=5)
               if c.dbsize()>25000:
@@ -144,6 +148,9 @@ jobs:
                   if kind==b"list":
                       length=c.llen(key)
                       if length==0:continue
+                      if key==b"amaris:celery:dead-letter":
+                          states.append((db,"terminal-failure-archive-not-a-Celery-queue",length,{}))
+                          continue
                       count=min(length,limit)
                       key_shape="celery-default-queue" if key in (b"celery",b"default") or key.startswith(b"celery\x06\x16") else "other-list"
                       counts=Counter()
