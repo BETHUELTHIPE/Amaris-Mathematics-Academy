@@ -1,0 +1,105 @@
+name: Verify live Airflow canary records and classify its acceptance error
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-private-canary-diagnostic.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Inspect only the dedicated synthetic DAG and disposable Viewer cleanup
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-read"
+          "$RUNNER_TEMP/airflow-read/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-read/bin/python" -I -u - <<'PY'
+          import boto3,re,time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          aws=lambda n:boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=(aws(n) for n in ("ecs","ssm"))
+          svc="amaris-staging-airflow-private"
+          tid,=ecs.list_tasks(cluster=cluster,serviceName=svc,desiredStatus="RUNNING")["taskArns"]
+          t,=ecs.describe_tasks(cluster=cluster,tasks=[tid])["tasks"]
+          assert t["taskDefinitionArn"].endswith("/amaris-staging-airflow-private:1") and t["healthStatus"]=="HEALTHY"
+          c,=t["containers"]
+          assert re.fullmatch("[0-9a-f]{64}",c["runtimeId"])
+          node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[t["containerInstanceArn"]])["containerInstances"]
+          host=node["ec2InstanceId"]
+          history=[command for command in ssm.list_commands(InstanceId=host,MaxResults=25)["Commands"]
+              if command.get("Comment")=="Verify exact dedicated Airflow task; synthetic DAG and disposable Viewer only"]
+          if history:
+              attempt=max(history,key=lambda r:r["RequestedDateTime"])
+              old=ssm.get_command_invocation(CommandId=attempt["CommandId"],InstanceId=host)
+              for line in old["StandardErrorContent"].splitlines():
+                  trace=re.search(r'File "<stdin>", line (\d+),',line)
+                  err=re.search(r"^(AssertionError|KeyError|RuntimeError|urllib\.error\.HTTPError|TimeoutError|AttributeError|TypeError|ModuleNotFoundError|subprocess\.TimeoutExpired)(?:\:|$)",line)
+                  if trace:print("ORIGINAL_TEST_ERROR_AT_LINE:",trace[1])
+                  if err:
+                      status=re.search(r"HTTP Error ([0-9]{3})",line)
+                      print("ORIGINAL_TEST_ERROR_TYPE:",err[1],status[1] if status else "")
+          script=r"""
+          set -eu
+          docker exec -i __ID__ python -u - <<'CHECK'
+          import sys
+          sys.path.insert(0,"/app/ops/shared_airflow")
+          from ecs_task import read_secrets
+          import psycopg
+          with psycopg.connect(read_secrets()["SHARED_AIRFLOW_DATABASE_URL"],connect_timeout=8) as db:
+              d="amaris_ecs_private_health"
+              rows=db.execute("select state,run_type,run_id from amaris_airflow.dag_run where dag_id=%s order by id desc limit 5",(d,)).fetchall()
+              print("CANARY_PERSISTED_RUN_STATES:",[(a,b) for a,b,_ in rows])
+              for state,kind,run_id in rows:
+                  stages=db.execute("select task_id,state from amaris_airflow.task_instance where dag_id=%s and run_id=%s",(d,run_id)).fetchall()
+                  print("CANARY_PERSISTED_TASK_STATES:",stages)
+                  if kind=="scheduled" and state=="success" and stages==[("smoke","success")]:
+                      print("LIVE_STAGING_SCHEDULED_CANARY_DATABASE_PROOF")
+              paused=db.execute("select is_paused from amaris_airflow.dag where dag_id=%s",(d,)).fetchone()
+              print("CANARY_IS_PAUSED:",paused== (True,))
+              viewers=db.execute("select count(*) from amaris_airflow.ab_user where username like 'stg-readonly-%%'").fetchone()[0]
+              print("CANARY_TEST_VIEWERS_LEFT:",viewers)
+          CHECK
+          """.replace("__ID__",c["runtimeId"])
+          cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=45,
+              Parameters={"commands":[script],"executionTimeout":["34"]},Comment="Read only the private Airflow canary metadata")["Command"]["CommandId"]
+          for _ in range(20):
+              try:r=ssm.get_command_invocation(CommandId=cmd,InstanceId=host)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(3);continue
+              if r["Status"] in ("Pending","InProgress","Delayed"):time.sleep(3);continue
+              for line in r["StandardOutputContent"].splitlines():
+                  if line.startswith(("CANARY_", "LIVE_STAGING_")):print(line)
+              if r["Status"]!="Success":
+                  print("READBACK_FAILURE_TYPE:",[x for x in ("UndefinedTable","UndefinedColumn","OperationalError","ImportError")
+                      if x in r["StandardErrorContent"]])
+                  raise RuntimeError("Airflow canary metadata readback error")
+              break
+          else:raise TimeoutError
+          PY
