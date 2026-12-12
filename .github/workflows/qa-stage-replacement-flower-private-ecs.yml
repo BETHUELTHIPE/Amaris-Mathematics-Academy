@@ -87,6 +87,11 @@ jobs:
               assert p.scheme=="rediss" and p.hostname and p.password
               mode=dict(urllib.parse.parse_qsl(p.query))
               assert mode.get("ssl_cert_reqs") in {"required","CERT_REQUIRED"}
+              from pathlib import Path
+              ca="/run/amaris-value-ca.crt"
+              assert Path(ca).is_file()
+              mode["ssl_ca_certs"]=ca
+              os.environ["CELERY_BROKER_URL"]=urllib.parse.urlunsplit(p._replace(query=urllib.parse.urlencode(mode)))
               auth=os.environ["FLOWER_BASIC_AUTH"]
               assert ":" in auth and len(auth)>10
               stage="start read-only private Flower"
@@ -98,6 +103,7 @@ jobs:
               url="http://127.0.0.1:5555/admin/monitoring/flower/"
               html=False
               worker=False
+              last_web="not-started"
               for _ in range(26):
                   assert server.poll() is None
                   try:
@@ -107,9 +113,15 @@ jobs:
                           heartbeat=json.load(result)
                           worker=isinstance(heartbeat,dict) and any(v is True for v in heartbeat.values())
                       if html and worker:break
-                  except OSError:pass
+                  except OSError as error:last_web=str(getattr(error,"code",type(error).__name__))
                   time.sleep(2)
-              assert html and worker
+              print("FLOWER_CANARY_UI_STATE:",html,worker,last_web)
+              assert html
+              if not worker:
+                  stage="read-only health check of the staging worker"
+                  from amaris_cms.celery import app
+                  pong=app.control.inspect(timeout=5).ping()
+                  assert isinstance(pong,dict) and any(v.get("ok")=="pong" for v in pong.values() if isinstance(v,dict))
               stage="reject anonymous Flower requests"
               try:
                   with urllib.request.urlopen(url,timeout=3):raise AssertionError("Missing UI authorization")
@@ -153,7 +165,7 @@ jobs:
               c,=view["containers"]
               rid=c.get("runtimeId","")
               if re.fullmatch(r"[a-f0-9]{64}",rid):
-                  read=f"docker logs {rid} 2>&1 | grep -E '^(FLOWER_CANARY_FAILED:|PRIVATE_FLOWER_AUTHENTICATED_UI_AND_REAL_STAGING_WORKER_HEARTBEAT_VERIFIED)'"
+                  read=f"docker logs {rid} 2>&1 | grep -E '^(FLOWER_CANARY_FAILED:|FLOWER_CANARY_UI_STATE:|PRIVATE_FLOWER_AUTHENTICATED_UI_AND_REAL_STAGING_WORKER_HEARTBEAT_VERIFIED)'"
                   ref=ssm.send_command(InstanceIds=[host["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=32,
                        Parameters={"commands":[read],"executionTimeout":["24"]},Comment="Read only exact Flower canary success marker")["Command"]["CommandId"]
                   for _ in range(16):

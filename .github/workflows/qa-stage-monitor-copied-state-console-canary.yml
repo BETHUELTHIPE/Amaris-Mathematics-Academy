@@ -78,12 +78,12 @@ jobs:
           DOCKER_CONFIG="$scratch" timeout 100 docker pull "$gf" >/dev/null
           DOCKER_CONFIG="$scratch" timeout 100 docker pull "$prom" >/dev/null
           rm -rf "$scratch"
-          docker run -d --name amaris-monitor-canary-grafana --network none --cpus .6 --memory 512m \
+          docker run -d --name amaris-monitor-canary-grafana --entrypoint /usr/share/grafana/bin/grafana --network none --cpus .6 --memory 512m \
             -e GF_SERVER_HTTP_ADDR=127.0.0.1 -e GF_SERVER_ROOT_URL=http://127.0.0.1:3000/admin/monitoring/grafana/ \
             -e GF_SERVER_SERVE_FROM_SUB_PATH=true -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
             -e GF_AUTH_DISABLE_LOGIN_FORM=true -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_PLUGINS_PREINSTALL_DISABLED=true \
             -v "$work/grafana-data:/var/lib/grafana" -v "$src/grafana-provisioning:/etc/grafana/provisioning:ro" \
-            -v "$src/dashboards:/var/lib/grafana/dashboards:ro" "$gf" >/dev/null
+            -v "$src/dashboards:/var/lib/grafana/dashboards:ro" "$gf" server --homepath=/usr/share/grafana --config=/etc/grafana/grafana.ini >/dev/null
           docker run -d --name amaris-monitor-canary-prometheus --network none --cpus .3 --memory 192m \
             -v "$work/prometheus-data:/prometheus" -v "$src/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
             -v "$src/prometheus-secret:/etc/prometheus/flower:ro" "$prom" \
