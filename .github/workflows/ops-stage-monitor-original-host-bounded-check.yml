@@ -74,8 +74,8 @@ jobs:
               current,=ecs.describe_container_instances(cluster=cluster,containerInstances=[inst["containerInstanceArn"]])["containerInstances"]
               assert (current["status"],current["runningTasksCount"],current["pendingTasksCount"])==("DRAINING",0,0)
           def command(host,script):
-              ref=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=45,
-                  Parameters={"commands":[script],"executionTimeout":["36"]},Comment="Bounded authenticated staging monitoring UI test")["Command"]["CommandId"]
+              ref=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=49,
+                  Parameters={"commands":[script],"executionTimeout":["42"]},Comment="Bounded authenticated staging monitoring UI test")["Command"]["CommandId"]
               for _ in range(25):
                   try: row=ssm.get_command_invocation(CommandId=ref,InstanceId=host)
                   except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
@@ -105,7 +105,10 @@ jobs:
                   match=re.match(r"([a-zA-Z0-9_.-]+) (Up|Exited|Created|Restarting)",line)
                   if match:print("EXISTING_MONITOR_CONTAINER:",*match.groups())
               # Containers are marked Up before Grafana/Flower finish loading.
-              time.sleep(28)
+              time.sleep(25)
+              config=command(node,"docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' amaris-private-grafana amaris-private-prometheus amaris-private-flower; for r in /api/health /admin/monitoring/grafana/api/health /admin/monitoring/grafana/; do printf 'GRAFANA_LOCAL_HTTP %s ' \"$r\"; curl --max-time 3 -o /dev/null -s -w '%{http_code}\n' \"http://127.0.0.1:3000$r\"; done")
+              for line in config["StandardOutputContent"].splitlines():
+                  if line.startswith(("amaris-private-","GRAFANA_LOCAL_HTTP")):print(line)
               for row in ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]:
                   assert row["healthStatus"]=="HEALTHY"
                   back,=[c for c in row["containers"] if c["name"]=="backend"]
@@ -114,7 +117,7 @@ jobs:
                   host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
                   script=r"""
           set -eu
-          timeout 30 docker exec -i __CONTAINER__ python -u - <<'CHECK'
+          timeout 38 docker exec -i __CONTAINER__ python -u - <<'CHECK'
           import os
           from pathlib import Path
           os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
@@ -128,6 +131,25 @@ jobs:
           from django.contrib.admin import site
           from django.test import RequestFactory
           from amaris_cms.monitoring_status import monitor_statuses
+          from django.conf import settings
+          from urllib.parse import urlsplit
+          import urllib.request,urllib.error
+          class NR(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          browser=urllib.request.build_opener(NR())
+          for suffix in ("/api/health","/admin/monitoring/grafana/api/health","/admin/monitoring/grafana/"):
+              try:
+                  response=browser.open(urllib.request.Request(settings.MONITORING_GRAFANA_URL+suffix,headers={
+                      "X-Forwarded-Proto":"https","X-Forwarded-Host":"51.20.206.175"}),timeout=3)
+              except urllib.error.HTTPError as exc:response=exc
+              except OSError as exc:
+                  print("GRAFANA_UPSTREAM_RESULT:",suffix,type(exc).__name__)
+                  continue
+              with response:
+                  target=urlsplit(response.headers.get("Location",""))
+                  print("GRAFANA_UPSTREAM_RESULT:",suffix,response.status,
+                        "absolute_redirect",bool(target.netloc),"safe_prefix",target.path.startswith("/admin/monitoring/grafana/"),
+                        "matches_staging_origin",target.hostname in ("16.171.164.5","51.20.206.175"))
           ready={x["name"]:x["status"] for x in monitor_statuses()}
           print("REPLICA_MONITOR_HEALTH:",ready)
           operator=get_user_model()(username="temporary-in-memory-check",is_staff=True,is_superuser=True,is_active=True)
@@ -156,7 +178,7 @@ jobs:
           """.replace("__CONTAINER__",rid)
                   result=command(host["ec2InstanceId"],script)
                   for line in result["StandardOutputContent"].splitlines():
-                      if line.startswith(("REPLICA_MONITOR_HEALTH:","ACTUAL_PRIVATE_CONSOLE","CONSOLE_PRIVATE_REDIRECT:","CONSOLE_PROBE_EXCEPTION:")):print(line)
+                      if line.startswith(("REPLICA_MONITOR_HEALTH:","ACTUAL_PRIVATE_CONSOLE","CONSOLE_PRIVATE_REDIRECT:","CONSOLE_PROBE_EXCEPTION:","GRAFANA_UPSTREAM_RESULT:")):print(line)
                   assert result["Status"]=="Success"
                   verify_draining()
           finally:
