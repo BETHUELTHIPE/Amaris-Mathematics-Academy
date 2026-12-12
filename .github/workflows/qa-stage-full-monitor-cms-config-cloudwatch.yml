@@ -72,10 +72,16 @@ jobs:
                   runtimePlatform=full["runtimePlatform"],executionRoleArn=full["executionRoleArn"],containerDefinitions=[check])["taskDefinition"]["taskDefinitionArn"]
               for node in nodes:
                   host,=[i for r in ec2.describe_instances(InstanceIds=[node["ec2InstanceId"]])["Reservations"] for i in r["Instances"]]
-                  assert host["InstanceType"]=="t4g.xlarge" and host["SubnetId"] in net["subnets"]
+                  assert host["InstanceType"]=="t4g.xlarge"
+                  source,=[t for t in tasks if t["containerInstanceArn"]==node["containerInstanceArn"]]
+                  network,=[{v["name"]:v["value"] for v in a["details"]} for a in source["attachments"] if a["type"]=="ElasticNetworkInterface"]
+                  subnet=network["subnetId"]
+                  assert subnet in net["subnets"]
+                  detail,=ec2.describe_subnets(SubnetIds=[subnet])["Subnets"]
+                  assert detail["AvailabilityZone"]==host["Placement"]["AvailabilityZone"] and detail["VpcId"]==host["VpcId"]
                   assert next(v["integerValue"] for v in node["remainingResources"] if v["name"]=="MEMORY")>=128
                   q=ecs.start_task(cluster=cluster,taskDefinition=spec,containerInstances=[node["containerInstanceArn"]],
-                      networkConfiguration={"awsvpcConfiguration":{"subnets":[host["SubnetId"]],"securityGroups":net["securityGroups"],"assignPublicIp":"DISABLED"}},startedBy="staging-internal-gateway-proof")
+                      networkConfiguration={"awsvpcConfiguration":{"subnets":[subnet],"securityGroups":net["securityGroups"],"assignPublicIp":"DISABLED"}},startedBy="staging-internal-gateway-proof")
                   assert not q["failures"],"Couldn't place tiny private staging gateway shadow"
                   arn,=[t["taskArn"] for t in q["tasks"]]
                   live.append((host["InstanceId"],arn))
