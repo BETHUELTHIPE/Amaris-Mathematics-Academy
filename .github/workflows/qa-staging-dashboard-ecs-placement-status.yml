@@ -1,0 +1,67 @@
+name: Check dashboard deployment placement without changing services
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-staging-dashboard-ecs-placement-status.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Inspect safe categories for placement and stage targets
+        run: |
+          python -u - <<'PY'
+          import json,subprocess
+          def aws(*args):return json.loads(subprocess.check_output(["aws",*args,"--output","json"]))
+          assert aws("sts","get-caller-identity")["Account"]=="110156539003"
+          cl="amaris-ecs-staging"
+          services=("amaris-web-staging-stateless","amaris-staging-singleton-jobs","amaris-staging-airflow-private")
+          for row in aws("ecs","describe-services","--cluster",cl,"--services",*services)["services"]:
+              print("STAGING_COUNTS:",row["serviceName"],row["taskDefinition"].rsplit("/",1)[1],row["desiredCount"],row["runningCount"],row["pendingCount"])
+              if row["serviceName"]!=services[0]:continue
+              messages=[(x["createdAt"],x["message"].lower()) for x in row["events"][:12]]
+              for t,m in messages:
+                  keys=[k for k in ("insufficient","memory","cpu","eni","unable to place","target","unhealthy","failed","pull","minimum healthy","started","stopped","registered") if k in m]
+                  if keys:print("WEB_EVENT:",t,keys)
+          ids=aws("ecs","list-container-instances","--cluster",cl,"--status","ACTIVE")["containerInstanceArns"]
+          for n in aws("ecs","describe-container-instances","--cluster",cl,"--container-instances",*ids)["containerInstances"]:
+              initial={x["name"]:x.get("integerValue") for x in n["registeredResources"]}
+              remain={x["name"]:x.get("integerValue") for x in n["remainingResources"]}
+              print("AVAILABLE_HOST_RESOURCES:",initial.get("MEMORY"),remain.get("MEMORY"),remain.get("CPU"),remain.get("ENI"),n["runningTasksCount"],n["pendingTasksCount"],n["agentConnected"])
+          for status in ("RUNNING","STOPPED"):
+              ids=aws("ecs","list-tasks","--cluster",cl,"--service-name",services[0],"--desired-status",status,"--max-items","8")["taskArns"]
+              for task in aws("ecs","describe-tasks","--cluster",cl,"--tasks",*ids)["tasks"] if ids else []:
+                  revision=task["taskDefinitionArn"].rsplit("/",1)[1]
+                  if revision.endswith(":54"):
+                      hints=" ".join([task.get("stoppedReason","")]+[c.get("reason","") for c in task["containers"]]).lower()
+                      print("CANDIDATE_TASK:",task["lastStatus"],task["healthStatus"],task.get("stopCode"),
+                            [(v["name"],v["lastStatus"],v.get("healthStatus"),v.get("exitCode")) for v in task["containers"]],
+                            [k for k in ("unable","timeout","pull","health","error","secret","container","mount","permission") if k in hints])
+          PY
