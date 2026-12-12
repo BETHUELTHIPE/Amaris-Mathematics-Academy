@@ -1,0 +1,97 @@
+name: Check secure Airflow relay placement on the existing staging monitor host
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-airflow-private-relay-placement.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-monitor-addressing-readback, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Confirm scoped RDS peer, approved existing host capacity and exact gateway image inventory
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/stage-relay-preflight"
+          "$RUNNER_TEMP/stage-relay-preflight/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/stage-relay-preflight/bin/python" -u - <<'PY'
+          import boto3,re,time
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def client(n):return boto3.client(n,region_name=region)
+          assert client("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm,ecr=(client(n) for n in ("ecs","ec2","ssm","ecr"))
+          names=("amaris-web-staging-stateless","amaris-staging-airflow-private","amaris-staging-private-native-monitors-v1")
+          rows={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=list(names))["services"]}
+          assert set(rows)==set(names)
+          assert rows[names[0]]["taskDefinition"].endswith(":56") and rows[names[0]]["runningCount"]==2
+          assert rows[names[1]]["taskDefinition"].endswith(":2") and rows[names[1]]["runningCount"]==1
+          assert rows[names[2]]["runningCount"]==1
+          monitor,=ecs.list_tasks(cluster=cluster,serviceName=names[2],desiredStatus="RUNNING")["taskArns"]
+          record,=ecs.describe_tasks(cluster=cluster,tasks=[monitor])["tasks"]
+          host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[record["containerInstanceArn"]])["containerInstances"]
+          i,=[x for r in ec2.describe_instances(InstanceIds=[host["ec2InstanceId"]])["Reservations"] for x in r["Instances"]]
+          assert i["InstanceType"]=="t4g.xlarge" and i.get("PublicIpAddress")
+          mem=next(v["integerValue"] for v in host["remainingResources"] if v["name"]=="MEMORY")
+          print("APPROVED_MONITOR_HOST_ECS_RESERVATION_HEADROOM_MIB",mem)
+          assert mem>=1550
+          air_group,=rows[names[1]]["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          groups=ec2.describe_security_groups(Filters=[{"Name":"vpc-id","Values":[i["VpcId"]]}])["SecurityGroups"]
+          rds=[g for g in groups if any(p["IpProtocol"]=="tcp" and p.get("FromPort")==5432 and p.get("ToPort")==5432 and
+               any(s["GroupId"]==air_group for s in p.get("UserIdGroupPairs",[])) for p in g["IpPermissions"])]
+          print("MATCHING_EXISTING_AIRFLOW_RDS_PEER_SECURITY_GROUPS",len(rds))
+          assert len(rds)==1 and "prod" not in rds[0]["GroupName"].lower()
+          current=ecs.describe_task_definition(taskDefinition=rows[names[0]]["taskDefinition"])["taskDefinition"]
+          cms,=[d for d in current["containerDefinitions"] if d["name"]=="cms"]
+          prefix=f"{account}.dkr.ecr.{region}.amazonaws.com/"
+          pattern=re.fullmatch(re.escape(prefix)+r"([^@]+)@(sha256:[0-9a-f]{64})",cms["image"])
+          score="not-ecr"
+          if pattern:
+              scan=ecr.describe_image_scan_findings(repositoryName=pattern[1],imageId={"imageDigest":pattern[2]})
+              score=[scan["imageScanStatus"]["status"],scan["imageScanFindings"].get("findingSeverityCounts",{}).get("HIGH",0),
+                   scan["imageScanFindings"].get("findingSeverityCounts",{}).get("CRITICAL",0)]
+          print("STAGING_GATEWAY_PINNED_IMAGE_SCAN_CLASS",bool(pattern),score)
+          host_groups={g["GroupId"] for g in i["SecurityGroups"]}
+          host_policy=ec2.describe_security_groups(GroupIds=list(host_groups))["SecurityGroups"]
+          exposed=[q for g in host_policy for q in g["IpPermissions"] if q["IpProtocol"]=="-1" or (q["IpProtocol"]=="tcp" and any(q["FromPort"]<=p<=q["ToPort"] for p in (8443,8444)))]
+          print("EXISTING_AIRFLOW_RELAY_PORT_RULES",len(exposed))
+          assert not exposed
+          d=ssm.send_command(InstanceIds=[i["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=28,
+               Parameters={"commands":["set -eu; test -z \"$(ss -ltnH | grep -E ':(8443|8444)([[:space:]]|$)' || true)\""],"executionTimeout":["20"]},
+               Comment="Verify candidate Airflow relay ports unbound on the approved host")["Command"]["CommandId"]
+          for _ in range(16):
+              try:v=ssm.get_command_invocation(CommandId=d,InstanceId=i["InstanceId"])
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+              if v["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+              assert v["Status"]=="Success"
+              break
+          else:raise TimeoutError("Approved host Airflow ports not verified")
+          print("PRIVATE_RELAY_READ_ONLY_PLACEMENT_PREFLIGHT_COMPLETE_NO_SERVICE_OR_NETWORK_CHANGE")
+          PY
