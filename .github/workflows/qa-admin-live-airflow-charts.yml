@@ -82,9 +82,16 @@ jobs:
               assert dict(steps)["step_02"] == "failed", steps
           PY
       - name: Test Django permission gates and mobile Chromium refresh
+        env:
+          AIRFLOW_CHART_ARTIFACT_DIR: /tmp/amaris-airflow-chart-evidence
         run: |
           export CHROME="$(command -v google-chrome || command -v chromium)"
           test -n "$CHROME"
           python manage.py check
           python manage.py collectstatic --noinput
           python manage.py test tests.test_airflow_run_charts tests.test_airflow_admin_launch tests.test_monitoring_admin --verbosity 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Airflow-admin-chart-browser-evidence
+          path: /tmp/amaris-airflow-chart-evidence/*.png
+          if-no-files-found: error

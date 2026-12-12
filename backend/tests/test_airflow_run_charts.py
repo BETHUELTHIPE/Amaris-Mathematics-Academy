@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from datetime import timedelta
 from unittest import skipUnless
 from unittest.mock import patch
@@ -89,9 +90,18 @@ class AirflowChartTests(TestCase):
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):
             with psycopg.connect(os.environ["AIRFLOW_DASHBOARD_DATABASE_URL"]) as read:
                 read.execute("SELECT run_id FROM amaris_airflow.dag_run LIMIT 1")
+        with psycopg.connect(os.environ["AIRFLOW_DASHBOARD_DATABASE_URL"]) as read:
+            for view in ("dags_v1", "trend_v1", "steps_v1"):
+                name = f"airflow_dashboard.{view}"
+                grants = read.execute(
+                    "SELECT has_table_privilege(%s, 'SELECT'), has_table_privilege(%s, 'INSERT'), "
+                    "has_table_privilege(%s, 'UPDATE'), has_table_privilege(%s, 'DELETE')",
+                    (name, name, name, name),
+                ).fetchone()
+                self.assertEqual(grants, (True, False, False, False))
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):
             with psycopg.connect(os.environ["AIRFLOW_DASHBOARD_DATABASE_URL"]) as read:
-                read.execute("DELETE FROM airflow_dashboard.trend_v1")
+                read.execute("UPDATE amaris_airflow.dag SET is_paused = false WHERE false")
 
 
 @skipUnless(os.environ.get("CHROME") and os.environ.get("AIRFLOW_DASHBOARD_DATABASE_URL"), "real metadata browser QA")
@@ -118,4 +128,12 @@ class AirflowChartBrowserTests(LiveServerTestCase):
             assert check.value.ok
             assert "no-store" in check.value.headers["cache-control"]
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            output = os.environ.get("AIRFLOW_CHART_ARTIFACT_DIR")
+            if output:
+                Path(output).mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=f"{output}/tutor-airflow-mobile.png", full_page=True)
+                page.set_viewport_size({"width": 1440, "height": 960})
+                page.get_by_role("link", name="Student workflows", exact=True).click()
+                expect(page.get_by_role("heading", name="Accounts", exact=True)).to_be_visible()
+                page.screenshot(path=f"{output}/student-airflow-desktop.png", full_page=True)
             browser.close()
