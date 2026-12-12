@@ -2,7 +2,7 @@ name: Verify the Airflow link on exact AWS staging Django source
 on:
   push:
     branches: [feat/aws-staging-airflow-admin-ui-20261212]
-    paths: [.github/workflows/qa-airflow-admin-launch-aws-staging.yml, backend/tests/test_airflow_admin_launch.py]
+    paths: [.github/workflows/qa-airflow-admin-launch-aws-staging.yml, backend/tests/test_airflow_admin_launch.py, backend/content/test_student_workflow_admin.py]
   pull_request:
     branches: [feat/staging-tutor-workflows-20261211]
     paths:
@@ -15,6 +15,12 @@ jobs:
   test-django-admin:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_DB: amaris_admin_test, POSTGRES_USER: qa, POSTGRES_PASSWORD: qa-only-disposable}
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -26,7 +32,8 @@ jobs:
         working-directory: backend
         env:
           DJANGO_DEBUG: 'true'
+          DATABASE_URL: postgresql://qa:qa-only-disposable@127.0.0.1:5432/amaris_admin_test
         run: |
           python manage.py check
           python manage.py collectstatic --noinput
-          python manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin --verbosity 2
+          python manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin content.test_student_workflow_admin --verbosity 2
