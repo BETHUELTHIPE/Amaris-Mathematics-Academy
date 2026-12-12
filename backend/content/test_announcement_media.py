@@ -1,6 +1,7 @@
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -162,8 +163,17 @@ class MarketingMediaTests(TestCase):
         self.assertEqual(asset.title, "Existing")
         self.assertEqual(AnnouncementMedia.objects.count(), 1)
 
-    @patch("content.admin.upload_ready", return_value=True)
-    def test_superuser_can_create_change_and_delete_pdf(self, storage_ready):
+    @patch("content.services.announcement_storage._client")
+    @override_settings(
+        ANNOUNCEMENT_AWS_STORAGE_ENABLED=True,
+        ACADEMY_MEDIA_BUCKET="synthetic-announcement-media",
+        ACADEMY_MEDIA_REGION="eu-north-1",
+        STORAGES={**settings.STORAGES, "academy_media": {"BACKEND": "django.core.files.storage.FileSystemStorage"}},
+    )
+    def test_superuser_can_create_change_and_delete_pdf(self, storage_client):
+        storage_client.return_value.generate_presigned_url.return_value = (
+            "https://synthetic-announcement-media.s3.eu-north-1.amazonaws.com/file.pdf?X-Amz-Signature=fixture"
+        )
         self.client.force_login(self.admin)
         with TemporaryDirectory() as media_root:
             with override_settings(MEDIA_ROOT=media_root):
@@ -182,7 +192,10 @@ class MarketingMediaTests(TestCase):
                     secure=True,
                 )
                 self.assertEqual(add.status_code, 302, add.context["adminform"].form.errors if add.context else None)
-                storage_ready.assert_called_once()
+                args = storage_client.return_value.put_object.call_args.kwargs
+                self.assertEqual(args["ServerSideEncryption"], "AES256")
+                self.assertEqual(args["IfNoneMatch"], "*")
+                self.assertNotIn("ACL", args)
                 asset = AnnouncementMedia.objects.get(title="Marketing guide")
                 change = self.client.post(
                     reverse("admin:content_announcementmedia_change", args=[asset.pk]),
