@@ -21,7 +21,6 @@ jobs:
       DATABASE_URL: postgresql://qa:qa-only-disposable@127.0.0.1:5432/charts_django
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://qa:qa-only-disposable@127.0.0.1:5432/charts_airflow
       AIRFLOW__DATABASE__SQL_ALCHEMY_SCHEMA: amaris_airflow
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONNECT_ARGS: '{"options":"-csearch_path=amaris_airflow"}'
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "3"
       AIRFLOW_DASHBOARD_DATABASE_URL: postgresql://amaris_airflow_dashboard_reader:qa-restricted-fixture@127.0.0.1:5432/charts_airflow
@@ -53,6 +52,7 @@ jobs:
           PY
       - name: Record genuine success and failure through Airflow
         run: |
+          export PGOPTIONS='-c search_path=amaris_airflow'
           export AIRFLOW_HOME=/tmp/airflow-chart-runtime
           export AIRFLOW__CORE__DAGS_FOLDER=/tmp/airflow-chart-dags
           mkdir -p "$AIRFLOW__CORE__DAGS_FOLDER"
