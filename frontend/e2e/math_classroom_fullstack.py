@@ -20,6 +20,8 @@ from playwright.sync_api import expect, sync_playwright
 BASE="http://127.0.0.1:3000"
 PATH=BASE+"/dashboard/ai-math-tutor"
 STATE=Path("/tmp/amaris-classroom-flow-reads.json")
+RELEASE=os.environ.get("AMARIS_E2E_RELEASE")=="1"
+WIDTH=int(os.environ.get("AMARIS_E2E_VIEWPORT","390"))
 PROGRESS=os.environ.get("AMARIS_E2E_PROGRESS")=="1"
 NCV=os.environ.get("AMARIS_E2E_NCV")=="1"
 
@@ -44,6 +46,54 @@ def open_history(page):
         retry.click()
     summary.click()
 
+def release_extra(page, audit, peer, visitor):
+    from reportlab.pdfgen.canvas import Canvas
+
+    # Real guardian gateway and Django owner storage, no bypassed browser responses.
+    guardian = PATH + "/guardian"
+    field = page.get_by_label("Parent or guardian email")
+    field.fill("qa-guardian@example.test")
+    with page.expect_response(lambda r: r.url==guardian and r.request.method=="PUT") as saved:
+        page.get_by_role("button",name="Save contact").click()
+    assert saved.value.status == 200 and saved.value.json()["status"] == "pending_review"
+    assert set(saved.value.json()) == {"email", "status"}
+    assert "no-store" in saved.value.headers["cache-control"]
+    assert peer.request.get(guardian).json() == {"status":"not_set","email":None}
+    assert visitor.request.get(guardian,max_redirects=0).status == 401
+    persisted = audit.request.get(guardian)
+    assert persisted.json()["email"] == "qa-guardian@example.test"
+    with page.expect_response(lambda r: r.url==guardian and r.request.method=="DELETE") as deleted:
+        page.get_by_role("button",name="Remove contact").click()
+    assert deleted.value.status == 204
+    expect(field).to_have_value("")
+    assert audit.request.get(guardian).json() == {"status":"not_set","email":None}
+    print("PASS browser guardian nomination persists privately, is not authorization, and can be revoked")
+
+    # Only the chosen PDF page may reach even the synthetic inference adapter.
+    buffer = io.BytesIO()
+    original = Canvas(buffer)
+    for content in ["Private cover, never send", "Solve 3x + 2 = 17", "Private appendix, never send"]:
+        original.drawString(72,720,content)
+        original.showPage()
+    original.save()
+    solver = page.get_by_role("region", name="What are you working on?")
+    solver.get_by_label("Grade or level").select_option("grade-10")
+    solver.get_by_label("Topic",exact=True).fill("linear equations")
+    page.get_by_label("Upload handwritten work, a photo or a PDF").set_input_files(
+        {"name":"synthetic-release-worksheet.pdf","mimeType":"application/pdf","buffer":buffer.getvalue()})
+    page.get_by_label("First page").fill("2")
+    page.get_by_label("Last page").fill("2")
+    with page.expect_response(lambda r: r.url==PATH+"/solve" and r.request.method=="POST") as solved:
+        page.get_by_role("button",name="Solve step by step").click()
+    assert solved.value.status == 200, (solved.value.status,solved.value.text()[:200])
+    assert solved.value.json()["pages"] == [2,2,3]
+    expect(page.get_by_role("heading",name="Solve 3x + 2 = 17")).to_be_visible()
+    private = audit.request.get(PATH+"/vault")
+    assert private.status == 200 and sum(item["mime"]=="application/pdf" for item in private.json()["items"]) == 1
+    assert peer.request.get(PATH+"/vault").json()["items"] == []
+    print("PASS browser PDF upload stays private, only one page reaches model fixture, two-step solution returns")
+
+
 def main():
     with urlopen("http://127.0.0.1:3002/fixture/sessions",timeout=3) as f:
         auth=json.load(f)
@@ -57,7 +107,7 @@ def main():
         print("PASS unpaid denied directly by Django")
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
-        owner=browser.new_context(viewport={"width":390,"height":850},accept_downloads=True)
+        owner=browser.new_context(viewport={"width":WIDTH,"height":850},accept_downloads=True)
         peer=browser.new_context()
         visitor=browser.new_context()
         unpaid=browser.new_context()
@@ -177,7 +227,7 @@ def main():
         expect(page.get_by_text("Requesting an Amaris review…",exact=True)).to_have_count(0)
         # Open a fresh verified browser session to prove this is stored state and not component state.
         # The local Supabase stub issues fixed JWTs but does not implement session refresh.
-        audit=browser.new_context(viewport={"width":390,"height":850})
+        audit=browser.new_context(viewport={"width":WIDTH,"height":850})
         authenticate(audit,auth[0])
         held_pdf=audit.request.get(pdf)
         assert held_pdf.status==400, (held_pdf.status,held_pdf.text()[:180])
@@ -196,6 +246,8 @@ def main():
             print("PASS topic progress appears after marking; never shared to peer and removed while on review")
         assert audit_page.get_by_role("button",name="Review corrections").count()==0
         print("PASS review hold visible in a fresh authenticated visit; original PDF access blocked")
+        if RELEASE:
+            release_extra(audit_page, audit, peer, visitor)
         browser.close()
 
 if __name__=="__main__":
