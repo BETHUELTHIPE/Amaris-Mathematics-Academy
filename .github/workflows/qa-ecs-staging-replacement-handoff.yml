@@ -1,0 +1,85 @@
+name: Check staging replacement workload progress read-only
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-replacement-handoff.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Check both existing hosts and public staging health
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3, json, urllib.request
+          region, account, cluster = "eu-north-1", "110156539003", "amaris-ecs-staging"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs = boto3.client("ecs", region_name=region)
+          arns = {a for status in ("ACTIVE","DRAINING") for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status=status) for a in p["containerInstanceArns"]}
+          hosts = ecs.describe_container_instances(cluster=cluster,containerInstances=sorted(arns))["containerInstances"]
+          raw = boto3.client("ec2",region_name=region).describe_instances(InstanceIds=sorted({h["ec2InstanceId"] for h in hosts}))
+          all_i = {i["InstanceId"]:i for r in raw["Reservations"] for i in r["Instances"]}
+          for h in hosts:
+              i = all_i[h["ec2InstanceId"]]
+              print("HOST_STATE:",json.dumps([i["Placement"]["AvailabilityZone"],i["InstanceType"],i["State"]["Name"],h["status"],h["agentConnected"],h["runningTasksCount"]]))
+          for s in ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-singleton-jobs"])["services"]:
+              print("SERVICE_STATE:",s["serviceName"],s["desiredCount"],s["runningCount"],s["pendingCount"],s["deploymentConfiguration"].get("minimumHealthyPercent"))
+
+          svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          for e in svc.get("events",[])[:8]:
+              m=e["message"]
+              categories=[label for label,words in {
+                  "capacity":("insufficient","not enough","no container instance"),
+                  "target-health":("unhealthy","health checks"),
+                  "task-start":("started","registered"),
+                  "task-drain-stop":("draining","stopped","deregistered"),
+                  "steady-state":("steady state","completed"),
+              }.items() if any(w in m.lower() for w in words)]
+              print("RECENT_EVENT:",str(e["createdAt"]),",".join(categories) or "other")
+          for status in ("RUNNING","STOPPED"):
+              arns=ecs.list_tasks(cluster=cluster,serviceName=svc["serviceName"],desiredStatus=status)["taskArns"]
+              if not arns:
+                  continue
+              records=ecs.describe_tasks(cluster=cluster,tasks=arns[:30])["tasks"]
+              for t in records:
+                  if status=="STOPPED" and (not t.get("stoppedAt") or (t["stoppedAt"].hour!=11) or t["stoppedAt"].minute<42):
+                      continue
+                  why=(t.get("stoppedReason","")+" ".join(c.get("reason","") for c in t.get("containers",[]))).lower()
+                  cats=[name for name, words in {"capacity":("limit","capacity","insufficient"),
+                        "image-pull":("cannotpull","pull image"),"initialization":("resourceinitialization","secret","network"),
+                        "health":("health check","unhealthy"),"replaced":("drain","scaling activity")}.items()
+                        if any(w in why for w in words)]
+                  print("WEB_TASK:",t["desiredStatus"],t["lastStatus"],t.get("healthStatus"),t.get("stopCode",""),",".join(cats))
+          with urllib.request.urlopen("https://16.171.164.5/health/live/",timeout=12) as q:
+              assert q.status == 200 and q.geturl() == "https://16.171.164.5/health/live/"
+          print("STAGING_HTTPS_200")
+          PY
