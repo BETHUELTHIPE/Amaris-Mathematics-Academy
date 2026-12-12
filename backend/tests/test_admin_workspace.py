@@ -173,14 +173,14 @@ class WorkspaceBrowserTests(LiveServerTestCase):
                 page.locator("#id_title").fill("QA workspace announcement")
                 page.locator("#id_message").fill("A synthetic staff work item")
                 page.locator('input[name="_save"]').first.click()
-                expect(page.get_by_role("link",name="QA workspace announcement",exact=True)).to_be_visible()
-                item_path=urlsplit(page.get_by_role("link",name="QA workspace announcement",exact=True).get_attribute("href")).path
+                expect(page.locator("#result_list").get_by_role("link",name="QA workspace announcement",exact=True)).to_be_visible()
+                item_path=urlsplit(page.locator("#result_list").get_by_role("link",name="QA workspace announcement",exact=True).get_attribute("href")).path
                 self.assertRegex(item_path,r"/announcement/\d+/change/$")
                 pk=int(item_path.split("/")[-3])
                 page.goto(root+reverse("admin:content_announcement_change",args=[pk]))
                 page.locator("#id_title").fill("QA workspace updated")
                 page.locator('input[name="_save"]').first.click()
-                expect(page.get_by_role("link",name="QA workspace updated",exact=True)).to_be_visible()
+                expect(page.locator("#result_list").get_by_role("link",name="QA workspace updated",exact=True)).to_be_visible()
                 browser.close()
         self.assertTrue(Announcement.objects.filter(pk=pk,title="QA workspace updated").exists())
 
