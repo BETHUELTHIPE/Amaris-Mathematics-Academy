@@ -65,7 +65,8 @@ def browser_transport(origin, tunnel_port, tempdir):
             self.send_header("Content-Length",str(len(data)))
             self.end_headers()
             if self.command!="HEAD":
-                self.wfile.write(data)
+                try:self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):self.close_connection=True
         do_GET=do_POST=do_HEAD=serve
     edge=ThreadingHTTPServer(("127.0.0.1",0),TLSReverse)
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -90,7 +91,8 @@ def browser_transport(origin, tunnel_port, tempdir):
                     for source in ready:
                         data=source.recv(65536)
                         if not data:return
-                        (right if source is left else left).sendall(data)
+                        try:(right if source is left else left).sendall(data)
+                        except (BrokenPipeError, ConnectionResetError):return
             self.close_connection=True
     proxy=ThreadingHTTPServer(("127.0.0.1",0),CONNECTProxy)
     for server in (edge,proxy):
