@@ -1,0 +1,161 @@
+name: Verify Amaris staging application on the approved temporary IP
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-temporary-https-gateway.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+      - name: Connect the temporary HTTPS proxy to the private ALB addresses and test public routes
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3, time, urllib.request, urllib.error, ssl, ipaddress, socket, json
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ec2,ecs,alb,ssm=(boto3.client(s,region_name=region) for s in ("ec2","ecs","elbv2","ssm"))
+          tag="staging-public-8gib-20261212"
+          eip,=ec2.describe_addresses(Filters=[{"Name":"tag:AmarisReplacement","Values":[tag]}])["Addresses"]
+          ip=str(ipaddress.IPv4Address(eip["PublicIp"]))
+          assert ip!="16.171.164.5" and eip.get("AssociationId")
+          node,=[i for r in ec2.describe_instances(InstanceIds=[eip["InstanceId"]])["Reservations"] for i in r["Instances"]]
+          assert node["InstanceType"]=="t4g.large" and node["PublicIpAddress"]==ip and node["State"]["Name"]=="running"
+          assert node["Placement"]["AvailabilityZone"]=="eu-north-1c" and any(t["Key"]=="AmarisReplacement" and t["Value"]==tag for t in node["Tags"])
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+          groups=alb.describe_target_groups(TargetGroupArns=[x["targetGroupArn"] for x in web["loadBalancers"]])["TargetGroups"]
+          lbs={a for g in groups for a in g["LoadBalancerArns"]}
+          host_ips=set()
+          for a in lbs:
+              desc="ELB "+a.split("loadbalancer/",1)[1]
+              filters=[{"Name":"description","Values":[desc]},{"Name":"vpc-id","Values":[node["VpcId"]]}]
+              rows=[v for p in ec2.get_paginator("describe_network_interfaces").paginate(Filters=filters) for v in p["NetworkInterfaces"]]
+              host_ips.update(str(ipaddress.IPv4Address(x["PrivateIpAddress"])) for x in rows if x["Status"]=="in-use" and ipaddress.IPv4Address(x["PrivateIpAddress"]).is_private)
+          assert 2<=len(host_ips)<=6, "Private ALB node addresses not verified"
+          base=f"https://{ip}"
+          ctx=ssl.create_default_context()
+          with socket.create_connection((ip,443),timeout=10) as c,ctx.wrap_socket(c,server_hostname=ip) as t:
+              assert ("IP Address",ip) in t.getpeercert()["subjectAltName"]
+          with urllib.request.urlopen(base+"/_amaris_edge_ready/",timeout=12) as r:
+              assert r.status==200 and r.geturl()==base+"/_amaris_edge_ready/"
+          upstream=" ".join("server "+x+":80 max_fails=1 fail_timeout=10s;" for x in sorted(host_ips))
+          gateway=r"""
+          set -eu
+          backup=/etc/nginx/amaris-staging-preview.conf
+          test ! -e "$backup"
+          cp /etc/nginx/nginx.conf "$backup"
+          cat >/etc/nginx/nginx.conf <<'NGINX'
+          user nginx;
+          worker_processes auto;
+          events { worker_connections 1024; }
+          http {
+            upstream amaris_stage_private_alb { __UPSTREAM__ keepalive 16; }
+            server {
+              listen 80 default_server;
+              server_name __PUBLIC_IP__;
+              location ^~ /.well-known/acme-challenge/ { root /var/www/amaris-acme; try_files $uri =404; }
+              location / { return 308 https://__PUBLIC_IP__$request_uri; }
+            }
+            server {
+              listen 443 ssl default_server;
+              server_name __PUBLIC_IP__;
+              ssl_certificate /etc/letsencrypt/live/amaris-staging-ip/fullchain.pem;
+              ssl_certificate_key /etc/letsencrypt/live/amaris-staging-ip/privkey.pem;
+              ssl_protocols TLSv1.2 TLSv1.3;
+              location = /_amaris_edge_ready/ { default_type text/plain; add_header Cache-Control no-store; return 200 "amaris staging edge ready\n"; }
+              location / {
+                proxy_pass http://amaris_stage_private_alb;
+                proxy_http_version 1.1;
+                proxy_set_header Connection "";
+                proxy_set_header Host __PUBLIC_IP__;
+                proxy_set_header X-Forwarded-Host __PUBLIC_IP__;
+                proxy_set_header X-Forwarded-Proto https;
+                proxy_set_header X-Forwarded-Port 443;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $remote_addr;
+                proxy_redirect off;
+              }
+            }
+          }
+          NGINX
+          if ! nginx -t || ! systemctl reload nginx; then
+            cp "$backup" /etc/nginx/nginx.conf
+            nginx -t
+            systemctl reload nginx
+            exit 1
+          fi
+          echo APP_PROXY_ACTIVE
+          """.replace("__PUBLIC_IP__",ip).replace("__UPSTREAM__",upstream)
+          rollback="set -eu; cp /etc/nginx/amaris-staging-preview.conf /etc/nginx/nginx.conf; nginx -t; systemctl reload nginx; rm /etc/nginx/amaris-staging-preview.conf"
+          def run(shell, comment):
+              cmd=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[node["InstanceId"]],TimeoutSeconds=45,
+                    Parameters={"commands":[shell],"executionTimeout":["40"]},Comment=comment)["Command"]["CommandId"]
+              for _ in range(24):
+                  try:
+                      i=ssm.get_command_invocation(CommandId=cmd,InstanceId=node["InstanceId"])
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(3);continue
+                  if i["Status"] in ("Pending","InProgress","Delayed"):
+                      time.sleep(3);continue
+                  return i
+              raise RuntimeError("SSM did not confirm gateway update")
+          ready=False
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          try:
+              r=run(gateway,"Connect temporary edge to Amaris staging private ALB nodes")
+              assert r["Status"]=="Success" and "APP_PROXY_ACTIVE" in r["StandardOutputContent"],"New proxy config did not load"
+              ready=True
+              for suffix in ("/health/live/","/","/login"):
+                  with opener.open(base+suffix,timeout=16) as response:
+                      assert response.status==200 and response.geturl()==base+suffix
+                      assert response.read(256)
+                  print("ROUTE_HTTP_200:",suffix)
+              with opener.open("https://16.171.164.5/health/live/",timeout=12) as response:
+                  assert response.status==200
+              print("NEW_STAGING_PUBLIC_ROUTES_VERIFIED:",base)
+              print("OLD_STAGING_STILL_AVAILABLE; NO_ECS_TRAFFIC_DRAIN_OR_AUTH_ACCEPTANCE")
+          except BaseException:
+              if ready:
+                  result=run(rollback,"Restore preview-only gateway because route validation did not pass")
+                  assert result["Status"]=="Success"
+                  print("RESTORED_PREVIEW_ONLY_GATEWAY")
+              raise
+          PY
