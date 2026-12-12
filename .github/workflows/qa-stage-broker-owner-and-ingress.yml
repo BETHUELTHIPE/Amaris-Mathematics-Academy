@@ -1,0 +1,114 @@
+name: Locate the active staging broker address and explain its private reachability
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-broker-owner-and-ingress.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Compare only broker route shape and TCP reachability from the active worker and web task
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/flower-route"
+          "$RUNNER_TEMP/flower-route/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/flower-route/bin/python" -u - <<'PY'
+          import boto3,time,re,hashlib
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm,ec2=(svc(n) for n in ("ecs","ssm","ec2"))
+          for service,container in (("amaris-web-staging-stateless","backend"),("amaris-staging-singleton-jobs","celery-worker")):
+              ids=ecs.list_tasks(cluster=cluster,serviceName=service)["taskArns"]
+              assert ids
+              for row in ecs.describe_tasks(cluster=cluster,tasks=ids[:1])["tasks"]:
+                  c,=[c for c in row["containers"] if c["name"]==container]
+                  rid=c["runtimeId"]
+                  assert re.fullmatch(r"[a-f0-9]{64}",rid)
+                  host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+                  script=r"""
+          set -eu
+          timeout 24 docker exec -i __RID__ python -u - <<'ROUTE'
+          import os,socket,ipaddress,urllib.parse
+          from pathlib import Path
+          current={}
+          for v in Path("/proc/1/environ").read_bytes().split(b"\x00"):
+              if v.startswith((b"AMARIS_SHARED_CELERY_BROKER_URL=",b"CELERY_BROKER_URL=")):
+                  k,value=v.decode().split("=",1)
+                  current[k]=value
+          for name in ("AMARIS_SHARED_CELERY_BROKER_URL","CELERY_BROKER_URL"):
+              url=current.get(name) or os.environ.get(name)
+              if not url:
+                  print("BROKER_ROUTE",name,"not set")
+                  continue
+              p=urllib.parse.urlsplit(url)
+              state=[]
+              try:
+                  addr=socket.getaddrinfo(p.hostname,p.port or 6379,socket.AF_UNSPEC,socket.SOCK_STREAM)
+                  for family,socktype,proto,_,a in addr[:4]:
+                      if family==socket.AF_INET:print("PRIVATE_BROKER_IP_FOR_LOCAL_LOOKUP",a[0])
+                      phase="private" if ipaddress.ip_address(a[0]).is_private else "other"
+                      with socket.socket(family,socktype,proto) as sock:
+                          sock.settimeout(2)
+                          state.append((family.name,phase,sock.connect_ex(a)))
+              except OSError as e:state.append((type(e).__name__,e.errno))
+              print("BROKER_ROUTE",name,"same_host",urllib.parse.urlsplit(current.get("CELERY_BROKER_URL","")).hostname==p.hostname,
+                    p.scheme,p.port,sorted(dict(urllib.parse.parse_qsl(p.query))),state)
+          ROUTE
+          """.replace("__RID__",rid)
+                  i=host["ec2InstanceId"]
+                  ref=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=34,
+                       Parameters={"commands":[script],"executionTimeout":["28"]},Comment="Read-only staging broker connection comparison without secret values")["Command"]["CommandId"]
+                  for _ in range(20):
+                      try: value=ssm.get_command_invocation(InstanceId=i,CommandId=ref)
+                      except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                      if value["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+                      print("BROKER_SOURCE",service)
+                      for x in value["StandardOutputContent"].splitlines():
+                          if x.startswith("BROKER_ROUTE"):print(x)
+                          if x.startswith("PRIVATE_BROKER_IP_FOR_LOCAL_LOOKUP"):
+                              ip=x.split()[1]
+                              assert re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}",ip)
+                              fleet=ec2.describe_instances(Filters=[{"Name":"private-ip-address","Values":[ip]}])["Reservations"]
+                              matches=[i for reservation in fleet for i in reservation["Instances"]]
+                              network=ec2.describe_network_interfaces(Filters=[{"Name":"addresses.private-ip-address","Values":[ip]}])["NetworkInterfaces"]
+                              print("BROKER_OWNER_CLASS:",[(m["State"]["Name"],m["InstanceType"], next((t["Value"] for t in m.get("Tags",[]) if t["Key"]=="Name"),"none")) for m in matches], "eni_count",len(network))
+                              for eni in network:
+                                  groups=[g["GroupId"] for g in eni["Groups"]]
+                                  for sg in ec2.describe_security_groups(GroupIds=groups)["SecurityGroups"]:
+                                      for rule in sg["IpPermissions"]:
+                                          if rule.get("IpProtocol")=="-1" or rule.get("FromPort",0)<=6379<=rule.get("ToPort",0):
+                                              print("BROKER_ACL:",rule.get("FromPort"),rule.get("ToPort"),
+                                                      len(rule.get("UserIdGroupPairs",[])),len(rule.get("IpRanges",[])),len(rule.get("Ipv6Ranges",[])))
+                      assert value["Status"]=="Success"
+                      break
+                  else:raise TimeoutError("broker route readback")
+          PY
