@@ -1,0 +1,117 @@
+name: Diagnose and verify private ECS-to-CloudWatch Logs transport in staging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-cloudwatch-log-role-scope.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Prove temporary ECS log transport using the current staging web execution role
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/log-probe"
+          "$RUNNER_TEMP/log-probe/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/log-probe/bin/python" -u - <<'PY'
+          import boto3,time,uuid,re
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,logs,iam=(svc(n) for n in ("ecs","ec2","logs","iam"))
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert web["taskDefinition"].endswith(":56") and (web["runningCount"],web["desiredCount"],web["pendingCount"])==(2,2,0)
+          td=ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          backend,=[c for c in td["containerDefinitions"] if c["name"]=="backend"]
+          assert backend["image"].endswith("@sha256:46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3")
+          all_nodes=ecs.describe_container_instances(cluster=cluster,containerInstances=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"])["containerInstances"]
+          inv=ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in all_nodes if n["agentConnected"]])
+          host,=[r for x in inv["Reservations"] for r in x["Instances"] if r["InstanceType"]=="t4g.xlarge" and r.get("PublicIpAddress") and r["State"]["Name"]=="running"]
+          profile=host["IamInstanceProfile"]["Arn"].rsplit("/",1)[-1]
+          role,=iam.get_instance_profile(InstanceProfileName=profile)["InstanceProfile"]["Roles"]
+          host_role=role["RoleName"]
+          execution_role=td["executionRoleArn"].rsplit("/",1)[-1]
+          node,=[x for x in all_nodes if x["ec2InstanceId"]==host["InstanceId"]]
+          assert next(a["integerValue"] for a in node["remainingResources"] if a["name"]=="MEMORY")>=1024
+          token=uuid.uuid4().hex
+          group="/ecs/amaris-staging/monitoring-acceptance-"+token[:12]
+          marker="AMARIS_STAGING_AWSLOGS_SYNTHETIC_"+token
+          made=False
+          definition=task=None
+          try:
+              logs.create_log_group(logGroupName=group,tags={"Environment":"staging","Purpose":"temporary-acceptance"})
+              made=True
+              logs.put_retention_policy(logGroupName=group,retentionInDays=1)
+              definition=ecs.register_task_definition(family="amaris-staging-native-log-delivery-canary",executionRoleArn=td["executionRoleArn"],
+                  requiresCompatibilities=["EC2"],networkMode="bridge",runtimePlatform=td["runtimePlatform"],
+                  containerDefinitions=[{"name":"probe","image":backend["image"],"entryPoint":["python","-u"],"command":["-c",f"import time; print({marker!r},flush=True); time.sleep(24)"],
+                  "memory":128,"cpu":32,"essential":True,"logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":group,
+                  "awslogs-region":region,"awslogs-stream-prefix":"qa","mode":"blocking","awslogs-force-flush-interval-seconds":"2"}}}])["taskDefinition"]["taskDefinitionArn"]
+              run=ecs.start_task(cluster=cluster,taskDefinition=definition,containerInstances=[node["containerInstanceArn"]],startedBy="staging-native-log-acceptance")
+              assert not run["failures"]
+              task,=[x["taskArn"] for x in run["tasks"]]
+              for _ in range(40):
+                  row,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                  if row["lastStatus"]=="STOPPED":
+                      reason=" ".join((row.get("stoppedReason",""),row["containers"][0].get("reason",""))).lower()
+                      hints=[x for x in ("logs:", "accessdenied","awslogs","cannotstartcontainer","credential","endpoint","network","resourceinitialization","timeout") if x in reason]
+                      print("STAGING_LOG_TEST_ECS_STOP",row["containers"][0].get("exitCode"),hints)
+                      refused=re.search(r'assumed-role/([^/\s]+)/',reason)
+                      if refused:
+                          name=refused[1]
+                          print("STAGING_LOG_TEST_PRINCIPAL", "host" if name==host_role.lower() else "execution" if name==execution_role.lower() else "unexpected",
+                                [x for x in ("createlogstream","putlogevents","createloggroup") if "logs:"+x in reason])
+                      assert row["containers"][0].get("exitCode")==0
+                      break
+                  time.sleep(2)
+              else:raise TimeoutError("Temporary staging log task did not complete")
+              stream="qa/probe/"+task.rsplit("/",1)[-1]
+              for attempt in range(25):
+                  if attempt % 5==0:
+                      snapshot=logs.describe_log_streams(logGroupName=group,limit=20).get("logStreams",[])
+                      print("STAGING_LOG_TEST_STREAM_COUNT",len(snapshot),sum(s["logStreamName"]==stream for s in snapshot))
+                  try:events=logs.get_log_events(logGroupName=group,logStreamName=stream,startFromHead=True,limit=10)["events"]
+                  except logs.exceptions.ResourceNotFoundException:time.sleep(2);continue
+                  if [e["message"] for e in events].count(marker)==1:
+                      print("EXACT_STAGING_ECS_NATIVE_LOG_MARKER_FOUND_IN_CLOUDWATCH")
+                      break
+                  time.sleep(2)
+              else:raise AssertionError("Synthetic staging log line did not reach CloudWatch")
+          except ClientError as exc:
+              print("STAGING_LOG_TEST_AWS_ERROR",exc.response["Error"]["Code"])
+              raise SystemExit(1) from None
+          finally:
+              if task:
+                  row,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                  if row["lastStatus"]!="STOPPED":ecs.stop_task(cluster=cluster,task=task,reason="End inert staging log acceptance")
+              if definition:ecs.deregister_task_definition(taskDefinition=definition)
+              if made:logs.delete_log_group(logGroupName=group)
+          PY
