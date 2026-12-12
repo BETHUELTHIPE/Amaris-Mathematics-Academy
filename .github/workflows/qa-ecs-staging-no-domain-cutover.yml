@@ -88,6 +88,8 @@ jobs:
                   "printf 'GATEWAY_IMAGE_KIND: '; img=$(docker inspect -f '{{.Config.Image}}' amaris-gateway 2>/dev/null); case \"$img\" in *nginx*) echo nginx;; *caddy*) echo caddy;; *haproxy*) echo haproxy;; *traefik*) echo traefik;; *) echo other;; esac",
                   "printf 'GATEWAY_NGINX_FORWARD_RULES: '; docker exec amaris-gateway nginx -T 2>/dev/null | awk '/proxy_pass/ {n++; if($0 ~ /elb[.]amazonaws[.]com/) alb++; if($0 ~ /https:/) tls++;} END {print n+0,alb+0,tls+0}'",
                   "printf 'GATEWAY_TLS_OFFLOAD_HEADERS: '; docker exec amaris-gateway nginx -T 2>/dev/null | awk '/proxy_set_header[[:space:]]+X-Forwarded-Proto/ {proto++} /proxy_set_header[[:space:]]+X-Forwarded-Port/ {port++} /proxy_set_header[[:space:]]+Host/ {host++} END {print proto+0,port+0,host+0}'",
+
+                  "docker exec amaris-gateway nginx -T 2>/dev/null | awk '/^[[:space:]]*(location|server |set |proxy_pass|upstream|resolver|proxy_set_header[[:space:]]+(Host|X-Forwarded-Proto|X-Forwarded-Port))/ {s=$0; if (s ~ /proxy_pass|server |set /) {gsub(/[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/, \"<ip>\", s); gsub(/[a-zA-Z0-9.-]+[.]amazonaws[.]com/, \"<aws-host>\", s); sub(/[?].*$/, \"<query-omitted>\", s)} if (s !~ /token|secret|password|authorization|https?:[\\/][\\/][^ ]*@/) print \"GATEWAY_RULE: \" s}'",
                   "printf 'HOST_HAS_HTTPS_LISTENER: '; if ss -H -ltn '( sport = :443 )' | grep -q .; then echo yes; else echo no; fi",
                   "printf 'NGINX_PROXIES_TO_AWS_ALB: '; if grep -ERqs 'proxy_pass[[:space:]]+https?://[^;]*elb\\.amazonaws\\.com' /etc/nginx 2>/dev/null; then echo yes; else echo no; fi",
               ]
