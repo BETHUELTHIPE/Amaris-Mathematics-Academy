@@ -1,0 +1,74 @@
+name: Check existing host placement and staging role boundaries for integrated monitoring
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-monitor-integrated-rollout-preflight.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Determine whether private sidecars and a protected blue-green candidate fit
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import collections,json,subprocess
+          def aws(*args):
+              return json.loads(subprocess.check_output(["aws",*args,"--output","json"]))
+          assert aws("sts","get-caller-identity")["Account"]=="110156539003"
+          cluster="amaris-ecs-staging"
+          names=["amaris-web-staging-stateless","amaris-staging-singleton-jobs","amaris-staging-airflow-private"]
+          svcs=aws("ecs","describe-services","--cluster",cluster,"--services",*names)["services"]
+          assert {x["serviceName"] for x in svcs}==set(names)
+          definitions={}
+          known={}
+          for s in svcs:
+              t=aws("ecs","describe-task-definition","--task-definition",s["taskDefinition"])["taskDefinition"]
+              definitions[s["serviceName"]]=t
+              known[t["taskDefinitionArn"]]=s["serviceName"]
+              conf=s["deploymentConfiguration"]
+              print("SERVICE_BASELINE",s["serviceName"],s["desiredCount"],s["runningCount"],s["pendingCount"],conf.get("strategy","ROLLING"),conf.get("minimumHealthyPercent"),conf.get("maximumPercent"),len(conf.get("lifecycleHooks",[])))
+              print("SCOPED_EXECUTION_ROLE",s["serviceName"],"stag" in t["executionRoleArn"].lower(),"prod" not in t["executionRoleArn"].lower())
+              print("CONTAINER_RESERVATIONS",s["serviceName"],[(x["name"],x.get("memoryReservation",x.get("memory",0)),x.get("memory",0),x.get("cpu",0)) for x in t["containerDefinitions"]])
+              print("NETWORK_BASELINE",s["serviceName"],t["networkMode"],len(s.get("networkConfiguration",{}).get("awsvpcConfiguration",{}).get("securityGroups",[])),len(s.get("loadBalancers",[])))
+          cis=aws("ecs","list-container-instances","--cluster",cluster,"--status","ACTIVE")["containerInstanceArns"]
+          rows=aws("ecs","describe-container-instances","--cluster",cluster,"--container-instances",*cis)["containerInstances"]
+          for row in rows:
+              ec2,=[i for r in aws("ec2","describe-instances","--instance-ids",row["ec2InstanceId"])["Reservations"] for i in r["Instances"]]
+              if ec2["InstanceType"]!="t4g.xlarge" or not row["agentConnected"]:continue
+              free={x["name"]:x.get("integerValue",0) for x in row["remainingResources"]}
+              tasks=aws("ecs","list-tasks","--cluster",cluster,"--container-instance",row["containerInstanceArn"])["taskArns"]
+              listed=aws("ecs","describe-tasks","--cluster",cluster,"--tasks",*tasks)["tasks"] if tasks else []
+              status=collections.Counter(known.get(x["taskDefinitionArn"],"existing-private-support") for x in listed if x["lastStatus"]=="RUNNING")
+              print("APPROVED_HOST_FREE",bool(ec2.get("PublicIpAddress")),free["MEMORY"],free["CPU"],dict(status))
+              web=definitions[names[0]]
+              reservation=int(web.get("memory") or sum(x.get("memoryReservation",x.get("memory",0)) for x in web["containerDefinitions"]))
+              print("RESERVATION_ONLY_REPLACEMENT_WEB_FIT",free["MEMORY"]>=reservation,"WITH_MONITOR_LIMITS",free["MEMORY"]>=reservation+1056)
+          PY
