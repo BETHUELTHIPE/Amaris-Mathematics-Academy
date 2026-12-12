@@ -12,6 +12,8 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
 
+from ops.shared_airflow.workflow_catalog import evidence, steps
+
 from .library_models import LibraryResource
 from .models import Enrollment, LiveClassBooking, Payment, StudentRecord, VideoRequest
 from .payment_models import Invoice, NotificationOutbox
@@ -140,6 +142,55 @@ def library_state(row):
     )
 
 
+def student_steps(stream, row):
+    e = evidence
+    if stream == "accounts":
+        signals = [e(True, at=row.created_at), e(row.is_active, "Profile is inactive" if not row.is_active else "")]
+    elif stream == "bookings":
+        paid = bool(row.gateway_verified_at and row.amount > 0)
+        review = row.status == LiveClassBooking.Status.PAYMENT_REVIEW
+        closed = row.status in (LiveClassBooking.Status.CANCELLED, LiveClassBooking.Status.EXPIRED)
+        confirmed = row.status in (LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED) and paid
+        signals = [e(True), e(paid, "Payment requires review" if review else "" if paid else "Payment not verified",
+                              row.gateway_verified_at, attention=review),
+                   e(confirmed, row.get_status_display(), row.slot.starts_at, applicable=not closed),
+                   e(bool(row.invoice_number), applicable=not closed),
+                   e(bool(row.confirmation_sent_at), at=row.confirmation_sent_at, applicable=not closed),
+                   e(bool(row.reminder_sent_at), at=row.reminder_sent_at, applicable=not closed)]
+    elif stream == "course-orders":
+        paid = row.status == Payment.Status.PAID and row.gateway_verified_at and row.amount > 0
+        signals = [e(True), e(paid, "" if paid else "No current verified payment", row.gateway_verified_at,
+                   attention=row.status in (Payment.Status.FAILED, Payment.Status.REFUNDED)),
+                   e(bool(row.enrollment_id))]
+    elif stream == "course-progress":
+        enabled = row.has_verified_purchase and row.status in (Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED)
+        signals = [e(True), e(enabled, "" if enabled else "Paid course access not enabled"),
+                   e(bool(row.progress_updated_at), f"{row.progress_percent}% recorded progress", row.progress_updated_at),
+                   e(bool(row.completed_at) and enabled, at=row.completed_at)]
+    elif stream == "videos":
+        ready = row.status == VideoRequest.Status.READY and bool(row.video_ready_at)
+        playable = playback_is_enabled(row)
+        review = row.status == VideoRequest.Status.PAYMENT_REVIEW
+        signals = [e(True), e(bool(row.gateway_verified_at and row.amount > 0), attention=review, at=row.gateway_verified_at),
+                   e(bool(row.assigned_tutor_id)), e(bool(row.video_external_id.strip())), e(ready, at=row.video_ready_at),
+                   e(playable, "Playback enabled for requester" if playable else "Playback not enabled", attention=ready and not playable),
+                   e(bool(row.ready_notification_sent_at), at=row.ready_notification_sent_at)]
+    elif stream == "academic":
+        signals = [e(True), e(bool(row.zoom_joined_at), "Zoom join recorded" if row.zoom_joined_at else "No Zoom join recorded", row.zoom_joined_at),
+                   e(bool(row.homework_submitted_at), row.get_homework_display(), row.homework_submitted_at),
+                   e(bool(row.homework_primary_at), at=row.homework_primary_at),
+                   e(bool(row.homework_backup_at), "" if row.homework_backup_at else "No backup recorded", row.homework_backup_at)]
+    elif stream == "invoices":
+        signals = [e(True, at=row.issued_at), e(bool(row.pdf_generated_at), at=row.pdf_generated_at)]
+    elif stream == "notifications":
+        signals = [e(True, at=row.created_at), e(row.status == "sent", row.get_status_display(), attention=row.status == "failed")]
+    elif stream == "library":
+        signals = [e(True, row.get_resource_type_display()), e(row.is_published)]
+    else:
+        raise ValueError("Unrecognized student workflow")
+    return steps("student", stream, signals)
+
+
 @dataclass(frozen=True)
 class Tracker:
     slug: str
@@ -180,6 +231,7 @@ class Tracker:
             "student_url": student_url,
             "status": status,
             "milestones": milestones,
+            "steps": student_steps(self.slug, record),
             "updated": record.updated_at,
             "record_url": reverse(f"admin:content_{self.model._meta.model_name}_change", args=[record.pk]),
         }
@@ -201,6 +253,7 @@ TRACKERS = (
         (
             "reference",
             "status",
+            "amount",
             "slot__starts_at",
             "gateway_verified_at",
             "invoice_number",
