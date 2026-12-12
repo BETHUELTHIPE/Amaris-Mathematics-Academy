@@ -675,6 +675,7 @@ AMARIS_ADMIN_AWS_REGION = os.getenv(
 ).strip()
 MONITORING_CONSOLE_ENABLED = env_bool("MONITORING_CONSOLE_ENABLED", False)
 # Optional authenticated Airflow UI; no server-side URL fetch or credential forwarding.
+AIRFLOW_DASHBOARD_DATABASE_URL = os.getenv("AIRFLOW_DASHBOARD_DATABASE_URL", "").strip()
 AIRFLOW_UI_ENABLED = env_bool("AIRFLOW_UI_ENABLED")
 AIRFLOW_UI_URL = os.getenv("AIRFLOW_UI_URL", "")
 

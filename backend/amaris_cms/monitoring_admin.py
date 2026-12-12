@@ -146,6 +146,16 @@ class AmarisAdminSite(AdminSite):
                 name="amaris_monitoring_home",
             ),
             path(
+                "monitoring/airflow-runs/",
+                self.admin_view(self.airflow_runs),
+                name="amaris_airflow_runs",
+            ),
+            path(
+                "monitoring/airflow-runs/panel/",
+                self.admin_view(self.airflow_runs_panel),
+                name="amaris_airflow_runs_panel",
+            ),
+            path(
                 "monitoring/airflow-access/",
                 never_cache(self.airflow_access),
                 name="amaris_airflow_access",
@@ -168,6 +178,29 @@ class AmarisAdminSite(AdminSite):
         user = request.user
         if not (user.is_authenticated and user.is_active and user.is_staff and user.is_superuser):
             raise PermissionDenied("Monitoring is reserved for Django superusers.")
+
+    def airflow_runs(self, request):
+        return self._airflow_run_response(request, panel=False)
+
+    def airflow_runs_panel(self, request):
+        return self._airflow_run_response(request, panel=True)
+
+    def _airflow_run_response(self, request, *, panel):
+        self._require_superuser(request)
+        if request.method not in {"GET", "HEAD"}:
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        from .airflow_runs import report, snapshot
+
+        audience = "tutor" if request.GET.get("audience") == "tutor" else "student"
+        context = {
+            **self.each_context(request),
+            "title": "Live Airflow workflow runs",
+            "report": report(snapshot(), audience),
+        }
+        name = "amaris_airflow_runs_panel" if panel else "amaris_airflow_runs"
+        response = TemplateResponse(request, f"admin/{name}.html", context)
+        response["Cache-Control"] = "private, no-store"
+        return response
 
     def tutor_workflows(self, request):
         self._require_superuser(request)
