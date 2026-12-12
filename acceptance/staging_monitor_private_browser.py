@@ -198,10 +198,27 @@ with sync_playwright() as p:
                 csrfError:/csrf token|csrf validation/i.test(document.body?.innerText || '')})""")
             print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-login-result",json.dumps(details,sort_keys=True),flush=True)
             raise
+        # Capture only phase/count/flag evidence; an Airflow redirect can
+        # carry an authentication token, so never emit URLs or header values.
+        current=same_origin(page.url)
+        native={c["name"]:c for c in ctx.cookies([BASE+"/airflow/"]) if c["name"] in {"session","_token"}}
+        print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-after-post",
+            json.dumps({"isShell":current=="/airflow/", "isAuth":current.startswith("/airflow/auth/"),
+                "landingHasAirflowTitle":"airflow" in page.title().lower(),
+                "hasSession":"session" in native, "hasToken":"_token" in native},sort_keys=True),flush=True)
+        assert "/auth/login" not in current
+        # The native FAB redirect may land on a token exchange rather than
+        # the SPA itself. Return to the native shell with the real same
+        # browser session; no headers or authentication are injected.
+        if current!="/airflow/":
+            redirected=page
+            page=ctx.new_page()
+            redirected.close()
+            status,_=hit(page,"/airflow/")
+            assert status==200,"Authenticated native Airflow shell did not load"
         expect(page).to_have_title(re.compile("Airflow",re.I),timeout=12000)
-        from pathlib import PurePosixPath
-        assert "login" not in PurePosixPath(urlsplit(page.url).path).parts
         dags=api(page,"/airflow/api/v2/dags?limit=1")
+        print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-dags-http",dags.status,flush=True)
         assert dags.status==200 and isinstance(dags.json().get("dags"),list)
         cookies=ctx.cookies([BASE+"/airflow/"])
         native={cookie["name"]:cookie for cookie in cookies if cookie["name"] in {"session","_token"}}
