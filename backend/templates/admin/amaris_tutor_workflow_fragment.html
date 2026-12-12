@@ -45,6 +45,7 @@
         {% elif tutor.has_booking %}<span class="badge badge-info">Scheduled, presence not confirmed</span>
         {% else %}<span class="badge badge-secondary">No current booked session</span>{% endif %}
         {% if tutor.has_video_upload %}<span class="badge badge-light">Lesson video submitted</span>{% endif %}
+        {% include "admin/amaris_workflow_steps.html" with workflow_steps=tutor.workflow_steps only %}
       </li>
       {% empty %}<li>No tutors in this view.</li>{% endfor %}
     </ul>
