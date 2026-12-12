@@ -189,6 +189,17 @@ with sync_playwright() as p:
                 and urlsplit(r.url).path==form_path, timeout=12000) as posted:
             submit.click()
         print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-login-post",posted.value.status,flush=True)
+        # Report classifications, never the Location URL or any cookie value.
+        location=urlsplit(posted.value.headers.get("location",""))
+        print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-redirect-class",
+            json.dumps({"relative":not location.netloc, "https":location.scheme=="https",
+                "loopback":location.hostname in ("localhost","127.0.0.1"),
+                "publicStaging":location.hostname in allowed,
+                "internalHttpPort":location.port==8080,"protectedPath":location.path.startswith("/airflow/")},
+                sort_keys=True),flush=True)
+        assert posted.value.status==302 and location.path.startswith("/airflow/")
+        assert not location.netloc or (location.scheme,location.netloc)==(parsed.scheme,parsed.netloc)
+
         try:
             page.wait_for_url(re.compile(r"/airflow/(?!auth/login)"),timeout=12000,wait_until="commit")
         except Exception:
