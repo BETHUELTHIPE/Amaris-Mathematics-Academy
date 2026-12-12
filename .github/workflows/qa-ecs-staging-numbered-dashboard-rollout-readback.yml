@@ -1,4 +1,4 @@
-name: Read staging while the warmed dashboard rollout is in progress
+name: Read warmed rollout public status at the traffic check
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
