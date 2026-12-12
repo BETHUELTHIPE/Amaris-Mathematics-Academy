@@ -1,4 +1,4 @@
-name: Read the current numbered Admin rollout without changing ECS
+name: Read staging while the warmed dashboard rollout is in progress
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
