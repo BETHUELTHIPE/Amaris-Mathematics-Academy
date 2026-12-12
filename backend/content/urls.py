@@ -75,7 +75,10 @@ router.register("faqs", FAQViewSet, basename="faqs")
 router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
-from .math_activity_views import ActivityCorrectionsView, ActivityMarkView, ActivityPdfView, ActivityReviewView, ActivityView
+from .math_activity_views import (
+    ActivityCorrectionsView, ActivityMarkView, ActivityPdfView, ActivityReviewView,
+    ActivitySubmissionView, ActivityView, ActivityWritingView,
+)
 from .math_tutor_guardians import GuardianContactView
 from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
 from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
@@ -136,6 +139,8 @@ urlpatterns = [
     path("student/math-tutor/vault/<uuid:asset_id>/watch/", MathVaultPlaybackView.as_view(), name="student-math-vault-watch"),
     path("student/math-tutor/activities/", ActivityView.as_view(), name="student-math-activities"),
     path("student/math-tutor/activities/review/", ActivityReviewView.as_view(), name="student-math-activity-review"),
+    path("student/math-tutor/activities/writing/", ActivityWritingView.as_view(), name="student-math-activity-writing"),
+    path("student/math-tutor/activities/submission/", ActivitySubmissionView.as_view(), name="student-math-activity-submission"),
     path("student/math-tutor/activities/mark/", ActivityMarkView.as_view(), name="student-math-activity-mark"),
     path("student/math-tutor/activities/corrections/", ActivityCorrectionsView.as_view(), name="student-math-activity-corrections"),
     path("student/math-tutor/activities/<uuid:pk>/pdf/", ActivityPdfView.as_view(), name="student-math-activity-pdf"),

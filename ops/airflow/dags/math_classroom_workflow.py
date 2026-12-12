@@ -1,0 +1,39 @@
+"""Paused classroom consistency audit; never the source of user-facing real-time state."""
+from datetime import timedelta
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from airflow.providers.standard.operators.python import PythonOperator
+from airflow.sdk import DAG
+from airflow.timetables.interval import CronDataIntervalTimetable
+import pendulum
+
+
+def reconcile(*, data_interval_end, dag_run, **_):
+    kind = getattr(dag_run.run_type, "value", dag_run.run_type)
+    if kind != "scheduled":
+        raise ValueError("Only scheduled Classroom audit runs are accepted.")
+    root = Path(os.environ["AMARIS_DJANGO_BACKEND_DIR"]).resolve(strict=True)
+    subprocess.run(
+        [sys.executable, str(root / "manage.py"), "reconcile_math_activity_workflow", "--end",
+         data_interval_end.isoformat()],
+        cwd=root, check=True, timeout=110,
+    )
+
+
+with DAG(
+    dag_id="amaris_math_classroom_workflow_v1",
+    schedule=CronDataIntervalTimetable("*/15 * * * *", timezone="Africa/Johannesburg"),
+    start_date=pendulum.datetime(2026, 12, 12, tz="Africa/Johannesburg"),
+    catchup=False, max_active_runs=1, is_paused_upon_creation=True,
+    tags=["amaris", "classroom", "private-monitoring"],
+) as math_classroom_workflow:
+    PythonOperator(
+        task_id="reconcile_student_milestones",
+        python_callable=reconcile,
+        do_xcom_push=False,
+        show_return_value_in_logs=False,
+        execution_timeout=timedelta(minutes=2),
+    )

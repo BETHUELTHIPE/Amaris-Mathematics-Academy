@@ -346,8 +346,8 @@ class MathTutorGenerationView(MathTutorBase):
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
         token = fields["solution_token"]
-        read_solution_token(self.student, token)
-        record, status, created = start_generation(self.student, fields["attempt"], token)
+        solution = read_solution_token(self.student, token)
+        record, status, created = start_generation(self.student, fields["attempt"], token, activity_id=solution.get("activity"))
         return Response({"generation_id": str(record.pk), **status}, status=201 if created else 200)
 
 

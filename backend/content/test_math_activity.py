@@ -56,6 +56,102 @@ class ActivityTests(APITestCase):
                    "level": "7", "topic": "number-patterns", **overrides}
         return self.client.post(reverse("student-math-activities"), payload, format="json", secure=True)
 
+    def test_workflow_keeps_on_time_original_when_ocr_fails_then_recovers(self):
+        self.assertEqual(self.start().status_code, 201)
+        row = MathTutorActivity.objects.get()
+        writing_path = reverse("student-math-activity-writing")
+        submission_path = reverse("student-math-activity-submission")
+        self.assertIsNone(self.client.get(reverse("student-math-activities"), secure=True)
+                          .data["history"][0]["workflow"]["writing_at"])
+        writing = self.client.post(writing_path, {"activity": row.pk}, format="json", secure=True)
+        self.assertEqual(writing.status_code, 200)
+        self.assertEqual(writing.data["workflow"]["writing_at"], self.now.isoformat())
+        photo = self.photo()
+        jpeg = io.BytesIO()
+        Image.new("RGB", (400, 700), "white").save(jpeg, "JPEG")
+
+        @contextmanager
+        def source(student, pk):
+            data = io.BytesIO(jpeg.getvalue())
+            data.size = len(jpeg.getvalue())
+            yield photo, data
+
+        with patch("content.math_activity_views.private_source", side_effect=source):
+            owner_submission = self.client.post(
+                submission_path, {"activity": row.pk, "photo": photo.pk}, format="json", secure=True,
+            )
+            self.assertEqual(owner_submission.status_code, 200)
+            self.assertTrue(owner_submission.data["workflow"]["submitted_on_time"])
+            self.assertEqual(owner_submission.data["workflow"]["photo_id"], str(photo.pk))
+            self.assertIsNone(owner_submission.data["workflow"]["completed_at"])
+            late = self.now + timedelta(minutes=20)
+            self.clock.return_value = late
+            with patch("content.math_activity_views._read_photo", side_effect=Unreadable):
+                self.assertEqual(self.mark(row, photo).status_code, 422)
+            no_replace = self.client.post(
+                submission_path, {"activity": row.pk, "photo": self.photo().pk}, format="json", secure=True,
+            )
+            self.assertEqual(no_replace.status_code, 400)
+            self.authenticate(self.other)
+            denied = self.client.post(
+                submission_path, {"activity": row.pk, "photo": photo.pk}, format="json", secure=True,
+            )
+            self.assertEqual(denied.status_code, 404)
+            self.authenticate(self.owner)
+            stored = self.client.get(reverse("student-math-activities"), secure=True).data["history"][0]
+            self.assertEqual(stored["status"], "open")
+            self.assertEqual(stored["workflow"]["submitted_at"], self.now.isoformat())
+            readings = [item["answer"] + 1 for item in row.rubric]
+            with (patch("content.math_activity_views._read_photo", return_value=readings),
+                  patch("content.math_activity_views._store_result")):
+                marked = self.mark(row, photo)
+            self.assertEqual(marked.status_code, 200)
+            self.assertFalse(marked.data["passed"])
+            self.assertIsNone(marked.data["workflow"]["completed_at"])
+
+        corrections = self.client.post(reverse("student-math-activity-corrections"),
+                                       {"activity": row.pk}, format="json", secure=True)
+        self.assertEqual(corrections.status_code, 200)
+        self.assertEqual(corrections.data["activity"]["workflow"]["completed_at"], late.isoformat())
+        self.assertFalse(corrections.data["activity"]["workflow"]["correction_video_ready"])
+
+        generation = MathTutorGeneration.objects.create(
+            student=self.owner, day=row.day, slot=1, attempt=uuid.uuid4(), solution_hash="x",
+            expires_at=late + timedelta(minutes=25), activity=row,
+        )
+        lesson = Asset.objects.create(
+            student=self.owner, generation=generation, source=photo, kind=Asset.Kind.LESSON,
+            status=Asset.Status.PENDING, grade="grade-7", topic="number-patterns",
+            key="isolated-video", byte_count=100, mime="video/mp4",
+        )
+        path = reverse("student-math-activities")
+        self.assertFalse(self.client.get(path, secure=True).data["history"][0]["workflow"]["correction_video_ready"])
+        lesson.status = Asset.Status.READY
+        lesson.save(update_fields=("status",))
+        self.assertTrue(self.client.get(path, secure=True).data["history"][0]["workflow"]["correction_video_ready"])
+        from django.core.management import call_command
+        output = io.StringIO()
+        call_command("reconcile_math_activity_workflow", end=late.isoformat(), stdout=output)
+        health = json.loads(output.getvalue())
+        self.assertEqual((health["submitted"], health["ready_videos_current"]), (1, 1))
+        self.assertNotIn(str(self.owner.supabase_user_id), output.getvalue())
+
+    def test_workflow_respects_deadline_without_upload(self):
+        response = self.start()
+        row = MathTutorActivity.objects.get()
+        self.assertIsNone(response.data["workflow"]["submitted_at"])
+        self.clock.return_value = self.now + timedelta(minutes=13)
+        with patch("content.math_activity_views.private_source") as source:
+            failure = self.client.post(
+                reverse("student-math-activity-submission"), {"activity": row.pk, "photo": self.photo().pk},
+                format="json", secure=True,
+            )
+        self.assertEqual(failure.status_code, 400)
+        source.assert_not_called()
+        row.refresh_from_db()
+        self.assertIsNone(row.submitted_photo_id)
+        self.assertIsNone(row.submitted_at)
+
     def test_paid_verified_and_valid_level(self):
         self.assertEqual(self.start(track="caps-mathematical-literacy", level="7").status_code, 400)
         with patch("content.math_tutor_views.paid_access", return_value=False):
