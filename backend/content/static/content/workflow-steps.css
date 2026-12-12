@@ -1,0 +1,10 @@
+.amaris-step-track{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:.5rem;list-style:none;padding:0;margin:.55rem 0;color:#172334}
+.amaris-step{display:grid;grid-template-columns:1fr;align-content:start;gap:.2rem;padding:.6rem .7rem;border:1px solid #d5dfeb;border-inline-start:.28rem solid #667990;border-radius:.45rem;background:#f4f7fb;overflow-wrap:anywhere;min-width:0}
+.amaris-step-number{font-size:.69rem;letter-spacing:.065em;font-weight:750}
+.amaris-step-title{font-size:.83rem;line-height:1.25}
+.amaris-step-state{font-size:.75rem;font-weight:700}
+.amaris-step-detail{font-size:.73rem;line-height:1.25}
+.amaris-step--done{border-inline-start-color:#157451;background:#eaf8f0;color:#134832}
+.amaris-step--attention{border-inline-start-color:#b54708;background:#fff4e5;color:#70310b}
+.amaris-step--not-applicable{border-inline-start-color:#748294;background:#edf0f3;color:#384659}
+@media(max-width:580px){.amaris-step-track{grid-template-columns:1fr}.amaris-workflow-steps-cell{min-width:12rem}}
