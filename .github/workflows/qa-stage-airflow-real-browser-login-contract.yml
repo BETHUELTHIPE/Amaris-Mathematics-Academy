@@ -82,8 +82,12 @@ jobs:
           subject="stg-native-ui-"+secrets.token_hex(6)
           password=secrets.token_urlsafe(32)
           def cli(*args):
-              return subprocess.run(["python","/app/ops/shared_airflow/ecs_task.py","cli",*args],
-                  capture_output=True,timeout=25).returncode
+              p=subprocess.run(["python","/app/ops/shared_airflow/ecs_task.py","cli",*args],capture_output=True,text=True,timeout=25)
+              if p.returncode:
+                  message=(p.stdout+" "+p.stderr).lower()
+                  tags=[v for v in ("usage:","no such","invalid","email","permission denied","duplicate","certificate","connection","cannot","does not exist","authentication","secret","runtimeerror","alembic","integrityerror","not found","operationalerror") if v in message]
+                  print("AIRFLOW_NATIVE_TEST_FAILED: cli",args[:2],p.returncode,tags)
+              return p.returncode
           class Login(HTMLParser):
               def __init__(self):
                   super().__init__();self.forms=[];self.current=None
@@ -96,7 +100,7 @@ jobs:
                       self.current["fields"][pair["name"]]=pair.get("value","")
               def handle_endtag(self,tag):
                   if tag=="form":self.current=None
-          name=subject+"@example.test"
+          name=subject+"@example.invalid"
           stage="create disposable Viewer"
           attempted=False
           try:
