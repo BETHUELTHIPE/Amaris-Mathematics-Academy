@@ -17,6 +17,8 @@ from cryptography.fernet import Fernet
 IMAGE = os.environ.get("AMARIS_QA_AIRFLOW_IMAGE", "amaris-shared-airflow:test")
 MEMORY_MIB = int(os.environ.get("AMARIS_QA_AIRFLOW_MEMORY_MIB", "2048"))
 assert 320 <= MEMORY_MIB <= 2048
+PREFIX = os.environ.get("AMARIS_QA_AIRFLOW_PREFIX", "")
+assert PREFIX in ("", "/airflow")
 NAME = "amaris-shared-ci"
 PG = "amaris-shared-postgres-ci"
 SCRIPT = "/app/ops/shared_airflow/run.py"
@@ -37,7 +39,7 @@ def until(operation, timeout=95):
             time.sleep(3)
 
 
-LEAN_CODE = "import importlib.util, os, subprocess, tempfile, signal, sys, time\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location(\"amaris_supervisor\",\"/app/ops/shared_airflow/run.py\")\nmodule=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\ndirectory=tempfile.TemporaryDirectory(prefix=\"amaris-airflow-\")\nenv,_=module.airflow_environment(dict(os.environ),Path(directory.name))\nmodule.verify_metadata_role(dict(os.environ))\nchildren=[]\ndone=False\ndef terminate(*_):\n    global done\n    done=True\nsignal.signal(signal.SIGTERM,terminate)\nsignal.signal(signal.SIGINT,terminate)\ntry:\n    for args in ((\"api-server\",\"--host\",\"127.0.0.1\",\"--port\",\"8443\",\"--workers\",\"1\"),(\"scheduler\",),(\"dag-processor\",)):\n        children.append(subprocess.Popen([module.AIRFLOW,*args],env=env,start_new_session=True))\n    while not done:\n        if any(c.poll() is not None for c in children):\n            print(\"AIRFLOW_LEAN_CHILD_EXIT\", [c.poll() for c in children], flush=True)\n            print(\"AIRFLOW_LEAN_CGROUP_PEAK_BYTES\", Path(\"/sys/fs/cgroup/memory.peak\").read_text().strip(), flush=True)\n            print(\"AIRFLOW_LEAN_CGROUP_EVENTS\", Path(\"/sys/fs/cgroup/memory.events\").read_text().replace(\"\\n\", \";\"), flush=True)\n            raise RuntimeError(\"Airflow-only runtime lost a subprocess\")\n        time.sleep(.5)\nfinally:\n    module.stop(children)\n    directory.cleanup()\n"
+LEAN_CODE = "import importlib.util, os, subprocess, tempfile, signal, sys, time\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location(\"amaris_supervisor\",\"/app/ops/shared_airflow/run.py\")\nmodule=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\ndirectory=tempfile.TemporaryDirectory(prefix=\"amaris-airflow-\")\nenv,_=module.airflow_environment(dict(os.environ),Path(directory.name))\nprefix=os.environ.get(\"SHARED_AIRFLOW_QA_PREFIX\", \"\")\nif prefix not in (\"\", \"/airflow\"):raise ValueError(\"Unexpected QA prefix\")\nif prefix:\n    env[\"AIRFLOW__API__BASE_URL\"]=\"https://localhost:8443\"+prefix\n    env[\"AIRFLOW__CORE__EXECUTION_API_SERVER_URL\"]=\"https://localhost:8443\"+prefix+\"/execution/\"\nmodule.verify_metadata_role(dict(os.environ))\nchildren=[]\ndone=False\ndef terminate(*_):\n    global done\n    done=True\nsignal.signal(signal.SIGTERM,terminate)\nsignal.signal(signal.SIGINT,terminate)\ntry:\n    for args in ((\"api-server\",\"--host\",\"127.0.0.1\",\"--port\",\"8443\",\"--workers\",\"1\"),(\"scheduler\",),(\"dag-processor\",)):\n        children.append(subprocess.Popen([module.AIRFLOW,*args],env=env,start_new_session=True))\n    while not done:\n        if any(c.poll() is not None for c in children):\n            print(\"AIRFLOW_LEAN_CHILD_EXIT\", [c.poll() for c in children], flush=True)\n            print(\"AIRFLOW_LEAN_CGROUP_PEAK_BYTES\", Path(\"/sys/fs/cgroup/memory.peak\").read_text().strip(), flush=True)\n            print(\"AIRFLOW_LEAN_CGROUP_EVENTS\", Path(\"/sys/fs/cgroup/memory.events\").read_text().replace(\"\\n\", \";\"), flush=True)\n            raise RuntimeError(\"Airflow-only runtime lost a subprocess\")\n        time.sleep(.5)\nfinally:\n    module.stop(children)\n    directory.cleanup()\n"
 
 
 class ReadinessFixture(BaseHTTPRequestHandler):
@@ -57,6 +59,7 @@ def main():
     env = dict(
         os.environ,
         SHARED_AIRFLOW_ENABLED="true",
+        SHARED_AIRFLOW_QA_PREFIX=PREFIX,
         SHARED_AIRFLOW_SCHEMA="amaris_airflow",
         SHARED_AIRFLOW_DATABASE_URL="postgresql://airflow_ci:ci-only-password@localhost:5433/amaris?sslmode=prefer",
         SHARED_AIRFLOW_FERNET_KEY=Fernet.generate_key().decode(),
@@ -165,7 +168,7 @@ def main():
                 if token:
                     headers["Authorization"] = "Bearer " + token
                 req = request.Request(
-                    "https://localhost:8443" + path,
+                    "https://localhost:8443" + PREFIX + path,
                     headers=headers,
                     data=json.dumps(data).encode() if data is not None else None,
                 )
@@ -173,6 +176,15 @@ def main():
                     return json.load(response)
 
             until(lambda: api("/api/v2/monitor/health"))
+            if PREFIX:
+                with request.urlopen("https://localhost:8443" + PREFIX + "/", context=context, timeout=12) as web:
+                    assert web.status == 200
+                    url = parse.urlsplit(web.geturl())
+                    assert url.scheme == "https" and url.hostname == "localhost"
+                    assert url.path.startswith(PREFIX + "/")
+                    assert "text/html" in web.headers.get("Content-Type", "")
+                    assert b"<html" in web.read().lower()
+                print("TRUSTED_HTTPS_AIRFLOW_UI_RESPONDS_AT_PREFIX")
             docker(
                 "exec",
                 NAME,
