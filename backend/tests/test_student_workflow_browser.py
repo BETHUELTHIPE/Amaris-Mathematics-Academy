@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import skipUnless
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.db import connections
 from django.test import LiveServerTestCase, override_settings
 from django.urls import reverse
@@ -25,6 +26,8 @@ class StudentWorkflowBrowserTests(LiveServerTestCase):
         from playwright.sync_api import expect, sync_playwright
 
         get_user_model().objects.create_superuser("browser-operator", password="qa-disposable-only-password")
+        teacher = get_user_model().objects.create_user("browser-tutor", first_name="Workflow", last_name="Tutor")
+        Group.objects.get_or_create(name="Tutors")[0].user_set.add(teacher)
         one = StudentRecord.objects.create(
             supabase_user_id=uuid.uuid4(),
             email="one@example.test",
@@ -74,6 +77,13 @@ class StudentWorkflowBrowserTests(LiveServerTestCase):
                 assert f"student={one.pk}" in response.url
                 assert response.headers.get("x-amaris-workflow-fragment") == "1"
                 expect(page.get_by_text("Inactive profile", exact=True)).to_be_visible()
+                expect(page.get_by_text("STEP 1", exact=True).first).to_be_visible()
+                expect(page.get_by_text("Workflow progress at a glance", exact=True)).to_be_visible()
                 expect(page.get_by_text("Browser Learner Two", exact=True)).to_have_count(0)
+                page.goto(self.live_server_url + reverse("admin:amaris_tutor_workflows"))
+                expect(page.get_by_text("Workflow Tutor", exact=True)).to_be_visible()
+                expect(page.get_by_text("STEP 3", exact=True).first).to_be_visible()
+                expect(page.get_by_text("Workflow progress at a glance", exact=True)).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             finally:
                 browser.close()
