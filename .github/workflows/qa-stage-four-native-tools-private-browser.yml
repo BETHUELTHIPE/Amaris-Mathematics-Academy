@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           for i in $(seq 1 24); do
-            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49036829996")"
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49038741159")"
             if [[ "$(jq -r .status <<<"$result")" == completed ]]; then
               test "$(jq -r .conclusion <<<"$result")" = success
               exit 0
@@ -84,7 +84,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Diagnose the real native Airflow landing and verify the same-origin sign-in
+      - name: Verify native Airflow using a disposable Viewer provisioned by its core UI companion
         run: |
           set -euo pipefail
           umask 077
