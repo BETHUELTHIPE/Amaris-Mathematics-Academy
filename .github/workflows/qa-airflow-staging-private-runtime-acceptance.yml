@@ -1,0 +1,153 @@
+name: Verify the real private ECS Airflow UI, scheduler and permissions
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-staging-private-runtime-acceptance.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Run a synthetic scheduled DAG and verify the private TLS UI and Viewer access
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-stage-ui"
+          "$RUNNER_TEMP/airflow-stage-ui/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-stage-ui/bin/python" -I -u - <<'PY'
+          import boto3,re,time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          aws=lambda n:boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=(aws(n) for n in ("ecs","ssm"))
+          service="amaris-staging-airflow-private"
+          def current():
+              rs=ecs.describe_services(cluster=cluster,services=[service])["services"]
+              if len(rs)!=1:return None
+              row=rs[0]
+              if (row["desiredCount"],row["runningCount"],row["pendingCount"])!=(1,1,0):return None
+              assert not row["loadBalancers"] and not row.get("serviceRegistries")
+              tasks=ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"]
+              if len(tasks)!=1:return None
+              t,=ecs.describe_tasks(cluster=cluster,tasks=tasks)["tasks"]
+              if t["healthStatus"]!="HEALTHY" or t["lastStatus"]!="RUNNING":return None
+              c,=t["containers"]
+              assert c["name"]=="airflow" and c["image"]=="110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend@sha256:ebcec8615f71873f7b396423f894581024506347017dec207a4a3f8d1b0147e5" and re.fullmatch("[0-9a-f]{64}",c["runtimeId"])
+              return t,c
+          for _ in range(90):
+              found=current()
+              if found:break
+              time.sleep(6)
+          else:raise RuntimeError("Approved private Airflow service never reached a stable healthy state")
+          t,c=found
+          node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[t["containerInstanceArn"]])["containerInstances"]
+          assert node["agentConnected"]
+          inner=r"""
+          set -eu
+          docker exec -i __DOCKER_ID__ python -u - <<'CHECK'
+          import base64,json,os,ssl,secrets,subprocess,time
+          from pathlib import Path
+          from urllib import request,error,parse
+          base="https://localhost:8443/airflow"
+          ca,=Path("/tmp").glob("amaris-ecs-airflow-runtime-*/local-ca.pem")
+          context=ssl.create_default_context(cafile=str(ca))
+          listeners=[line.split()[1] for line in Path("/proc/net/tcp").read_text().splitlines()[1:]
+                     if line.split()[3]=="0A" and line.split()[1].endswith(":20FB")]
+          assert listeners==["0100007F:20FB"]
+          def call(path,token=None,data=None):
+              h={"Content-Type":"application/json"}
+              if token:h["Authorization"]="Bearer "+token
+              req=request.Request(base+path,headers=h,data=json.dumps(data).encode() if data is not None else None)
+              with request.urlopen(req,context=context,timeout=12) as res:return json.load(res)
+          with request.urlopen(base+"/",context=context,timeout=15) as r:
+              assert r.status==200 and parse.urlsplit(r.geturl()).path.startswith("/airflow/")
+              assert b"<html" in r.read().lower()
+          print("LIVE_AIRFLOW_TLS_UI_ON_PRIVATE_LOOPBACK")
+          subject="stg-readonly-"+secrets.token_hex(8)
+          password=secrets.token_urlsafe(36)
+          dag="amaris_ecs_private_health"
+          endpoint="/api/v2/dags/"+dag
+          def command(*args):
+              r=subprocess.run(["python","-u","/app/ops/shared_airflow/ecs_task.py","cli",*args],
+                 timeout=55,capture_output=True)
+              if r.returncode:raise RuntimeError("Isolated CLI failed: "+args[0]+" "+args[1])
+          made=False
+          enabled=False
+          try:
+              command("users","create","--username",subject,"--firstname","Stage","--lastname","Viewer",
+                      "--role","Viewer","--email",subject+"@example.invalid","--password",password)
+              made=True
+              token=call("/auth/token",data={"username":subject,"password":password})["access_token"]
+              assert call(endpoint,token)["is_paused"]
+              for status,path,auth,body in ((401,endpoint,None,None),(403,endpoint+"/dagRuns",token,{"logical_date":None})):
+                  try:call(path,auth,body)
+                  except error.HTTPError as ex:assert ex.code==status
+                  else:raise AssertionError("An unauthenticated or read-only user was not denied")
+              print("AIRFLOW_ANONYMOUS_DENIED_AND_VIEWER_CANNOT_TRIGGER_JOBS")
+              command("dags","unpause",dag)
+              enabled=True
+              for _ in range(52):
+                  jobs=call(endpoint+"/dagRuns?limit=1&order_by=-start_date",token)["dag_runs"]
+                  if jobs and jobs[0]["state"]=="success" and jobs[0]["run_type"]=="scheduled":
+                      result=jobs[0]
+                      break
+                  time.sleep(3)
+              else:raise AssertionError("A successful synthetic scheduled run was not recorded")
+              tasks=call(endpoint+"/dagRuns/"+parse.quote(result["dag_run_id"],safe="")+"/taskInstances",token)
+              records=tasks.get("task_instances") or []
+              assert [(r["task_id"],r["state"]) for r in records]==[("smoke","success")]
+              print("LIVE_STAGING_SYNTHETIC_SCHEDULED_DAG_AND_TASK_VERIFIED")
+          finally:
+              try:
+                  if enabled:command("dags","pause",dag)
+              finally:
+                  if made:command("users","delete","--username",subject)
+              print("CANARY_PAUSED_AND_TEST_VIEWER_REMOVED")
+          CHECK
+          """.replace("__DOCKER_ID__",c["runtimeId"])
+          host=node["ec2InstanceId"]
+          cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=390,
+             Parameters={"commands":[inner],"executionTimeout":["360"]},
+             Comment="Verify exact dedicated Airflow task; synthetic DAG and disposable Viewer only")["Command"]["CommandId"]
+          for _ in range(125):
+              try:r=ssm.get_command_invocation(CommandId=cmd,InstanceId=host)
+              except ssm.exceptions.InvocationDoesNotExist:
+                  time.sleep(3);continue
+              if r["Status"] in ("Pending","InProgress","Delayed"):
+                  time.sleep(3);continue
+              out=r["StandardOutputContent"]
+              for line in out.splitlines():
+                  if line.startswith(("LIVE_AIRFLOW","AIRFLOW_ANONYMOUS","LIVE_STAGING","CANARY_")):print(line)
+              assert r["Status"]=="Success" and "LIVE_STAGING_SYNTHETIC_SCHEDULED_DAG_AND_TASK_VERIFIED" in out
+              assert "CANARY_PAUSED_AND_TEST_VIEWER_REMOVED" in out
+              assert current()[0]["taskArn"]==t["taskArn"]
+              print("NO_REAL_STUDENT_DATA_OR_EXTERNAL_EMAIL")
+              break
+          else:raise TimeoutError("Private Airflow acceptance did not finish")
+          PY
