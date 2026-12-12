@@ -84,6 +84,38 @@ jobs:
                         "health":("health check","unhealthy"),"replaced":("drain","scaling activity")}.items()
                         if any(w in why for w in words)]
                   print("WEB_TASK:",t["taskDefinitionArn"].rsplit("/",1)[1],t["desiredStatus"],t["lastStatus"],t.get("healthStatus"),t.get("stopCode",""),",".join(cats),[c.get("exitCode") for c in t.get("containers",[])])
+
+          try:
+              rows=ecs.list_service_deployments(cluster=cluster,service=svc["serviceName"],limit=5).get("serviceDeployments",[])
+              ids=[x["serviceDeploymentArn"] for x in rows]
+              if ids:
+                  for point in ecs.describe_service_deployments(serviceDeploymentArns=ids)["serviceDeployments"]:
+                      reason=point.get("statusReason","").lower()
+                      checked=[k for k in ("task", "failed","health","load balancer","circuit breaker","capacity","image","placement","essential container") if k in reason]
+                      print("HISTORICAL_DEPLOYMENT:",str(point.get("createdAt")),point["status"],",".join(checked))
+          except Exception as e:
+              print("HISTORY_READ_UNAVAILABLE:",type(e).__name__)
+          try:
+              revs=ecs.list_task_definitions(familyPrefix="amaris-ecs-staging-alb-web",sort="DESC",maxResults=4)["taskDefinitionArns"]
+              pair=[]
+              for rev in revs:
+                  td=ecs.describe_task_definition(taskDefinition=rev)["taskDefinition"]
+                  for c in td["containerDefinitions"]:
+                      if c["name"]=="cms" and any("map $http_host $amaris_staging_host" in s for s in c.get("command",[])):
+                          pair.append((rev,c.get("logConfiguration",{}).get("options",{})))
+              for rev,opt in pair:
+                  print("EXACT_FAILED_MAP_REVISION:",rev.rsplit("/",1)[1])
+                  if not opt.get("awslogs-group"):continue
+                  import time
+                  entries=boto3.client("logs",region_name=region).filter_log_events(logGroupName=opt["awslogs-group"],
+                         startTime=int((time.time()-1800)*1000),logStreamNamePrefix=opt.get("awslogs-stream-prefix","ecs")+"/cms/",limit=200)
+                  for ev in entries.get("events",[]):
+                      msg=ev["message"].lower()
+                      tags=[x for x in ("emerg","unknown directive","duplicate","invalid","permission denied","upstream","host not found","error","cannot","failed") if x in msg]
+                      if tags:
+                          print("CMS_LOG_EVENT_CLASSIFICATION:",ev["timestamp"],",".join(tags))
+          except Exception as e:
+              print("FAILED_REVISION_LOG_READ:",type(e).__name__)
           with urllib.request.urlopen("https://16.171.164.5/health/live/",timeout=12) as q:
               assert q.status == 200 and q.geturl() == "https://16.171.164.5/health/live/"
           print("STAGING_HTTPS_200")
