@@ -1,4 +1,4 @@
-import { getStudentIdentity } from "@/lib/auth";
+import { getVerifiedStudentAccessToken } from "@/lib/auth";
 import { boundedBody } from "@/lib/library-http";
 import { LibraryError } from "@/lib/library-api";
 import { requestStudentMathVault } from "@/lib/student-api";
@@ -38,8 +38,8 @@ async function requestVault(request: Request, props: Props, method: "GET" | "POS
     return error("Sign in to the student dashboard to view this file.", 403);
   }
   try {
-    const student = await getStudentIdentity();
-    if (!student?.emailVerified) return error("Sign in with your verified student account.", 401);
+    const token = await getVerifiedStudentAccessToken();
+    if (!token) return error("Sign in with your verified student account.", 401);
     const mime = request.headers.get("content-type")?.split(";")[0];
     if (method === "PUT" && mime !== "application/octet-stream" || method === "POST" && root && mime !== "application/json") {
       return error("Unsupported upload format.", 415);
@@ -51,7 +51,7 @@ async function requestVault(request: Request, props: Props, method: "GET" | "POS
     const route = root ? method === "GET" && offset ? `?offset=${offset}` : "" : parts.join("/") + "/";
     const res = await requestStudentMathVault(route, method, {
       body, contentType: body ? mime : undefined, range: watch ? request.headers.get("range") ?? undefined : undefined,
-      signal: request.signal,
+      signal: request.signal, token,
     });
     const output = new Headers(headers);
     for (const key of ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Retry-After"]) {
