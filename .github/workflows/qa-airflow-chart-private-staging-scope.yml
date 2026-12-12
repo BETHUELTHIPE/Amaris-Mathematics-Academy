@@ -1,0 +1,92 @@
+name: Verify private staging scope for dashboard reader
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-chart-private-staging-scope.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Validate exact network and execution role scope without any writes
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/chart-read"
+          "$RUNNER_TEMP/chart-read/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/chart-read/bin/python" -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          region, account, cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n): return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,iam,store,rds=(svc(n) for n in ("ecs","ec2","iam","ssm","rds"))
+          arns=[a for p in ecs.get_paginator("list_services").paginate(cluster=cluster) for a in p["serviceArns"]]
+          services=ecs.describe_services(cluster=cluster,services=arns)["services"]
+          web,=[s for s in services if s["serviceName"]=="amaris-web-staging-stateless"]
+          air,=[s for s in services if s["serviceName"]=="amaris-staging-airflow-private"]
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:54")
+          assert air["taskDefinition"].endswith("/amaris-staging-airflow-private:2")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          webnet=web["networkConfiguration"]["awsvpcConfiguration"]
+          airingress=air["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          def role(s):return ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"].get("executionRoleArn")
+          execution=role(web)
+          print("WEB_EXECUTION_ROLE:",execution)
+          print("OTHER_STAGING_SERVICES_SHARING_EXECUTION_ROLE:",[s["serviceName"] for s in services if s!=web and role(s)==execution])
+          task_defs=[a for p in ecs.get_paginator("list_task_definitions").paginate(status="ACTIVE") for a in p["taskDefinitionArns"]]
+          latest={}
+          for a in reversed(task_defs):
+              family=a.rsplit("/",1)[1].split(":")[0]
+              latest[family]=a
+          print("ACTIVE_LATEST_OTHER_TASK_DEFINITION_FAMILIES_SHARING_EXECUTION_ROLE:",[f for f,a in latest.items() if f!="amaris-ecs-staging-alb-web" and role({"taskDefinition":a})==execution])
+          named=iam.get_role(RoleName=execution.rsplit("/",1)[1])["Role"]
+          print("WEB_EXECUTION_ROLE_HAS_BOUNDARY:",bool(named.get("PermissionsBoundary")))
+          print("WEB_EXECUTION_ROLE_INLINE_POLICY_NAMES:",iam.list_role_policies(RoleName=named["RoleName"])["PolicyNames"])
+          print("WEB_EXECUTION_ROLE_MANAGED_POLICY_NAMES:",[x["PolicyName"] for x in iam.list_attached_role_policies(RoleName=named["RoleName"])["AttachedPolicies"]])
+          subnets=ec2.describe_subnets(SubnetIds=webnet["subnets"])["Subnets"]
+          vpc,={s["VpcId"] for s in subnets}
+          db,=[d for p in rds.get_paginator("describe_db_instances").paginate() for d in p["DBInstances"] if d["DBSubnetGroup"]["VpcId"]==vpc and d["Engine"]=="postgres" and "staging" in d["DBInstanceIdentifier"] and "amaris" in d["DBInstanceIdentifier"]]
+          assert not db["PubliclyAccessible"] and db["StorageEncrypted"]
+          print("TARGET_PRIVATE_AIRFLOW_RDS:",db["DBInstanceIdentifier"])
+          task_arns=ecs.list_tasks(cluster=cluster,serviceName=web["serviceName"])["taskArns"]
+          tasks=ecs.describe_tasks(cluster=cluster,tasks=task_arns)["tasks"]
+          allowed_enis={d["value"] for t in tasks for a in t["attachments"] for d in a["details"] if d["name"]=="networkInterfaceId"}
+          for g in webnet["securityGroups"]:
+              sg,=ec2.describe_security_groups(GroupIds=[g])["SecurityGroups"]
+              enis=ec2.describe_network_interfaces(Filters=[{"Name":"group-id","Values":[g]}])["NetworkInterfaces"]
+              exclusive=bool(enis) and {e["NetworkInterfaceId"] for e in enis}==allowed_enis
+              print("WEB_GROUP_SCOPE:",g,sg["GroupName"],"attached",len(enis),"only_web_tasks",exclusive,"shares_airflow_group",g in airingress)
+          for g in db["VpcSecurityGroups"]:
+              sg,=ec2.describe_security_groups(GroupIds=[g["VpcSecurityGroupId"]])["SecurityGroups"]
+              print("RDS_INGRESS_GROUP:",sg["GroupId"],"private_group_sources",sorted(x["GroupId"] for p in sg["IpPermissions"] if p.get("FromPort",0)==5432 for x in p.get("UserIdGroupPairs",[])))
+          parameter="/amaris/staging/airflow/dashboard-reader-url"
+          print("READER_PARAMETER_EXISTS:",bool(store.describe_parameters(ParameterFilters=[{"Key":"Name","Option":"Equals","Values":[parameter]}])["Parameters"]))
+          print("STAGING_SCOPE_VERIFIED_NO_WRITES")
+          PY
