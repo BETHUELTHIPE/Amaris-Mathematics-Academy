@@ -82,6 +82,9 @@ jobs:
           vol,=ec2.describe_volumes(VolumeIds=[root["Ebs"]["VolumeId"]])["Volumes"]
           print("SOURCE_VOLUME:",vol["Size"],vol["VolumeType"],"encrypted",vol["Encrypted"],"additional_volumes",len(old["BlockDeviceMappings"])-1)
           assert len(old["BlockDeviceMappings"])==1 and vol["VolumeType"] in ("gp2","gp3")
+          image_root,=[v for v in image["BlockDeviceMappings"] if v["DeviceName"]==image["RootDeviceName"]]
+          root_size=max(vol["Size"],image_root["Ebs"]["VolumeSize"])
+          print("REPLACEMENT_ROOT_SIZE_GIB:",root_size)
           app,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
           assert (app["desiredCount"],app["runningCount"],app["pendingCount"])==(2,2,0)
           for entry in app["loadBalancers"]:
@@ -99,8 +102,8 @@ jobs:
                                     "AssociatePublicIpAddress":False,"DeleteOnTermination":True}],
               "MetadataOptions":{"HttpTokens":"required","HttpEndpoint":"enabled",
                                  "HttpPutResponseHopLimit":old["MetadataOptions"]["HttpPutResponseHopLimit"]},
-              "BlockDeviceMappings":[{"DeviceName":old["RootDeviceName"],"Ebs":{
-                  "VolumeSize":vol["Size"],"VolumeType":"gp3","Encrypted":True,"DeleteOnTermination":True}}],
+              "BlockDeviceMappings":[{"DeviceName":image["RootDeviceName"],"Ebs":{
+                  "VolumeSize":root_size,"VolumeType":"gp3","Encrypted":True,"DeleteOnTermination":True}}],
               "TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"amaris-ecs-staging-public-8gib"},
                    {"Key":"AmarisReplacement","Value":"staging-public-8gib-20261212"}]}],
           }
