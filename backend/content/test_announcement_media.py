@@ -162,7 +162,8 @@ class MarketingMediaTests(TestCase):
         self.assertEqual(asset.title, "Existing")
         self.assertEqual(AnnouncementMedia.objects.count(), 1)
 
-    def test_superuser_can_create_change_and_delete_pdf(self):
+    @patch("content.admin.upload_ready", return_value=True)
+    def test_superuser_can_create_change_and_delete_pdf(self, storage_ready):
         self.client.force_login(self.admin)
         with TemporaryDirectory() as media_root:
             with override_settings(MEDIA_ROOT=media_root):
@@ -180,7 +181,8 @@ class MarketingMediaTests(TestCase):
                     },
                     secure=True,
                 )
-                self.assertEqual(add.status_code, 302)
+                self.assertEqual(add.status_code, 302, add.context["adminform"].form.errors if add.context else None)
+                storage_ready.assert_called_once()
                 asset = AnnouncementMedia.objects.get(title="Marketing guide")
                 change = self.client.post(
                     reverse("admin:content_announcementmedia_change", args=[asset.pk]),
