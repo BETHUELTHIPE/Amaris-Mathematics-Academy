@@ -1,0 +1,125 @@
+name: Verify authenticated staging Valkey recovery from both web replicas without switching traffic
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-private-valkey-web-reachability.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify strict TLS, authentication and isolated synthetic roundtrip on both existing web tasks
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/valkey-web-probe"
+          "$RUNNER_TEMP/valkey-web-probe/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/valkey-web-probe/bin/python" -u - <<'PY'
+          import base64,boto3,ipaddress,json,re,subprocess,tempfile,time,uuid
+          from pathlib import Path
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=(svc(n) for n in ("ecs","ssm"))
+          services=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-singleton-jobs"])["services"]
+          state={s["serviceName"]:s for s in services}
+          web=state["amaris-web-staging-stateless"]
+          assert web["taskDefinition"].endswith(":55") and (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          assert state["amaris-staging-singleton-jobs"]["taskDefinition"].endswith(":15")
+          values=json.loads(ssm.get_parameter(Name="/amaris/staging/valkey-recovery/v1/candidate",WithDecryption=True)["Parameter"]["Value"])
+          ip=values["host"]
+          assert ipaddress.ip_address(ip).is_private and values["port"]==6379 and re.fullmatch(r"[0-9a-f]{64}",values["password"])
+          assert values["ca"].startswith("-----BEGIN CERTIFICATE-----")
+          ca=base64.b64encode(values["ca"].encode()).decode()
+          def call(i,script):
+              ref=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=40,
+                 Parameters={"commands":[script],"executionTimeout":["33"]},Comment="Verify authenticated staging Valkey from exact healthy ECS web replica")["Command"]["CommandId"]
+              for _ in range(24):
+                  try: out=ssm.get_command_invocation(CommandId=ref,InstanceId=i)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if out["Status"] not in ("Pending","InProgress","Delayed"):return out
+                  time.sleep(2)
+              raise TimeoutError("staging probe timed out")
+          ids=ecs.list_tasks(cluster=cluster,serviceName="amaris-web-staging-stateless")["taskArns"]
+          assert len(ids)==2
+          for i,task in enumerate(ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"],1):
+              assert task["healthStatus"]=="HEALTHY"
+              c,=[c for c in task["containers"] if c["name"]=="backend"]
+              rid=c["runtimeId"]
+              assert re.fullmatch(r"[a-f0-9]{64}",rid)
+              host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+              instance=host["ec2InstanceId"]
+              name="/run/amaris-valkey-proof-"+uuid.uuid4().hex
+              try:
+                  setup=call(instance,f"set -eu; umask 077; mkdir {name}; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out {name}/key.pem 2>/dev/null; openssl pkey -in {name}/key.pem -pubout")
+                  assert setup["Status"]=="Success" and setup["StandardOutputContent"].startswith("-----BEGIN PUBLIC KEY-----")
+                  with tempfile.TemporaryDirectory() as t:
+                      key=Path(t)/"proof.pub"
+                      key.write_text(setup["StandardOutputContent"])
+                      cipher=subprocess.check_output(["openssl","pkeyutl","-encrypt","-pubin","-inkey",str(key),"-pkeyopt","rsa_padding_mode:oaep","-pkeyopt","rsa_oaep_md:sha256"],input=values["password"].encode(),stderr=subprocess.DEVNULL)
+                  enc=base64.b64encode(cipher).decode()
+                  script=r"""
+          set -eu
+          probe="__PROBE__"
+          trap 'rm -rf "$probe"' EXIT
+          printf '%s' "__ENVELOPE__" | base64 -d | openssl pkeyutl -decrypt -inkey "$probe/key.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 > "$probe/secret"
+          chmod 0600 "$probe/secret"
+          timeout 20 docker exec -i __CONTAINER__ python -c '
+          import base64,redis,sys,tempfile,uuid
+          password=sys.stdin.read().strip()
+          cert=base64.b64decode("__CA__")
+          with tempfile.NamedTemporaryFile() as f:
+              f.write(cert);f.flush()
+              cfg=dict(host="__IP__",port=6379,db=15,ssl=True,ssl_cert_reqs="required",ssl_check_hostname=True,ssl_ca_certs=f.name,socket_timeout=4,socket_connect_timeout=4)
+              try:
+                  redis.Redis(**cfg).ping()
+              except redis.AuthenticationError:pass
+              else:raise AssertionError("Unauthenticated broker access")
+              r=redis.Redis(password=password,**cfg)
+              assert r.ping()
+              name="amaris:staging:synthetic:recovery:"+uuid.uuid4().hex
+              # Only one fresh expiring key in the separate test database; no Celery worker.
+              try:
+                  assert r.set(name,b"synthetic",ex=75,nx=True)
+                  assert r.get(name)==b"synthetic" and 0<r.ttl(name)<=75
+              finally:r.delete(name)
+              print("PRIVATE_AUTHENTICATED_STAGING_BROKER_ROUNDTRIP_VERIFIED")
+          ' < "$probe/secret"
+          """.replace("__PROBE__",name).replace("__ENVELOPE__",enc).replace("__CONTAINER__",rid).replace("__CA__",ca).replace("__IP__",ip)
+                  answer=call(instance,script)
+                  if answer["Status"]!="Success":
+                      error=answer.get("StandardErrorContent","")
+                      print("BROKER_WEB_PROBE_CATEGORY",answer["Status"],[e for e in (
+                            "AuthenticationError","ConnectionError","Certificate","TimeoutError","PermissionError","AssertionError") if e in error])
+                  assert answer["Status"]=="Success" and "PRIVATE_AUTHENTICATED_STAGING_BROKER_ROUNDTRIP_VERIFIED" in answer["StandardOutputContent"]
+                  print("BROKER_WEB_REPLICA_CERT_AUTH_AND_SYNTHETIC_KEY_VERIFIED",i)
+              finally:
+                  call(instance,"rm -rf "+name)
+          print("BOTH_STAGING_REPLICAS_VERIFIED;NO_TRAFFIC_CUTOVER;NO_WORKER_RECONNECTED")
+          PY
