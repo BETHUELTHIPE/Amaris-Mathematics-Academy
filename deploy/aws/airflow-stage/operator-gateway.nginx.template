@@ -16,7 +16,9 @@ location = /__amaris_airflow_operator_gate {
 }
 
 # Execution APIs are not part of the operator portal.
+location = /airflow/execution { return 404; }
 location ^~ /airflow/execution/ { return 404; }
+location = /airflow { return 308 /airflow/; }
 
 location /airflow/ {
     auth_request /__amaris_airflow_operator_gate;
@@ -36,6 +38,10 @@ location /airflow/ {
     proxy_set_header X-Remote-User "";
     proxy_cookie_flags ~ secure samesite=lax;
     proxy_cookie_path / /airflow/;
+    # FAB may redirect to the origin root after a successful sign-in.
+    # Rewrite only same-origin roots. Do not rewrite arbitrary redirect targets.
+    proxy_redirect ~^https://localhost:8443/(?:airflow)?$ /airflow/;
+    proxy_redirect ~^/(?:airflow)?$ /airflow/;
     proxy_redirect https://localhost:8443/airflow/ /airflow/;
     proxy_redirect https://__AIRFLOW_TASK_PRIVATE_IP__:8443/airflow/ /airflow/;
     proxy_hide_header Cache-Control;
@@ -45,8 +51,4 @@ location /airflow/ {
     proxy_read_timeout 25s;
 }
 
-# Define $amaris_native_airflow_cookies at http scope from ONLY cookie names
-# verified against the exact Airflow FAB login build. Empty is the safe default.
-# Define $amaris_native_airflow_authorization from a restricted Bearer-token
-# shape only after the exact native Airflow browser flow proves it requires one.
-# Leave it empty by default. Never forward Basic auth or all browser cookies.
+# Include native-airflow-cookies.nginx.template at http scope. Keep incoming Authorization disabled.
