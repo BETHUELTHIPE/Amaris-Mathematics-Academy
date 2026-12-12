@@ -89,8 +89,32 @@ jobs:
           for v in ec2.describe_instance_types(InstanceTypes=sorted(candidates))["InstanceTypes"]:
               print("TYPE_MEMORY:", v["InstanceType"], v["MemoryInfo"]["SizeInMiB"], v["VCpuInfo"]["DefaultVCpus"],
                     ",".join(v["ProcessorInfo"]["SupportedArchitectures"]))
+
+          services = [a for p in ecs.get_paginator("list_services").paginate(cluster=cluster) for a in p["serviceArns"]]
+          web, = [s for start in range(0, len(services), 10)
+                  for s in ecs.describe_services(cluster=cluster, services=services[start:start+10])["services"]
+                  if s["serviceName"] == "amaris-web-staging-stateless"]
+          print("WEB_PLACEMENT:", json.dumps({
+              "constraint_types": [x["type"] for x in web.get("placementConstraints", [])],
+              "deployment_limits": {k: web["deploymentConfiguration"].get(k)
+                                    for k in ("minimumHealthyPercent", "maximumPercent")},
+              "load_balancer_configured": bool(web.get("loadBalancers")),
+              "deployment_controller": web.get("deploymentController", {}).get("type"),
+          }, sort_keys=True))
+          public_stage = "16.171.164.5"
+          for host in hosts:
+              i = instances[host["ec2InstanceId"]]
+              is_stage_ip = i.get("PublicIpAddress") == public_stage
+              task_ids = [a for p in ecs.get_paginator("list_tasks").paginate(
+                  cluster=cluster, containerInstance=host["containerInstanceArn"], desiredStatus="RUNNING"
+              ) for a in p["taskArns"]]
+              tasks = ecs.describe_tasks(cluster=cluster, tasks=task_ids)["tasks"] if task_ids else []
+              print("HOST_RESTART_IMPACT:", json.dumps({"az": i["Placement"]["AvailabilityZone"],
+                  "matches_known_public_staging_ip": is_stage_ip,
+                  "workloads": sorted(t["group"].split(":", 1)[-1] for t in tasks if t.get("lastStatus") == "RUNNING"),
+              }, sort_keys=True))
           pricing = boto3.client("pricing", region_name="us-east-1")
-          preferred = {"t4g.large", "t4g.xlarge", "m7g.xlarge", "r7g.large"}
+          preferred = {"t4g.medium", "t4g.large", "t4g.xlarge", "m7g.xlarge", "r7g.large"}
           for size in sorted(preferred | {i["InstanceType"] for i in instances.values()}):
               filters = {"regionCode": region, "instanceType": size, "tenancy": "Shared", "operatingSystem": "Linux",
                          "preInstalledSw": "NA", "capacitystatus": "Used"}
