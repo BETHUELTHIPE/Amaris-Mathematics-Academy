@@ -1,0 +1,97 @@
+name: Prepare the staging web candidate with verified private monitor URLs and CloudWatch
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-monitor-route-web-candidate.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-monitor-logging-candidates, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Register only the three private monitor URLs on the verified logging candidate
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-routes"
+          "$RUNNER_TEMP/monitor-routes/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-routes/bin/python" -u - <<'PY'
+          import boto3,copy,ipaddress
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2=(svc(n) for n in ("ecs","ec2"))
+          web="amaris-web-staging-stateless"
+          tools="amaris-staging-private-native-monitors-v1"
+          services={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=[web,tools])["services"]}
+          assert set(services)=={web,tools}
+          assert services[web]["taskDefinition"].endswith(":56") and (services[web]["runningCount"],services[web]["desiredCount"],services[web]["pendingCount"])==(2,2,0)
+          assert (services[tools]["runningCount"],services[tools]["desiredCount"],services[tools]["pendingCount"])==(1,1,0)
+          t,=ecs.list_tasks(cluster=cluster,serviceName=tools,desiredStatus="RUNNING")["taskArns"]
+          support,=ecs.describe_tasks(cluster=cluster,tasks=[t])["tasks"]
+          assert {c["name"] for c in support["containers"]}=={"grafana","prometheus","flower","discovery"}
+          node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[support["containerInstanceArn"]])["containerInstances"]
+          host,=[v for r in ec2.describe_instances(InstanceIds=[node["ec2InstanceId"]])["Reservations"] for v in r["Instances"]]
+          private=ipaddress.IPv4Address(host["PrivateIpAddress"])
+          assert private.is_private and not private.is_loopback
+          webgroup,=services[web]["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          groups=[g["GroupId"] for g in host["SecurityGroups"]]
+          native,=[g for g in ec2.describe_security_groups(GroupIds=groups)["SecurityGroups"] if g["GroupName"]=="amaris-staging-native-monitor-host-access-v1"]
+          allowed={(r["FromPort"],r["ToPort"],g["GroupId"]) for r in native["IpPermissions"] if r["IpProtocol"]=="tcp" for g in r.get("UserIdGroupPairs",[])}
+          assert allowed=={(p,p,webgroup) for p in (3000,5555,9090)}
+          assert not any(r.get(k) for r in native["IpPermissions"] for k in ("IpRanges","Ipv6Ranges","PrefixListIds"))
+          old=ecs.describe_task_definition(taskDefinition="amaris-staging-admin-log-web-candidate:1")["taskDefinition"]
+          actual=ecs.describe_task_definition(taskDefinition=services[web]["taskDefinition"])["taskDefinition"]
+          keys=set(ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members)-{"tags"}
+          before={k:copy.deepcopy(v) for k,v in old.items() if k in keys}
+          baseline={k:copy.deepcopy(v) for k,v in actual.items() if k in keys}
+          restored=copy.deepcopy(before)
+          restored["family"]=baseline["family"]
+          for planned,live in zip(restored["containerDefinitions"],baseline["containerDefinitions"]):planned["logConfiguration"]=live["logConfiguration"]
+          assert restored==baseline,"Logging-only candidate is stale or no longer exact"
+          new=copy.deepcopy(before)
+          new["family"]="amaris-staging-admin-3-native-logs-web-shadow"
+          backend,=[c for c in new["containerDefinitions"] if c["name"]=="backend"]
+          ports={"MONITORING_GRAFANA_URL":3000,"MONITORING_PROMETHEUS_URL":9090,"MONITORING_FLOWER_URL":5555}
+          env={entry["name"]:entry["value"] for entry in backend["environment"]}
+          assert env.get("MONITORING_CONSOLE_ENABLED","").lower() in {"true","1"}
+          original_env=copy.deepcopy(backend["environment"])
+          for k,p in ports.items():
+              item,=[e for e in backend["environment"] if e["name"]==k]
+              item["value"]=f"http://{private}:{p}"
+          reverted=copy.deepcopy(new)
+          reverted["family"]=before["family"]
+          next(x for x in reverted["containerDefinitions"] if x["name"]=="backend")["environment"]=original_env
+          assert reverted==before
+          registered=ecs.register_task_definition(**new,tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"no-traffic-yet"}])["taskDefinition"]
+          assert {k:v for k,v in registered.items() if k in keys}==new
+          assert ecs.describe_services(cluster=cluster,services=[web])["services"][0]["taskDefinition"]==services[web]["taskDefinition"]
+          print("STAGING_THREE_NATIVE_ROUTES_AND_LOGGING_CANDIDATE_PREPARED",registered["taskDefinitionArn"].rsplit("/",1)[-1])
+          print("STAGING_LIVE_WEB_NOT_DEPLOYED_AIRFLOW_ROUTE_REMAINS_SEPARATE")
+          PY
