@@ -12,7 +12,7 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
 
-from ops.shared_airflow.workflow_catalog import evidence, steps
+from ops.shared_airflow.workflow_catalog import add_stage_totals, evidence, steps
 
 from .library_models import LibraryResource
 from .models import Enrollment, LiveClassBooking, Payment, StudentRecord, VideoRequest
@@ -395,7 +395,7 @@ def render_student_workflows(site, request, stream=None, *, airflow_ui_url=""):
         {
             **({} if fragment else site.each_context(request)),
             "title": active.title if active else "Student workflow trackers",
-            "sections": sections,
+            "sections": add_stage_totals(sections),
             "overview_url": base_url + suffix,
             "unfiltered_url": base_url,
             "student_id": student_id,
