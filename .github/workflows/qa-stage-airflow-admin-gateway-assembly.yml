@@ -1,0 +1,92 @@
+name: Inspect the exact staging Django gateway assembly contract
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-airflow-admin-gateway-assembly.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-gateway-assembly-readback, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Identify how the current CMS gateway loads routes without reading secrets or changing the service
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/air-gateway-readback"
+          "$RUNNER_TEMP/air-gateway-readback/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/air-gateway-readback/bin/python" -u - <<'PY'
+          import boto3,re,time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def client(n):return boto3.client(n,region_name=region)
+          assert client("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=(client(n) for n in ("ecs","ssm"))
+          web="amaris-web-staging-stateless"
+          service,=ecs.describe_services(cluster=cluster,services=[web])["services"]
+          assert service["taskDefinition"].endswith(":56") and (service["runningCount"],service["pendingCount"])==(2,0)
+          ref=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          cms,=[c for c in ref["containerDefinitions"] if c["name"]=="cms"]
+          known=("nginx.conf","conf.d","envsubst","listen 8080","location /airflow","/health/","startup")
+          value=" ".join(cms.get("entryPoint",[])+cms.get("command",[]))
+          print("LIVE_CMS_GATEWAY_CUSTOM_COMMAND",bool(value),[x for x in known if x in value])
+          print("LIVE_CMS_GATEWAY_MOUNT_COUNTS",len(cms.get("mountPoints",[])),len(ref.get("volumes",[])))
+          print("LIVE_CMS_GATEWAY_ENV_NAMES",[v["name"] for v in cms.get("environment",[])])
+          names=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
+          targets=ecs.describe_tasks(cluster=cluster,tasks=names)["tasks"]
+          assert len(targets)==2
+          for item in targets:
+              c,=[c for c in item["containers"] if c["name"]=="cms"]
+              runtime=c["runtimeId"]
+              assert re.fullmatch("[a-f0-9]{64}",runtime)
+              node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[item["containerInstanceArn"]])["containerInstances"]
+              script=r"""
+          set -eu
+          docker exec __CID__ /bin/sh -c '
+            if command -v nginx >/dev/null 2>&1; then
+              nginx -V 2>&1 | grep -q with-http_auth_request_module
+              echo GATEWAY_CMS_AUTH_REQUEST_MODULE_AVAILABLE
+            fi
+            test ! -f /etc/nginx/conf.d/default.conf || echo GATEWAY_CMS_DEFAULT_CONF_PRESENT
+            test ! -f /etc/nginx/nginx.conf || echo GATEWAY_CMS_MAIN_CONF_PRESENT
+            if grep -qs "location .*airflow" /etc/nginx/conf.d/default.conf /etc/nginx/nginx.conf; then echo GATEWAY_CMS_AIRFLOW_LOCATION_PRESENT; fi
+          '
+          """.replace("__CID__",runtime)
+              i=node["ec2InstanceId"]
+              req=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=32,
+                 Parameters={"commands":[script],"executionTimeout":["24"]},Comment="Inspect only presence of expected staging CMS module and config paths")["Command"]["CommandId"]
+              for _ in range(15):
+                  try:out=ssm.get_command_invocation(CommandId=req,InstanceId=i)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if out["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+                  for line in out["StandardOutputContent"].splitlines():
+                      if line.startswith("GATEWAY_CMS_"):print(line)
+                  assert out["Status"]=="Success"
+                  break
+              else:raise TimeoutError("CMS gateway inventory not available")
+          PY
