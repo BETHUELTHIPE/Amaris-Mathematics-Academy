@@ -51,6 +51,14 @@ jobs:
           ecs,elb,waf=(boto3.client(x,region_name=rg) for x in ("ecs","elbv2","wafv2"))
           svc,=ecs.describe_services(cluster=cl,services=["amaris-web-staging-stateless"])["services"]
           td=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+
+          for c in td["containerDefinitions"]:
+              if c["name"]=="cms":
+                  for field in ("command","entryPoint","environment","secrets","mountPoints","image"):
+                      piece=json.dumps(c.get(field,[]))
+                      print("CMS_ORIGIN_WIRING:",field,"old_ip_count",piece.count("16.171.164.5"),
+                            "nginx_set_header",piece.count("proxy_set_header"),"nginx_config",piece.count("nginx.conf"),
+                            "size",len(piece))
           for c in td["containerDefinitions"]:
               for x in c.get("environment",[]):
                   k=x["name"]
