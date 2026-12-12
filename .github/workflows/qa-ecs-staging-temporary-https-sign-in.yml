@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           CHROME="$(command -v google-chrome || command -v chromium)"
           export CHROME
-          python -I -u - <<'PY'
+          python -u - <<'PY'
           import json, os, secrets, urllib.request, urllib.error, re
           from urllib.parse import urlsplit
           from playwright.sync_api import sync_playwright
