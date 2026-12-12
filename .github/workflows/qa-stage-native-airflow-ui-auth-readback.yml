@@ -64,7 +64,7 @@ jobs:
           set -eu
           timeout 20 docker exec -i __CONTAINER__ python -u - <<'NATIVE'
           from pathlib import Path
-          import re,urllib.request
+          import re,urllib.request,urllib.error,ssl,subprocess
           src=Path("/app/ops/shared_airflow/ecs_task.py").read_text()
           print("AIRFLOW_SOURCE_LOOPBACK_ONLY:",bool(re.search(r"127\.0\.0\.1|localhost",src)))
           print("AIRFLOW_NATIVE_UI_CONFIG_REFERENCES:",[k for k in ("AUTH_MANAGER","SIMPLE_AUTH_MANAGER_ALL_ADMINS","SIMPLE_AUTH_MANAGER_USERS","BASE_URL","api-server") if k in src])
@@ -77,15 +77,34 @@ jobs:
           ports=sorted(set(ports))
           assert len(ports)<=6
           print("AIRFLOW_LOCAL_UI_LISTENERS:",ports)
-          for port in ports:
+          # Establish identity against the certificate trusted by the task's own health check.
+          print("AIRFLOW_LOCAL_SERVICE_HEALTH:",subprocess.run(
+              ["python","/app/ops/shared_airflow/ecs_task.py","health"],capture_output=True,timeout=8).returncode)
+          import os
+          match=sorted(set(re.findall(r"""['"](/[^'" ]+\.(?:crt|pem))['"]""",src)))
+          certs=[p for p in match if p.endswith(".crt") or ("cert" in p and "key" not in p)]
+          context=None
+          for cert in certs:
+              if os.path.isfile(cert):
+                  try:
+                      context=ssl.create_default_context(cafile=cert)
+                      break
+                  except (OSError,ssl.SSLError):continue
+          print("AIRFLOW_LOCAL_UI_CA_FROM_HEALTH_SOURCE:",bool(context))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+          for port in [p for p in ports if p==8443]:
            for path in ("/api/v2/monitor/health","/","/auth/login"):
+              # Local-only checks use the already-present private certificate, if discoverable.
+              # If not, the normal certificate verification stays on and an untrusted issuer is reported.
               try:
-                  with urllib.request.urlopen(f"http://127.0.0.1:{port}"+path,timeout=1.5) as resp:
+                  opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=context))
+                  with opener.open(f"https://127.0.0.1:{port}"+path,timeout=2) as resp:
                       content=resp.read(4096).lower()
                       print("AIRFLOW_LOCAL_UI:",port,path,resp.status,"html","text/html" in resp.headers.get("Content-Type",""),
                            "airflow_marker",b"airflow" in content)
               except Exception as e:
-                  print("AIRFLOW_LOCAL_UI:",port,path,getattr(e,"code",type(e).__name__))
+                  print("AIRFLOW_LOCAL_UI:",port,path,getattr(e,"code",type(e).__name__),type(getattr(e,"reason",None)).__name__)
           NATIVE
           """.replace("__CONTAINER__",rid)
           i=host["ec2InstanceId"]
@@ -97,7 +116,7 @@ jobs:
               if out["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
               assert out["Status"]=="Success"
               for x in out["StandardOutputContent"].splitlines():
-                  if x.startswith(("AIRFLOW_SOURCE_","AIRFLOW_NATIVE_UI_","AIRFLOW_LOCAL_UI")):print(x)
+                  if x.startswith(("AIRFLOW_SOURCE_","AIRFLOW_NATIVE_UI_","AIRFLOW_LOCAL_UI","AIRFLOW_LOCAL_SERVICE_HEALTH:")):print(x)
               break
           else:raise TimeoutError("read-only Airflow check")
           PY
