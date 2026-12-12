@@ -1,15 +1,16 @@
 """Admin browser acceptance of scoped read-only student workflow monitoring."""
 import os
 import uuid
+from unittest import skipUnless
 
 from django.contrib.auth import get_user_model
 from django.test import LiveServerTestCase, override_settings
 from django.urls import reverse
-from playwright.sync_api import expect, sync_playwright
 
 from content.models import StudentRecord
 
 
+@skipUnless(os.environ.get("CHROME"), "Chrome is provided by the dedicated browser QA job")
 @override_settings(
     AIRFLOW_UI_ENABLED=True,
     AIRFLOW_UI_URL="https://ops.example.test/airflow/",
@@ -19,6 +20,8 @@ from content.models import StudentRecord
 )
 class StudentWorkflowBrowserTests(LiveServerTestCase):
     def test_filter_persists_in_fresh_fragment_and_airflow_link_stays_separate(self):
+        from playwright.sync_api import expect, sync_playwright
+
         get_user_model().objects.create_superuser("browser-operator", password="qa-disposable-only-password")
         one = StudentRecord.objects.create(
             supabase_user_id=uuid.uuid4(),
