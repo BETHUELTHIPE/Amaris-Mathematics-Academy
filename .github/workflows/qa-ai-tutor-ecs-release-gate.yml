@@ -1,0 +1,161 @@
+name: AI Tutor ECS release gates (isolated ARM builds and end-to-end)
+on:
+  push:
+    branches: [qa/ai-tutor-ecs-release-gate-20261212]
+permissions: {contents: read}
+jobs:
+  connected-classroom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {viewport: '390', ncv: '1'}
+          - {viewport: '1440', ncv: '0'}
+    services:
+      pg:
+        image: postgres:17
+        env:
+          POSTGRES_DB: amaris
+          POSTGRES_USER: amaris
+          POSTGRES_PASSWORD: isolated-only
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U amaris" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      AMARIS_E2E_PROGRESS: '1'
+      AMARIS_E2E_NCV: ${{ matrix.ncv }}
+      AMARIS_E2E_VIEWPORT: ${{ matrix.viewport }}
+      AMARIS_E2E_RELEASE: '1'
+      AMARIS_E2E_LIVE_MONITOR: '1'
+      AMARIS_MATH_TUTOR_PRESENCE_ENABLED: 'true'
+      AMARIS_E2E_LOCAL: '1'
+      DJANGO_DEBUG: 'true'
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql://amaris:isolated-only@127.0.0.1:5432/amaris
+      DATABASE_CONN_MAX_AGE: '0'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      SUPABASE_URL: http://127.0.0.1:3002
+      SUPABASE_PUBLISHABLE_KEY: fixture-public-key-no-real-service
+      SITE_URL: http://127.0.0.1:3000
+      AMARIS_MATH_TUTOR_ENABLED: 'true'
+      AMARIS_MATH_ACTIVITY_ENABLED: 'true'
+      AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED: 'true'
+      AMARIS_MATH_TUTOR_API_KEY: no-provider-synthetic-fixture
+      AMARIS_MATH_TUTOR_SPEECH_MODEL: gpt-realtime-2.1-mini
+      AMARIS_MATH_TUTOR_S3_BUCKET: classroom-fixture-only
+      AWS_EC2_METADATA_DISABLED: 'true'
+      CMS_API_URL: http://127.0.0.1:3001/api/v1
+      E2E_SYNTHETIC_STUDENT: 'false'
+      E2E_SYNTHETIC_WORKFLOWS: 'false'
+      CSP_REPORT_ONLY: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: web, ref: "${{ github.sha }}", persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {path: api, ref: eb69291dbf45587216c51243091db1243bc13a82}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: api/backend/requirements.txt
+      - name: Install app, emulator and browser test dependencies; no secrets passed
+        run: |
+          python -m pip install -r api/backend/requirements.txt -r web/frontend/e2e/requirements.txt 'moto[server]==5.1.22'
+          python -m playwright install --with-deps chromium
+          cd web/frontend
+          npm ci --include=dev
+          node --experimental-strip-types --test e2e/private_upstream.test.mts
+          node --test tests/math-tutor-presence.test.mjs tests/math-media-auth.test.mjs
+          npm run typecheck
+      - name: Test real app-to-app calls in loopback network and disposable data only
+        run: |
+          set -euo pipefail
+          python api/backend/manage.py migrate --noinput
+          python api/backend/manage.py collectstatic --noinput --verbosity 0
+          export PYTHONPATH="$PWD/api/backend"
+          python -u web/frontend/e2e/math_classroom_fullstack_boot.py >/tmp/amaris-classroom-api.log 2>&1 & api=$!
+          # The local workerd runtime does not inherit arbitrary host process.env values.
+          printf 'SUPABASE_URL=%s\nSUPABASE_PUBLISHABLE_KEY=%s\nSITE_URL=%s\nCMS_API_URL=%s\n' "$SUPABASE_URL" "$SUPABASE_PUBLISHABLE_KEY" "$SITE_URL" "$CMS_API_URL" > web/frontend/.dev.vars
+          (cd web/frontend && exec npm run dev:ci) >/tmp/amaris-classroom-web.log 2>&1 & web=$!
+          trap 'rc=$?; if [ "$rc" != 0 ]; then tail -100 /tmp/amaris-classroom-api.log; tail -100 /tmp/amaris-classroom-web.log; fi; kill "$api" "$web" 2>/dev/null || true' EXIT
+          for p in 3001 3000; do
+            for n in {1..50}; do
+              if curl -sS --max-time 4 "http://127.0.0.1:$p/" >/dev/null 2>&1; then break; fi
+              if [ "$n" = 50 ]; then exit 1; fi
+              sleep 2
+            done
+          done
+          python -u web/frontend/e2e/math_classroom_fullstack.py
+
+  verify-native-ecs-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions: {contents: read}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {layer: backend, sha: eb69291dbf45587216c51243091db1243bc13a82, dockerfile: backend/Dockerfile, context: backend, port: 8000, health: /health/live/}
+          - {layer: frontend, sha: "${{ github.sha }}", dockerfile: deploy/aws/frontend.Dockerfile, context: frontend, port: 3000, health: /health/ready/}
+    env:
+      TARGET_SHA: ${{ matrix.sha }}
+      TARGET_LAYER: ${{ matrix.layer }}
+      TARGET_PORT: ${{ matrix.port }}
+      TARGET_HEALTH: ${{ matrix.health }}
+      BUILD_FILE: ${{ matrix.dockerfile }}
+      BUILD_CONTEXT: ${{ matrix.context }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Build exact ECS image on ARM64, never push it
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          args=()
+          if [[ "$TARGET_LAYER" == frontend ]]; then
+            args+=(--build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5)
+          fi
+          docker build -f "$BUILD_FILE" --label "org.opencontainers.image.revision=$TARGET_SHA" "${args[@]}" -t "amaris-ecs-qa-$TARGET_LAYER:local" "$BUILD_CONTEXT"
+          test "$(docker image inspect "amaris-ecs-qa-$TARGET_LAYER:local" --format '{{.Architecture}}')" = arm64
+          docker image inspect "amaris-ecs-qa-$TARGET_LAYER:local" --format '{{.Id}}'
+      - name: Require existing ECS container scan gate
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-ecs-qa-${{ matrix.layer }}:local
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - name: Boot the local image and check HTTP health without any AWS or AI secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$TARGET_LAYER" == backend ]]; then
+            args+=(-e DJANGO_DEBUG=true -e ENVIRONMENT=development -e DJANGO_ALLOWED_HOSTS=127.0.0.1 -e DATABASE_URL=sqlite:///tmp/amaris-ci.sqlite3)
+          fi
+          cid="$(docker run -d -p "127.0.0.1:18080:$TARGET_PORT" "${args[@]}" "amaris-ecs-qa-$TARGET_LAYER:local")"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs --tail 30 "$cid"; fi; docker rm -f "$cid" >/dev/null; exit "$rc"' EXIT
+          for n in $(seq 1 50); do
+            if curl -fsS --max-time 3 "http://127.0.0.1:18080$TARGET_HEALTH" >/tmp/amaris-health.json; then
+              echo "LOCAL_ARM64_HTTP_BOOT_OK $TARGET_LAYER $TARGET_SHA"
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
