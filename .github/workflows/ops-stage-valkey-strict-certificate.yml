@@ -1,0 +1,175 @@
+name: Install a strict-compatible certificate on the disconnected staging Valkey candidate
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-valkey-strict-certificate.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-broker-candidate-cutover, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Rotate only the unused candidate certificate and keep staging traffic unchanged
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/valkey-strict"
+          "$RUNNER_TEMP/valkey-strict/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/valkey-strict/bin/python" -u - <<'PY'
+          import base64,boto3,ipaddress,json,re,time,uuid
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm,ec2=(svc(n) for n in ("ecs","ssm","ec2"))
+          path="/amaris/staging/valkey-recovery/v1/candidate"
+          original=ssm.get_parameter(Name=path,WithDecryption=True)["Parameter"]
+          values=json.loads(original["Value"])
+          ip=values["host"]
+          assert ipaddress.ip_address(ip).is_private and re.fullmatch(r"[0-9a-f]{64}",values["password"])
+          apps=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-singleton-jobs"])["services"]
+          assert {x["taskDefinition"].rsplit("/",1)[1] for x in apps}=={"amaris-ecs-staging-alb-web:55","amaris-ecs-staging-singleton-jobs:15"}
+          for svc_def in apps:
+              td=ecs.describe_task_definition(taskDefinition=svc_def["taskDefinition"])["taskDefinition"]
+              assert not any("/valkey-recovery/" in v["valueFrom"] for c in td["containerDefinitions"] for v in c.get("secrets",[]))
+          how="amaris-staging-valkey-recovery-candidate"
+          task,=ecs.list_tasks(cluster=cluster,startedBy=how)["taskArns"]
+          row,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+          assert row["lastStatus"]=="RUNNING" and row["taskDefinitionArn"].endswith("/amaris-staging-valkey-recovery:1")
+          instance,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+          i=instance["ec2InstanceId"]
+          host,=[h for o in ec2.describe_instances(InstanceIds=[i])["Reservations"] for h in o["Instances"]]
+          assert host["PrivateIpAddress"]==ip and not host.get("PublicIpAddress") and host["InstanceType"]=="t4g.xlarge"
+          marker="/run/amaris-valkey-strict-"+uuid.uuid4().hex
+          def cmd(script):
+              ref=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=50,
+                Parameters={"commands":[script],"executionTimeout":["42"]},Comment="Rotate strict CA for disconnected staging recovery broker only")["Command"]["CommandId"]
+              for _ in range(30):
+                  try:o=ssm.get_command_invocation(CommandId=ref,InstanceId=i)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if o["Status"] not in ("InProgress","Pending","Delayed"):return o
+                  time.sleep(2)
+              raise TimeoutError("TLS candidate command timed out")
+          prepare=r"""
+          set -eu
+          umask 077
+          w=__MARK__
+          mkdir "$w"
+          cd "$w"
+          openssl req -x509 -newkey rsa:3072 -nodes -days 90 -subj '/CN=Amaris staging Valkey strict CA' \
+             -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+             -addext 'subjectKeyIdentifier=hash' -keyout signing.key -out ca.pem >/dev/null 2>&1
+          openssl req -new -newkey rsa:3072 -nodes -subj '/CN=Amaris staging private Valkey' \
+             -keyout server.key -out server.csr >/dev/null 2>&1
+          cat > extensions <<'CONF'
+          basicConstraints=critical,CA:FALSE
+          keyUsage=critical,digitalSignature,keyEncipherment
+          extendedKeyUsage=serverAuth
+          subjectKeyIdentifier=hash
+          authorityKeyIdentifier=keyid,issuer
+          subjectAltName=IP:__IP__
+          CONF
+          openssl x509 -req -days 90 -sha256 -in server.csr -CA ca.pem -CAkey signing.key \
+               -CAcreateserial -extfile extensions -out server.pem >/dev/null 2>&1
+          openssl verify -x509_strict -purpose sslserver -verify_ip __IP__ -CAfile ca.pem server.pem >/dev/null
+          rm -f signing.key server.csr ca.srl extensions
+          printf 'STAGING_STRICT_CA '; base64 -w0 ca.pem; echo
+          """.replace("__MARK__",marker).replace("__IP__",ip)
+          def wait_task(taskarn,expected):
+              for _ in range(40):
+                  record,=ecs.describe_tasks(cluster=cluster,tasks=[taskarn])["tasks"]
+                  if record["lastStatus"]==expected:return
+                  if record["lastStatus"]=="STOPPED" and expected=="RUNNING":
+                      raise RuntimeError("candidate exited before becoming ready")
+                  time.sleep(3)
+              raise TimeoutError("candidate ECS state not ready")
+          def launch():
+              start=ecs.start_task(cluster=cluster,taskDefinition=row["taskDefinitionArn"],
+                   containerInstances=[row["containerInstanceArn"]],startedBy=how)
+              assert not start["failures"]
+              selected,=[t["taskArn"] for t in start["tasks"]]
+              return selected
+          stopped=False
+          swapped=False
+          replacement=None
+          updated=False
+          try:
+              o=cmd(prepare)
+              assert o["Status"]=="Success"
+              only,=[l.split()[1] for l in o["StandardOutputContent"].splitlines() if l.startswith("STAGING_STRICT_CA ")]
+              ca=base64.b64decode(only).decode()
+              assert ca.startswith("-----BEGIN CERTIFICATE-----")
+              ecs.stop_task(cluster=cluster,task=task,reason="Rotate strict certificate on the disconnected candidate only")
+              stopped=True
+              wait_task(task,"STOPPED")
+              swap=r"""
+          set -eu
+          p=/opt/amaris-staging/broker-runtime-v1/config
+          w=__MARK__
+          mkdir "$w/revert"
+          for f in ca.pem server.pem server.key; do
+              cp -p "$p/$f" "$w/revert/$f"
+              cat "$w/$f" > "$p/$f"
+          done
+          """.replace("__MARK__",marker)
+              swapped=True
+              assert cmd(swap)["Status"]=="Success"
+              replacement=launch()
+              wait_task(replacement,"RUNNING")
+              strict=r"""
+          set -eu
+          for _ in $(seq 1 10); do
+            if timeout 4 openssl s_client -connect __IP__:6379 -verify_ip __IP__ -verify_return_error -x509_strict \
+              -CAfile /opt/amaris-staging/broker-runtime-v1/config/ca.pem -brief </dev/null 2>&1 | grep -q 'Verification: OK'; then
+              echo BROKER_STRICT_TLS_IDENTITY_VERIFIED
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+          """.replace("__IP__",ip)
+              probe=cmd(strict)
+              assert probe["Status"]=="Success" and "BROKER_STRICT_TLS_IDENTITY_VERIFIED" in probe["StandardOutputContent"]
+              ssm.put_parameter(Name=path,Type="SecureString",Tier="Standard",Overwrite=True,Value=json.dumps({**values,"ca":ca}),
+                  Description="Disconnected staging Valkey candidate; use only after verified staging cutover")
+              updated=True
+              print("BROKER_STRICT_TLS_IDENTITY_VERIFIED")
+              print("NO_WEB_OR_WORKER_RECONNECTED")
+          except BaseException:
+              if replacement:
+                  ecs.stop_task(cluster=cluster,task=replacement,reason="Restore previous staged-only candidate certificate")
+                  wait_task(replacement,"STOPPED")
+              if swapped:
+                  revert=f"set -eu; for f in ca.pem server.pem server.key; do cat {marker}/revert/$f > /opt/amaris-staging/broker-runtime-v1/config/$f; done"
+                  assert cmd(revert)["Status"]=="Success"
+              if updated:ssm.put_parameter(Name=path,Type="SecureString",Tier="Standard",Overwrite=True,Value=original["Value"])
+              if stopped:launch()
+              raise
+          finally:
+              cmd("rm -rf "+marker)
+          PY
