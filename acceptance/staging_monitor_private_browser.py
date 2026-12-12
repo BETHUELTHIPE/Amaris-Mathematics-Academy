@@ -138,7 +138,23 @@ with sync_playwright() as p:
             with page.expect_navigation(wait_until="domcontentloaded",timeout=12000):
                 airway.click()
         assert same_origin(page.url).startswith("/airflow/")
+        landing=page.evaluate("""() => {
+            const n=performance.getEntriesByType('navigation')[0];
+            const t=(document.body?.innerText || '').toLowerCase();
+            return {status:n?.responseStatus || null, airflow:document.title.toLowerCase().includes('airflow'),
+                error: ['bad gateway','forbidden','not found','service unavailable'].find(x=>t.includes(x)) || null,
+                signIn:!!document.querySelector('input[name=password]')};
+        }""")
+        print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-landing",json.dumps(landing,sort_keys=True),flush=True)
+        assert landing["status"] in (None,200,302), "Native Airflow landing failed before sign-in"
         user=page.locator('input[name="username"],input[id="username"]').first
+        if not user.is_visible():
+            # The native landing may serve the UI shell, not its FAB form.
+            # The form belongs to the same already-guarded /airflow/ origin.
+            status,_=hit(page,"/airflow/auth/login/")
+            print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-login-http",status,flush=True)
+            assert status==200,"Native FAB login did not open over the staging Admin relay"
+            user=page.locator('input[name="username"],input[id="username"]').first
         password=page.locator('input[name="password"],input[id="password"]').first
         expect(user).to_be_visible(timeout=12000)
         user.fill(secrets["AMARIS_MONITOR_AIRFLOW_VIEWER_USER"])
