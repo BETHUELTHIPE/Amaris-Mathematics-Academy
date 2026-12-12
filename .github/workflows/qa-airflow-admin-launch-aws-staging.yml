@@ -1,0 +1,155 @@
+name: Verify the Airflow link on exact AWS staging Django source
+on:
+  push:
+    branches: [feat/aws-staging-airflow-admin-ui-20261212]
+    paths: [.github/workflows/qa-airflow-admin-launch-aws-staging.yml, backend/tests/test_airflow_admin_launch.py, backend/content/test_student_workflow_admin.py, backend/content/test_tutor_workflow_admin.py, backend/tests/test_student_workflow_browser.py]
+  pull_request:
+    branches: [feat/staging-tutor-workflows-20261211]
+    paths:
+      - backend/amaris_cms/monitoring_admin.py
+      - backend/amaris_cms/settings.py
+      - backend/templates/admin/amaris_monitoring.html
+      - backend/tests/test_airflow_admin_launch.py
+permissions: {contents: read}
+jobs:
+  test-django-admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_DB: amaris_admin_test, POSTGRES_USER: qa, POSTGRES_PASSWORD: qa-only-disposable}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U qa -d amaris_admin_test" --health-interval 5s --health-timeout 3s --health-retries 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: backend/requirements.txt}
+      - name: Install Django test dependencies
+        run: python -m pip install -r backend/requirements.txt
+      - name: Verify operator access, template rendering, disabled state and HTTPS validation
+        working-directory: backend
+        env:
+          DJANGO_DEBUG: 'true'
+          DATABASE_URL: postgresql://qa:qa-only-disposable@127.0.0.1:5432/amaris_admin_test
+        run: |
+          python manage.py check
+          python manage.py collectstatic --noinput
+          python manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin content.test_student_workflow_admin content.test_tutor_workflow_admin --verbosity 2
+      - name: Verify dedicated database and least-privilege login twice
+        run: |
+          python -u - <<'PY'
+          import importlib.util
+          import secrets
+          import psycopg
+          from psycopg.errors import InsufficientPrivilege
+          spec=importlib.util.spec_from_file_location("airflow_metadata", "deploy/aws/airflow-stage/metadata.py")
+          m=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(m)
+          pwd=secrets.token_urlsafe(32)
+          owner="airflow_qa_owner"
+          owner_pass="qa-only-delegated-owner"
+          network=dict(host="127.0.0.1",port=5432,connect_timeout=4)
+          def admin(db,**kw):
+              return psycopg.connect(**network,user=owner,password=owner_pass,dbname=db,**kw)
+          with psycopg.connect(**network,user="qa",password="qa-only-disposable",dbname="postgres") as bootstrap:
+              bootstrap.execute("CREATE ROLE airflow_qa_owner LOGIN CREATEDB CREATEROLE PASSWORD 'qa-only-delegated-owner'")
+          def runtime(db):
+              return psycopg.connect(**network,user=m.ROLE,password=pwd,dbname=db)
+          with psycopg.connect(**network,user="qa",password="qa-only-disposable",dbname="amaris_admin_test") as c:
+              c.execute("CREATE TABLE synthetic_student_private (id bigint)")
+              c.execute("INSERT INTO synthetic_student_private VALUES (1)")
+          with admin("postgres",autocommit=True) as c:
+              assert m.scope_is_unused(c)
+              for _ in range(2):m.provision(c,admin,runtime,pwd,print)
+              assert not m.scope_is_unused(c)
+          with runtime(m.DATABASE) as c:
+              assert c.execute("SELECT to_regclass('amaris_airflow.__setup_verification')").fetchone()==(None,)
+              try:c.execute("CREATE TABLE public.not_allowed(id int)")
+              except InsufficientPrivilege:pass
+              else:raise AssertionError("Runtime can create public tables")
+          with runtime("amaris_admin_test") as c:
+              assert c.execute("SELECT has_table_privilege(current_user,'public.synthetic_student_private','SELECT')").fetchone()==(False,)
+          print("PASS_DEDICATED_METADATA_PRIVILEGES_IDEMPOTENCE_AND_STUDENT_TABLE_DENIAL")
+          PY
+      - name: Exercise live fragment refresh in Chromium from the Django login page
+        working-directory: backend
+        env:
+          DJANGO_DEBUG: 'true'
+          DATABASE_URL: postgresql://qa:qa-only-disposable@127.0.0.1:5432/amaris_admin_test
+        run: |
+          python -m pip install --quiet 'playwright==1.60.0'
+          CHROME="$(command -v google-chrome || command -v chromium)"
+          export CHROME
+          python manage.py test tests.test_student_workflow_browser --verbosity 2
+  airflows-stage-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: Load every DAG in Airflow and exercise the observation contracts
+        env:
+          PYTHONPATH: backend
+          AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+        run: |
+          python -m pip install -q 'apache-airflow==3.3.2' --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.13.txt
+          python -u - <<'PY'
+          import importlib.util,io,json,sys
+          from datetime import datetime,UTC,timedelta
+          from contextlib import redirect_stdout
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from airflow.dag_processing.dagbag import DagBag
+          from ops.shared_airflow.workflow_catalog import CATALOG,STATES
+          file=Path("backend/ops/shared_airflow/ecs-dags/amaris_workflow_audits.py").resolve()
+          bag=DagBag(dag_folder=str(file),safe_mode=False)
+          assert not bag.import_errors,bag.import_errors
+          count=0
+          for role,streams in CATALOG.items():
+              for key,labels in streams.items():
+                  identifier=f"amaris_{role}_{key.replace('-', '_')}_watch"
+                  dag=bag.dags[identifier]
+                  assert dag.is_paused_upon_creation and not dag.catchup and dag.max_active_runs==1
+                  assert len(dag.tasks)==len(labels)+1
+                  previous="validate_observation"
+                  for i,label in enumerate(labels,1):
+                      current=dag.get_task(f"step_{i:02d}")
+                      assert previous in current.upstream_task_ids
+                      assert not current.do_xcom_push
+                      assert current.task_display_name==f"STEP {i} · {label}"
+                      previous=current.task_id
+                      count+=1
+          spec=importlib.util.spec_from_file_location("workflow_audits_fixture",file)
+          mod=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          slot=datetime(2026,12,12,12,0,tzinfo=UTC)
+          aggregate={"version":1,"sample_limit":100,"observed_at":(slot+timedelta(minutes=1)).isoformat(),
+                     "workflows":{audience:{key:{"sampled":1,"stages":[{s:int(s=="waiting") for s in STATES}
+                                 for _ in titles]} for key,titles in streams.items()} for audience,streams in CATALOG.items()}}
+          with TemporaryDirectory() as td:
+              directory=Path(td)
+              mod.ROOT=directory
+              path=directory/"snapshot-20261212T1200Z.json"
+              path.write_text(json.dumps(aggregate))
+              interval_end=slot+timedelta(minutes=3)
+              capture=io.StringIO()
+              with redirect_stdout(capture):
+                  for role,streams in CATALOG.items():
+                      for key,titles in streams.items():
+                          dag=getattr(mod,f"amaris_{role}_{key.replace('-', '_')}_watch")
+                          dag.get_task("validate_observation").python_callable(data_interval_end=interval_end)
+                          for i in range(len(titles)):
+                              dag.get_task(f"step_{i+1:02d}").python_callable(i,data_interval_end=interval_end)
+              assert capture.getvalue().count("sample=1")==count
+              assert "waiting=1" in capture.getvalue()
+              for corrupt in ({"unexpected":"learner@example.test"},{"observed_at":slot.replace(hour=11).isoformat()}):
+                  path.write_text(json.dumps({**aggregate,**corrupt}))
+                  try:mod.read_snapshot(directory,interval_end)
+                  except ValueError:pass
+                  else:raise AssertionError("Invalid observation was accepted")
+          print(f"AIRFLOW_DAGS_AND_STAGES_VERIFIED dag_count={len(bag.dags)} stage_count={count}")
+          PY

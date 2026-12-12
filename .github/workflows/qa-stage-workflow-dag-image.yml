@@ -1,0 +1,92 @@
+name: Scan the staged Airflow image with the numbered workflow DAGs
+on:
+  push:
+    branches: [feat/aws-staging-airflow-admin-ui-20261212]
+    paths: [.github/workflows/qa-stage-workflow-dag-image.yml]
+permissions: {}
+jobs:
+  seal-dags:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Build from the exact running private Airflow image and load every DAG
+        run: |
+          set -euo pipefail
+          aid="$(aws sts get-caller-identity --query Account --output text)"
+          test "$aid" = 110156539003
+          registry="$aid.dkr.ecr.eu-north-1.amazonaws.com"
+          task="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-staging-airflow-private --query 'services[0].taskDefinition' --output text)"
+          [[ "$task" == */amaris-staging-airflow-private:1 ]]
+          base="$(aws ecs describe-task-definition --task-definition "$task" --query 'taskDefinition.containerDefinitions[0].image' --output text)"
+          test "$base" = "$registry/amaris-staging-frontend@sha256:ebcec8615f71873f7b396423f894581024506347017dec207a4a3f8d1b0147e5"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cp backend/ops/shared_airflow/workflow_catalog.py "$tmp/"
+          cp backend/ops/shared_airflow/ecs-dags/amaris_workflow_audits.py "$tmp/"
+          cat > "$tmp/Dockerfile" <<'DOCKER'
+          ARG BASE
+          FROM $BASE
+          USER root
+          COPY workflow_catalog.py /app/ops/shared_airflow/workflow_catalog.py
+          COPY amaris_workflow_audits.py /app/ops/shared_airflow/ecs-dags/amaris_workflow_audits.py
+          RUN printf '%s\n' /app > /opt/airflow-venv/lib/python3.13/site-packages/amaris-workflows.pth
+          USER airflow
+          DOCKER
+          docker build --build-arg BASE="$base" -t amaris-airflow-dags:sealed "$tmp"
+          docker run --rm --network none -i --entrypoint python amaris-airflow-dags:sealed - <<'PY'
+          from airflow.dag_processing.dagbag import DagBag
+          from ops.shared_airflow.workflow_catalog import CATALOG
+          bag=DagBag(dag_folder="/app/ops/shared_airflow/ecs-dags",safe_mode=False)
+          assert not bag.import_errors, bag.import_errors
+          expected={f"amaris_{role}_{key.replace('-', '_')}_watch" for role,recs in CATALOG.items() for key in recs}
+          assert set(bag.dags)==expected|{"amaris_ecs_private_health"}
+          assert all(bag.dags[k].is_paused_upon_creation for k in expected)
+          print("EXACT_IMAGE_DAGS_REGISTERABLE_AND_PAUSED",len(expected))
+          PY
+          repo=amaris-staging-frontend
+          tag="airflow-stages-$(cut -c1-12 <<<"$GITHUB_SHA")-$GITHUB_RUN_ID"
+          docker tag amaris-airflow-dags:sealed "$registry/$repo:$tag"
+          docker push "$registry/$repo:$tag" >/dev/null
+          digest="$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "SEALED_WORKFLOW_DAG_IMAGE: $registry/$repo@$digest"
+          for try in $(seq 1 26); do
+            if json="$(aws ecr describe-image-scan-findings --repository-name "$repo" --image-id imageDigest="$digest" 2>/dev/null)"; then
+              if jq -e '.imageScanStatus.status == "COMPLETE"' <<<"$json" >/dev/null; then
+                jq -e '[(.imageScanFindings.findingSeverityCounts.HIGH // 0),(.imageScanFindings.findingSeverityCounts.CRITICAL // 0)] == [0,0]' <<<"$json" >/dev/null
+                echo "DAG_IMAGE_SCAN_ZERO_HIGH_OR_CRITICAL"
+                exit 0
+              fi
+            elif [ "$try" = 1 ]; then
+              aws ecr start-image-scan --repository-name "$repo" --image-id imageDigest="$digest" >/dev/null 2>&1 || true
+            fi
+            sleep 12
+          done
+          echo 'Image scan not complete; do not deploy.'
+          exit 1

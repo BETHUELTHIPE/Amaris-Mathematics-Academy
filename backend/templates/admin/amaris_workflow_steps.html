@@ -1,0 +1,11 @@
+<ol class="amaris-step-track" aria-label="Numbered workflow steps">
+  {% for step in workflow_steps %}
+  <li class="amaris-step amaris-step--{{ step.state }}">
+    <span class="amaris-step-number">STEP {{ forloop.counter }}</span>
+    <strong class="amaris-step-title">{{ step.label }}</strong>
+    <span class="amaris-step-state">{{ step.state_label }}</span>
+    {% if step.detail %}<span class="amaris-step-detail">{{ step.detail }}</span>{% endif %}
+    {% if step.at %}<time class="amaris-step-detail" datetime="{{ step.at|date:'c' }}">{{ step.at|date:"j M Y, H:i T" }}</time>{% endif %}
+  </li>
+  {% endfor %}
+</ol>

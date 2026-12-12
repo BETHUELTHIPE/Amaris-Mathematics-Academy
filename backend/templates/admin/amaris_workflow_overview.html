@@ -1,0 +1,16 @@
+<figure class="card p-3 mb-3">
+  <figcaption class="h5 mb-1">Workflow progress at a glance</figcaption>
+  <p class="small text-muted mb-0">Counts cover only the records shown below, not all students or tutors. Inapplicable steps are excluded.</p>
+  <ul class="amaris-workflow-overview">
+    {% for section in sections %}
+    <li>
+      <strong>{{ section.title }}</strong>
+      {% if section.step_totals.applicable %}
+      <meter min="0" max="{{ section.step_totals.applicable }}" value="{{ section.step_totals.done }}" aria-label="Complete steps for {{ section.title }}"></meter>
+      <span class="small">{{ section.step_totals.done }} of {{ section.step_totals.applicable }} steps complete · {{ section.step_totals.sample }} record{{ section.step_totals.sample|pluralize }}</span>
+      {% if section.step_totals.attention %}<br><strong class="small">{{ section.step_totals.attention }} need attention</strong>{% endif %}
+      {% else %}<span class="small d-block">No applicable steps in this view.</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</figure>

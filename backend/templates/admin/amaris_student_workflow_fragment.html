@@ -1,4 +1,5 @@
 <p class="small text-muted">Last checked: <time datetime="{{ observed_at|date:'c' }}">{{ observed_at|date:"j M Y, H:i:s T" }}</time></p>
+{% include "admin/amaris_workflow_overview.html" %}
 {% for section in sections %}
 <section class="card mb-3" aria-labelledby="workflow-{{ section.slug }}">
   <div class="card-header d-flex flex-wrap justify-content-between align-items-center">
@@ -15,14 +16,10 @@
         <tbody>
           {% for row in section.rows %}
           <tr>
-            <th scope="row"><a href="{{ row.record_url }}">{{ row.label }}</a>{% if row.student %}<br><small>{{ row.student }}</small>{% endif %}</th>
-            <td>
+            <th scope="row"><a href="{{ row.record_url }}">{{ row.label }}</a>{% if row.student %}<br><small><a href="{{ row.student_url }}" aria-label="Show workflow records for {{ row.student }}">{{ row.student }}</a></small>{% endif %}</th>
+            <td class="amaris-workflow-steps-cell">
               <strong>{{ row.status }}</strong>
-              <ul class="pl-3 mb-0">
-                {% for label, at in row.milestones %}
-                <li>{{ label }}{% if at %} · <time datetime="{{ at|date:'c' }}">{{ at|date:"j M Y, H:i T" }}</time>{% endif %}</li>
-                {% endfor %}
-              </ul>
+              {% include "admin/amaris_workflow_steps.html" with workflow_steps=row.steps only %}
             </td>
             <td><time datetime="{{ row.updated|date:'c' }}">{{ row.updated|date:"j M Y, H:i T" }}</time></td>
           </tr>
@@ -35,8 +32,8 @@
 {% endfor %}
 {% if page_obj.has_other_pages %}
 <nav aria-label="Tracker pages">
-  {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+  {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}{% if student_query %}&amp;{{ student_query }}{% endif %}">Previous</a>{% endif %}
   <span class="mx-2">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
-  {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+  {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}{% if student_query %}&amp;{{ student_query }}{% endif %}">Next</a>{% endif %}
 </nav>
 {% endif %}
