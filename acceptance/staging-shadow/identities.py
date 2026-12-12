@@ -103,7 +103,7 @@ argv=["python","/app/ops/shared_airflow/ecs_task.py","cli","users","create","--u
 result=subprocess.run(argv,capture_output=True,timeout=35)
 if result.returncode:
     stage=(result.stdout+result.stderr).decode(errors="replace").lower()
-    flags=("valueerror","permissionerror","startup_failed","members","duplicate","invalid","timeout","denied","traceback","not found","killed","no such","connection")
+    flags=("valueerror","permissionerror","startup_failed","members","duplicate","invalid","timeout","denied","traceback","not found","killed","no such","connection","does not exist","failed to add","failed to create","error creating","no user","user already","role viewer")
     print("AIRFLOW_FIXTURE_CLI_SAFE_CODE "+str(result.returncode)+" "+",".join(f.replace(" ","_") for f in flags if f in stage),flush=True)
     raise RuntimeError("Viewer fixture creation did not complete")
 secret_reply({"password":password})
@@ -114,14 +114,28 @@ secret_reply({"password":password})
 def delete_airflow(ssm,host,rid,name):
     assert re.fullmatch(r"qa-stg-monitor-[a-f0-9]{14}",name)
     source=f"NAME={name!r}\n"+r'''
-import subprocess
-argv=["python","/app/ops/shared_airflow/ecs_task.py","cli","users","delete","--username",NAME]
-result=subprocess.run(argv,capture_output=True,timeout=42)
-if result.returncode and b"not found" not in (result.stdout+result.stderr).lower():
-    stage=(result.stdout+result.stderr).decode(errors="replace").lower()
-    flags=("valueerror","permissionerror","startup_failed","members","duplicate","invalid","timeout","denied","traceback","not found","killed","no such","connection")
-    print("AIRFLOW_FIXTURE_CLI_SAFE_CODE "+str(result.returncode)+" "+",".join(f.replace(" ","_") for f in flags if f in stage),flush=True)
-    raise RuntimeError("Airflow Viewer cleanup not proven")
+import subprocess,sys
+sys.path.insert(0,"/app/ops/shared_airflow")
+from ecs_task import read_secrets,verify_metadata_role
+import psycopg
+cfg=read_secrets()
+verify_metadata_role(cfg)
+def present():
+    with psycopg.connect(cfg["SHARED_AIRFLOW_DATABASE_URL"],connect_timeout=5) as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SET TRANSACTION READ ONLY")
+            cursor.execute("SELECT count(*) FROM amaris_airflow.ab_user WHERE username=%s",(NAME,))
+            count,=cursor.fetchone()
+            assert count in (0,1)
+            return count==1
+if present():
+    argv=["python","/app/ops/shared_airflow/ecs_task.py","cli","users","delete","--username",NAME]
+    result=subprocess.run(argv,capture_output=True,timeout=42)
+    if result.returncode:
+        stage=(result.stdout+result.stderr).decode(errors="replace").lower()
+        flags=("valueerror","permissionerror","startup_failed","members","duplicate","invalid","timeout","denied","traceback","not found","killed","no such","connection","does not exist","failed to delete")
+        print("AIRFLOW_FIXTURE_CLI_SAFE_CODE "+str(result.returncode)+" "+",".join(f.replace(" ","_") for f in flags if f in stage),flush=True)
+assert not present(),"Exact synthetic Airflow Viewer is still present"
 print("AIRFLOW_ACCEPTANCE_IDENTITY_CLEARED")
 '''
     assert "AIRFLOW_ACCEPTANCE_IDENTITY_CLEARED" in remote_python(ssm,host,rid,source)
