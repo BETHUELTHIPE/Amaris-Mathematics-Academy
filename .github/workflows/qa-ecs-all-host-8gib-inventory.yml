@@ -1,0 +1,106 @@
+name: Inventory Amaris ECS hosts and inspect the 8 GiB rollback read-only
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-all-host-8gib-inventory.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+      - name: Inspect staging and production capacity and the failed reconnect
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3, json, base64, re
+          from datetime import datetime, timezone
+          from botocore.exceptions import ClientError
+          region, account = "eu-north-1", "110156539003"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs, ec2 = (boto3.client(s, region_name=region) for s in ("ecs", "ec2"))
+          wanted={"amaris-ecs-staging","amaris-ecs-production"}
+          names={a.rsplit("/",1)[1] for p in ecs.get_paginator("list_clusters").paginate() for a in p["clusterArns"]}
+          relevant=sorted(n for n in names if re.fullmatch(r"amaris-.*(?:staging|production)[a-z0-9-]*",n))
+          target=None
+          for cluster in relevant:
+              try:
+                  state=ecs.describe_clusters(clusters=[cluster])["clusters"][0]
+                  arns={a for status in ("ACTIVE","DRAINING") for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status=status) for a in p["containerInstanceArns"]}
+                  print("CLUSTER:",cluster,"registered",len(arns),"services",state["activeServicesCount"],"running_tasks",state["runningTasksCount"])
+                  if not arns:
+                      continue
+                  h=ecs.describe_container_instances(cluster=cluster,containerInstances=sorted(arns))["containerInstances"]
+                  raw=ec2.describe_instances(InstanceIds=sorted({x["ec2InstanceId"] for x in h}))
+                  i={v["InstanceId"]:v for r in raw["Reservations"] for v in r["Instances"]}
+                  for host in h:
+                      inst=i[host["ec2InstanceId"]]
+                      print("HOST:",cluster,inst["Placement"]["AvailabilityZone"],inst["InstanceType"],
+                            inst["State"]["Name"],host["status"],host["agentConnected"],"running_tasks",host["runningTasksCount"])
+                      if cluster=="amaris-ecs-staging" and inst["Placement"]["AvailabilityZone"]=="eu-north-1a":
+                          assert target is None
+                          target=inst
+                          print("RESIZE_TARGET_NETWORK:", "public_ipv4_present",bool(inst.get("PublicIpAddress")),
+                                "elastic_ipv4_association",any(n.get("Association",{}).get("AllocationId") for n in inst["NetworkInterfaces"]))
+                          print("ECS_AGENT_CURRENT_VERSION:", host.get("versionInfo",{}).get("agentVersion","unknown"))
+              except ClientError as e:
+                  print("CLUSTER_READ_DENIED:",cluster,e.response["Error"]["Code"])
+          print("AMARIS_MATCHING_CLUSTERS:",len(relevant))
+          assert target is not None
+          try:
+              diag=ec2.get_console_output(InstanceId=target["InstanceId"],Latest=True)
+              raw=diag.get("Output") or ""
+              try:
+                  content=base64.b64decode(raw,validate=True).decode("utf-8",errors="replace") if raw else ""
+              except ValueError:
+                  content=raw
+              # Log classifications only, never the raw console.
+              patterns={"kernel_panic":r"Kernel panic","ecs_start_failed":r"Failed to start.*(?:ECS|Elastic Container)",
+                        "ecs_started":r"Started.*(?:ECS|Elastic Container)","cloud_init_error":r"cloud-init[^\n]*(?:error|failed)",
+                        "boot_completed":r"Reached target.*Multi-User|cloud-init[^\n]*finished"}
+              print("LATEST_EC2_CONSOLE:",str(diag.get("Timestamp")),"available",bool(content),
+                    json.dumps({k:bool(re.search(v,content,re.I)) for k,v in patterns.items()},sort_keys=True))
+          except ClientError as e:
+              print("CONSOLE_UNAVAILABLE:",e.response["Error"]["Code"])
+          try:
+              trail=boto3.client("cloudtrail",region_name=region)
+              start=datetime(2026,12,12,11,20,tzinfo=timezone.utc)
+              end=datetime(2026,12,12,11,25,tzinfo=timezone.utc)
+              lookup=trail.lookup_events(LookupAttributes=[{"AttributeKey":"ResourceName","AttributeValue":target["InstanceId"]}],
+                  StartTime=start,EndTime=end,MaxResults=50)
+              for e in sorted(lookup["Events"],key=lambda ev:ev["EventTime"]):
+                  if e["EventName"] in {"StopInstances","StartInstances","ModifyInstanceAttribute"}:
+                      meta=json.loads(e["CloudTrailEvent"])
+                      print("PREVIOUS_RESIZE_EVENT:",e["EventTime"].isoformat(),e["EventName"],meta.get("errorCode","accepted"))
+          except ClientError as e:
+              print("CLOUDTRAIL_UNAVAILABLE:",e.response["Error"]["Code"])
+          print("READ_ONLY_NO_ECS_OR_EC2_CHANGES")
+          PY
