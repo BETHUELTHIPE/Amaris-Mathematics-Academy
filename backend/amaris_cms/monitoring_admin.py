@@ -55,6 +55,37 @@ def _aws_monitoring_links():
     return links
 
 
+
+def _airflow_ui_url():
+    """An operator-supplied browser link. Django does not proxy Airflow or its credentials."""
+    if not settings.AIRFLOW_UI_ENABLED:
+        return ""
+    value = settings.AIRFLOW_UI_URL
+    if not value or len(value) > 512 or not re.fullmatch(r"[A-Za-z0-9:/._~-]+", value):
+        return ""
+    try:
+        parsed = urllib_parse.urlsplit(value)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme != "https"
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+        or "//" in parsed.path
+        or any(segment in {".", ".."} for segment in parsed.path.split("/"))
+    ):
+        return ""
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", hostname):
+        return ""
+    return value
+
+
 class AmarisAdminSite(AdminSite):
     index_template = "admin/amaris_index.html"
 
@@ -159,6 +190,7 @@ class AmarisAdminSite(AdminSite):
                 **self.each_context(request),
                 "title": "Monitoring and operations",
                 "aws_monitoring_links": _aws_monitoring_links(),
+                "airflow_ui_url": _airflow_ui_url(),
                 "monitoring_services": (
                     [row for row in monitor_statuses() if row["configured"]]
                     if settings.MONITORING_CONSOLE_ENABLED
