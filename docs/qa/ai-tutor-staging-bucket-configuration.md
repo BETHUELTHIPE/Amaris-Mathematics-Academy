@@ -27,3 +27,7 @@ pause existing jobs or deploy from this document. Before release, verify the
 separately secured key and actual model calls with synthetic work, trusted
 staging HTTPS, and role-scoped private upload and playback on the exact ECS
 candidate. Presence remains disabled until the scheduled cleanup is verified.
+
+## Verified dry-run
+
+The [staging task preview](https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy/actions/runs/48912259701/job/150430354573) reads the saved parameter and current web task, then tests the guard in `deploy/aws/math-tutor-stage/staging_storage.py`. It changed only the two intended environment entries on a copy of task revision `:49`, left all feature flags off, and neither registered nor deployed a task. Six tests cover correct and repeated use, wrong environment or bucket, conflicts, duplicates and feature flags. The copy is not itself a registrable ECS payload.
