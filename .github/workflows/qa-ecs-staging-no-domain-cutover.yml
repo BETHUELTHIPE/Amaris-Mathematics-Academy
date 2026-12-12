@@ -1,0 +1,110 @@
+name: Inspect no-domain HTTPS cutover on the public staging host
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-no-domain-cutover.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+      - name: Verify public IP certificate and read limited proxy deployment metadata
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3, json, ssl, socket, time, urllib.request
+          from botocore.exceptions import ClientError
+          region, account, cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          ip="16.171.164.5"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2,ssm=(boto3.client(s,region_name=region) for s in ("ecs","ec2","ssm"))
+          arns=[a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          assert len(arns)==2
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          assert len(hosts)==2 and all(v["agentConnected"] for v in hosts)
+          records=ec2.describe_instances(InstanceIds=[x["ec2InstanceId"] for x in hosts])["Reservations"]
+          instances=[i for r in records for i in r["Instances"]]
+          public,=[i for i in instances if i.get("PublicIpAddress")==ip]
+          private,=[i for i in instances if i!=public]
+          assert public["InstanceType"]=="t4g.small" and private["InstanceType"]=="t4g.large"
+          assert not any(n.get("Association",{}).get("AllocationId") for n in public["NetworkInterfaces"])
+          print("STAGING_IP_IS_AUTO_ASSIGNED:",True)
+          sslctx=ssl.create_default_context()
+          with socket.create_connection((ip,443),timeout=10) as conn, sslctx.wrap_socket(conn,server_hostname=ip) as tls:
+              cert=tls.getpeercert()
+              org={v for row in cert["issuer"] for k,v in row if k=="organizationName"}
+              san=cert.get("subjectAltName",[])
+              print("CURRENT_TLS:",json.dumps({"issuer":sorted(org),"has_ip_san":any(k=="IP Address" and v==ip for k,v in san),
+                   "has_dns_san":any(k=="DNS" for k,v in san),"expires":cert["notAfter"]},sort_keys=True))
+          with urllib.request.urlopen("https://"+ip+"/health/live/",timeout=12) as r:
+              assert r.status==200 and r.geturl()=="https://"+ip+"/health/live/"
+          print("CURRENT_STAGING_HTTPS_200")
+          try:
+              managed=ssm.describe_instance_information(Filters=[{"Key":"InstanceIds","Values":[public["InstanceId"]]}])["InstanceInformationList"]
+              assert any(x["PingStatus"]=="Online" for x in managed)
+              cmds=[
+                  "set -eu",
+                  "printf 'HOST_NGINX: '; systemctl is-active nginx || true",
+                  "printf 'HOST_CADDY: '; systemctl is-active caddy || true",
+                  "printf 'HOST_HAS_CERTBOT: '; if command -v certbot >/dev/null; then echo yes; else echo no; fi",
+                  "printf 'HOST_HAS_ACME_SH: '; if test -x /root/.acme.sh/acme.sh; then echo yes; else echo no; fi",
+                  "printf 'HOST_RENEWAL_TIMERS: '; systemctl list-timers --all --no-legend | awk 'tolower($0) ~ /acme|certbot|certificate/ {c++} END{print c+0}'",
+                  "printf 'HOST_HAS_HTTPS_LISTENER: '; if ss -H -ltn '( sport = :443 )' | grep -q .; then echo yes; else echo no; fi",
+                  "printf 'NGINX_PROXIES_TO_AWS_ALB: '; if grep -ERqs 'proxy_pass[[:space:]]+https?://[^;]*elb\\.amazonaws\\.com' /etc/nginx 2>/dev/null; then echo yes; else echo no; fi",
+              ]
+              invoke=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[public["InstanceId"]],
+                                       Parameters={"commands":cmds,"executionTimeout":["25"]},TimeoutSeconds=40,
+                                       Comment="Read-only proxy and certificate tooling inventory before public staging host cutover")
+              cid=invoke["Command"]["CommandId"]
+              for _ in range(12):
+                  try:
+                      result=ssm.get_command_invocation(CommandId=cid,InstanceId=public["InstanceId"])
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(3);continue
+                  if result["Status"] in ("Pending","InProgress","Delayed"):
+                      time.sleep(3);continue
+                  print("HOST_DIAG_STATUS:",result["Status"])
+                  for ln in result["StandardOutputContent"].splitlines():
+                      if ln.startswith(("HOST_NGINX:","HOST_CADDY:","HOST_HAS_","HOST_RENEWAL_TIMERS:","NGINX_PROXIES_TO_AWS_ALB:")):
+                          print(ln)
+                  break
+          except ClientError as e:
+              print("PROXY_INVENTORY_UNAVAILABLE:",e.response["Error"]["Code"])
+          service,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          d=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          environment=[(key,env.get("value","")) for c in d["containerDefinitions"] for env in c.get("environment",[]) if (key:=env["name"])]
+          print("RUNTIME_SETTINGS_CONTAINING_CURRENT_IP:",",".join(sorted({k for k,v in environment if ip in v})) or "none")
+          print("NO_CONFIG_CERTIFICATE_HOST_OR_DEPLOYMENT_CHANGE")
+          PY
