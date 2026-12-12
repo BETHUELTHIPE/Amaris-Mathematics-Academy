@@ -21,7 +21,7 @@ DIG={"grafana":"fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186
      "prometheus":"21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a",
      "adapter":"46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3"}
 PORTS=(3000,5555,9090)
-ROOT="/opt/amaris-staging/native-monitors-v3"
+ROOT="/opt/amaris-staging/native-monitors-v4"
 MOUNT="/amaris-monitor"
 HOST_ROUTE_PROOF=False
 
@@ -37,7 +37,7 @@ w=original[WEB]
 assert w["taskDefinition"].endswith(":56") and (w["desiredCount"],w["runningCount"],w["pendingCount"])==(2,2,0)
 assert original["amaris-staging-singleton-jobs"]["taskDefinition"].endswith(":19")
 assert original["amaris-staging-airflow-private"]["taskDefinition"].endswith(":2")
-assert not ecs.describe_services(cluster=C,services=[NAME])["services"],"Do not overwrite a pre-existing support service"
+assert all(x["status"]=="INACTIVE" for x in ecs.describe_services(cluster=C,services=[NAME])["services"]),"Do not overwrite a pre-existing support service"
 web_group,=w["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
 wsg,=ec2.describe_security_groups(GroupIds=[web_group])["SecurityGroups"]
 vpc=wsg["VpcId"]
@@ -255,26 +255,47 @@ providers:
         web_node,=[r for r in nodes if r["containerInstanceArn"]==entry["containerInstanceArn"]]
         code=r"""
 import base64,json,os,time
+from pathlib import Path
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
 host="__HOST__"
-a=os.environ.get("MONITORING_FLOWER_BASIC_AUTH")
-assert a and ":" in a
+key=b"MONITORING_FLOWER_BASIC_AUTH="
+runtime=[piece[len(key):].decode() for piece in Path("/proc/1/environ").read_bytes().split(b"\x00") if piece.startswith(key)]
+a=(runtime[0] if runtime else os.environ.get("MONITORING_FLOWER_BASIC_AUTH"))
+if not a or ":" not in a:
+    print("PRIVATE_SUPPORT_PROBE_STATES flower-runtime-auth-not-loaded")
+    raise SystemExit(1)
 auth={"Authorization":"Basic "+base64.b64encode(a.encode()).decode()}
 def query(url,headers=None):
-    with urlopen(Request(url,headers=headers or {}),timeout=4) as response:
+    with urlopen(Request(url,headers=headers or {}),timeout=3) as response:
         assert response.status==200
         return json.load(response)
-for _ in range(20):
-    try:
-        g=query(f"http://{host}:3000/admin/monitoring/grafana/api/health")
-        p=query(f"http://{host}:9090/admin/monitoring/prometheus/api/v1/targets")["data"]["activeTargets"]
-        f=query(f"http://{host}:5555/admin/monitoring/flower/api/workers?status=true",auth)
-        if g.get("database")=="ok" and len(p)==2 and all(x.get("health")=="up" for x in p) and any(v is True for v in f.values()):
-            print("STAGING_SUPPORT_ONE_DJANGO_REPLICA_SAW_REAL_TARGETS_AND_ACTIVE_WORKER")
-            break
-    except (OSError,ValueError,KeyError,AssertionError):
-        pass
+checks=(
+    ("grafana",f"http://{host}:3000/admin/monitoring/grafana/api/health",{},
+      lambda g:("ready",) if g.get("database")=="ok" else ("bad-database",)),
+    ("prometheus",f"http://{host}:9090/admin/monitoring/prometheus/api/v1/targets",{},
+      lambda j:tuple(sorted(x.get("health","unknown") for x in j["data"]["activeTargets"]))),
+    ("flower",f"http://{host}:5555/admin/monitoring/flower/api/workers?status=true",auth,
+      lambda p:("worker-ready",) if any(v is True for v in p.values()) else ("worker-not-visible",)),
+)
+wanted={"grafana":("ready",),"prometheus":("up","up"),"flower":("worker-ready",)}
+last=None
+end=time.monotonic()+65
+while time.monotonic()<end:
+    states={}
+    for tool,path,headers,result in checks:
+        try:
+            states[tool]=result(query(path,headers))
+        except HTTPError as e:
+            states[tool]=(f"http-{e.code}",)
+        except (OSError,ValueError,KeyError,AssertionError) as e:
+            states[tool]=(type(e).__name__,)
+    if states!=last:
+        print("PRIVATE_SUPPORT_PROBE_STATES",json.dumps(states,sort_keys=True),flush=True)
+        last=states
+    if states==wanted:
+        print("STAGING_SUPPORT_ONE_DJANGO_REPLICA_SAW_REAL_TARGETS_AND_ACTIVE_WORKER",flush=True)
+        break
     time.sleep(3)
 else:raise SystemExit(1)
 """.replace("__HOST__",private)
@@ -286,6 +307,8 @@ else:raise SystemExit(1)
             try: v=ssm.get_command_invocation(CommandId=command,InstanceId=iid)
             except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
             if v["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+            for event in v["StandardOutputContent"].splitlines():
+                if event.startswith("PRIVATE_SUPPORT_PROBE_STATES "):print(event)
             assert v["Status"]=="Success" and "STAGING_SUPPORT_ONE_DJANGO_REPLICA_SAW_REAL_TARGETS_AND_ACTIVE_WORKER" in v["StandardOutputContent"]
             print("ONE_OF_TWO_CURRENT_STAGING_DJANGO_REPLICAS_VERIFIED_INTERNAL_MONITOR_CONNECTIVITY_AND_FRESH_DATA")
             break
