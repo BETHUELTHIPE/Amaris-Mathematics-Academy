@@ -1,0 +1,245 @@
+name: Classify staged Celery envelopes offline without printing job bodies
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-classify-recovered-celery-envelopes.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-valkey-offline-audit, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Load a disposable copy and report only staging queue categories
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/broker-audit"
+          "$RUNNER_TEMP/broker-audit/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/broker-audit/bin/python" -u - <<'PY'
+          import boto3,time,re
+          from botocore.config import Config
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region,config=Config(connect_timeout=4,read_timeout=12))
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ecr,ssm=(svc(n) for n in ("ecs","ec2","ecr","ssm"))
+          digest="sha256:344891111a2750f5373a3eaa7d4b5d41f34597c12b2bb2c201055c275aae7683"
+          assert re.fullmatch(r"sha256:[0-9a-f]{64}",digest)
+          result=ecr.describe_image_scan_findings(repositoryName="amaris-staging-frontend",imageId={"imageDigest":digest})
+          assert result["imageScanStatus"]["status"]=="COMPLETE"
+          counts=result["imageScanFindings"].get("findingSeverityCounts",{})
+          assert counts.get("HIGH",0)==counts.get("CRITICAL",0)==0
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          nodes=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          hosts=[i for q in ec2.describe_instances(InstanceIds=[x["ec2InstanceId"] for x in nodes if x.get("agentConnected")])["Reservations"] for i in q["Instances"]]
+          private,=[i for i in hosts if i["InstanceType"]=="t4g.xlarge" and not i.get("PublicIpAddress") and i["State"]["Name"]=="running"]
+          node=private["InstanceId"]
+          shell=r"""
+          set -eu
+          src=/opt/amaris-staging/broker-recovery-v1
+          for _ in $(seq 1 24); do test ! -f "$src/AMARIS_BROKER_COPY_READY" || break; sleep 5; done
+          test -f "$src/AMARIS_BROKER_COPY_READY"
+          test -z "$(docker ps -a --format '{{.Names}}' | grep -x amaris-offline-broker-audit || true)"
+          work="$(mktemp -d /var/tmp/amaris-broker-offline.XXXXXX)"
+          cred="$(mktemp -d /run/amaris-ecr-audit.XXXXXX)"
+          trap 'docker rm -f amaris-offline-broker-audit >/dev/null 2>&1 || true; rm -rf "$work" "$cred"' EXIT
+          test "$(awk '/MemAvailable/ {print $2; exit}' /proc/meminfo)" -gt 1300000
+          cp -a "$src/data" "$work/data"
+          mkdir -m 0777 "$work/socket"
+          reg='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
+          val="$reg/amaris-staging-frontend@sha256:344891111a2750f5373a3eaa7d4b5d41f34597c12b2bb2c201055c275aae7683"
+          runner="$reg/amaris-staging-frontend@sha256:46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3"
+          AWS_REGION=eu-north-1 aws ecr get-login-password | DOCKER_CONFIG="$cred" docker login -u AWS --password-stdin "$reg" >/dev/null
+          DOCKER_CONFIG="$cred" timeout 85 docker pull "$val" >/dev/null
+          DOCKER_CONFIG="$cred" timeout 85 docker pull "$runner" >/dev/null
+          rm -rf "$cred"
+          # Load only an isolated, disposable copy. No original config, TLS key, credential or network.
+          # Reject truncated AOFs rather than silently dropping messages.
+          docker run -d --name amaris-offline-broker-audit --network none --memory 512m --cpus .35 \
+            -v "$work/data:/data" -v "$work/socket:/audit" "$val" valkey-server \
+            --port 0 --unixsocket /audit/broker.sock --unixsocketperm 777 --dir /data \
+            --save '' --appendonly yes --appendfsync no --auto-aof-rewrite-percentage 0 --aof-load-truncated no >/dev/null
+          for i in $(seq 1 24); do
+            if docker exec amaris-offline-broker-audit valkey-cli -s /audit/broker.sock ping 2>/dev/null | grep -qx PONG; then break; fi
+            sleep 2
+          done
+          docker exec amaris-offline-broker-audit valkey-cli -s /audit/broker.sock ping | grep -qx PONG
+          docker run --rm -i --network none --memory 144m --user 0:0 --entrypoint python \
+              -v "$work/socket:/audit" "$runner" -u - <<'AUDIT'
+          import json,re
+          import redis
+          from collections import Counter
+          stats={"databases":{},"queued_categories":{},"uncertain_queue_keys":0,"unacked_records":0,"coverage_incomplete":False}
+          tags=Counter()
+          remaining=6000
+          def classify(raw):
+              try:
+                  item=json.loads(raw)
+                  if isinstance(item,list) and item and isinstance(item[0],dict):item=item[0]
+                  headers=item.get("headers") if isinstance(item,dict) else None
+                  task=headers.get("task","") if isinstance(headers,dict) else ""
+              except (ValueError,TypeError):task=""
+              task=task.lower()
+              if not task:return "unclassified"
+              if re.search(r"mail|notify|notification|sms|reminder|guardian|parent|whatsapp|contact|report",task):return "possible_external_notification"
+              if re.search(r"payment|settle|invoice|payout|refund|payfast|paystack",task):return "finance_work"
+              if re.search(r"video|render|upload|storage",task):return "media_work"
+              if re.search(r"cache|maintenance|sync",task):return "maintenance"
+              return "other_task"
+          for db in range(16):
+              client=redis.Redis(unix_socket_path="/audit/broker.sock",db=db,socket_timeout=5)
+              count=client.dbsize()
+              if not count:continue
+              stats["databases"][str(db)]=count
+              if count>25000:stats["coverage_incomplete"]=True;continue
+              for key in client.scan_iter(count=400):
+                  kind=client.type(key)
+                  if kind==b"list":
+                      entries=client.llen(key)
+                      if not entries:continue
+                      take=min(remaining,entries)
+                      if take:
+                          initial=[classify(raw) for raw in client.lrange(key,0,take-1)]
+                          remaining-=take
+                          if all(x=="unclassified" for x in initial):stats["uncertain_queue_keys"]+=1
+                          tags.update(initial)
+                      if take<entries:stats["coverage_incomplete"]=True
+                  if kind==b"hash" and (key==b"unacked" or key.endswith(b".unacked")):
+                      items=client.hlen(key)
+                      stats["unacked_records"]+=items
+                      for _,data in client.hscan_iter(key,count=80):
+                          if remaining<=0:stats["coverage_incomplete"]=True;break
+                          tags[classify(data)]+=1;remaining-=1
+                  if kind==b"zset" and key.endswith(b"unacked_index"):
+                      if client.zcard(key)>stats["unacked_records"]:stats["coverage_incomplete"]=True
+          stats["queued_categories"]=dict(tags)
+          print("STAGING_OFFLINE_QUEUE_AUDIT:",json.dumps(stats,sort_keys=True))
+          print("STAGING_COPY_LOAD_COMPLETE_NO_WORKER_NO_MAIL")
+          AUDIT
+          """.replace("sha256:344891111a2750f5373a3eaa7d4b5d41f34597c12b2bb2c201055c275aae7683",digest)
+          ref=ssm.send_command(InstanceIds=[node],DocumentName="AWS-RunShellScript",TimeoutSeconds=455,
+             Parameters={"commands":[shell],"executionTimeout":["440"]},Comment="Audit a network-isolated staging broker copy without starting workers")["Command"]["CommandId"]
+          for _ in range(112):
+              try: value=ssm.get_command_invocation(CommandId=ref,InstanceId=node)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(4);continue
+              if value["Status"] in {"Pending","Delayed","InProgress"}:time.sleep(4);continue
+              for line in value["StandardOutputContent"].splitlines():
+                  if line.startswith(("STAGING_OFFLINE_QUEUE_AUDIT:","STAGING_COPY_LOAD_COMPLETE")):print(line)
+              assert value["Status"]=="Success","Offline restored queue audit did not complete"
+              break
+          else:raise TimeoutError("Offline queue audit expired")
+          PY          import base64,json,re
+          from collections import Counter
+          import redis
+          kinds=Counter()
+          categories=Counter()
+          states=[]
+          limit=18000
+          truncated=False
+          def parse(blob):
+              if not isinstance(blob,(bytes,str)) or not blob or len(blob)>512000:return None
+              try:return json.loads(blob)
+              except (ValueError,TypeError):return None
+          def envelope(raw):
+              value=parse(raw)
+              if isinstance(value,list):
+                  value=value[0] if value and isinstance(value[0],dict) else None
+              if not isinstance(value,dict):
+                  return "not-json-envelope","unknown"
+              headers=value.get("headers",{})
+              task=headers.get("task","") if isinstance(headers,dict) else ""
+              shape="protocol-2" if task else "json-envelope-no-task-header"
+              if not task and isinstance(value.get("task"),str):
+                  task=value["task"]
+                  shape="direct-task"
+              # Celery v1 uses a JSON body, often base64-wrapped. Never deserialize pickle or YAML.
+              if not task and value.get("content-type") in {"application/json","application/x-json"} and isinstance(value.get("body"),str):
+                  blob=value["body"]
+                  body=parse(blob)
+                  if body is None and len(blob)<512000:
+                      try:body=parse(base64.b64decode(blob,validate=True))
+                      except (ValueError,TypeError):pass
+                  if isinstance(body,dict) and isinstance(body.get("task"),str):
+                      task=body["task"]
+                      shape="protocol-1"
+                  elif isinstance(body,list):shape="json-array-body"
+                  else:shape="opaque-json-envelope"
+              if not isinstance(task,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,180}",task):
+                  return shape,"unknown"
+              n=task.lower()
+              if re.search(r"mail|notify|notification|sms|reminder|guardian|parent|whatsapp|contact|report",n):return shape,"possible_external_notification"
+              if re.search(r"payment|settle|invoice|payout|refund|payfast|paystack",n):return shape,"finance_work"
+              if re.search(r"video|render|upload|storage",n):return shape,"media_work"
+              if re.search(r"cache|maintenance|sync",n):return shape,"maintenance"
+              return shape,"other_task"
+          for db in range(16):
+              c=redis.Redis(unix_socket_path="/audit/broker.sock",db=db,socket_timeout=5)
+              if c.dbsize()>25000:
+                  truncated=True;continue
+              for key in c.scan_iter(count=300):
+                  kind=c.type(key)
+                  if kind==b"list":
+                      length=c.llen(key)
+                      if length==0:continue
+                      count=min(length,limit)
+                      key_shape="celery-default-queue" if key in (b"celery",b"default") or key.startswith(b"celery\x06\x16") else "other-list"
+                      counts=Counter()
+                      for raw in c.lrange(key,0,count-1) if count else ():
+                          shape,category=envelope(raw)
+                          counts[category]+=1;categories[category]+=1;kinds[shape]+=1
+                      states.append((db,key_shape,length,dict(counts)))
+                      limit-=count
+                      if count<length:truncated=True
+                  elif kind==b"hash" and (key==b"unacked" or key.endswith(b".unacked")):
+                      length=c.hlen(key);counts=Counter();total=0
+                      for _,item in c.hscan_iter(key,count=100):
+                          if limit<=0:truncated=True;break
+                          shape,category=envelope(item)
+                          counts[category]+=1;categories[category]+=1;kinds[shape]+=1
+                          total+=1;limit-=1
+                      states.append((db,"celery-unacked",length,dict(counts)))
+                      if total<length:truncated=True
+                  elif kind==b"zset" and key.endswith(b"unacked_index"):
+                      states.append((db,"celery-unacked-index",c.zcard(key),{}))
+          print("STAGING_OFFLINE_QUEUE_AUDIT:",json.dumps({"state_summaries":states,"envelope_counts":dict(kinds),
+                "job_categories":dict(categories),"truncated":truncated},sort_keys=True))
+          print("STAGING_COPY_LOAD_COMPLETE_NO_WORKER_NO_MAIL")
+          AUDIT
+          """.replace("sha256:344891111a2750f5373a3eaa7d4b5d41f34597c12b2bb2c201055c275aae7683",digest)
+          ref=ssm.send_command(InstanceIds=[node],DocumentName="AWS-RunShellScript",TimeoutSeconds=455,
+             Parameters={"commands":[shell],"executionTimeout":["440"]},Comment="Audit a network-isolated staging broker copy without starting workers")["Command"]["CommandId"]
+          for _ in range(112):
+              try: value=ssm.get_command_invocation(CommandId=ref,InstanceId=node)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(4);continue
+              if value["Status"] in {"Pending","Delayed","InProgress"}:time.sleep(4);continue
+              for line in value["StandardOutputContent"].splitlines():
+                  if line.startswith(("STAGING_OFFLINE_QUEUE_AUDIT:","STAGING_COPY_LOAD_COMPLETE")):print(line)
+              assert value["Status"]=="Success","Offline restored queue audit did not complete"
+              break
+          else:raise TimeoutError("Offline queue audit expired")
+          PY
