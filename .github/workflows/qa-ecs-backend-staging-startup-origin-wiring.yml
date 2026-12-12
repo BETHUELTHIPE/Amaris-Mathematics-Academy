@@ -1,0 +1,69 @@
+name: Find the baked backend startup origin override safely
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-backend-staging-startup-origin-wiring.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+
+      - name: Read only startup files from the exact backend image, with no runtime secrets
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity --query Account --output text | grep -Fx 110156539003
+          image="$(aws ecs describe-task-definition --task-definition amaris-ecs-staging-alb-web:52 | jq -er '.taskDefinition.containerDefinitions[]|select(.name=="backend")|.image')"
+          [[ "$image" =~ ^110156539003[.]dkr[.]ecr[.]eu-north-1[.]amazonaws[.]com/.+@sha256:[a-f0-9]{64}$ ]]
+          aws ecr get-login-password --region eu-north-1 | docker login --username AWS --password-stdin "110156539003.dkr.ecr.eu-north-1.amazonaws.com" >/dev/null
+          docker pull "$image" >/dev/null
+          docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$image" |
+            python -c "import re,sys; s=sys.stdin.read(); print('ENTRYPOINT_SCRIPT_PATHS:',re.findall(r'/(?:app|usr/local)/(?:[^ ]*[.]sh|[^ ]*entrypoint)',s))"
+          docker run --rm --network none --entrypoint python "$image" -c "
+          from pathlib import Path
+          import re
+          for root in (Path('/app'),Path('/usr/local/bin'),Path('/')):
+              for p in (root.glob('*.sh') if root == Path('/') else root.rglob('*')):
+                  if not p.is_file() or p.suffix not in ('.sh','.py','') or any(part in ('.venv','node_modules','site-packages') for part in p.parts): continue
+                  try:
+                      if p.stat().st_size>280000:continue
+                      s=p.read_text(errors='ignore')
+                  except OSError:
+                      continue
+                  if 'DJANGO_ALLOWED_HOSTS' not in s and 'DJANGO_CSRF_TRUSTED_ORIGINS' not in s:continue
+                  counts={k:sum(k in l and '16.171.164.5' in l for l in s.splitlines()) for k in ('DJANGO_ALLOWED_HOSTS','DJANGO_CSRF_TRUSTED_ORIGINS')}
+                  if any(counts.values()) or p.name in ('settings.py','entrypoint.sh'):
+                      print('HOST_SETTING_SOURCE:',p,counts)
+          "
+          echo 'No live deployment changes.'
