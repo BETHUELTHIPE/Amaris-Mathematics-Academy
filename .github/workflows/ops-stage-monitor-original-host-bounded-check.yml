@@ -88,6 +88,8 @@ jobs:
           ids=ecs.list_tasks(cluster=cluster,serviceName=web["serviceName"])["taskArns"]
           assert len(ids)==2
           started=False
+          resized=False
+          before_limit=None
           try:
               started=True
               ec2.start_instances(InstanceIds=[node])
@@ -104,8 +106,19 @@ jobs:
               for line in oldcheck["StandardOutputContent"].splitlines():
                   match=re.match(r"([a-zA-Z0-9_.-]+) (Up|Exited|Created|Restarting)",line)
                   if match:print("EXISTING_MONITOR_CONTAINER:",*match.groups())
-              # Containers are marked Up before Grafana/Flower finish loading.
-              time.sleep(62)
+              spec=command(node,"docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.State.OOMKilled}}' amaris-private-grafana")
+              assert spec["Status"]=="Success"
+              pattern=re.fullmatch(r"(\d+) (-?\d+) (true|false)",spec["StandardOutputContent"].strip())
+              assert pattern is not None
+              before_limit,before_swap,oom=pattern.groups()
+              assert int(before_limit)==280*1024*1024
+              head=command(node,"awk '/MemAvailable/ {print $2; exit}' /proc/meminfo")
+              assert head["Status"]=="Success" and int(head["StandardOutputContent"].strip())>=640*1024
+              resized=True
+              tune=command(node,"docker update --memory 512m --memory-swap 512m amaris-private-grafana >/dev/null")
+              assert tune["Status"]=="Success"
+              print("GRAFANA_TEMP_LIMIT_TEST_MIB: 512", "previous_oom",oom)
+              time.sleep(48)
               config=command(node,"docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' amaris-private-grafana amaris-private-prometheus amaris-private-flower; for r in /api/health /admin/monitoring/grafana/api/health /admin/monitoring/grafana/; do printf 'GRAFANA_LOCAL_HTTP %s ' \"$r\"; curl --max-time 3 -o /dev/null -s -w '%{http_code}\n' \"http://127.0.0.1:3000$r\"; done")
               for line in config["StandardOutputContent"].splitlines():
                   if line.startswith(("amaris-private-","GRAFANA_LOCAL_HTTP")):print(line)
@@ -187,7 +200,13 @@ jobs:
                   assert result["Status"]=="Success"
                   verify_draining()
           finally:
-              if started:
+              try:
+                  if resized:
+                      restore=command(node,f"docker update --memory {before_limit} --memory-swap {before_swap} amaris-private-grafana >/dev/null")
+                      if restore["Status"]!="Success":print("ORIGINAL_GRAFANA_MEMORY_RESTORE_NOT_VERIFIED")
+                      else:print("ORIGINAL_GRAFANA_MEMORY_LIMIT_RESTORED")
+              finally:
+               if started:
                   ec2.stop_instances(InstanceIds=[node])
                   print("TEMPORARY_PRIVATE_MONITOR_HOST_STOP_REQUESTED")
                   for _ in range(18):
