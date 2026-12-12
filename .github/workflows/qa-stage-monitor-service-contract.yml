@@ -48,7 +48,7 @@ jobs:
               td=aws("ecs","describe-task-definition","--task-definition",service["taskDefinition"])["taskDefinition"]
               print("STAGING_SERVICE_REVISION",service["serviceName"],td["family"],td["revision"])
               for c in td["containerDefinitions"]:
-                  explicit=[v["name"] for v in c.get("environment",[]) if re.search(r"FLOWER|^CELERY_BROKER_URL$|VALKEY|^REDIS_URL$",v["name"])]
-                  refs=[v["name"] for v in c.get("secrets",[]) if re.search(r"FLOWER|^CELERY_BROKER_URL$|VALKEY|^REDIS_URL$",v["name"])]
+                  explicit=[v["name"] for v in c.get("environment",[]) if re.search(r"FLOWER|CELERY|PRIMARY|WORKER|BROKER|VALKEY|REDIS|CACHE",v["name"])]
+                  refs=[v["name"] for v in c.get("secrets",[]) if re.search(r"FLOWER|CELERY|PRIMARY|WORKER|BROKER|VALKEY|REDIS|CACHE",v["name"])]
                   if explicit or refs: print("CONSOLE_RUNTIME_INPUT_KEYS",c["name"],explicit,refs)
           PY
