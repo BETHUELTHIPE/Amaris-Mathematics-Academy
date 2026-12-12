@@ -46,7 +46,7 @@ jobs:
           region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
           def svc(n): return boto3.client(n,region_name=region)
           assert svc("sts").get_caller_identity()["Account"]==account
-          ecs,ec2,logs=(svc(n) for n in ("ecs","ec2","logs"))
+          ecs,ec2,ssm=(svc(n) for n in ("ecs","ec2","ssm"))
           def service():
               item,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
               return item
@@ -103,10 +103,8 @@ jobs:
               sys.exit(1)
           """
           environment=[{"name":"DJANGO_DEBUG","value":"true"}]
-          logging=deepcopy(backend["logConfiguration"])
-          assert logging["logDriver"]=="awslogs"
-          options=logging["options"]
-          options["awslogs-stream-prefix"]="airflow-chart-canary"
+          logging=deepcopy(backend['logConfiguration'])
+          assert logging['logDriver']=='json-file'
           created=None
           task=None
           def cancel(*_):raise InterruptedError("Cancelled private canary")
@@ -127,16 +125,21 @@ jobs:
                   time.sleep(3)
               else:raise RuntimeError("Timed out before isolated connection readback")
               c,=row["containers"]
-              stream="airflow-chart-canary/probe/"+task.rsplit("/",1)[-1]
-              allowed=("CANARY_FAILURE:","ECS_TASK_SCOPED_RUNTIME_PRIVATE_TLS_AND_BOTH_AIRFLOW_PANELS_VERIFIED")
+              allowed=("CANARY_FAILURE:", "ECS_TASK_SCOPED_RUNTIME_PRIVATE_TLS_AND_BOTH_AIRFLOW_PANELS_VERIFIED")
+              rid=c.get("runtimeId","")
               out=[]
-              for _ in range(8):
-                  try:
-                      out=[item["message"] for item in logs.get_log_events(logGroupName=options["awslogs-group"],logStreamName=stream)["events"]
-                           if item["message"].startswith(allowed)]
-                      if out:break
-                  except logs.exceptions.ResourceNotFoundException:pass
-                  time.sleep(2)
+              if re.fullmatch(r"[a-f0-9]{64}",rid):
+                  command=f"docker logs {rid} 2>&1 | grep -E '^(CANARY_FAILURE:|ECS_TASK_SCOPED_RUNTIME_PRIVATE_TLS_AND_BOTH_AIRFLOW_PANELS_VERIFIED)'"
+                  cmd=ssm.send_command(InstanceIds=[private["InstanceId"]],DocumentName="AWS-RunShellScript",
+                      Parameters={"commands":[command],"executionTimeout":["15"]},TimeoutSeconds=25,
+                      Comment="Read only marker from isolated Amaris Airflow chart canary")["Command"]["CommandId"]
+                  for _ in range(12):
+                      try:outcome=ssm.get_command_invocation(CommandId=cmd,InstanceId=private["InstanceId"])
+                      except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                      if outcome["Status"] not in {"Pending","InProgress","Delayed"}:
+                          out=[s for s in outcome["StandardOutputContent"].splitlines() if s.startswith(allowed)]
+                          break
+                      time.sleep(2)
               for line in out:print(line)
               if c.get("exitCode")!=0:
                   reasons=" ".join((c.get("reason",""),row.get("stoppedReason",""))).lower()
