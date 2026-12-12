@@ -1,0 +1,162 @@
+name: Test preserved Grafana and Prometheus UI on the existing host without network exposure
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-monitor-copied-state-console-canary.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    concurrency: {group: amaris-staging-monitor-state-canary, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Load only cloned monitoring data into short-lived no-network canaries
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/state-canary"
+          "$RUNNER_TEMP/state-canary/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/state-canary/bin/python" -u - <<'PY'
+          import boto3,time
+          from botocore.config import Config
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region,config=Config(connect_timeout=4,read_timeout=12))
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm,ecr=(svc(n) for n in ("ecs","ec2","ssm","ecr"))
+          for digest in ("sha256:fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186",
+                         "sha256:21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a"):
+              scan=ecr.describe_image_scan_findings(repositoryName="amaris-staging-frontend",imageId={"imageDigest":digest})
+              assert scan["imageScanStatus"]["status"]=="COMPLETE"
+              severity=scan["imageScanFindings"].get("findingSeverityCounts",{})
+              assert severity.get("HIGH",0)==severity.get("CRITICAL",0)==0
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          records=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          ids=[x["ec2InstanceId"] for x in records if x.get("agentConnected")]
+          inv=[i for row in ec2.describe_instances(InstanceIds=ids)["Reservations"] for i in row["Instances"]]
+          host,=[i for i in inv if i["InstanceType"]=="t4g.xlarge" and not i.get("PublicIpAddress") and i["State"]["Name"]=="running"]
+          assert next(r["integerValue"] for x in records if x["ec2InstanceId"]==host["InstanceId"] for r in x["remainingResources"] if r["name"]=="MEMORY")>=1300
+          target=host["InstanceId"]
+          script=r"""
+          set -eu
+          test "$(awk '/MemAvailable/ {print $2; exit}' /proc/meminfo)" -gt 1500000
+          src=/opt/amaris-staging/monitor-migration-v1
+          test -f "$src/AMARIS_PRIVATE_MONITOR_COPY_READY"
+          test -z "$(docker ps -a --format '{{.Names}}' | grep -E '^amaris-monitor-canary-(grafana|prometheus)
+          cp -a "$src/grafana-data" "$src/prometheus-data" "$work/"
+          scope='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
+          AWS_REGION=eu-north-1 aws ecr get-login-password | DOCKER_CONFIG="$scratch" docker login --username AWS --password-stdin "$scope" >/dev/null
+          gf="$scope/amaris-staging-frontend@sha256:fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186"
+          prom="$scope/amaris-staging-frontend@sha256:21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a"
+          DOCKER_CONFIG="$scratch" timeout 85 docker pull "$gf" >/dev/null
+          DOCKER_CONFIG="$scratch" timeout 85 docker pull "$prom" >/dev/null
+          rm -rf "$scratch"
+          docker run -d --name amaris-monitor-canary-grafana --network none --cpus .6 --memory 512m \
+            -e GF_SERVER_HTTP_ADDR=127.0.0.1 -e GF_SERVER_ROOT_URL=http://127.0.0.1:3000/admin/monitoring/grafana/ \
+            -e GF_SERVER_SERVE_FROM_SUB_PATH=true -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
+            -e GF_AUTH_DISABLE_LOGIN_FORM=true -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_PLUGINS_PREINSTALL_DISABLED=true \
+            -v "$work/grafana-data:/var/lib/grafana" -v "$src/grafana-provisioning:/etc/grafana/provisioning:ro" \
+            -v "$src/dashboards:/var/lib/grafana/dashboards:ro" "$gf" >/dev/null
+          docker run -d --name amaris-monitor-canary-prometheus --network none --cpus .3 --memory 192m \
+            -v "$work/prometheus-data:/prometheus" -v "$src/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            -v "$src/prometheus-secret:/etc/prometheus/flower:ro" "$prom" \
+            --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus \
+            --web.listen-address=127.0.0.1:9090 --web.external-url=http://127.0.0.1:9090/admin/monitoring/prometheus/ \
+            --web.route-prefix=/admin/monitoring/prometheus >/dev/null
+          for i in $(seq 1 22); do
+            if docker exec amaris-monitor-canary-grafana sh -c 'wget -qO- http://127.0.0.1:3000/admin/monitoring/grafana/ | grep -qi grafana' 2>/dev/null &&
+              docker exec amaris-monitor-canary-prometheus sh -c 'wget -qO- http://127.0.0.1:9090/admin/monitoring/prometheus/query | grep -qi Prometheus' 2>/dev/null; then
+                echo "COPIED_GRAFANA_AND_PROMETHEUS_NATIVE_HTML_VERIFIED_IN_ISOLATION"
+                exit 0
+            fi
+            sleep 3
+          done
+          echo "ISOLATED_CONSOLE_START_STATUS"
+          for c in amaris-monitor-canary-grafana amaris-monitor-canary-prometheus; do docker inspect -f '{{.Name}} {{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$c"; done
+          exit 1
+          """
+          ref=ssm.send_command(InstanceIds=[target],DocumentName="AWS-RunShellScript",TimeoutSeconds=335,
+              Parameters={"commands":[script],"executionTimeout":["315"]},Comment="Isolated read-only monitor portability canary")["Command"]["CommandId"]
+          for _ in range(80):
+              try: value=ssm.get_command_invocation(CommandId=ref,InstanceId=target)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(4);continue
+              if value["Status"] in ("Pending","Delayed","InProgress"):time.sleep(4);continue
+              for line in value["StandardOutputContent"].splitlines():
+                  if line.startswith(("COPIED_GRAFANA_","ISOLATED_CONSOLE_","/amaris-monitor-canary-")):print(line)
+              assert value["Status"]=="Success","Isolated task did not render both native consoles"
+              break
+          else:raise TimeoutError("Isolated console runtime timed out")
+          PY
+ || true)"
+          work="$(mktemp -d /var/tmp/amaris-monitor-canary.XXXXXX)"
+          scratch="$(mktemp -d /run/amaris-ecr-canary.XXXXXX)"
+          trap 'docker rm -f amaris-monitor-canary-grafana amaris-monitor-canary-prometheus >/dev/null 2>&1 || true; rm -rf "$work" "$scratch"' EXIT
+          cp -a "$src/grafana-data" "$src/prometheus-data" "$work/"
+          scope='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
+          scratch="$(mktemp -d /run/amaris-ecr-canary.XXXXXX)"
+          AWS_REGION=eu-north-1 aws ecr get-login-password | DOCKER_CONFIG="$scratch" docker login --username AWS --password-stdin "$scope" >/dev/null
+          gf="$scope/amaris-staging-frontend@sha256:fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186"
+          prom="$scope/amaris-staging-frontend@sha256:21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a"
+          DOCKER_CONFIG="$scratch" timeout 100 docker pull "$gf" >/dev/null
+          DOCKER_CONFIG="$scratch" timeout 100 docker pull "$prom" >/dev/null
+          rm -rf "$scratch"
+          docker run -d --name amaris-monitor-canary-grafana --network none --cpus .6 --memory 512m \
+            -e GF_SERVER_HTTP_ADDR=127.0.0.1 -e GF_SERVER_ROOT_URL=http://127.0.0.1:3000/admin/monitoring/grafana/ \
+            -e GF_SERVER_SERVE_FROM_SUB_PATH=true -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
+            -e GF_AUTH_DISABLE_LOGIN_FORM=true -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_PLUGINS_PREINSTALL_DISABLED=true \
+            -v "$work/grafana-data:/var/lib/grafana" -v "$src/grafana-provisioning:/etc/grafana/provisioning:ro" \
+            -v "$src/dashboards:/var/lib/grafana/dashboards:ro" "$gf" >/dev/null
+          docker run -d --name amaris-monitor-canary-prometheus --network none --cpus .3 --memory 192m \
+            -v "$work/prometheus-data:/prometheus" -v "$src/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            -v "$src/prometheus-secret:/etc/prometheus/flower:ro" "$prom" \
+            --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus \
+            --web.listen-address=127.0.0.1:9090 --web.external-url=http://127.0.0.1:9090/admin/monitoring/prometheus/ \
+            --web.route-prefix=/admin/monitoring/prometheus >/dev/null
+          for i in $(seq 1 22); do
+            if docker exec amaris-monitor-canary-grafana sh -c 'wget -qO- http://127.0.0.1:3000/admin/monitoring/grafana/ | grep -qi grafana' 2>/dev/null &&
+              docker exec amaris-monitor-canary-prometheus sh -c 'wget -qO- http://127.0.0.1:9090/admin/monitoring/prometheus/query | grep -qi Prometheus' 2>/dev/null; then
+                echo "COPIED_GRAFANA_AND_PROMETHEUS_NATIVE_HTML_VERIFIED_IN_ISOLATION"
+                exit 0
+            fi
+            sleep 3
+          done
+          echo "ISOLATED_CONSOLE_START_STATUS"
+          for c in amaris-monitor-canary-grafana amaris-monitor-canary-prometheus; do docker inspect -f '{{.Name}} {{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$c"; done
+          exit 1
+          """
+          ref=ssm.send_command(InstanceIds=[target],DocumentName="AWS-RunShellScript",TimeoutSeconds=335,
+              Parameters={"commands":[script],"executionTimeout":["315"]},Comment="Isolated read-only monitor portability canary")["Command"]["CommandId"]
+          for _ in range(80):
+              try: value=ssm.get_command_invocation(CommandId=ref,InstanceId=target)
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(4);continue
+              if value["Status"] in ("Pending","Delayed","InProgress"):time.sleep(4);continue
+              for line in value["StandardOutputContent"].splitlines():
+                  if line.startswith(("COPIED_GRAFANA_","ISOLATED_CONSOLE_","/amaris-monitor-canary-")):print(line)
+              assert value["Status"]=="Success","Isolated task did not render both native consoles"
+              break
+          else:raise TimeoutError("Isolated console runtime timed out")
+          PY
