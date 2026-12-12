@@ -2,7 +2,7 @@ name: Verify the Airflow link on exact AWS staging Django source
 on:
   push:
     branches: [feat/aws-staging-airflow-admin-ui-20261212]
-    paths: [.github/workflows/qa-airflow-admin-launch-aws-staging.yml, backend/tests/test_airflow_admin_launch.py, backend/content/test_student_workflow_admin.py]
+    paths: [.github/workflows/qa-airflow-admin-launch-aws-staging.yml, backend/tests/test_airflow_admin_launch.py, backend/content/test_student_workflow_admin.py, backend/tests/test_student_workflow_browser.py]
   pull_request:
     branches: [feat/staging-tutor-workflows-20261211]
     paths:
