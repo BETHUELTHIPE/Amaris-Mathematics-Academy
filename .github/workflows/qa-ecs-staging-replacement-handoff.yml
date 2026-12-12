@@ -67,6 +67,7 @@ jobs:
                   "task-start":("started","registered"),
                   "task-drain-stop":("draining","stopped","deregistered"),
                   "steady-state":("steady state","completed"),
+                  "rollback":("rolled back","rollback","failed to launch","failed to start","circuit breaker"),
               }.items() if any(w in m.lower() for w in words)]
               print("RECENT_EVENT:",str(e["createdAt"]),",".join(categories) or "other")
           for status in ("RUNNING","STOPPED"):
@@ -75,14 +76,14 @@ jobs:
                   continue
               records=ecs.describe_tasks(cluster=cluster,tasks=arns[:30])["tasks"]
               for t in records:
-                  if status=="STOPPED" and (not t.get("stoppedAt") or (t["stoppedAt"].hour!=11) or t["stoppedAt"].minute<42):
+                  if status=="STOPPED" and (not t.get("stoppedAt") or (t["stoppedAt"].hour!=12) or t["stoppedAt"].minute<12):
                       continue
                   why=(t.get("stoppedReason","")+" ".join(c.get("reason","") for c in t.get("containers",[]))).lower()
                   cats=[name for name, words in {"capacity":("limit","capacity","insufficient"),
                         "image-pull":("cannotpull","pull image"),"initialization":("resourceinitialization","secret","network"),
                         "health":("health check","unhealthy"),"replaced":("drain","scaling activity")}.items()
                         if any(w in why for w in words)]
-                  print("WEB_TASK:",t["desiredStatus"],t["lastStatus"],t.get("healthStatus"),t.get("stopCode",""),",".join(cats))
+                  print("WEB_TASK:",t["taskDefinitionArn"].rsplit("/",1)[1],t["desiredStatus"],t["lastStatus"],t.get("healthStatus"),t.get("stopCode",""),",".join(cats),[c.get("exitCode") for c in t.get("containers",[])])
           with urllib.request.urlopen("https://16.171.164.5/health/live/",timeout=12) as q:
               assert q.status == 200 and q.geturl() == "https://16.171.164.5/health/live/"
           print("STAGING_HTTPS_200")
