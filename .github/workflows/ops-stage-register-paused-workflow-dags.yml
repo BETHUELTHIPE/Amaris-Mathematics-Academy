@@ -1,0 +1,168 @@
+name: Register the scoped student and tutor DAG catalog on private staging Airflow
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-register-paused-workflow-dags.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    concurrency: {group: amaris-staging-airflow-runtime, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Update only the private Airflow task image and verify all workflow DAGs are paused
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/workflow-dag-rollout"
+          "$RUNNER_TEMP/workflow-dag-rollout/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/workflow-dag-rollout/bin/python" -I -u - <<'PY'
+          import boto3,copy,re,signal,time,urllib.request
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          service,web,jobs="amaris-staging-airflow-private","amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          aws=lambda n:boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ecr,ssm=(aws(n) for n in ("ecs","ecr","ssm"))
+          repo="amaris-staging-frontend"
+          image="110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend@sha256:32b24f5daddc5dddcf8fa4ed2f36618aa5cdea759dda5b9e8ee9f4b35ef547e2"
+          wanted=re.fullmatch(r"110156539003[.]dkr[.]ecr[.]eu-north-1[.]amazonaws[.]com/amaris-staging-frontend@(sha256:[a-f0-9]{64})",image)
+          assert wanted
+          scan=ecr.describe_image_scan_findings(repositoryName=repo,imageId={"imageDigest":wanted[1]})
+          assert scan["imageScanStatus"]["status"]=="COMPLETE"
+          severity=scan.get("imageScanFindings",{}).get("findingSeverityCounts",{})
+          assert not severity.get("HIGH",0) and not severity.get("CRITICAL",0)
+          def services():
+              rows=ecs.describe_services(cluster=cluster,services=[service,web,jobs])["services"]
+              assert {r["serviceName"] for r in rows}=={service,web,jobs}
+              return {r["serviceName"]:r for r in rows}
+          snapshots=services()
+          baseline=snapshots[service]
+          old=baseline["taskDefinition"]
+          assert old.endswith("/amaris-staging-airflow-private:1")
+          assert (baseline["desiredCount"],baseline["runningCount"],baseline["pendingCount"])==(1,1,0)
+          assert not baseline["loadBalancers"] and not baseline.get("serviceRegistries")
+          assert len(baseline["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"])==1
+          def check_web():
+              read=services()
+              for s,count in ((web,2),(jobs,1)):
+                  x=read[s]
+                  assert x["taskDefinition"]==snapshots[s]["taskDefinition"]
+                  assert (x["desiredCount"],x["runningCount"],x["pendingCount"])==(count,count,0)
+              for addr in ("16.171.164.5","51.20.206.175"):
+                  u=f"https://{addr}/health/live/"
+                  with urllib.request.urlopen(u,timeout=12) as r:assert r.status==200 and r.geturl()==u
+          check_web()
+          olddef=ecs.describe_task_definition(taskDefinition=old)["taskDefinition"]
+          assert olddef["networkMode"]=="awsvpc" and olddef["cpu"]=="512" and olddef["memory"]=="2048"
+          assert not olddef.get("taskRoleArn")
+          allowed=ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
+          body=lambda d:{k:copy.deepcopy(v) for k,v in d.items() if k in allowed and k!="tags"}
+          task=body(olddef)
+          c,=task["containerDefinitions"]
+          assert c["name"]=="airflow" and not c.get("portMappings")
+          assert c["image"].endswith("@sha256:ebcec8615f71873f7b396423f894581024506347017dec207a4a3f8d1b0147e5")
+          c["image"]=image
+          exact=ecs.register_task_definition(**task)["taskDefinition"]
+          assert body(exact)==task
+          target=exact["taskDefinitionArn"]
+          def healthy(definition):
+              v=services()[service]
+              if v["taskDefinition"]!=definition or (v["desiredCount"],v["runningCount"],v["pendingCount"])!=(1,1,0):return None
+              assert v["networkConfiguration"]==baseline["networkConfiguration"] and not v["loadBalancers"]
+              ids=ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"]
+              if len(ids)!=1:return None
+              r,=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+              return r if r["taskDefinitionArn"]==definition and r["lastStatus"]=="RUNNING" and r["healthStatus"]=="HEALTHY" else None
+          def wait(definition,seconds):
+              for _ in range(seconds//6):
+                  if (r:=healthy(definition)):return r
+                  time.sleep(6)
+              raise TimeoutError("Private Airflow task did not become healthy")
+          def interrupted(*_):raise InterruptedError
+          signal.signal(signal.SIGTERM,interrupted)
+          signal.signal(signal.SIGINT,interrupted)
+          started=False
+          try:
+              ecs.update_service(cluster=cluster,service=service,taskDefinition=target)
+              started=True
+              t=wait(target,480)
+              c,=t["containers"]
+              assert c["imageDigest"]==wanted[1] and re.fullmatch("[a-f0-9]{64}",c["runtimeId"])
+              node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[t["containerInstanceArn"]])["containerInstances"]
+              host=node["ec2InstanceId"]
+              script=r"""
+          set -eu
+          docker exec -i __CONTAINER__ python -u - <<'VERIFY'
+          import sys,time
+          sys.path.insert(0,"/app/ops/shared_airflow")
+          import psycopg
+          from ecs_task import read_secrets
+          from ops.shared_airflow.workflow_catalog import CATALOG
+          expected={f"amaris_{role}_{key.replace('-', '_')}_watch" for role,recs in CATALOG.items() for key in recs}
+          for _ in range(20):
+              with psycopg.connect(read_secrets()["SHARED_AIRFLOW_DATABASE_URL"],connect_timeout=5) as db:
+                  records=dict(db.execute("SELECT dag_id, is_paused FROM amaris_airflow.dag WHERE dag_id=ANY(%s)",
+                                          (sorted(expected),)).fetchall())
+                  assert all(records.values()),"A new workflow DAG was unexpectedly enabled"
+                  if set(records)==expected:
+                      count=db.execute("SELECT COUNT(*) FROM amaris_airflow.dag_run WHERE dag_id=ANY(%s)",
+                                       (sorted(expected),)).fetchone()[0]
+                      assert count==0,"New workflow DAGs must not have run in this release"
+                      break
+              time.sleep(4)
+          else:raise TimeoutError("Airflow did not serialize the complete catalog")
+          for role,items in CATALOG.items():
+              print("PRIVATE_AIRFLOW_DAGS_PAUSED:",role,len(items))
+          print("NO_WORKFLOW_DAG_RUNS_OR_STUDENT_DATA_IN_AIRFLOW")
+          VERIFY
+          """.replace("__CONTAINER__",c["runtimeId"])
+              cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=120,
+                    Parameters={"commands":[script],"executionTimeout":["105"]},
+                    Comment="Verify all newly registered private workflow DAGS remain paused")["Command"]["CommandId"]
+              for _ in range(45):
+                  try:r=ssm.get_command_invocation(InstanceId=host,CommandId=cmd)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(3);continue
+                  if r["Status"] in ("Pending","Delayed","InProgress"):time.sleep(3);continue
+                  output=r["StandardOutputContent"]
+                  for line in output.splitlines():
+                      if line.startswith(("PRIVATE_AIRFLOW_DAGS_PAUSED:","NO_WORKFLOW_DAG_RUNS_OR_STUDENT_DATA_IN_AIRFLOW")):print(line)
+                  assert r["Status"]=="Success" and "NO_WORKFLOW_DAG_RUNS_OR_STUDENT_DATA_IN_AIRFLOW" in output
+                  break
+              else:raise TimeoutError("DAG registration check did not complete")
+              check_web()
+              print("EXACT_PRIVATE_DAG_CATALOG_RUNNING:",target.rsplit("/",1)[1])
+              print("STAGING_SITE_AND_WORKERS_UNCHANGED; NO_ADMIN_LAUNCH_OR_PRODUCTION_RELEASE")
+          except BaseException:
+              if started:
+                  v=services()[service]
+                  if v["taskDefinition"]==target:ecs.update_service(cluster=cluster,service=service,taskDefinition=old)
+                  wait(old,480)
+                  print("PRIVATE_AIRFLOW_ROLLBACK_VERIFIED")
+              check_web()
+              raise
+          PY
