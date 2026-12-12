@@ -55,6 +55,10 @@ jobs:
               print("SERVICE_STATE:",s["serviceName"],s["desiredCount"],s["runningCount"],s["pendingCount"],s["deploymentConfiguration"].get("minimumHealthyPercent"))
 
           svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+
+          print("WEB_SERVICE_REVISION:",svc["taskDefinition"].rsplit("/",1)[1])
+          for d in svc["deployments"]:
+              print("WEB_DEPLOYMENT:",d["status"],d.get("rolloutState"),d["taskDefinition"].rsplit("/",1)[1],d["desiredCount"],d["runningCount"],d["pendingCount"])
           for e in svc.get("events",[])[:8]:
               m=e["message"]
               categories=[label for label,words in {
