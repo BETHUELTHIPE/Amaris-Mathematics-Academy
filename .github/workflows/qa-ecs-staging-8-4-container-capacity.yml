@@ -1,0 +1,90 @@
+name: Verify approved Django and frontend ECS limits as a preview
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-8-4-container-capacity.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+      - name: Validate 8 GiB backend, 4 GiB frontend and each host’s placement budget
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ecs-8-4-preview"
+          "$RUNNER_TEMP/ecs-8-4-preview/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/ecs-8-4-preview/bin/python" -I -u - <<'PY'
+          import boto3,copy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2=(boto3.client(x,region_name=region) for x in ("ecs","ec2"))
+          web,jobs=sorted(ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-singleton-jobs"])["services"],key=lambda x:x["serviceName"],reverse=True)
+          assert web["serviceName"]=="amaris-web-staging-stateless" and jobs["serviceName"]=="amaris-staging-singleton-jobs"
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          assert (jobs["desiredCount"],jobs["runningCount"],jobs["pendingCount"])==(1,1,0)
+          t=ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          j=ecs.describe_task_definition(taskDefinition=jobs["taskDefinition"])["taskDefinition"]
+          p=copy.deepcopy(t)
+          limits={"backend":8192,"frontend":4096}
+          for c in p["containerDefinitions"]:
+              if c["name"] in limits:
+                  c["memory"]=limits[c["name"]]
+                  c.pop("memoryReservation",None)
+          for field in ("cpu","memory"):
+              if p.get(field):
+                  print("EXISTING_TASK_LEVEL_SETTING:",field,p[field])
+          b={c["name"]:c["memory"] for c in p["containerDefinitions"]}
+          assert b=={"backend":8192,"cms":64,"frontend":4096}
+          original={c["name"]:c for c in t["containerDefinitions"]}
+          replay=copy.deepcopy(p)
+          for c in replay["containerDefinitions"]:
+              if c["name"] not in limits:continue
+              prev=original[c["name"]]
+              c["memory"]=prev["memory"]
+              if "memoryReservation" in prev:c["memoryReservation"]=prev["memoryReservation"]
+          assert replay==t, "Any unrelated task configuration change is prohibited"
+          cmp=ec2.describe_instance_types(InstanceTypes=["t4g.xlarge"])["InstanceTypes"][0]
+          physical=cmp["MemoryInfo"]["SizeInMiB"]
+          cms_reserved=original["cms"].get("memoryReservation",original["cms"]["memory"])
+          reserved=sum(limits.values())+cms_reserved
+          job_guaranteed=sum(c.get("memoryReservation",c.get("memory",0)) for c in j["containerDefinitions"])
+          job_max=sum(c.get("memory",0) for c in j["containerDefinitions"])
+          print("MINIMUM_WEB_PLACEMENT_MIB:",reserved)
+          print("WEB_MAX_MIB:",sum(b.values()),"JOB_SINGLETON_MAX_MIB:",job_max)
+          print("16_GIB_PHYSICAL_MINUS_WEB_AND_JOBS_MAX_MIB:",physical-sum(b.values())-job_max)
+          a=[x for s in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for x in s["containerInstanceArns"]]
+          hs=ecs.describe_container_instances(cluster=cluster,containerInstances=a)["containerInstances"]
+          for h in hs:
+              val=next(r["integerValue"] for r in h["registeredResources"] if r["name"]=="MEMORY")
+              print("CURRENT_HOST_REGISTERED_MIB:",val,"FIT_FOR_WEB:",val>=reserved)
+          print("APPROVED_LAYOUT_IS_PREVIEW_ONLY; NO_CHANGE_TO_ECS_WEB_HOSTS_AUTH_OR_AIRFLOW")
+          PY
