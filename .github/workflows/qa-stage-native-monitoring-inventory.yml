@@ -1,0 +1,72 @@
+name: Inventory native monitoring and placement on ECS staging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-native-monitoring-inventory.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Check staging service placement and configured monitor transports
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-proof"
+          "$RUNNER_TEMP/monitor-proof/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-proof/bin/python" -u - <<'PY'
+          import boto3
+          from urllib.parse import urlparse
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n): return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ecr=(svc(n) for n in ("ecs","ec2","ecr"))
+          services=ecs.list_services(cluster=cluster)["serviceArns"]
+          for service in ecs.describe_services(cluster=cluster,services=services)["services"]:
+              print("SERVICE",service["serviceName"],service["runningCount"],service["desiredCount"],service["taskDefinition"].rsplit("/",1)[-1])
+              task=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+              for c in task["containerDefinitions"]:
+                  print("CONTAINER",c["name"],c.get("memory",0),[(x.get("containerPort"),x.get("protocol")) for x in c.get("portMappings",[])])
+                  for e in c.get("environment",[]):
+                      n=e["name"]
+                      if n in {"MONITORING_GRAFANA_URL","MONITORING_PROMETHEUS_URL","MONITORING_FLOWER_URL","MONITORING_AIRFLOW_URL"}:
+                          try:
+                              p=urlparse(e["value"])
+                              print("MONITOR_TARGET",n,p.scheme,p.port, bool(p.hostname), p.hostname in {"127.0.0.1","localhost"})
+                          except ValueError:
+                              print("MONITOR_TARGET_INVALID",n)
+                  print("MONITOR_SECRET_REFS",sorted(e["name"] for e in c.get("secrets",[]) if e["name"].startswith(("MONITORING","AIRFLOW"))))
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          for row in ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]:
+              i=ec2.describe_instances(InstanceIds=[row["ec2InstanceId"]])["Reservations"][0]["Instances"][0]
+              print("HOST",i["InstanceType"],bool(i.get("PublicIpAddress")),row["agentConnected"], {x["name"]:x.get("integerValue") for x in row["remainingResources"] if x["name"] in {"MEMORY","CPU"}})
+          for repo,digest in (("amaris-staging-frontend","fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186"),("amaris-staging-frontend","21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a")):
+              scan=ecr.describe_image_scan_findings(repositoryName=repo,imageId={"imageDigest":"sha256:"+digest})
+              print("SCAN",digest[:12],scan["imageScanStatus"]["status"],{k:scan["imageScanFindings"].get("findingSeverityCounts",{}).get(k,0) for k in ("HIGH","CRITICAL")})
+          PY
