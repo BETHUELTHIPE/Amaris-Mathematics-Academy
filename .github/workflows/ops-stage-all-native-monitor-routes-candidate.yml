@@ -57,7 +57,7 @@ jobs:
             done
             test "$passed" = 1
           done
-      - name: Register a full hard-limit candidate; do not deploy or reduce staging replicas
+      - name: Register the private sign-in candidate; do not deploy or reduce staging replicas
         run: |
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/amaris-monitor-combined"
