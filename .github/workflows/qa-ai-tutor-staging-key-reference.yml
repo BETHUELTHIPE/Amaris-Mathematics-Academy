@@ -1,0 +1,153 @@
+name: Verify AI Tutor staging key reference (metadata only)
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ai-tutor-staging-key-reference.yml]
+permissions: {}
+jobs:
+  staging-key-reference:
+    concurrency: {group: amaris-staging-ai-tutor-key-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Test a secret reference and check the real staging secret metadata
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          PYTHONPATH=deploy/aws/math-tutor-stage python -u - <<'PY'
+          from copy import deepcopy
+          import re
+
+          import boto3
+          from botocore.exceptions import ClientError
+          from staging_storage import ACCOUNT, FLAGS, FAMILY, INACTIVE, REGION, TASK_ARN, keyed
+
+          KEY = "AMARIS_MATH_TUTOR_API_KEY"
+          NAME = "amaris/staging/math-tutor/openai-api-key"
+          ARN_PREFIX = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:{NAME}-"
+          arn_pattern = re.compile(re.escape(ARN_PREFIX) + r"[A-Za-z0-9]{6}")
+
+          def backend(task):
+              containers = [c for c in task["containerDefinitions"] if c["name"] == "backend"]
+              if len(containers) != 1:
+                  raise ValueError("Expected exactly one backend")
+              return containers[0]
+
+          def preview(task, secret_arn):
+              if task.get("family") != FAMILY or not TASK_ARN.fullmatch(task.get("taskDefinitionArn", "")):
+                  raise ValueError("Wrong staging task")
+              if not arn_pattern.fullmatch(secret_arn):
+                  raise ValueError("Wrong staging secret reference")
+              candidate = deepcopy(task)
+              target = backend(candidate)
+              for container in candidate["containerDefinitions"]:
+                  env = keyed(container.get("environment", []), "value")
+                  secrets = keyed(container.get("secrets", []), "valueFrom")
+                  if KEY in env or KEY in secrets:
+                      raise ValueError("Unexpected existing binding: do not overwrite")
+                  if container is target and (FLAGS & secrets.keys() or any(
+                      env.get(flag, "").strip().lower() not in INACTIVE for flag in FLAGS
+                  )):
+                      raise ValueError("Classroom must stay disabled")
+              target.setdefault("secrets", []).append({"name": KEY, "valueFrom": secret_arn})
+              return candidate
+
+          def prove_only_key_added(task, ref):
+              candidate = preview(task, ref)
+              assert backend(candidate)["secrets"].pop() == {"name": KEY, "valueFrom": ref}
+              if "secrets" not in backend(task):
+                  del backend(candidate)["secrets"]
+              assert candidate == task, "Unexpected change outside the key reference"
+
+          def rejects(task, ref):
+              try:
+                  preview(task, ref)
+              except ValueError:
+                  return
+              raise AssertionError("Unsafe key reference accepted")
+
+          cluster = "amaris-ecs-staging"
+          service_name = "amaris-web-staging-stateless"
+          assert boto3.client("sts", region_name=REGION).get_caller_identity()["Account"] == ACCOUNT
+          ecs = boto3.client("ecs", region_name=REGION)
+          before = ecs.describe_services(cluster=cluster, services=[service_name])
+          assert not before["failures"] and len(before["services"]) == 1
+          service = before["services"][0]
+          assert service["runningCount"] == service["desiredCount"] > 0 and service["pendingCount"] == 0
+          task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+
+          fixture = ARN_PREFIX + "Test01"
+          prove_only_key_added(task, fixture)
+          for invalid in (fixture.replace("staging", "production"), fixture.replace(REGION, "us-east-1"),
+                          fixture.replace(ACCOUNT, "000000000000"), fixture + ":alternate::"):
+              rejects(task, invalid)
+          modified = deepcopy(task)
+          modified["family"] = "production"
+          rejects(modified, fixture)
+          modified = deepcopy(task)
+          backend(modified).setdefault("environment", []).append({"name": KEY, "value": "fixture"})
+          rejects(modified, fixture)
+          modified = preview(task, fixture)
+          rejects(modified, fixture)
+          print("PASS: matched reference changes only backend secrets; rejected seven unsafe overlays")
+
+          sm = boto3.client("secretsmanager", region_name=REGION)
+          try:
+              metadata = sm.describe_secret(SecretId=NAME)
+          except ClientError as failure:
+              if failure.response["Error"]["Code"] != "ResourceNotFoundException":
+                  raise
+              print("BLOCKED: staging Secrets Manager entry does not exist; no secret copied or created")
+          else:
+              assert metadata["Name"] == NAME and not metadata.get("DeletedDate")
+              assert any("AWSCURRENT" in stages for stages in metadata.get("VersionIdsToStages", {}).values())
+              prove_only_key_added(task, metadata["ARN"])
+              print("PASS: staging secret ARN and current version verified without reading its value")
+              try:
+                  simulation = boto3.client("iam").simulate_principal_policy(
+                      PolicySourceArn=task["executionRoleArn"], ActionNames=["secretsmanager:GetSecretValue"],
+                      ResourceArns=[metadata["ARN"]],
+                  )
+              except ClientError as failure:
+                  if failure.response["Error"]["Code"] not in {"AccessDenied", "AccessDeniedException"}:
+                      raise
+                  print("UNVERIFIED: read-only IAM permission simulation denied")
+              else:
+                  result, = simulation["EvaluationResults"]
+                  assert result["EvalDecision"] in ("allowed", "implicitDeny", "explicitDeny")
+                  print("ECS execution-role Secrets Manager simulation:", result["EvalDecision"])
+                  if metadata.get("KmsKeyId"):
+                      print("UNVERIFIED: custom KMS key permission was not simulated")
+          after, = ecs.describe_services(cluster=cluster, services=[service_name])["services"]
+          assert after["taskDefinition"] == service["taskDefinition"]
+          assert after["runningCount"] == service["runningCount"]
+          print("UNCHANGED:", task["family"] + ":" + str(task["revision"]))
+          print("No secret values read; no credential transfer, IAM change, provider call or deployment.")
+          PY
