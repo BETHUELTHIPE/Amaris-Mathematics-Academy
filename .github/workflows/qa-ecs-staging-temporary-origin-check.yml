@@ -94,10 +94,11 @@ jobs:
           for container in task["containers"]:
               if not re.fullmatch(r"[a-f0-9]{64}",container.get("runtimeId","")):
                   continue
-              if container["name"] not in {"proxy","nginx","gateway","web","backend","frontend"}:
+              if container["name"] not in {"proxy","nginx","gateway","web","backend","frontend","cms"}:
                   continue
               runtime=container["runtimeId"]
               shell=f"""set -eu
+          printf 'OCI_REVISION: '; docker inspect -f '{{{{index .Config.Labels "org.opencontainers.image.revision"}}}}' {runtime} | grep -xE '[a-f0-9]{{40}}' || true
           printf 'ORIGIN_PROOF_COUNTS: ';
           docker exec {runtime} nginx -T 2>/dev/null | awk '{{l=tolower($0); if(l ~ /return 403/) deny++; if(l ~ /51[.]20[.]206[.]175/) n++; if(l ~ /16[.]171[.]164[.]5/) o++; if(l ~ /http_origin|forwarded_host|server_actions/) t++}} END{{print deny+0,n+0,o+0,t+0}}'
           """
@@ -112,8 +113,8 @@ jobs:
                       if v["Status"] in ("Pending","InProgress","Delayed"):
                           time.sleep(2);continue
                       for ln in v["StandardOutputContent"].splitlines():
-                          if ln.startswith("ORIGIN_PROOF_COUNTS:"):
-                              print("CONTAINER_RULE_COUNTS:",container["name"],ln.split(":",1)[1].strip())
+                          if ln.startswith(("ORIGIN_PROOF_COUNTS:","OCI_REVISION:")):
+                              print("CONTAINER_METADATA:",container["name"],ln)
                       break
               except ClientError as e:
                   print("CONTAINER_RULE_METADATA_UNAVAILABLE:",e.response["Error"]["Code"])
