@@ -265,7 +265,8 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
   }
 
   const remainingSeconds = active ? Math.max(0, Math.ceil((Date.parse(active.deadline_at) - clock) / 1000)) : 0;
-  const expired = Boolean(active && !remainingSeconds && !active.workflow?.submitted_at);
+  const liveTimer = Boolean(active && remainingSeconds);
+  const expired = Boolean(active && !liveTimer && !active.workflow?.submitted_at);
   const tracked = active ?? marked ?? state?.history[0] ?? null;
 
   return <section aria-labelledby="class-activity-title" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 text-[#0b2347] sm:p-6">
@@ -277,7 +278,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
     </div>
     {tracked?.status === "final" && !marked && !held(tracked) && <button type="button" className={button} disabled={Boolean(busy)}
       onClick={() => openCorrections(tracked)}>Open feedback for this activity</button>}
-    {state && (!active || expired) && <form onSubmit={event => { event.preventDefault(); void begin({ track, level, topic }); }}>
+    {state && !liveTimer && <form onSubmit={event => { event.preventDefault(); void begin({ track, level, topic }); }}>
       <fieldset disabled={Boolean(busy)} className="grid gap-3 sm:grid-cols-3">
         <label>Which subject are you studying?
           <select className={select} value={track} onChange={event => { setTrack(event.target.value); setLevel(""); setTopic(""); }} required>
@@ -356,6 +357,10 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
       <ul className="mt-3 space-y-2">{state.history.map(item => <li className="flex flex-wrap items-center justify-between gap-2 text-sm" key={item.id}>
         <span>{new Date(item.started_at).toLocaleDateString("en-ZA")} · {label(item.topic)} · {item.status === "final"
           ? item.earned_marks + "/" + item.possible_marks : item.status === "expired" ? "Time ended, not graded" : "In progress"}</span>
+        {item.status === "open" && item.workflow?.photo_id && item.id !== active?.id && !liveTimer &&
+          <button type="button" className="min-h-11 font-semibold underline" disabled={Boolean(busy)} onClick={() => {
+            setActive(item); setMarked(null); setCorrections(null); setFile(null); setFeedback("");
+          }}>Resume saved photo</button>}
         {item.status === "final" && !held(item) && <button type="button" className="min-h-11 font-semibold underline" onClick={() => openCorrections(item)} disabled={Boolean(busy)}>Review corrections</button>}
         {item.status === "final" && item.id !== marked?.id && <MathMarkReviewControl review={item.review} busy={Boolean(busy)} onRequest={reason => requestReview(item, reason)} />}
       </li>)}</ul>
