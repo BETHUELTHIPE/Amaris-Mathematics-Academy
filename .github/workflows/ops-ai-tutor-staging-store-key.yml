@@ -1,0 +1,105 @@
+name: Store the approved AI Tutor key in staging only
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ai-tutor-staging-store-key.yml]
+permissions: {}
+jobs:
+  staging-store-key:
+    concurrency: {group: amaris-staging-ai-tutor-key-write, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Create one staging secret without exposing its value
+        env:
+          STAGING_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY }}
+          AWS_CLI_AUTO_PROMPT: 'off'
+        run: |
+          set -euo pipefail
+          python -I -u - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+
+          name = "amaris/staging/math-tutor/openai-api-key"
+          region = "eu-north-1"
+          account = "110156539003"
+          secret = os.environ.pop("STAGING_OPENAI_KEY", "")
+          token = os.environ.get("GITHUB_SHA", "")
+          ref = os.environ.get("GITHUB_REF", "")
+          if ref != "refs/heads/ops/aws-student-contact-booking-staging-20261211":
+              raise SystemExit("Blocked: unexpected source branch")
+          if not re.fullmatch(r"[a-f0-9]{40}", token):
+              raise SystemExit("Blocked: missing immutable workflow commit")
+          if not re.fullmatch(r"sk-[!-~]{20,1024}", secret):
+              raise SystemExit("Blocked: missing or invalidly formatted GitHub Actions staging key")
+
+          def call(*args, secret_input=None):
+              result = subprocess.run(
+                  ["aws", "--no-cli-pager", "--region", region, "--output", "json", *args],
+                  input="", capture_output=True, text=True, timeout=40,
+              ) if secret_input is None else subprocess.run(
+                  ["aws", "--no-cli-pager", "--region", region, "--output", "json", *args],
+                  input=secret_input, capture_output=True, text=True, timeout=40,
+              )
+              if result.returncode:
+                  allowed = ("ResourceNotFoundException", "ResourceExistsException", "AccessDeniedException",
+                             "AccessDenied", "InvalidRequestException", "KMSAccessDeniedException")
+                  code = next((code for code in allowed if f"({code})" in result.stderr), "other")
+                  return None, code
+              return json.loads(result.stdout), None
+
+          identity, error = call("sts", "get-caller-identity")
+          if error or identity.get("Account") != account:
+              raise SystemExit("Blocked: AWS account does not match staging")
+          before, error = call("secretsmanager", "describe-secret", "--secret-id", name)
+          if not error:
+              raise SystemExit("Blocked: secret already exists; no overwrite attempted")
+          if error != "ResourceNotFoundException":
+              raise SystemExit(f"Cannot check staging secret metadata: {error}")
+
+          receipt, error = call(
+              "secretsmanager", "create-secret", "--name", name, "--client-request-token", token,
+              "--description", "Amaris AI Tutor staging-only OpenAI API credential",
+              "--secret-string", "file:///dev/stdin", secret_input=secret,
+          )
+          del secret
+          if error:
+              raise SystemExit(f"Staging secret creation not confirmed: {error}")
+          metadata, error = call("secretsmanager", "describe-secret", "--secret-id", name)
+          if error:
+              raise SystemExit(f"Creation acknowledged; metadata readback blocked: {error}")
+          expected_arn = re.escape("arn:aws:secretsmanager:" + region + ":" + account + ":secret:" + name + "-")
+          if (metadata.get("Name") != name or metadata.get("DeletedDate")
+              or not re.fullmatch(expected_arn + r"[A-Za-z0-9]{6}", metadata.get("ARN", ""))
+              or receipt.get("ARN") != metadata.get("ARN") or receipt.get("VersionId") != token
+              or "AWSCURRENT" not in metadata.get("VersionIdsToStages", {}).get(token, [])):
+              raise SystemExit("Creation acknowledged; staging ARN or current version did not verify")
+          print("PASS: one staging Secrets Manager entry created and AWSCURRENT verified from metadata.")
+          print("The original GitHub secret was not modified; no secret value read back, no IAM or ECS change.")
+          PY
