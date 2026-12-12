@@ -1,0 +1,152 @@
+name: Verify the Airflow chart connection from an isolated exact staging container
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-live-airflow-charts-canary.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Run a small read-only chart canary on the existing private host
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/probe/bin/python" -u - <<'PY'
+          import boto3,re,time,signal
+          from copy import deepcopy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n): return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,logs=(svc(n) for n in ("ecs","ec2","logs"))
+          def service():
+              item,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+              return item
+          for _ in range(30):
+              web=service()
+              if web["taskDefinition"].endswith(":54") and (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0):
+                  break
+              time.sleep(8)
+          else:raise RuntimeError("Waiting for both baseline replicas")
+          definition=ecs.describe_task_definition(taskDefinition="amaris-ecs-staging-alb-web:55")["taskDefinition"]
+          backend,=[c for c in definition["containerDefinitions"] if c["name"]=="backend"]
+          assert backend["image"].endswith("@sha256:46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3")
+          assert definition["executionRoleArn"]==f"arn:aws:iam::{account}:role/amaris-staging-web-airflow-dashboard-exec"
+          secret,=[s for s in backend["secrets"] if s["name"]=="AIRFLOW_DASHBOARD_DATABASE_URL"]
+          assert secret["valueFrom"]==f"arn:aws:ssm:{region}:{account}:parameter/amaris/staging/airflow/dashboard-reader-url"
+          aws_ids=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=aws_ids)["containerInstances"]
+          tagged=ec2.describe_instances(Filters=[{"Name":"tag:AmarisReplacement","Values":["staging-private-16gib-20261212"]},
+                 {"Name":"instance-state-name","Values":["running"]}])["Reservations"]
+          private,=[i for x in tagged for i in x["Instances"]]
+          node,=[v for v in hosts if v["ec2InstanceId"]==private["InstanceId"] and v["agentConnected"]]
+          assert next(x["integerValue"] for x in node["remainingResources"] if x["name"]=="MEMORY")>=512
+          config=deepcopy(web["networkConfiguration"])
+          assert private["SubnetId"] in config["awsvpcConfiguration"]["subnets"]
+          config["awsvpcConfiguration"]["subnets"]=[private["SubnetId"]]
+          main=r"""
+          import os,sys
+          stage="read-only Airflow connection"
+          try:
+              import psycopg
+              from psycopg.conninfo import conninfo_to_dict
+              value=os.environ["AIRFLOW_DASHBOARD_DATABASE_URL"]
+              assert conninfo_to_dict(value)["sslmode"]=="verify-full"
+              with psycopg.connect(value,connect_timeout=4) as con:
+                  assert con.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone()==(True,)
+                  assert con.execute("SELECT count(*) FROM airflow_dashboard.dags_v1 WHERE paused").fetchone()==(20,)
+                  assert con.execute("SELECT count(*) FROM airflow_dashboard.trend_v1").fetchone()==(0,)
+              stage="verify chart render with runtime Django settings"
+              os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+              import django
+              django.setup()
+              from amaris_cms.airflow_runs import report,read_views
+              from django.template.loader import render_to_string
+              from django.utils import timezone
+              src={"state":"live","sampled_at":timezone.now(),"rows":read_views(value)}
+              for role,n in (("student",9),("tutor",11)):
+                  result=report(src,role)
+                  assert result["live"]["paused"]==n and not result["total_terminal"]
+                  html=render_to_string("admin/amaris_airflow_runs_panel.html",{"report":result})
+                  assert html.count(">Paused<")==n and "No runs yet" in html
+              print("ECS_TASK_SCOPED_RUNTIME_PRIVATE_TLS_AND_BOTH_AIRFLOW_PANELS_VERIFIED")
+          except Exception as err:
+              print("CANARY_FAILURE:",stage,type(err).__name__,getattr(err,"sqlstate",None))
+              sys.exit(1)
+          """
+          environment=[{"name":"DJANGO_DEBUG","value":"true"}]
+          logging=deepcopy(backend["logConfiguration"])
+          assert logging["logDriver"]=="awslogs"
+          options=logging["options"]
+          options["awslogs-stream-prefix"]="airflow-chart-canary"
+          created=None
+          task=None
+          def cancel(*_):raise InterruptedError("Cancelled private canary")
+          signal.signal(signal.SIGINT,cancel)
+          signal.signal(signal.SIGTERM,cancel)
+          try:
+              created=ecs.register_task_definition(family="amaris-staging-airflow-chart-canary", executionRoleArn=definition["executionRoleArn"],
+                requiresCompatibilities=["EC2"],runtimePlatform=definition["runtimePlatform"],networkMode="awsvpc",
+                containerDefinitions=[{"name":"probe","image":backend["image"],"entryPoint":["python"],"command":["-u","-c",main],
+                   "essential":True,"memory":256,"cpu":32,"secrets":[secret],"environment":environment,"logConfiguration":logging}])["taskDefinition"]["taskDefinitionArn"]
+              result=ecs.start_task(cluster=cluster,taskDefinition=created,containerInstances=[node["containerInstanceArn"]],
+                                  networkConfiguration=config,startedBy="approved-airflow-chart-staging-readback")
+              assert not result["failures"]
+              task,=[v["taskArn"] for v in result["tasks"]]
+              for _ in range(50):
+                  row,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                  if row["lastStatus"]=="STOPPED":break
+                  time.sleep(3)
+              else:raise RuntimeError("Timed out before isolated connection readback")
+              c,=row["containers"]
+              stream="airflow-chart-canary/probe/"+task.rsplit("/",1)[-1]
+              allowed=("CANARY_FAILURE:","ECS_TASK_SCOPED_RUNTIME_PRIVATE_TLS_AND_BOTH_AIRFLOW_PANELS_VERIFIED")
+              out=[]
+              for _ in range(8):
+                  try:
+                      out=[item["message"] for item in logs.get_log_events(logGroupName=options["awslogs-group"],logStreamName=stream)["events"]
+                           if item["message"].startswith(allowed)]
+                      if out:break
+                  except logs.exceptions.ResourceNotFoundException:pass
+                  time.sleep(2)
+              for line in out:print(line)
+              if c.get("exitCode")!=0:
+                  reasons=" ".join((c.get("reason",""),row.get("stoppedReason",""))).lower()
+                  print("CANARY_STOP_CATEGORY:",[w for w in ("parameter","secret","denied","timeout","image","memory","essential","network") if w in reasons])
+              assert c.get("exitCode")==0 and out==[allowed[1]]
+          finally:
+              if task:
+                  row,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                  if row["lastStatus"]!="STOPPED":ecs.stop_task(cluster=cluster,task=task,reason="End isolated private staging check")
+              if created:ecs.deregister_task_definition(taskDefinition=created)
+          assert service()["taskDefinition"]==web["taskDefinition"]
+          print("STAGING_SERVICE_UNCHANGED")
+          PY
