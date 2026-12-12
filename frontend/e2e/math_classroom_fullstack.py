@@ -100,12 +100,16 @@ def workflow_and_presence(page, browser, peer, visitor, unpaid):
     data_url = admin_base + "/admin/operations/ai-tutor-live/data/"
     admin = browser.new_context(viewport={"width": WIDTH, "height": 850})
     operator = admin.new_page()
-    operator.goto(admin_base + "/admin/login/")
-    operator.locator('input[name="username"]').fill("monitor-fixture")
-    operator.locator('input[name="password"]').fill("loopback-only-admin-fixture-123")
-    operator.locator('button[type="submit"]').click()
-    operator.wait_for_url(admin_base + "/admin/")
-    operator.goto(admin_base + "/admin/operations/ai-tutor-live/")
+    staff_path = "/admin/operations/ai-tutor-live/"
+    login_url = admin_base + "/admin/login/?next=" + staff_path
+    operator.goto(login_url, wait_until="domcontentloaded")
+    csrf = operator.locator('input[name="csrfmiddlewaretoken"]').input_value()
+    login = admin.request.post(login_url, form={"username": "monitor-fixture",
+                              "password": "loopback-only-admin-fixture-123", "csrfmiddlewaretoken": csrf,
+                              "next": staff_path}, headers={"Origin": admin_base, "Referer": login_url}, max_redirects=0)
+    assert login.status == 302 and urljoin(admin_base, login.headers["location"]).endswith(staff_path), (
+        login.status, login.headers.get("location"))
+    operator.goto(admin_base + staff_path, wait_until="domcontentloaded")
     expect(operator.get_by_role("heading", name="AI Tutor live monitor", exact=True)).to_be_visible()
     expect(operator.locator("#ai-ops-total")).to_have_text("0", timeout=20_000)
 

@@ -25,6 +25,7 @@ type Step = WhiteboardStep & { latex: string };
 type Answer = {
   status: "solved" | "clarify";
   corrections?: boolean;
+  correctionActivityId?: string;
   question?: string;
   clarification?: string;
   steps?: Step[];
@@ -76,6 +77,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   const [topic, setTopic] = useState("");
   const [video, setVideo] = useState<VaultItem | null>(null);
   const [videoRevision, setVideoRevision] = useState(0);
+  const [savedCorrectionActivity, setSavedCorrectionActivity] = useState<string | null>(null);
   const [quota, setQuota] = useState(initialQuota);
   const [canRetry, setCanRetry] = useState(false);
   const attempt = useRef<Attempt | null>(null);
@@ -204,7 +206,10 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       setCanRetry(false);
       setArchive(old => [item, ...old.filter(entry => entry.id !== item.id)]);
       setVideo(item);
-      if (answer.corrections) setVideoRevision(current => current + 1);
+      if (answer.correctionActivityId && item.kind === "lesson") {
+        setSavedCorrectionActivity(answer.correctionActivityId);
+        setVideoRevision(current => current + 1);
+      }
     } catch (caught) {
       if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "The lesson video is unavailable.");
     } finally {
@@ -291,12 +296,12 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         </fieldset>
       </form>
     </section>
-    {canPractise && <MathActivityPanel videoRevision={videoRevision} onExplain={canNarrate ? (item, result) => {
+    {canPractise && <MathActivityPanel videoRevision={videoRevision} savedCorrectionActivity={savedCorrectionActivity} onExplain={canNarrate ? (item, result) => {
       if (action.current) return;
       attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
       setGrade(item.track.startsWith("caps") ? "grade-" + item.level : "tvet");
       setTopic(item.topic);
-      setAnswer({ status: "solved", corrections: true, question: "Let’s clear up these mistakes",
+      setAnswer({ status: "solved", corrections: true, correctionActivityId: item.id, question: "Let’s clear up these mistakes",
         answer: "Try a new question on the same topic when you’re ready.", check: "Review the method before starting your next activity.",
         steps: result.mistakes.map(mistake => ({
           title: "Question " + mistake.number, explanation: mistake.steps.join(" "), board: "Correct answer: " + mistake.answer,

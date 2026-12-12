@@ -33,7 +33,7 @@ type TopicMark = {
 type TopicProgress = { days: number; topics: TopicMark[] };
 type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string; progress?: TopicProgress };
 type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[] };
-type Corrections = { mistakes: Mistake[]; solution_token: string | null };
+type Corrections = { mistakes: Mistake[]; solution_token: string | null; activity?: Item };
 const held = (item: Item) => item.review?.status === "pending" || item.review?.status === "voided";
 
 async function call<T>(suffix = "", body?: Record<string, string>): Promise<T> {
@@ -126,9 +126,10 @@ function ActivityJourney({ item, video, expired }: { item: Item | null; video: b
   </section>;
 }
 
-export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
+export function MathActivityPanel({ onExplain, videoRevision = 0, savedCorrectionActivity }: {
   onExplain?: (item: Item, result: Corrections) => void;
   videoRevision?: number;
+  savedCorrectionActivity?: string | null;
 }) {
   const [state, setState] = useState<History | null>(null);
   const [track, setTrack] = useState("");
@@ -250,7 +251,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
   function openCorrections(item: Item) {
     return run(async () => {
       const result = await call<Corrections>("/corrections", { activity: item.id });
-      setMarked(previous => previous?.id === item.id ? previous : item); setCorrections(result);
+      setMarked(previous => result.activity ?? (previous?.id === item.id ? previous : item)); setCorrections(result);
       setFeedback("Your feedback is ready below.");
       await refresh();
     }, "Opening your corrections…");
@@ -268,6 +269,10 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
   const liveTimer = Boolean(active && remainingSeconds);
   const expired = Boolean(active && !liveTimer && !active.workflow?.submitted_at);
   const tracked = active ?? marked ?? state?.history[0] ?? null;
+  // The finalize endpoint already confirmed this exact signed correction was
+  // saved. Do not lose that receipt while the history request refreshes.
+  const journeyItem = tracked?.workflow && tracked.id === savedCorrectionActivity
+    ? { ...tracked, workflow: { ...tracked.workflow, correction_video_ready: true } } : tracked;
 
   return <section aria-labelledby="class-activity-title" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 text-[#0b2347] sm:p-6">
     <div>
@@ -348,7 +353,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
         </div>
       </>}
     </div>}
-    <ActivityJourney item={tracked} video={Boolean(onExplain)} expired={expired} />
+    <ActivityJourney item={journeyItem} video={Boolean(onExplain)} expired={expired} />
     {state?.progress && <RecentTopicProgress progress={state.progress} />}
     {state && !state.progress && error && <button type="button" className={button} disabled={Boolean(busy)}
       onClick={() => void run(refresh, "Refreshing your topic progress…")}>Refresh topic progress</button>}

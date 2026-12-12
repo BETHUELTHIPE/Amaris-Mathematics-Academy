@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with: {path: web}
       - uses: actions/checkout@v4
-        with: {path: api, ref: 642bcbe09fde28db129edfc67f0e43e85fc6f470}
+        with: {path: api, ref: 439e7577dad0ecaae11d6f66a2dc165482edfd89}
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
