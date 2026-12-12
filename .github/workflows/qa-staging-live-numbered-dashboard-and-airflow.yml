@@ -1,0 +1,131 @@
+name: Read back both staging dashboard replicas and registered private Airflow DAGs
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-staging-live-numbered-dashboard-and-airflow.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify both exact live dashboard containers and unchanged private Airflow
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/dashboard-live"
+          "$RUNNER_TEMP/dashboard-live/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/dashboard-live/bin/python" -I -u - <<'PY'
+          import boto3,re,time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          aws=lambda n:boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=(aws(n) for n in ("ecs","ssm"))
+          web,jobs,air=("amaris-web-staging-stateless","amaris-staging-singleton-jobs","amaris-staging-airflow-private")
+          digest="sha256:fb41bc2d60a9a5493ceade31ff7389b788f40ee277146345a692904d474dd245"
+          def tasks(service):
+              ids=ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"]
+              return ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"] if ids else []
+          for _ in range(170):
+              service={r["serviceName"]:r for r in ecs.describe_services(cluster=cluster,services=[web,jobs,air])["services"]}
+              w=service[web]
+              sts=w["taskDefinition"]
+              if (w["desiredCount"],w["runningCount"],w["pendingCount"])==(2,2,0) and len(w["deployments"])==1 and w["deployments"][0].get("rolloutState")=="COMPLETED":
+                  rows=tasks(web)
+                  eligible=[r for r in rows if (r["taskDefinitionArn"],r["lastStatus"],r["healthStatus"])==(sts,"RUNNING","HEALTHY")
+                            and any(c["name"]=="backend" and c["imageDigest"]==digest for c in r["containers"])]
+                  if len(eligible)==2:break
+              time.sleep(7)
+          else:raise RuntimeError("The expected image did not reach the two healthy staging replicas")
+          assert len({r["containerInstanceArn"] for r in eligible})==2
+          assert service[air]["taskDefinition"].endswith("/amaris-staging-airflow-private:2")
+          for key in (jobs,air):
+              s=service[key]
+              assert (s["desiredCount"],s["runningCount"],s["pendingCount"])==(1,1,0)
+          assert not service[air]["loadBalancers"]
+          def verify(row,kind,script,needle):
+              c,=[x for x in row["containers"] if x["name"]==kind]
+              assert re.fullmatch(r"[a-f0-9]{64}",c["runtimeId"])
+              n,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+              host=n["ec2InstanceId"]
+              cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=50,
+                 Comment="Read only the exact deployed dashboard/airflow task outcome",
+                 Parameters={"commands":[script.replace("__CONTAINER__",c["runtimeId"])],
+                             "executionTimeout":["40"]})["Command"]["CommandId"]
+              for _ in range(22):
+                  try:r=ssm.get_command_invocation(CommandId=cmd,InstanceId=host)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(3);continue
+                  if r["Status"] in ("Pending","Delayed","InProgress"):time.sleep(3);continue
+                  assert r["Status"]=="Success" and needle in r["StandardOutputContent"]
+                  print(needle)
+                  return
+              raise RuntimeError("Verified staging task probe did not return")
+          web_script=r"""
+          set -eu
+          docker exec -i __CONTAINER__ python -u - <<'VERIFY'
+          import http.client
+          for host in ("16.171.164.5","51.20.206.175"):
+              for port,path,want in ((8000,"/health/live/",200),(8080,"/login",200),
+                        (8080,"/static/content/workflow-steps.css",200),
+                        (8080,"/admin/monitoring/student-workflows/",302),
+                        (8080,"/admin/monitoring/tutor-workflows/",302),
+                        (8080,"/admin/monitoring/airflow-access/",403)):
+                  c=http.client.HTTPConnection("127.0.0.1",port,timeout=4)
+                  c.request("GET",path,headers={"Host":host,"X-Forwarded-Host":host,"X-Forwarded-Proto":"https"})
+                  r=c.getresponse()
+                  assert r.status==want,(port,path,r.status)
+                  if want==302:assert "/admin/login/" in r.getheader("location","")
+                  body=r.read()
+                  if path.endswith("workflow-steps.css"):assert b"amaris-step-track" in body
+                  c.close()
+          print("LIVE_STAGING_REPLICA_DASHBOARD_CSS_AND_ANONYMOUS_DENIAL_VERIFIED")
+          VERIFY
+          """
+          for row in eligible:verify(row,"backend",web_script,"LIVE_STAGING_REPLICA_DASHBOARD_CSS_AND_ANONYMOUS_DENIAL_VERIFIED")
+          af,=tasks(air)
+          assert af["healthStatus"]=="HEALTHY" and af["lastStatus"]=="RUNNING"
+          air_script=r"""
+          set -eu
+          docker exec -i __CONTAINER__ python -u - <<'VERIFY'
+          import sys
+          sys.path.insert(0,"/app/ops/shared_airflow")
+          import psycopg
+          from ecs_task import read_secrets
+          from ops.shared_airflow.workflow_catalog import CATALOG
+          expected={f"amaris_{role}_{p.replace('-', '_')}_watch" for role,streams in CATALOG.items() for p in streams}
+          assert {role:len(v) for role,v in CATALOG.items()}=={"student":9,"tutor":11}
+          with psycopg.connect(read_secrets()["SHARED_AIRFLOW_DATABASE_URL"],connect_timeout=7) as db:
+              result=dict(db.execute("SELECT dag_id,is_paused FROM amaris_airflow.dag WHERE dag_id=ANY(%s)",(sorted(expected),)).fetchall())
+              assert set(result)==expected and all(result.values())
+              assert db.execute("SELECT count(*) FROM amaris_airflow.dag_run WHERE dag_id=ANY(%s)",(sorted(expected),)).fetchone()==(0,)
+          print("PRIVATE_AIRFLOW_ALL_20_STUDENT_TUTOR_DAGS_STILL_PAUSED")
+          VERIFY
+          """
+          verify(af,"airflow",air_script,"PRIVATE_AIRFLOW_ALL_20_STUDENT_TUTOR_DAGS_STILL_PAUSED")
+          print("STAGING_DASHBOARD_RUNTIME_MILESTONE:",sts.rsplit("/",1)[1])
+          PY
