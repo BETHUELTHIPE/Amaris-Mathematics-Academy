@@ -1,6 +1,7 @@
 import json
 import os
 import statistics
+from urllib.parse import urlsplit
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -84,7 +85,7 @@ class WorkspaceBrowserTests(LiveServerTestCase):
     def test_staff_journey_console_navigation_and_registered_page_inventory(self):
         from playwright.sync_api import expect, sync_playwright
 
-        get_user_model().objects.create_superuser("workspace-browser",password="fixture-secret-never-used-live")
+        operator=get_user_model().objects.create_superuser("workspace-browser",password="fixture-secret-never-used-live")
         fixture=ThreadingHTTPServer(("127.0.0.1",0),MonitorFixture)
         Thread(target=fixture.serve_forever,daemon=True).start()
         self.addCleanup(fixture.server_close)
@@ -156,7 +157,7 @@ class WorkspaceBrowserTests(LiveServerTestCase):
                             self.assertNotIn("/login/",response.url)
                         if action=="add" and response.status!=200:
                             self.assertFalse(admin.site._registry[model].has_add_permission(
-                                self._operator_request()), (url,response.status,"unexpected refusal"))
+                                self._operator_request(operator)), (url,response.status,"unexpected refusal"))
                         measures.append({"path":url,"status":response.status,"ms":elapsed})
                 times=sorted(v["ms"] for v in measures)
                 p95=times[min(len(times)-1,int(len(times)*.95))]
@@ -173,16 +174,18 @@ class WorkspaceBrowserTests(LiveServerTestCase):
                 page.locator("#id_message").fill("A synthetic staff work item")
                 page.locator('input[name="_save"]').first.click()
                 expect(page.get_by_role("link",name="QA workspace announcement",exact=True)).to_be_visible()
-                pk=Announcement.objects.get(title="QA workspace announcement").pk
+                item_path=urlsplit(page.get_by_role("link",name="QA workspace announcement",exact=True).get_attribute("href")).path
+                self.assertRegex(item_path,r"/announcement/\d+/change/$")
+                pk=int(item_path.split("/")[-3])
                 page.goto(root+reverse("admin:content_announcement_change",args=[pk]))
                 page.locator("#id_title").fill("QA workspace updated")
                 page.locator('input[name="_save"]').first.click()
                 expect(page.get_by_role("link",name="QA workspace updated",exact=True)).to_be_visible()
-                self.assertTrue(Announcement.objects.filter(pk=pk,title="QA workspace updated").exists())
                 browser.close()
+        self.assertTrue(Announcement.objects.filter(pk=pk,title="QA workspace updated").exists())
 
-    def _operator_request(self):
+    def _operator_request(self, operator):
         from django.test import RequestFactory
         req=RequestFactory().get("/")
-        req.user=get_user_model().objects.get(username="workspace-browser")
+        req.user=operator
         return req
