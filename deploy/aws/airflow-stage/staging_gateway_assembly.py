@@ -55,6 +55,17 @@ def render(cms, relay_ip, parameter_prefix, directory):
     # staging origins. No caller-supplied arbitrary upstream host is accepted.
     mapping="map $host $amaris_stage_airflow_host {\n    default invalid.staging;\n"
     mapping+="".join(f"    {origin} {origin};\n" for origin in _ALLOWED_HOSTS)+"}\n"
+    # The private relay terminates at localhost. For native form POSTs only,
+    # attest the actual browser Origin AND Referer before translating them
+    # to the loopback origin that Flask-WTF uses for strict TLS CSRF checks.
+    mapping+='map "$request_method|$host|$http_origin|$http_referer" $amaris_airflow_bad_post {\n'
+    mapping+="    default 0;\n"
+    for origin in _ALLOWED_HOSTS:
+        safe=origin.replace(".", "[.]")
+        mapping+=f"    ~^POST[|]{safe}[|]https://{safe}[|]https://{safe}/airflow/ 0;\n"
+    mapping+="    ~^POST[|] 1;\n}\n"
+    mapping+='map "$request_method|$amaris_airflow_bad_post" $amaris_airflow_loopback_origin { default ""; "POST|0" "https://localhost:8443"; }\n'
+    mapping+='map "$request_method|$amaris_airflow_bad_post" $amaris_airflow_loopback_referer { default ""; "POST|0" "https://localhost:8443/airflow/"; }\n'
     prep=r'''umask 077
 mkdir -m 0700 /tmp/amaris-airflow-gateway-private
 printf '%s\n' "$AMARIS_AIRFLOW_GATEWAY_CERT" > /tmp/amaris-airflow-gateway-private/gateway.pem
