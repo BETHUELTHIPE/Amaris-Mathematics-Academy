@@ -1,0 +1,79 @@
+name: Seal the staging same-origin Airflow launch backend without deploying
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-build-staging-airflow-same-origin-backend.yml]
+permissions: {}
+jobs:
+  build-staging-dashboard:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, ref: 0008f5edea2cb831fe41b90d46bec650ab792944}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Overlay the reviewed dashboard on exact revision 54
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 0008f5edea2cb831fe41b90d46bec650ab792944
+          reg="110156539003.dkr.ecr.eu-north-1.amazonaws.com"
+          task="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[?desiredCount==`2` && runningCount==`2` && pendingCount==`0`].taskDefinition|[0]' --output text)"
+          [[ "$task" == */amaris-ecs-staging-alb-web:56 ]]
+          base="$(aws ecs describe-task-definition --task-definition "$task" | jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend" and .memory==8192) | .image')"
+          [[ "$base" == "$reg/"*"@sha256:46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3" ]]
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          install -D -m 0644 backend/amaris_cms/monitoring_admin.py "$scratch/overlay/amaris_cms/monitoring_admin.py"
+          cat > "$scratch/Dockerfile" <<'DOCKER'
+          ARG BASE
+          FROM ${BASE}
+          COPY --chown=amaris:amaris overlay/ /app/
+          DOCKER
+          docker build --build-arg BASE="$base" -t amaris-airflow-charts:sealed "$scratch"
+          docker run --rm --network none --entrypoint /bin/sh -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=true -e AIRFLOW_UI_URL=/airflow/ amaris-airflow-charts:sealed -ec '
+            python /app/manage.py check
+            python /app/manage.py shell -c "from amaris_cms.monitoring_admin import _airflow_ui_url; assert _airflow_ui_url() == \"/airflow/\""
+          '
+          repo="$(cut -d/ -f2- <<<"$base" | cut -d@ -f1)"
+          tag="staging-airflow-relative-admin-$GITHUB_RUN_ID"
+          docker tag amaris-airflow-charts:sealed "$reg/$repo:$tag"
+          docker push "$reg/$repo:$tag" >/dev/null
+          digest="$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "STAGED_AIRFLOW_RELATIVE_ADMIN_IMAGE: $reg/$repo@$digest"
+          aws ecr start-image-scan --repository-name "$repo" --image-id imageDigest="$digest" >/dev/null 2>&1 || true
+          for attempt in $(seq 1 35); do
+            if json="$(aws ecr describe-image-scan-findings --repository-name "$repo" --image-id imageDigest="$digest" 2>/dev/null)"; then
+              if jq -e '.imageScanStatus.status == "COMPLETE"' <<<"$json" >/dev/null; then
+                jq -c '.imageScanFindings.findingSeverityCounts' <<<"$json"
+                jq -e '[(.imageScanFindings.findingSeverityCounts.HIGH // 0),(.imageScanFindings.findingSeverityCounts.CRITICAL // 0)] == [0,0]' <<<"$json" >/dev/null
+                echo 'AIRFLOW_RELATIVE_ADMIN_IMAGE_SCANNED_NO_DEPLOYMENT'
+                exit 0
+              fi
+            fi
+            sleep 10
+          done
+          exit 1
