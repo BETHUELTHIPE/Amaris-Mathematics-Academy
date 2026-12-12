@@ -84,7 +84,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Verify native Airflow using its private core Viewer after exact read-only cleanup
+      - name: Verify the native Airflow Viewer sign-in in a fresh tab within the same Django session
         run: |
           set -euo pipefail
           umask 077
