@@ -1,0 +1,95 @@
+name: Build and scan the Alpine Airflow-only ECS image
+on:
+  push:
+    branches: [qa/airflow-existing-host-lean-test-20261211]
+    paths: [.github/workflows/qa-airflow-stage-alpine-ecs-image.yml]
+permissions: {}
+jobs:
+  sealed-airflow-image:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 34
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Build an ARM64 process-only image and verify fail-closed bootstrap
+        run: |
+          set -euo pipefail
+          curl -fsS --connect-timeout 8 --max-time 30 https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem -o backend/ops/shared_airflow/aws-rds-eu-north-1.pem
+          grep -q 'BEGIN CERTIFICATE' backend/ops/shared_airflow/aws-rds-eu-north-1.pem
+          docker build --tag amaris-airflow-ecs:sealed -f backend/ops/shared_airflow/Dockerfile.ecs-alpine backend/ops/shared_airflow
+          test "$(docker image inspect amaris-airflow-ecs:sealed --format '{{.Architecture}}')" = arm64
+          docker run --network none --rm --entrypoint python amaris-airflow-ecs:sealed -c 'from pathlib import Path; [compile(p.read_text(), str(p), "exec") for p in Path("/app/ops/shared_airflow").rglob("*.py")]'
+          if docker run --network none --rm amaris-airflow-ecs:sealed; then exit 1; fi
+          docker run --network none --rm --entrypoint /opt/airflow-venv/bin/airflow amaris-airflow-ecs:sealed version
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Seal the image in the existing staging registry and require a clean scan
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account" = 110156539003
+          registry="$account.dkr.ecr.eu-north-1.amazonaws.com"
+          def="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          [[ "$def" == */amaris-ecs-staging-alb-web:53 ]]
+          json="$(aws ecs describe-task-definition --task-definition "$def" --output json)"
+          backend="$(jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .image' <<<"$json")"
+          test "$(cut -d/ -f1 <<<"$backend")" = "$registry"
+          repository="$(cut -d/ -f2- <<<"$backend" | cut -d@ -f1)"
+          [[ "$repository" =~ ^[a-z0-9/_-]+$ ]]
+          aws ecr describe-repositories --repository-names "$repository" --query 'repositories[0].repositoryName' --output text
+          aws ecr get-login-password --region eu-north-1 | docker login --username AWS --password-stdin "$registry" >/dev/null
+          tag="airflow-stage-$(cut -c1-12 <<<"$GITHUB_SHA")-$GITHUB_RUN_ID"
+          docker tag amaris-airflow-ecs:sealed "$registry/$repository:$tag"
+          docker push "$registry/$repository:$tag" >/dev/null
+          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "SEALED_AIRFLOW_ECS_IMAGE: $registry/$repository@$digest"
+          python - "$repository" "$digest" <<'PY'
+          import json,subprocess,sys,time
+          repo,digest=sys.argv[1:]
+          cmd=["aws","ecr","describe-image-scan-findings","--repository-name",repo,"--image-id","imageDigest="+digest,"--output","json"]
+          for attempt in range(36):
+              result=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+              if result.returncode:
+                  if attempt==0 and b"ScanNotFoundException" in result.stderr:
+                      subprocess.run(["aws","ecr","start-image-scan","--repository-name",repo,
+                                      "--image-id","imageDigest="+digest],check=False,capture_output=True)
+                  time.sleep(12)
+                  continue
+              scan=json.loads(result.stdout)
+              status=scan["imageScanStatus"]["status"]
+              counts=scan.get("imageScanFindings",{}).get("findingSeverityCounts",{})
+              if status in ("COMPLETE","ACTIVE"):
+                  high,critical=counts.get("HIGH",0),counts.get("CRITICAL",0)
+                  print("AIRFLOW_SCAN:",status,"HIGH",high,"CRITICAL",critical)
+                  for f in scan.get("imageScanFindings",{}).get("findings",[]):
+                      if f.get("severity") in {"HIGH","CRITICAL"}:
+                          print("BLOCKING_PACKAGE:",f.get("name"),*[a.get("value") for a in f.get("attributes",[]) if a.get("key") in {"package_name","package_version","fixed_in_version"}])
+                  assert not high and not critical, "Airflow image has deployment-blocking findings"
+                  break
+              if status not in ("PENDING","IN_PROGRESS"):
+                  raise SystemExit("Airflow image scan is not usable: "+status)
+              time.sleep(12)
+          else:raise SystemExit("Airflow image scan did not complete")
+          PY
