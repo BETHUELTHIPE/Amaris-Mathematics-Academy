@@ -23,6 +23,17 @@ def reconcile(*, data_interval_end, dag_run, **_):
     )
 
 
+def prune_presence(*, dag_run, **_):
+    kind = getattr(dag_run.run_type, "value", dag_run.run_type)
+    if kind != "scheduled":
+        raise ValueError("Only scheduled Classroom cleanup runs are accepted.")
+    root = Path(os.environ["AMARIS_DJANGO_BACKEND_DIR"]).resolve(strict=True)
+    subprocess.run(
+        [sys.executable, str(root / "manage.py"), "prune_math_tutor_presence"],
+        cwd=root, check=True, timeout=60,
+    )
+
+
 with DAG(
     dag_id="amaris_math_classroom_workflow_v1",
     schedule=CronDataIntervalTimetable("*/15 * * * *", timezone="Africa/Johannesburg"),
@@ -33,6 +44,14 @@ with DAG(
     PythonOperator(
         task_id="reconcile_student_milestones",
         python_callable=reconcile,
+        do_xcom_push=False,
+        show_return_value_in_logs=False,
+        execution_timeout=timedelta(minutes=2),
+    )
+    # Independent task: cleanup still runs if the milestone audit alarms.
+    PythonOperator(
+        task_id="prune_expired_workspace_presence",
+        python_callable=prune_presence,
         do_xcom_push=False,
         show_return_value_in_logs=False,
         execution_timeout=timedelta(minutes=2),

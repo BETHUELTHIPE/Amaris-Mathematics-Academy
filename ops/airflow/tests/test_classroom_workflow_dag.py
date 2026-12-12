@@ -34,6 +34,20 @@ class WorkflowTests(TestCase):
             "reconcile_math_activity_workflow", "--end", "2026-12-12T09:15:00+02:00",
         ])
 
+    def test_workspace_cleanup_is_independent_and_logs_only_the_command_result(self):
+        task = workflow.math_classroom_workflow.get_task("prune_expired_workspace_presence")
+        self.assertFalse(task.do_xcom_push)
+        self.assertEqual(task.upstream_task_ids, set())
+        root = str(Path(__file__).resolve().parents[3] / "backend")
+        with patch.dict(workflow.os.environ, {"AMARIS_DJANGO_BACKEND_DIR": root}), \
+                patch.object(workflow.subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                workflow.prune_presence(dag_run=SimpleNamespace(run_type="manual"))
+            run.assert_not_called()
+            workflow.prune_presence(dag_run=SimpleNamespace(run_type="scheduled"))
+        self.assertEqual(run.call_args.args[0][-1], "prune_math_tutor_presence")
+        self.assertEqual(run.call_args.kwargs["timeout"], 60)
+
 
 if __name__ == "__main__":
     main()
