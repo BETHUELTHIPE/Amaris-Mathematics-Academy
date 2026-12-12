@@ -84,7 +84,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Exercise both private staging shadows with precise console checkpoints and cleanup
+      - name: Complete native Airflow first and check the actual Airflow charts heading in both viewports
         run: |
           set -euo pipefail
           umask 077
