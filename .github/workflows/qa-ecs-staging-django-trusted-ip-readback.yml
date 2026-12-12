@@ -63,6 +63,25 @@ jobs:
           os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
           from django.conf import settings
           from django.http.request import validate_host
+
+          from pathlib import Path
+          for proc in Path("/proc").iterdir():
+              if not proc.name.isdecimal(): continue
+              try:
+                  raw=(proc/"environ").read_bytes().split(b"\\0")
+              except (PermissionError,FileNotFoundError,ProcessLookupError):
+                  continue
+              for item in raw:
+                  key,sep,value=item.partition(b"=")
+                  if key in (b"DJANGO_ALLOWED_HOSTS",b"DJANGO_CSRF_TRUSTED_ORIGINS") and sep:
+                      allowed=value.decode(errors="replace")
+                      parts=[x.strip() for x in allowed.split(",") if x.strip()]
+                      print("SERVER_PROCESS_HOST_SETTING:",key.decode(),len(parts),
+                            any(x in ("16.171.164.5","https://16.171.164.5") for x in parts),
+                            any(x in ("51.20.206.175","https://51.20.206.175") for x in parts))
+              if proc.name=="1":
+                  command=(proc/"comm").read_text().strip()
+                  print("APP_PID1_KIND:",command if command in ("gunicorn","sh","bash","python","uvicorn") else "other")
           allowed=settings.ALLOWED_HOSTS
           trust=settings.CSRF_TRUSTED_ORIGINS
           print("HOST_POLICY:",len(allowed),validate_host("16.171.164.5",allowed),
@@ -93,7 +112,7 @@ jobs:
                   time.sleep(3);continue
               print("HOST_TRACE_RESULT:",row["Status"])
               for l in row["StandardOutputContent"].splitlines():
-                  if l.startswith(("HOST_POLICY:","CSRF_POLICY:","LOCAL_HEALTH:","LOCAL_ERROR:")):
+                  if l.startswith(("HOST_POLICY:","CSRF_POLICY:","LOCAL_HEALTH:","LOCAL_ERROR:","SERVER_PROCESS_HOST_SETTING:","APP_PID1_KIND:")):
                       print(l)
               break
           else:raise SystemExit("Host readback timed out")
