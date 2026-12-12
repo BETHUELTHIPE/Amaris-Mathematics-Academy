@@ -64,21 +64,28 @@ class NarrationInput(serializers.Serializer):
     step = serializers.IntegerField(min_value=1, max_value=MAX_STEPS)
 
 
-def paid_access(student):
-    # Never use a client-supplied payment ID, email or browser return status.
+def paid_workspace_sources(student_id):
+    """Apply the same verified-payment policy to admission and live roster."""
     return (
-        _paid_enrollments(student).exists()
-        or LiveClassBooking.objects.filter(
-            student=student, status__in=(LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED),
+        _paid_enrollments(student_id),
+        LiveClassBooking.objects.filter(
+            student_id=student_id,
+            status__in=(LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED),
             paid_at__isnull=False, gateway_verified_at__isnull=False, amount__gt=0,
-        ).exists()
-        or VideoRequest.objects.filter(
-            student=student, status__in=(VideoRequest.Status.QUEUED, VideoRequest.Status.TUTOR_ASSIGNED,
+        ),
+        VideoRequest.objects.filter(
+            student_id=student_id,
+            status__in=(VideoRequest.Status.QUEUED, VideoRequest.Status.TUTOR_ASSIGNED,
                 VideoRequest.Status.RECORDING, VideoRequest.Status.PROCESSING,
                 VideoRequest.Status.REVIEW, VideoRequest.Status.READY),
             paid_at__isnull=False, gateway_verified_at__isnull=False, amount__gt=0,
-        ).exists()
+        ),
     )
+
+
+def paid_access(student):
+    # Never use a client-supplied payment ID, email or browser return status.
+    return any(source.exists() for source in paid_workspace_sources(student.pk))
 
 
 def reserve_usage(student, kind):
@@ -264,7 +271,8 @@ class MathTutorView(MathTutorBase):
 
     def get(self, request):
         self.allow_feature()
-        return Response({"eligible": True, "activities": getattr(settings, "AMARIS_MATH_ACTIVITY_ENABLED", False), "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
+        return Response({"eligible": True, "presence": settings.AMARIS_MATH_TUTOR_PRESENCE_ENABLED,
+                         "activities": getattr(settings, "AMARIS_MATH_ACTIVITY_ENABLED", False), "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
 
     def post(self, request):
         self.allow_feature()
