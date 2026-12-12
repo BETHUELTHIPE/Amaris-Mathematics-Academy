@@ -37,3 +37,35 @@ jobs:
           python manage.py check
           python manage.py collectstatic --noinput
           python manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin content.test_student_workflow_admin --verbosity 2
+      - name: Verify dedicated database and least-privilege login twice
+        run: |
+          python -u - <<'PY'
+          import importlib.util
+          import secrets
+          import psycopg
+          from psycopg.errors import InsufficientPrivilege
+          spec=importlib.util.spec_from_file_location("airflow_metadata", "deploy/aws/airflow-stage/metadata.py")
+          m=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(m)
+          pwd=secrets.token_urlsafe(32)
+          network=dict(host="127.0.0.1",port=5432,connect_timeout=4)
+          def admin(db,**kw):
+              return psycopg.connect(**network,user="qa",password="qa-only-disposable",dbname=db,**kw)
+          def runtime(db):
+              return psycopg.connect(**network,user=m.ROLE,password=pwd,dbname=db)
+          with admin("amaris_admin_test") as c:
+              c.execute("CREATE TABLE synthetic_student_private (id bigint)")
+              c.execute("INSERT INTO synthetic_student_private VALUES (1)")
+          with admin("postgres",autocommit=True) as c:
+              assert m.scope_is_unused(c)
+              for _ in range(2):m.provision(c,admin,runtime,pwd)
+              assert not m.scope_is_unused(c)
+          with runtime(m.DATABASE) as c:
+              assert c.execute("SELECT to_regclass('amaris_airflow.__setup_verification')").fetchone()==(None,)
+              try:c.execute("CREATE TABLE public.not_allowed(id int)")
+              except InsufficientPrivilege:pass
+              else:raise AssertionError("Runtime can create public tables")
+          with runtime("amaris_admin_test") as c:
+              assert c.execute("SELECT has_table_privilege(current_user,'public.synthetic_student_private','SELECT')").fetchone()==(False,)
+          print("PASS_DEDICATED_METADATA_PRIVILEGES_IDEMPOTENCE_AND_STUDENT_TABLE_DENIAL")
+          PY
