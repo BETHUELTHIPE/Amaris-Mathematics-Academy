@@ -68,7 +68,7 @@ jobs:
           for proc in Path("/proc").iterdir():
               if not proc.name.isdecimal(): continue
               try:
-                  raw=(proc/"environ").read_bytes().split(b"\\0")
+                  raw=(proc/"environ").read_bytes().split(bytes([0]))
               except (PermissionError,FileNotFoundError,ProcessLookupError):
                   continue
               for item in raw:
