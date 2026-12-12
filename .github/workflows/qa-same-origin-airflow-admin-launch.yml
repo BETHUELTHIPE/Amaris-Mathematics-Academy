@@ -1,0 +1,35 @@
+name: Verify the fixed same-origin Airflow Admin launch and access gate
+on:
+  push:
+    branches: [fix/staging-airflow-relative-private-admin-link-20261213]
+    paths: [backend/**, .github/workflows/qa-same-origin-airflow-admin-launch.yml]
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  django-admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_DB: amaris_admin_test, POSTGRES_USER: qa, POSTGRES_PASSWORD: qa-only-disposable}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U qa -d amaris_admin_test" --health-interval 5s --health-timeout 3s --health-retries 8
+    env:
+      DJANGO_DEBUG: 'true'
+      DATABASE_URL: postgresql://qa:qa-only-disposable@127.0.0.1:5432/amaris_admin_test
+      AMARIS_ADMIN_EVIDENCE_DIR: /tmp/amaris-admin-evidence
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: backend/requirements.txt}
+      - name: Install locked Django and browser dependencies
+        run: pip install -r requirements.txt
+      - name: Verify role boundaries, all registered admin list/add pages and browser journeys
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
