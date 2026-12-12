@@ -1,0 +1,59 @@
+name: Read current ECS staging resize status without mutations
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-ecs-resize-status.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Check both existing hosts and public staging health
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3, json, urllib.request
+          region, account, cluster = "eu-north-1", "110156539003", "amaris-ecs-staging"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs = boto3.client("ecs", region_name=region)
+          arns = {a for status in ("ACTIVE","DRAINING") for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status=status) for a in p["containerInstanceArns"]}
+          hosts = ecs.describe_container_instances(cluster=cluster,containerInstances=sorted(arns))["containerInstances"]
+          raw = boto3.client("ec2",region_name=region).describe_instances(InstanceIds=sorted({h["ec2InstanceId"] for h in hosts}))
+          all_i = {i["InstanceId"]:i for r in raw["Reservations"] for i in r["Instances"]}
+          for h in hosts:
+              i = all_i[h["ec2InstanceId"]]
+              print("HOST_STATE:",json.dumps([i["Placement"]["AvailabilityZone"],i["InstanceType"],i["State"]["Name"],h["status"],h["agentConnected"],h["runningTasksCount"]]))
+          for s in ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-singleton-jobs"])["services"]:
+              print("SERVICE_STATE:",s["serviceName"],s["desiredCount"],s["runningCount"],s["pendingCount"],s["deploymentConfiguration"].get("minimumHealthyPercent"))
+          with urllib.request.urlopen("https://16.171.164.5/health/live/",timeout=12) as q:
+              assert q.status == 200 and q.geturl() == "https://16.171.164.5/health/live/"
+          print("STAGING_HTTPS_200")
+          PY
