@@ -1,0 +1,67 @@
+name: Check existing private AWS PostgreSQL options for staging Airflow
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-staging-metadata-options.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Inventory existing staging RDS engines and routing without reading access credentials
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-rds-read"
+          "$RUNNER_TEMP/airflow-rds-read/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-rds-read/bin/python" -I -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2=(boto3.client(x,region_name=region) for x in ("ecs","ec2"))
+          active=[a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          hs=ecs.describe_container_instances(cluster=cluster,containerInstances=active)["containerInstances"]
+          ini=ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in hs])["Reservations"]
+          vpc={i["VpcId"] for r in ini for i in r["Instances"]}
+          assert len(vpc)==1
+          try:
+              rds=boto3.client("rds",region_name=region)
+              existing=[x for q in rds.get_paginator("describe_db_instances").paginate() for x in q["DBInstances"]
+                        if x["Engine"].startswith(("postgres","aurora-postgresql")) and "amaris" in x["DBInstanceIdentifier"].lower()
+                        and ("staging" in x["DBInstanceIdentifier"].lower() or x["DBSubnetGroup"]["VpcId"] in vpc)]
+              print("STAGING_POSTGRES_RDS_OPTIONS:",len(existing))
+              for r in existing:
+                  print("OPTION_STATE:",r["Engine"],r["DBInstanceStatus"],"public",r["PubliclyAccessible"],
+                        "encrypted",r["StorageEncrypted"],"staging_vpc",r["DBSubnetGroup"]["VpcId"] in vpc,
+                        "backup_retention_days",r["BackupRetentionPeriod"],"storage_gib",r.get("AllocatedStorage",0))
+          except ClientError as e:
+              print("RDS_METADATA_ACCESS:",e.response["Error"]["Code"])
+          print("NO_DB_HOST_UI_OR_ADDITIONAL_RESOURCE_CREATED")
+          PY
