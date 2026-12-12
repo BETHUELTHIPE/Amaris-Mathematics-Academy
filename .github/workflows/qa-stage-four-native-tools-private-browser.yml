@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 22
     concurrency: {group: amaris-staging-exact-native-private-chromium-gate, cancel-in-progress: false}
     environment: {name: staging, deployment: false}
-    permissions: {id-token: write, contents: read}
+    permissions: {id-token: write, contents: read, actions: read}
     env:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
@@ -70,7 +70,21 @@ jobs:
           curl -fsS --connect-timeout 8 --max-time 15 "$base.sig" -o plugin.sig
           gpg --batch --verify plugin.sig plugin.deb
           sudo dpkg -i plugin.deb
-      - name: Exercise both private staging shadows with exact settings and verify log delivery
+      - name: Confirm the previous exact fixture was removed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 24); do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49036829996")"
+            if [[ "$(jq -r .status <<<"$result")" == completed ]]; then
+              test "$(jq -r .conclusion <<<"$result")" = success
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+      - name: Exercise both private staging shadows with precise console checkpoints and cleanup
         run: |
           set -euo pipefail
           umask 077
