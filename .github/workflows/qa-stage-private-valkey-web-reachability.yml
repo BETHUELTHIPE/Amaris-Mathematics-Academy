@@ -68,6 +68,7 @@ jobs:
               raise TimeoutError("staging probe timed out")
           ids=ecs.list_tasks(cluster=cluster,serviceName="amaris-web-staging-stateless")["taskArns"]
           assert len(ids)==2
+          passed=0
           for i,task in enumerate(ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"],1):
               assert task["healthStatus"]=="HEALTHY"
               c,=[c for c in task["containers"] if c["name"]=="backend"]
@@ -91,9 +92,17 @@ jobs:
           printf '%s' "__ENVELOPE__" | base64 -d | openssl pkeyutl -decrypt -inkey "$probe/key.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 > "$probe/secret"
           chmod 0600 "$probe/secret"
           timeout 20 docker exec -i __CONTAINER__ python -c '
-          import base64,redis,sys,tempfile,uuid
+          import base64,redis,sys,tempfile,uuid,socket,ssl
           password=sys.stdin.read().strip()
           cert=base64.b64decode("__CA__")
+          try:
+              with socket.create_connection(("__IP__",6379),timeout=4) as sock:
+                  print("BROKER_PROBE_TCP_CONNECTED")
+                  context=ssl.create_default_context(cadata=cert.decode())
+                  with context.wrap_socket(sock,server_hostname="__IP__") as tls:print("BROKER_PROBE_TLS_VERIFIED",tls.version())
+          except OSError as error:
+              print("BROKER_PROBE_TCP_OR_TLS_FAILURE",type(error).__name__,error.errno)
+              raise SystemExit(2)
           with tempfile.NamedTemporaryFile() as f:
               f.write(cert);f.flush()
               cfg=dict(host="__IP__",port=6379,db=15,ssl=True,ssl_cert_reqs="required",ssl_check_hostname=True,ssl_ca_certs=f.name,socket_timeout=4,socket_connect_timeout=4)
@@ -117,9 +126,13 @@ jobs:
                       error=answer.get("StandardErrorContent","")
                       print("BROKER_WEB_PROBE_CATEGORY",answer["Status"],[e for e in (
                             "AuthenticationError","ConnectionError","Certificate","TimeoutError","PermissionError","AssertionError") if e in error])
-                  assert answer["Status"]=="Success" and "PRIVATE_AUTHENTICATED_STAGING_BROKER_ROUNDTRIP_VERIFIED" in answer["StandardOutputContent"]
-                  print("BROKER_WEB_REPLICA_CERT_AUTH_AND_SYNTHETIC_KEY_VERIFIED",i)
+                  for line in answer["StandardOutputContent"].splitlines():
+                      if line.startswith("BROKER_PROBE_"):print("STAGING_REPLICA",i,line)
+                  if answer["Status"]=="Success" and "PRIVATE_AUTHENTICATED_STAGING_BROKER_ROUNDTRIP_VERIFIED" in answer["StandardOutputContent"]:
+                      passed+=1
+                      print("BROKER_WEB_REPLICA_CERT_AUTH_AND_SYNTHETIC_KEY_VERIFIED",i)
               finally:
                   call(instance,"rm -rf "+name)
+          assert passed==2,"The candidate must be reachable from both existing private web replicas before a cutover"
           print("BOTH_STAGING_REPLICAS_VERIFIED;NO_TRAFFIC_CUTOVER;NO_WORKER_RECONNECTED")
           PY
