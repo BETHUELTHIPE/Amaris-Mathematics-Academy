@@ -112,7 +112,10 @@ jobs:
           printf '%s' "__ENVELOPE__" | base64 -d | openssl pkeyutl -decrypt -inkey "$probe/key.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 > "$probe/secret"
           chmod 0600 "$probe/secret"
           timeout 20 docker exec -i __CONTAINER__ python -c '
-          import base64,redis,sys,tempfile,uuid,socket,ssl
+          import base64,redis,sys,tempfile,uuid,socket,ssl,urllib.parse
+          from pathlib import Path
+          active=dict(line.split(b"=",1) for line in Path("/proc/1/environ").read_bytes().split(b"\x00") if line.startswith(b"CELERY_BROKER_URL="))
+          assert urllib.parse.urlsplit(active[b"CELERY_BROKER_URL"].decode()).path=="/14"
           password=sys.stdin.read().strip()
           cert=base64.b64decode("__CA__")
           try:
@@ -159,30 +162,5 @@ jobs:
               finally:
                   call(instance,"rm -rf "+name)
           assert passed==2,"The candidate must be reachable from both existing private web replicas before a cutover"
-          from urllib.parse import urlsplit,urlunsplit
-          orig="/amaris/staging/valkey-recovery/v1/celery-broker-url"
-          new="/amaris/staging/valkey-recovery/v1/celery-broker-fresh-url"
-          previous=ssm.get_parameter(Name=orig,WithDecryption=True)["Parameter"]["Value"]
-          target=urlsplit(previous)
-          assert target.scheme=="rediss" and target.hostname==ip and target.path=="/2" and target.password
-          relocated=urlunsplit(target._replace(path="/14"))
-          try:
-              item=ssm.get_parameter(Name=new,WithDecryption=True)["Parameter"]
-              assert item["Type"]=="SecureString" and item["Value"]==relocated
-          except ssm.exceptions.ParameterNotFound:
-              ssm.put_parameter(Name=new,Type="SecureString",Tier="Standard",Overwrite=False,Value=relocated,
-                    Description="Verified empty staging broker DB 14; previous broker queue DB 2 remains preserved")
-          arn=f"arn:aws:ssm:{region}:{account}:parameter{new}"
-          grant={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:GetParameters","Resource":arn,
-                    "Condition":{"Bool":{"aws:SecureTransport":"true"},"StringEquals":{"aws:RequestedRegion":region}}}]}
-          for role in ("amaris-staging-web-airflow-dashboard-exec","amaris-staging-jobs-valkey-recovery-exec"):
-              current=iam.get_role(RoleName=role)["Role"]
-              assert not current.get("PermissionsBoundary")
-              name="AmarisStagingFreshQueueReadOnlyCredential"
-              try: existing=iam.get_role_policy(RoleName=role,PolicyName=name)["PolicyDocument"]
-              except iam.exceptions.NoSuchEntityException:
-                  iam.put_role_policy(RoleName=role,PolicyName=name,PolicyDocument=json.dumps(grant))
-              else:assert existing==grant
-          print("FRESH_STAGING_DB_14_EMPTY;OLD_DB_2_AND_UNACKED_RECORD_PRESERVED;NO_WORKER_RECONNECTED")
-          PY          print("FRESH_DB14_ACTIVE_ON_BOTH_WEB_REPLICAS;OLD_DB2_UNACKED_RECORD_AND_ARCHIVE_PRESERVED;CELERY_BEAT_DISABLED")
+          print("FRESH_DB14_ACTIVE_ON_BOTH_WEB_REPLICAS;OLD_DB2_UNACKED_RECORD_AND_ARCHIVE_PRESERVED;CELERY_BEAT_DISABLED")
           PY
