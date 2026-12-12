@@ -48,17 +48,21 @@ jobs:
           m=importlib.util.module_from_spec(spec)
           spec.loader.exec_module(m)
           pwd=secrets.token_urlsafe(32)
+          owner="airflow_qa_owner"
+          owner_pass="qa-only-delegated-owner"
           network=dict(host="127.0.0.1",port=5432,connect_timeout=4)
           def admin(db,**kw):
-              return psycopg.connect(**network,user="qa",password="qa-only-disposable",dbname=db,**kw)
+              return psycopg.connect(**network,user=owner,password=owner_pass,dbname=db,**kw)
+          with psycopg.connect(**network,user="qa",password="qa-only-disposable",dbname="postgres") as bootstrap:
+              bootstrap.execute("CREATE ROLE airflow_qa_owner LOGIN CREATEDB CREATEROLE PASSWORD 'qa-only-delegated-owner'")
           def runtime(db):
               return psycopg.connect(**network,user=m.ROLE,password=pwd,dbname=db)
-          with admin("amaris_admin_test") as c:
+          with psycopg.connect(**network,user="qa",password="qa-only-disposable",dbname="amaris_admin_test") as c:
               c.execute("CREATE TABLE synthetic_student_private (id bigint)")
               c.execute("INSERT INTO synthetic_student_private VALUES (1)")
           with admin("postgres",autocommit=True) as c:
               assert m.scope_is_unused(c)
-              for _ in range(2):m.provision(c,admin,runtime,pwd)
+              for _ in range(2):m.provision(c,admin,runtime,pwd,print)
               assert not m.scope_is_unused(c)
           with runtime(m.DATABASE) as c:
               assert c.execute("SELECT to_regclass('amaris_airflow.__setup_verification')").fetchone()==(None,)
