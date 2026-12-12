@@ -78,6 +78,10 @@ export function CorrectionLessonPlayer({ asset, onStage }: { asset: string; onSt
     const segment = observedSegment(media, saved.current.prefix_ms, ended);
     if (!segment || (!ended && segment.end_ms < 1800)) return;
     last.current = tick;
+    if (!saved.current.prefix_ms && segment.end_ms > 6000) {
+      segment.end_ms = 6000;
+      segment.ended = false;
+    }
     if (!pending.current?.ended) pending.current = segment;
     void send();
   }
