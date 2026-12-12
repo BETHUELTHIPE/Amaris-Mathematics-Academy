@@ -14,14 +14,14 @@ from botocore.exceptions import ClientError
 
 A,R,C="110156539003","eu-north-1","amaris-ecs-staging"
 WEB="amaris-web-staging-stateless"
-NAME="amaris-staging-private-native-monitors-v1"
+NAME="amaris-staging-private-native-monitors-v2"
 FAMILY="amaris-staging-private-native-monitors"
 REG=f"{A}.dkr.ecr.{R}.amazonaws.com/amaris-staging-frontend"
 DIG={"grafana":"fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186",
      "prometheus":"21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a",
      "adapter":"46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3"}
 PORTS=(3000,5555,9090)
-ROOT="/opt/amaris-staging/native-monitors-v5"
+ROOT="/opt/amaris-staging/native-monitors-v6"
 MOUNT="/amaris-monitor"
 HOST_ROUTE_PROOF=False
 
@@ -37,7 +37,7 @@ w=original[WEB]
 assert w["taskDefinition"].endswith(":56") and (w["desiredCount"],w["runningCount"],w["pendingCount"])==(2,2,0)
 assert original["amaris-staging-singleton-jobs"]["taskDefinition"].endswith(":19")
 assert original["amaris-staging-airflow-private"]["taskDefinition"].endswith(":2")
-old=ecs.describe_services(cluster=C,services=["amaris-staging-private-native-monitors"])["services"]
+old=ecs.describe_services(cluster=C,services=["amaris-staging-private-native-monitors","amaris-staging-private-native-monitors-v1"])["services"]
 assert all(x["status"] in ("INACTIVE","DRAINING") and not x["runningCount"] and not x["pendingCount"] and not x["desiredCount"] for x in old),"Wait for the previous rolled-back task to disappear"
 assert all(x["status"]=="INACTIVE" for x in ecs.describe_services(cluster=C,services=[NAME])["services"]),"Do not overwrite a pre-existing support service"
 web_group,=w["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
@@ -82,6 +82,7 @@ assert not any(p["IpProtocol"]=="-1" or (p["IpProtocol"]=="tcp" and any(p["FromP
 created_sg=None
 broker_ingress=None
 web_egress=[]
+metrics_ingress=None
 eni_changed=False
 definition=None
 service_started=False
@@ -191,6 +192,13 @@ providers:
     web_egress=[rule["SecurityGroupRuleId"] for rule in reply["SecurityGroupRules"]]
     assert len(web_egress)==len(PORTS) and set(PORTS)=={r["FromPort"] for r in reply["SecurityGroupRules"]}
     print("EXACT_STAGING_DJANGO_TO_NATIVE_MONITOR_EGRESS_CONFIGURED_ONLY")
+    phase="authorize exact receiver for Django metrics only"
+    metrics=ec2.authorize_security_group_ingress(GroupId=web_group,IpPermissions=[{
+        "IpProtocol":"tcp","FromPort":8000,"ToPort":8000,
+        "UserIdGroupPairs":[{"GroupId":created_sg,"Description":"Exact staging native monitor metrics adapter only"}],
+    }])
+    metrics_ingress,=[r["SecurityGroupRuleId"] for r in metrics["SecurityGroupRules"]]
+    print("EXACT_STAGING_NATIVE_METRICS_INGRESS_CONFIGURED_ONLY")
     phase="authorize exact existing DB14 broker source"
     broker_ingress=ec2.authorize_security_group_ingress(GroupId=broker["GroupId"],IpPermissions=[{
         "IpProtocol":"tcp","FromPort":6379,"ToPort":6379,"UserIdGroupPairs":[{"GroupId":created_sg,"Description":"Staging native Flower observer only"}],
@@ -338,6 +346,7 @@ except Exception as error:
     if definition:ecs.deregister_task_definition(taskDefinition=definition)
     if eni_changed:ec2.modify_network_interface_attribute(NetworkInterfaceId=eni["NetworkInterfaceId"],Groups=groups)
     if broker_ingress:ec2.revoke_security_group_ingress(GroupId=broker["GroupId"],SecurityGroupRuleIds=[broker_ingress])
+    if metrics_ingress:ec2.revoke_security_group_ingress(GroupId=web_group,SecurityGroupRuleIds=[metrics_ingress])
     if web_egress:ec2.revoke_security_group_egress(GroupId=web_group,SecurityGroupRuleIds=web_egress)
     if created_sg:ec2.delete_security_group(GroupId=created_sg)
     # Retain candidate files if a task may have started; it is not referenced
