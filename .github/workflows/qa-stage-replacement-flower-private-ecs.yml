@@ -59,7 +59,8 @@ jobs:
           assert severity.get("HIGH",0)==severity.get("CRITICAL",0)==0
           params={r["name"]:r["valueFrom"] for r in back["secrets"]}
           secrets=[{"name":"CELERY_BROKER_URL","valueFrom":params["AMARIS_SHARED_CELERY_BROKER_URL"]},
-                   {"name":"FLOWER_BASIC_AUTH","valueFrom":params["MONITORING_FLOWER_BASIC_AUTH"]}]
+                   {"name":"FLOWER_BASIC_AUTH","valueFrom":params["MONITORING_FLOWER_BASIC_AUTH"]},
+                   {"name":"AMARIS_SHARED_VALKEY_CA","valueFrom":params["AMARIS_SHARED_VALKEY_CA"]}]
           for secret in secrets:
               v=secret["valueFrom"]
               allowed=v.startswith(f"arn:aws:ssm:{region}:{account}:parameter/") or v.startswith(f"arn:aws:secretsmanager:{region}:{account}:secret:")
@@ -77,9 +78,10 @@ jobs:
           net["awsvpcConfiguration"]["subnets"]=[host["SubnetId"]]
           net["awsvpcConfiguration"]["assignPublicIp"]="DISABLED"
           code=r"""
-          import base64,json,os,subprocess,time,urllib.request,urllib.error,urllib.parse,sys
+          import base64,json,os,subprocess,time,urllib.request,urllib.error,urllib.parse,sys,tempfile,ssl,socket
           stage="validate private broker settings"
           server=None
+          fd=None
           try:
               # Never place the broker password on the command line or log exceptions containing the URL.
               uri=os.environ["CELERY_BROKER_URL"]
@@ -87,11 +89,24 @@ jobs:
               assert p.scheme=="rediss" and p.hostname and p.password
               mode=dict(urllib.parse.parse_qsl(p.query))
               assert mode.get("ssl_cert_reqs") in {"required","CERT_REQUIRED"}
-              from pathlib import Path
-              ca="/run/amaris-value-ca.crt"
-              assert Path(ca).is_file()
-              mode["ssl_ca_certs"]=ca
+              pem=os.environ["AMARIS_SHARED_VALKEY_CA"]
+              if "-----BEGIN CERTIFICATE-----" not in pem:
+                  pem=base64.b64decode(pem,validate=True).decode()
+              context=ssl.create_default_context(cadata=pem)
+              stage="private broker DNS and TCP"
+              with socket.create_connection((p.hostname,p.port or 6379),timeout=5) as conn:
+                  stage="private broker TLS identity"
+                  with context.wrap_socket(conn,server_hostname=p.hostname) as secure:
+                      assert secure.version() in {"TLSv1.2","TLSv1.3"}
+              stage="private broker authenticated PING"
+              fd=tempfile.NamedTemporaryFile(mode="w",prefix="flower-trusted-ca-",suffix=".crt")
+              fd.write(pem);fd.flush()
+              os.environ["SSL_CERT_FILE"]=fd.name
+              mode["ssl_ca_certs"]=fd.name
               os.environ["CELERY_BROKER_URL"]=urllib.parse.urlunsplit(p._replace(query=urllib.parse.urlencode(mode)))
+              import redis
+              assert redis.Redis.from_url(os.environ["CELERY_BROKER_URL"],socket_connect_timeout=5,socket_timeout=5).ping() is True
+              print("CURRENT_STAGING_BROKER_TLS_AND_AUTHENTICATED_PING_VERIFIED")
               auth=os.environ["FLOWER_BASIC_AUTH"]
               assert ":" in auth and len(auth)>10
               stage="start read-only private Flower"
@@ -129,13 +144,16 @@ jobs:
                   assert e.code==401
               print("PRIVATE_FLOWER_AUTHENTICATED_UI_AND_REAL_STAGING_WORKER_HEARTBEAT_VERIFIED")
           except Exception as e:
-              print("FLOWER_CANARY_FAILED:",stage,type(e).__name__)
+              why=str(e).lower()
+              labels=[key for key in ("certificate","timeout","name or service","connection refused","connection reset","invalid username","invalid password","network","hostname","ssl") if key in why]
+              print("FLOWER_CANARY_FAILED:",stage,type(e).__name__,labels)
               sys.exit(1)
           finally:
               if server and server.poll() is None:
                   server.terminate()
                   try: server.wait(timeout=4)
                   except subprocess.TimeoutExpired: server.kill()
+              if fd:fd.close()
           """
           job={"name":"flower-check","image":back["image"],"entryPoint":["python"],"command":["-u","-c",code],
               "essential":True,"memory":224,"cpu":64,"secrets":secrets,
@@ -165,7 +183,7 @@ jobs:
               c,=view["containers"]
               rid=c.get("runtimeId","")
               if re.fullmatch(r"[a-f0-9]{64}",rid):
-                  read=f"docker logs {rid} 2>&1 | grep -E '^(FLOWER_CANARY_FAILED:|FLOWER_CANARY_UI_STATE:|PRIVATE_FLOWER_AUTHENTICATED_UI_AND_REAL_STAGING_WORKER_HEARTBEAT_VERIFIED)'"
+                  read=f"docker logs {rid} 2>&1 | grep -E '^(FLOWER_CANARY_FAILED:|FLOWER_CANARY_UI_STATE:|CURRENT_STAGING_BROKER_TLS_AND_AUTHENTICATED_PING_VERIFIED|PRIVATE_FLOWER_AUTHENTICATED_UI_AND_REAL_STAGING_WORKER_HEARTBEAT_VERIFIED)'"
                   ref=ssm.send_command(InstanceIds=[host["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=32,
                        Parameters={"commands":[read],"executionTimeout":["24"]},Comment="Read only exact Flower canary success marker")["Command"]["CommandId"]
                   for _ in range(16):
