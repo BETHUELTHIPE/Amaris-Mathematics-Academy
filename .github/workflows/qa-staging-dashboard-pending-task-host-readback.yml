@@ -1,4 +1,4 @@
-name: Diagnose the exact staging dashboard candidate on its assigned host
+name: Diagnose the warmed native dashboard task without changing traffic
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
@@ -60,6 +60,7 @@ jobs:
           set -eu
           id=__TASK_ID__
           df -P /var/lib/docker | awk 'NR==2{print "DOCKER_DISK_FREE_KIB:",$4,"used-percent",$5}'
+          if docker image inspect "110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend@sha256:fb41bc2d60a9a5493ceade31ff7389b788f40ee277146345a692904d474dd245" >/dev/null 2>&1; then echo DASHBOARD_RUNTIME_DIGEST_IS_CACHED; fi
           docker ps -a --filter "label=com.amazonaws.ecs.task-arn" --format '{{.ID}}' | while read -r cid; do
             tid=$(docker inspect --format '{{index .Config.Labels "com.amazonaws.ecs.task-arn"}}' "$cid")
             case "$tid" in */$id) docker inspect --format 'DOCKER_CANDIDATE: {{index .Config.Labels "com.amazonaws.ecs.container-name"}} {{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid";; esac
@@ -69,13 +70,17 @@ jobs:
           from collections import Counter
           import sys
           p="/var/log/ecs/ecs-agent.log"
-          keywords=("pulling image","pull image","image pull","download","container","unable","no space","disk","error","timeout","permission","resourceinitializationerror","network","cni","mount","health")
+          keywords=("pulling image","pull image","image pull","download","unable","no space","timeout","permission","resourceinitializationerror","network","cni","mount","health","context deadline exceeded","no basic auth credentials","i/o timeout","manifest unknown","connection refused","rate limit","cannotpullcontainererror","gateway timeout","certificate","retry","container created","container started")
           c=Counter()
           with open(p,"rb") as f:
               data=f.read()[-4000000:].decode(errors="replace")
           for line in data.splitlines():
               if sys.argv[1] in line:
-                  c.update(x for x in keywords if x in line.lower())
+                  low=line.lower()
+                  matches=[x for x in keywords if x in low]
+                  c.update(matches)
+                  names=[x for x in ("backend","frontend","cms") if f"containerName={x}" in line or f'"containerName":"{x}"' in line]
+                  if names and matches:c.update(names[0]+":"+x for x in matches)
           print("ECS_AGENT_CANDIDATE_LOG_MARKERS:",dict(c))
           READ
           fi
@@ -89,7 +94,7 @@ jobs:
               if r["Status"] in ("Pending","Delayed","InProgress"):time.sleep(3);continue
               print("PENDING_READBACK_STATUS:",r["Status"],t["lastStatus"])
               for l in r["StandardOutputContent"].splitlines():
-                  if l.startswith(("DOCKER_DISK_FREE_KIB:","DOCKER_CANDIDATE:","ECS_AGENT_CANDIDATE_LOG_MARKERS:")):print(l)
+                  if l.startswith(("DOCKER_DISK_FREE_KIB:","DOCKER_CANDIDATE:","ECS_AGENT_CANDIDATE_LOG_MARKERS:","DASHBOARD_RUNTIME_DIGEST_IS_CACHED")):print(l)
               break
           else:raise TimeoutError
           PY
