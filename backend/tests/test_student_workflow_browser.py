@@ -1,9 +1,11 @@
 """Admin browser acceptance of scoped read-only student workflow monitoring."""
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from unittest import skipUnless
 
 from django.contrib.auth import get_user_model
+from django.db import connections
 from django.test import LiveServerTestCase, override_settings
 from django.urls import reverse
 
@@ -54,7 +56,14 @@ class StudentWorkflowBrowserTests(LiveServerTestCase):
                 page.get_by_role("button", name="View student workflows").click()
                 expect(page.get_by_role("link", name="Show workflow records for Browser Learner One")).to_be_visible()
                 expect(page.get_by_text("Browser Learner Two", exact=True)).to_have_count(0)
-                StudentRecord.objects.filter(pk=one.pk).update(is_active=False)
+                def change_fixture_profile():
+                    try:
+                        StudentRecord.objects.filter(pk=one.pk).update(is_active=False)
+                    finally:
+                        connections.close_all()
+
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    executor.submit(change_fixture_profile).result(timeout=10)
                 filter_form = page.get_by_role("form", name="Filter by student")
                 expect(filter_form).to_be_visible()
                 toggle = page.get_by_role("button", name="Pause live refresh")
