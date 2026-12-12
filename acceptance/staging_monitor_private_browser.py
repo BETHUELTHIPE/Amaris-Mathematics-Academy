@@ -178,6 +178,12 @@ with sync_playwright() as p:
         form_path=page.evaluate("""() => new URL(document.querySelector('input[name=password]').form.action).origin
             === location.origin ? new URL(document.querySelector('input[name=password]').form.action).pathname : null""")
         assert form_path in ("/airflow/auth/login", "/airflow/auth/login/"), "Unexpected native sign-in form target"
+        denied=page.evaluate("""async (path) => {
+            const res=await fetch(path,{method:'POST',credentials:'same-origin',referrerPolicy:'no-referrer',redirect:'manual'});
+            return res.status;
+        }""",form_path)
+        assert denied==403,"Browser sign-in POST without referrer must be denied at the staging gateway"
+        print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow-untrusted-post-denied",flush=True)
         submit=form.locator('button[type="submit"],input[type="submit"]').first
         with page.expect_response(lambda r: r.request.method=="POST"
                 and urlsplit(r.url).path==form_path, timeout=12000) as posted:
@@ -197,6 +203,10 @@ with sync_playwright() as p:
         assert "login" not in PurePosixPath(urlsplit(page.url).path).parts
         dags=api(page,"/airflow/api/v2/dags?limit=1")
         assert dags.status==200 and isinstance(dags.json().get("dags"),list)
+        cookies=ctx.cookies([BASE+"/airflow/"])
+        native={cookie["name"]:cookie for cookie in cookies if cookie["name"] in {"session","_token"}}
+        assert set(native)=={"session","_token"},"Both native Airflow cookies must apply to its UI"
+        assert all(c["secure"] and c["path"]=="/airflow/" for c in native.values()),"Native cookies must be secure and path-scoped"
         assert api(page,"/airflow/execution").status in (403,404)
         print("STAGE_BROWSER_GATE_CHECKPOINT passed native-Airflow",flush=True)
         for label in ("Airflow charts","Student workflows","Tutor workflows","Video requests"):
