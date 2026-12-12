@@ -173,7 +173,7 @@ class AmarisAdminSite(AdminSite):
         self._require_superuser(request)
         from content.student_workflow_admin import render_student_workflows
 
-        return render_student_workflows(self, request, stream)
+        return render_student_workflows(self, request, stream, airflow_ui_url=_airflow_ui_url())
 
     def video_workflow(self, request):
         self._require_superuser(request)
