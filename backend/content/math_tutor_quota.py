@@ -43,7 +43,7 @@ def quota_status(student):
 
 
 @transaction.atomic
-def start_generation(student, attempt, token):
+def start_generation(student, attempt, token, *, activity_id=None):
     # All allocators lock the same student record. Uniqueness and the slot check
     # are also enforced by PostgreSQL; a cache outage cannot reset this count.
     StudentRecord.objects.select_for_update().only("pk").get(pk=student.pk)
@@ -60,7 +60,7 @@ def start_generation(student, attempt, token):
                         detail="You’ve used all five video lessons for today. Your limit resets at midnight South African time.")
     slot = next(slot for slot in range(1, DAILY_LIMIT + 1) if slot not in used)
     record = MathTutorGeneration.objects.create(
-        student=student, day=day, slot=slot, attempt=attempt, solution_hash=fingerprint,
+        student=student, day=day, slot=slot, attempt=attempt, solution_hash=fingerprint, activity_id=activity_id,
         expires_at=min(reset, now + timedelta(minutes=30)),
     )
     return record, _status([*used, slot], reset), True

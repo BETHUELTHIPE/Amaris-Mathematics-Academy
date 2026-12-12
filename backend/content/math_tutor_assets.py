@@ -33,6 +33,7 @@ class MathTutorAsset(models.Model):
 class MathTutorGeneration(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     student = models.ForeignKey("content.StudentRecord", on_delete=models.PROTECT, related_name="math_lesson_generations")
+    activity = models.ForeignKey("content.MathTutorActivity", null=True, blank=True, on_delete=models.PROTECT)
     day = models.DateField()
     slot = models.PositiveSmallIntegerField()
     attempt = models.UUIDField()
