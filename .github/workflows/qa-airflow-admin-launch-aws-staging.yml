@@ -1,0 +1,31 @@
+name: Verify the Airflow link on exact AWS staging Django source
+on:
+  push:
+    branches: [feat/aws-staging-airflow-admin-ui-20261212]
+    paths: [.github/workflows/qa-airflow-admin-launch-aws-staging.yml]
+  pull_request:
+    branches: [feat/staging-tutor-workflows-20261211]
+    paths:
+      - backend/amaris_cms/monitoring_admin.py
+      - backend/amaris_cms/settings.py
+      - backend/templates/admin/amaris_monitoring.html
+      - backend/tests/test_airflow_admin_launch.py
+permissions: {contents: read}
+jobs:
+  test-django-admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: backend/requirements.txt}
+      - name: Install Django test dependencies
+        run: python -m pip install -r backend/requirements.txt
+      - name: Verify operator access, template rendering, disabled state and HTTPS validation
+        working-directory: backend
+        env:
+          DJANGO_DEBUG: 'true'
+        run: |
+          python manage.py check
+          python manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin --verbosity 2
