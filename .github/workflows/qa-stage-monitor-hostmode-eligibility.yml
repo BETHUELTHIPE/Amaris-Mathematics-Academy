@@ -1,0 +1,84 @@
+name: Verify the existing staging host can hold a stable protected monitor service
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-monitor-hostmode-eligibility.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-monitor-host-preflight, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Check exact host permissions, accessible attributes and free private monitor ports
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-check"
+          "$RUNNER_TEMP/monitor-check/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-check/bin/python" -u - <<'PY'
+          import boto3,re,time
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def aws(n):return boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm,iam=(aws(n) for n in ("ecs","ec2","ssm","iam"))
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          rows=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          hosts=[i for r in ec2.describe_instances(InstanceIds=[x["ec2InstanceId"] for x in rows if x["agentConnected"]])["Reservations"] for i in r["Instances"]]
+          high,=[i for i in hosts if i["InstanceType"]=="t4g.xlarge" and i.get("PublicIpAddress") and i["State"]["Name"]=="running"]
+          assert re.fullmatch(r"i-[0-9a-f]+",high["InstanceId"])
+          result=ecs.list_container_instances(cluster=cluster,status="ACTIVE",filter="ec2InstanceId == "+high["InstanceId"])
+          match,=result["containerInstanceArns"]
+          node,=[r for r in rows if r["containerInstanceArn"]==match]
+          traits={n["name"] for n in node.get("attributes",[])}
+          print("EXACT_EXISTING_HOST_PLACEMENT_VERIFIED",next(r["integerValue"] for r in node["remainingResources"] if r["name"]=="MEMORY"))
+          print("HOST_MODE_TASK_ROLE_CAPABILITY_ADVERTISED",any("task-iam-role-network-host" in t for t in traits))
+          peer_rules=ec2.describe_security_groups(GroupIds=[g["GroupId"] for g in high["SecurityGroups"]])["SecurityGroups"]
+          candidate_ports=(3000,5555,9090,8877)
+          for p in candidate_ports:
+              all_access=[perm for g in peer_rules for perm in g["IpPermissions"] if perm["IpProtocol"]=="-1" or (perm["IpProtocol"]=="tcp" and perm.get("FromPort",0)<=p<=perm.get("ToPort",0))]
+              print("CURRENT_MONITOR_PORT_INGRESS_RULE_COUNT",p,len(all_access))
+          try:
+              filter_role=iam.get_role(RoleName="amaris-staging-monitor-discovery")["Role"]
+              print("MONITOR_DEDICATED_READ_ONLY_ROLE_PRESENT",bool(filter_role))
+          except iam.exceptions.NoSuchEntityException:
+              print("MONITOR_DEDICATED_READ_ONLY_ROLE_PRESENT",False)
+          shell='ss -ltnH | awk \'{ for (i=1;i<=NF;i++) if ($i ~ /:(3000|5555|9090|8877)$/) n++ } END { print "MONITOR_PORTS_LISTENERS", n+0 }\''
+          r=ssm.send_command(InstanceIds=[high["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=30,
+               Parameters={"commands":[shell],"executionTimeout":["20"]},Comment="Verify staging monitor ports without changing host")["Command"]["CommandId"]
+          for _ in range(15):
+              try:v=ssm.get_command_invocation(CommandId=r,InstanceId=high["InstanceId"])
+              except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+              if v["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+              assert v["Status"]=="Success"
+              for line in v["StandardOutputContent"].splitlines():
+                  if line.startswith("MONITOR_PORTS_LISTENERS "):print(line)
+              break
+          else:raise TimeoutError("Staging monitor host readback timed out")
+          PY
