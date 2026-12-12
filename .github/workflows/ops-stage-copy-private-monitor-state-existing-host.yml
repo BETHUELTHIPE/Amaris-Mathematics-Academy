@@ -1,0 +1,219 @@
+name: Preserve private monitor state on the existing private ECS host
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-copy-private-monitor-state-existing-host.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    concurrency: {group: amaris-staging-monitor-storage-inventory, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Copy only the private console state while preserving the live app and retired host
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-volume"
+          "$RUNNER_TEMP/monitor-volume/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-volume/bin/python" -u - <<'PY'
+          import boto3,time,signal
+          from botocore.config import Config
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region,config=Config(connect_timeout=4,read_timeout=12))
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm=(svc(n) for n in ("ecs","ec2","ssm"))
+          retired,=[i for p in ec2.get_paginator("describe_instances").paginate(Filters=[
+              {"Name":"tag:Name","Values":["amaris-ecs-staging-second-host"]},{"Name":"tag:Environment","Values":["staging"]},
+              {"Name":"instance-state-name","Values":["stopped"]}]) for r in p["Reservations"] for i in r["Instances"]]
+          assert retired["InstanceType"]=="t4g.small" and not retired.get("PublicIpAddress")
+          root,=[d["Ebs"]["VolumeId"] for d in retired["BlockDeviceMappings"] if d["DeviceName"]==retired["RootDeviceName"]]
+          vol,=ec2.describe_volumes(VolumeIds=[root])["Volumes"]
+          assert vol["State"]=="in-use" and vol["Size"]<=80 and vol["Attachments"][0]["InstanceId"]==retired["InstanceId"]
+          # Never attach the original disk: a short-lived clone keeps the stopped host recoverable.
+          # An unencrypted source snapshot remains private; the working clone is explicitly encrypted.
+          active=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          hosts=[i for i in ecs.describe_container_instances(cluster=cluster,containerInstances=active)["containerInstances"] if i["agentConnected"]]
+          ids=[i["ec2InstanceId"] for i in hosts]
+          servers=[i for x in ec2.describe_instances(InstanceIds=ids)["Reservations"] for i in x["Instances"]]
+          candidates=[i for i in servers if i["VpcId"]==retired["VpcId"] and i["InstanceType"]=="t4g.xlarge" and i["State"]["Name"]=="running"]
+          assert len(candidates)==2
+          host,=[i for i in candidates if not i.get("PublicIpAddress")]
+          headroom=next(v["integerValue"] for x in hosts if x["ec2InstanceId"]==host["InstanceId"] for v in x["remainingResources"] if v["name"]=="MEMORY")
+          assert headroom>=1300, "Preserve staging health and task headroom"
+          iid=host["InstanceId"]
+          assert not any(d["DeviceName"] in ("sdf","/dev/sdf") for d in host["BlockDeviceMappings"])
+          snap=None
+          copy=None
+          attach=False
+          def abort(*_):raise InterruptedError("Cancelled read-only inventory")
+          signal.signal(signal.SIGINT,abort)
+          signal.signal(signal.SIGTERM,abort)
+          def wait(what,limit,check):
+              until=time.monotonic()+limit
+              while time.monotonic()<until:
+                  v=check()
+                  if v:return v
+                  time.sleep(5)
+              raise TimeoutError(what)
+          def tags(kind):
+              return [{"ResourceType":kind,"Tags":[{"Key":"Project","Value":"Amaris"},{"Key":"Environment","Value":"staging"},
+                  {"Key":"Purpose","Value":"temporary-private-monitor-state-copy"}]}]
+          try:
+              snap=ec2.create_snapshot(VolumeId=root,Description="Temporary private copy for existing ECS monitor migration",TagSpecifications=tags("snapshot"))["SnapshotId"]
+              print("TEMPORARY_PRIVATE_SNAPSHOT_CREATED")
+              def done():
+                  s,=ec2.describe_snapshots(SnapshotIds=[snap],OwnerIds=["self"])["Snapshots"]
+                  assert s["State"]!="error"
+                  return s if s["State"]=="completed" else None
+              wait("snapshot did not finish",1550,done)
+              copy=ec2.create_volume(SnapshotId=snap,AvailabilityZone=host["Placement"]["AvailabilityZone"],VolumeType="gp3",
+                      Encrypted=True,TagSpecifications=tags("volume"))["VolumeId"]
+              status=lambda:ec2.describe_volumes(VolumeIds=[copy])["Volumes"][0]
+              wait("clone volume not ready",90,lambda:status()["State"]=="available")
+              attach=True
+              ec2.attach_volume(VolumeId=copy,InstanceId=iid,Device="/dev/sdf")
+              wait("clone volume not attached",90,lambda:status()["Attachments"] and status()["Attachments"][0]["State"]=="attached")
+              shell=r"""
+          set -eu
+          base=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store___VOLID__
+          for i in $(seq 1 15); do test ! -e "$base" || break; sleep 1; done
+          test -e "$base"
+          disk="$(readlink -f "$base")"
+          test -b "$disk"
+          set -- $(lsblk -rpno NAME,FSTYPE "$disk" | awk '$2=="xfs" || $2=="ext4" {print $1, $2}')
+          test "$#" = 2
+          mountpoint="$(mktemp -d /run/amaris-monitor-inventory.XXXXXX)"
+          trap 'umount "$mountpoint" 2>/dev/null || true; rmdir "$mountpoint" 2>/dev/null || true' EXIT
+          flags='ro,nodev,nosuid,noexec'
+          case "$2" in xfs) flags="$flags,norecovery,nouuid";; ext4) flags="$flags,noload";; *) exit 1;; esac
+          mount -t "$2" -o "$flags" "$1" "$mountpoint"
+          export MON_MOUNT="$mountpoint"
+          export OLD_MON_IP="__OLD_IP__"
+          export NEW_MON_IP="__NEW_IP__"
+          python3 -u - <<'INSPECT'
+          import json,os,re,stat,subprocess,tempfile,shutil
+          from pathlib import Path
+          root=Path(os.environ["MON_MOUNT"])
+          old=os.environ["OLD_MON_IP"]
+          new=os.environ["NEW_MON_IP"]
+          data=root/"opt/amaris-staging/private-consoles"
+          assert data.is_dir() and data.resolve().is_relative_to(root)
+          names={"amaris-private-grafana","amaris-private-prometheus","amaris-private-flower"}
+          inventory={}
+          for p in (root/"var/lib/docker/containers").glob("*/config.v2.json"):
+              raw=json.loads(p.read_text())
+              name=raw.get("Name","").lstrip("/")
+              if name not in names:continue
+              assert name not in inventory
+              cfg=raw["Config"]
+              ops=json.loads(p.with_name("hostconfig.json").read_text())
+              assert ops.get("NetworkMode")=="host"
+              mounts=[{k:entry.get(k) for k in ("Type","Source","Destination","RW")} for entry in raw.get("MountPoints",{}).values()]
+              public=[]
+              for line in cfg.get("Env",[]):
+                  key,val=line.split("=",1)
+                  if key.startswith(("GF_","AMARIS_OTEL_")) or key in ("GOMEMLIMIT","DJANGO_DEBUG","SERVICE_ROLE","SUPABASE_DATABASE_REQUIRED"):
+                      if any(w in key for w in ("PASSWORD","SECRET","TOKEN","AUTH")) and not key.endswith("__FILE") and key not in (
+                         "GF_AUTH_ANONYMOUS_ENABLED","GF_AUTH_ANONYMOUS_ORG_ROLE","GF_AUTH_DISABLE_LOGIN_FORM"):
+                          raise ValueError("Unexpected secret-shaped runtime setting")
+                      public.append(key+"="+val.replace(old,new))
+              # The original argument vector is retained only if it contains no inline credentials.
+              args=[x.replace(old,new) for x in cfg.get("Cmd",[]) or []]
+              if any(re.search(r"(?i)(://[^/: ]+:[^/@ ]+@|--(?:broker|password|basic-auth|token|secret)(?:=|$))",x) for x in args):
+                  raise ValueError("Original command requires credential separation")
+              inv={"image":cfg["Image"],"argv":args,"entrypoint":cfg.get("Entrypoint"),"env":public,"mounts":mounts,"memory":ops["Memory"],"old_host_ip":old,"new_host_ip":new}
+              inventory[name]=inv
+          assert set(inventory)==names
+          parent=Path("/opt/amaris-staging")
+          target=parent/"monitor-migration-v1"
+          parent.mkdir(mode=0o755,parents=True,exist_ok=True)
+          marker="AMARIS_PRIVATE_MONITOR_COPY_READY"
+          if target.exists():
+              assert target.is_dir() and not target.is_symlink() and (target/marker).is_file()
+              print("EXISTING_PRIVATE_MONITOR_COPY_ALREADY_PRESENT")
+              raise SystemExit(0)
+          parts=("flower","prometheus-secret","prometheus.yml","prometheus-data","grafana-provisioning","grafana-secret","grafana-data","dashboards")
+          size=0
+          for leaf in parts:
+              src=data/leaf
+              assert src.exists() and not src.is_symlink()
+              allfiles=[src,*src.rglob("*")] if src.is_dir() else [src]
+              for p in allfiles:
+                  mode=p.lstat().st_mode
+                  if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                      raise ValueError("Unsupported special file in the monitor copy")
+                  if stat.S_ISREG(mode):size+=p.stat().st_size
+          assert size<6*1024**3 and shutil.disk_usage(parent).free>size+5*1024**3
+          staging=Path(tempfile.mkdtemp(prefix=".monitor-copy-",dir=parent))
+          try:
+              os.chmod(staging,0o700)
+              for leaf in parts:
+                  subprocess.run(["cp","-a","--",str(data/leaf),str(staging/leaf)],check=True)
+              # Only rewrite endpoint references in copied config. Preserve all Grafana and Prometheus state.
+              files=[staging/"prometheus.yml",*(staging/"grafana-provisioning").rglob("*.yml"),
+                     *(staging/"grafana-provisioning").rglob("*.yaml")]
+              for f in files:
+                  prev=f.read_text()
+                  f.write_text(prev.replace(old,new))
+              meta=staging/"container-contract.json"
+              meta.write_text(json.dumps(inventory,indent=2))
+              os.chmod(meta,0o600)
+              (staging/marker).write_text("read-only-original-copy v1\n")
+              staging.rename(target)
+              print("MONITOR_STATE_PRIVATE_COPY_READY",size,"bytes","three verified source containers")
+          finally:
+              if staging.exists():shutil.rmtree(staging)
+          INSPECT
+          """.replace("__VOLID__",copy.replace("-","")).replace("__OLD_IP__",retired["PrivateIpAddress"]).replace("__NEW_IP__",host["PrivateIpAddress"])
+              ref=ssm.send_command(InstanceIds=[iid],DocumentName="AWS-RunShellScript",TimeoutSeconds=320,
+                   Parameters={"commands":[shell],"executionTimeout":["300"]},Comment="Read only private monitor container inventory on encrypted EBS clone")["Command"]["CommandId"]
+              def result():
+                  try: x=ssm.get_command_invocation(CommandId=ref,InstanceId=iid)
+                  except ssm.exceptions.InvocationDoesNotExist:return None
+                  return x if x["Status"] not in {"Pending","InProgress","Delayed"} else None
+              out=wait("private copy SSM timeout",330,result)
+              for row in out["StandardOutputContent"].splitlines():
+                  if row.startswith(("MONITOR_STATE_PRIVATE_COPY_READY","EXISTING_PRIVATE_MONITOR_COPY_ALREADY_PRESENT")):print(row)
+              assert out["Status"]=="Success","Read-only attachment or Docker metadata check failed"
+          finally:
+              try:
+                  if attach and copy and status()["Attachments"]:
+                      ec2.detach_volume(VolumeId=copy,InstanceId=iid)
+                      wait("clone detach not confirmed; do not force detach",100,lambda:status()["State"]=="available")
+                  if copy:
+                      ec2.delete_volume(VolumeId=copy)
+                      print("TEMPORARY_ENCRYPTED_CLONE_DELETED")
+              finally:
+                  if snap:
+                      ec2.delete_snapshot(SnapshotId=snap)
+                      print("TEMPORARY_PRIVATE_SNAPSHOT_DELETED")
+          still,=[i for x in ec2.describe_instances(InstanceIds=[retired["InstanceId"]])["Reservations"] for i in x["Instances"]]
+          assert still["State"]["Name"]=="stopped"
+          print("RETIRED_HOST_REMAINED_STOPPED")
+          PY
