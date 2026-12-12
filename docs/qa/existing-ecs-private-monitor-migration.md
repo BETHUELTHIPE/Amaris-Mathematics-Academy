@@ -1,0 +1,17 @@
+# Amaris staging monitoring on existing ECS capacity
+
+## Release gate
+Do not reroute Admin or deploy PR #599 until the actual private Grafana, Prometheus and Flower UI responses pass on both staging web replicas, and native Airflow launches with its own authenticated, scoped browser session. Existing ECS hosts only. Do not restart the retired server, add compute, unpause any workflow DAG, or touch production.
+
+## Inventory
+- The old host is stopped. A read-only clone recovered three original Docker definitions and existing Grafana data/provisioning, Prometheus TSDB/config and Flower trust files. Preserve the retired root disk. Copy only the monitor state to restricted staging storage; never print a credential or mount the retired original on another system.
+- Before creating a monitor task, verify integrity and disk headroom, current ECS private host headroom, inspect images, and gate on zero HIGH/CRITICAL image findings. The original Flower digest is no longer in ECR; Flower can be rebuilt from or invoked in a clean, verified current staging image, using a separate entrypoint and the active staging broker secret reference (not the legacy plaintext value).
+- Use a separately managed EC2-backed ECS task on the existing private staging host. Proposed hard memory: Grafana 512 MiB, Prometheus 170–192 MiB, Flower 155–192 MiB. Record the resource limit and spare placement memory. Ensure the candidate cannot create a second scheduler/worker or modify students.
+- Bind only the approved monitoring addresses/ports; restrict access to existing staging web tasks, do not open a route from the internet, and avoid expanding ingress for unrelated services. Preserve Flower authentication and scoped read-only roles; expose no anonymous console through Admin.
+- Verify the copied configuration contains no retired destination that collectors still depend on. From both staging app replicas verify actual HTML, private redirects and authenticated read-only behavior. Also verify useful telemetry: Prometheus scrape freshness, Flower worker heartbeat and Grafana data-source query, not just service health.
+- Use normal staged blue-green after all checks, preserving both web replicas and exact rollback configuration. Stop the isolated candidate after testing if acceptance fails instead of pointing Admin at it.
+
+## Native Airflow operator UI
+Real staging Airflow responds on loopback HTTPS at /airflow/, using its own CA and FAB authentication. The native UI loads internally, anonymous DAG API access returns 401, and a prior disposable Viewer was denied DAG creation and trigger operations. The read-only run charts in Admin are separate and already live.
+
+A protected operator browser route must preserve both access checks. Keep Airflow worker/scheduler IPC private; only forward the /airflow/ UI with a verified upstream certificate, using an existing HTTPS gateway and exact Django superuser authorization on every request. Preserve native login and scoped named Airflow accounts, strip unrelated cookies and inbound credential headers, keep native cookies path-scoped and secure, and test redirects without allowing arbitrary origins. Do not turn the loopback listener into a public port. Before exposing an operator route, test native login, HTML/static assets/API, logout, anonymous and staff denial, read-only operator mutation denial, and verify all 20 business DAGs remain paused.
