@@ -21,7 +21,7 @@ DIG={"grafana":"fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186
      "prometheus":"21319429c4cea4f7595894236bccaeb659f07a1428b07290a8ee7a2ccc64da5a",
      "adapter":"46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3"}
 PORTS=(3000,5555,9090)
-ROOT="/opt/amaris-staging/native-monitors-v2"
+ROOT="/opt/amaris-staging/native-monitors-v3"
 MOUNT="/amaris-monitor"
 HOST_ROUTE_PROOF=False
 
@@ -96,7 +96,10 @@ def invoke(body, seconds=30):
         if v["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
         for line in v["StandardOutputContent"].splitlines():
             if line.startswith("AMARIS_MONITOR_SUPPORT_"):print(line)
-        assert v["Status"]=="Success","Host monitor command did not pass"
+        if v["Status"]!="Success":
+            raw=v.get("StandardErrorContent","").lower()
+            print("PRIVATE_HOST_COMMAND_ERROR_CATEGORIES",[x for x in ("permission denied","no such file","not found","address in use","invalid","timed out") if x in raw])
+            raise AssertionError("Host monitor command did not pass")
         return
     raise TimeoutError("Private monitor support command timeout")
 
@@ -151,6 +154,8 @@ providers:
     echo AMARIS_MONITOR_SUPPORT_BOOTSTRAP_MEMORY_OK
     test -z "$(ss -ltnH | grep -E ':(3000|5555|9090|8877)([[:space:]]|$)' || true)"
     echo AMARIS_MONITOR_SUPPORT_BOOTSTRAP_PORTS_CLEAR
+    test ! -L /opt/amaris-staging
+    install -d -m 0755 /opt/amaris-staging
     mkdir -m 0755 {ROOT}
     touch {ROOT}/AMARIS_STAGING_MONITOR_PROVISIONING_V1
     mkdir -p {ROOT}/config/provision/datasources {ROOT}/config/provision/dashboards {ROOT}/config/dashboards {ROOT}/runtime {ROOT}/data/grafana {ROOT}/data/prometheus
