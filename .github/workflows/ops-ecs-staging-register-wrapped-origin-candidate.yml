@@ -1,0 +1,100 @@
+name: Register the tested staged Django origin startup fix
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-register-wrapped-origin-candidate.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+      - name: Preserve the task and secret references, changing only the web origin launch policy
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/origin-candidate"
+          "$RUNNER_TEMP/origin-candidate/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/origin-candidate/bin/python" -I -u - <<'PY'
+          import boto3,copy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          family,web="amaris-ecs-staging-alb-web","amaris-web-staging-stateless"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs=boto3.client("ecs",region_name=region)
+          service,=ecs.describe_services(cluster=cluster,services=[web])["services"]
+          assert service["taskDefinition"].endswith("/"+family+":52")
+          assert (service["desiredCount"],service["runningCount"],service["pendingCount"])==(2,2,0)
+          stable=ecs.describe_task_definition(taskDefinition=service["taskDefinition"],include=["TAGS"])
+          schema=ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
+          def body(r):
+              return {**{k:copy.deepcopy(v) for k,v in r["taskDefinition"].items() if k in schema and k!="tags"},
+                      "tags":copy.deepcopy([t for t in r.get("tags",[]) if not t["key"].startswith("aws:")])}
+          original=body(stable)
+          candidate=copy.deepcopy(original)
+          c,=[v for v in candidate["containerDefinitions"] if v["name"]=="backend"]
+          assert {v["name"]:v["memory"] for v in candidate["containerDefinitions"]}=={"backend":8192,"frontend":4096,"cms":64}
+          assert any(v["name"]=="AMARIS_RUNTIME_ENV" for v in c["secrets"])
+          entry=[x for x in c.get("entryPoint",[]) if x]
+          assert [*entry,*c["command"]][:2]==["/bin/sh","-ec"] and len(entry)<=2
+          idx=2-len(entry)
+          wrapper=c["command"][idx]
+          tail='exec "$@"'
+          assert wrapper.rstrip().endswith(tail) and wrapper.count(tail)==1 and "AMARIS_RUNTIME_ENV" in wrapper and "AMARIS_STAGING_WEB_" not in wrapper
+          c["command"][idx]=wrapper[:wrapper.rindex(tail)]+'export DJANGO_ALLOWED_HOSTS="$AMARIS_STAGING_WEB_ALLOWED_HOSTS" DJANGO_CSRF_TRUSTED_ORIGINS="$AMARIS_STAGING_WEB_CSRF_ORIGINS"\n'+tail
+          scoped={"DJANGO_ALLOWED_HOSTS":"AMARIS_STAGING_WEB_ALLOWED_HOSTS","DJANGO_CSRF_TRUSTED_ORIGINS":"AMARIS_STAGING_WEB_CSRF_ORIGINS"}
+          expect={"DJANGO_ALLOWED_HOSTS":"16.171.164.5,51.20.206.175",
+                  "DJANGO_CSRF_TRUSTED_ORIGINS":"https://16.171.164.5,https://51.20.206.175"}
+          assert {v["name"]:v["value"] for v in c["environment"] if v["name"] in scoped}==expect
+          assert not set(scoped.values())&{v["name"] for field in ("environment","secrets") for v in c.get(field,[])}
+          for v in c["environment"]:
+              if v["name"] in scoped:v["name"]=scoped[v["name"]]
+          reverted=copy.deepcopy(candidate)
+          b,=[v for v in reverted["containerDefinitions"] if v["name"]=="backend"]
+          b["command"][idx]=wrapper
+          reverse={v:k for k,v in scoped.items()}
+          for v in b["environment"]:
+              if v["name"] in reverse:v["name"]=reverse[v["name"]]
+          assert reverted==original
+          def canonical(x):
+              x=copy.deepcopy(x)
+              x["tags"].sort(key=lambda v:v["key"])
+              for v in x["containerDefinitions"]:
+                  if "environment" in v:v["environment"].sort(key=lambda q:q["name"])
+              return x
+          existing=ecs.list_task_definitions(familyPrefix=family,sort="DESC",maxResults=6)["taskDefinitionArns"]
+          matches=[r for arn in existing if arn.rsplit("/",1)[1].startswith(family+":") and
+                   canonical(body(r:=ecs.describe_task_definition(taskDefinition=arn,include=["TAGS"])))==canonical(candidate)]
+          new=matches[0] if matches else ecs.register_task_definition(**candidate)
+          ver=ecs.describe_task_definition(taskDefinition=new["taskDefinition"]["taskDefinitionArn"],include=["TAGS"])
+          assert canonical(body(ver))==canonical(candidate)
+          print("WRAPPED_ORIGIN_CANDIDATE:",ver["taskDefinition"]["taskDefinitionArn"].rsplit("/",1)[1])
+          print("NO_SERVICE_ROLLOUT_OR_SECRET_VALUE_READ")
+          PY
