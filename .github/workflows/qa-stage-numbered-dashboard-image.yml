@@ -1,0 +1,92 @@
+name: Build a Django staging image for numbered student and tutor dashboards
+on:
+  push:
+    branches: [feat/aws-staging-airflow-admin-ui-20261212]
+    paths: [.github/workflows/qa-stage-numbered-dashboard-image.yml]
+permissions: {}
+jobs:
+  build-staging-dashboard:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Build from the exact running staging Django image without touching the service
+        run: |
+          set -euo pipefail
+          owner="$(aws sts get-caller-identity --query Account --output text)"
+          test "$owner" = '110156539003'
+          reg="$owner.dkr.ecr.eu-north-1.amazonaws.com"
+          service="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --output json)"
+          task="$(jq -er '.services[] | select(.desiredCount==2 and .runningCount==2 and .pendingCount==0) | .taskDefinition' <<<"$service")"
+          [[ "$task" == */amaris-ecs-staging-alb-web:53 ]]
+          base="$(aws ecs describe-task-definition --task-definition "$task" | jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend" and .memory==8192) | .image')"
+          test "$(cut -d/ -f1 <<<"$base")" = "$reg"
+          [[ "$base" =~ @sha256:[a-f0-9]{64}$ ]]
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          files=(
+            amaris_cms/monitoring_admin.py amaris_cms/settings.py content/student_workflow_admin.py content/tutor_workflow_admin.py
+            content/management/commands/export_workflow_snapshot.py content/static/content/workflow-steps.css
+            ops/shared_airflow/workflow_catalog.py templates/admin/amaris_monitoring.html templates/admin/amaris_workflow_overview.html
+            templates/admin/amaris_workflow_steps.html templates/admin/amaris_student_workflow_fragment.html
+            templates/admin/amaris_student_workflows.html templates/admin/amaris_tutor_workflow_fragment.html templates/admin/amaris_tutor_workflows.html
+          )
+          cd backend
+          cp --parents "${files[@]}" "$scratch/"
+          cd ..
+          cat > "$scratch/Dockerfile" <<'DOCKER'
+          ARG BASE
+          FROM $BASE
+          COPY --chown=amaris:amaris . /app/
+          DOCKER
+          rm -f "$scratch"/.dockerignore
+          printf 'Dockerfile\n' > "$scratch/.dockerignore"
+          docker build --build-arg BASE="$base" -t amaris-workflow-admin:sealed "$scratch"
+          docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=false amaris-workflow-admin:sealed /app/manage.py check
+          docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=false amaris-workflow-admin:sealed /app/manage.py collectstatic --noinput >/dev/null
+          repo="$(cut -d/ -f2- <<<"$base" | cut -d@ -f1)"
+          tag="workflow-admin-$(cut -c1-12 <<<"$GITHUB_SHA")-$GITHUB_RUN_ID"
+          docker tag amaris-workflow-admin:sealed "$reg/$repo:$tag"
+          docker push "$reg/$repo:$tag" >/dev/null
+          digest="$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "STAGED_DASHBOARD_IMAGE: $reg/$repo@$digest"
+          for attempt in $(seq 1 30); do
+            if json="$(aws ecr describe-image-scan-findings --repository-name "$repo" --image-id imageDigest="$digest" 2>/dev/null)"; then
+              if jq -e '.imageScanStatus.status == "COMPLETE"' <<<"$json" >/dev/null; then
+                jq -c '.imageScanFindings.findingSeverityCounts' <<<"$json"
+                jq -e '[(.imageScanFindings.findingSeverityCounts.HIGH // 0),(.imageScanFindings.findingSeverityCounts.CRITICAL // 0)] == [0,0]' <<<"$json" >/dev/null
+                echo 'DASHBOARD_CANDIDATE_SCANNED_NO_DEPLOYMENT'
+                exit 0
+              fi
+            elif [ "$attempt" = 1 ]; then
+              aws ecr start-image-scan --repository-name "$repo" --image-id imageDigest="$digest" >/dev/null 2>&1 || true
+            fi
+            sleep 10
+          done
+          exit 1
