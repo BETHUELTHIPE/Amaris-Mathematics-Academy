@@ -1,0 +1,273 @@
+name: Replace the approved private ECS staging host with 8 GiB
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-private-8gib-replacement.yml]
+permissions: {}
+jobs:
+  staging-private-replacement:
+    concurrency: {group: amaris-staging-existing-host-resize, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+      - name: Launch one approved private host and verify a healthy handoff
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import base64
+          import time
+          import urllib.request
+          import signal
+          import json
+          import re
+          import boto3
+          from botocore.exceptions import ClientError
+          region, account, cluster = "eu-north-1", "110156539003", "amaris-ecs-staging"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs, ec2, lb = (boto3.client(s, region_name=region) for s in ("ecs","ec2","elbv2"))
+          arns = [a for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for a in p["containerInstanceArns"]]
+          assert len(arns)==2
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          assert all(h["agentConnected"] and h["status"]=="ACTIVE" for h in hosts)
+          raw=ec2.describe_instances(InstanceIds=[h["ec2InstanceId"] for h in hosts])
+          candidates=[x for r in raw["Reservations"] for x in r["Instances"]]
+          old,=[x for x in candidates if x["Placement"]["AvailabilityZone"]=="eu-north-1a"]
+          other,=[x for x in candidates if x!=old]
+          assert old["InstanceType"]=="t4g.small" and old["Architecture"]=="arm64" and old["RootDeviceType"]=="ebs"
+          assert other.get("PublicIpAddress")=="16.171.164.5" and not old.get("PublicIpAddress")
+          assert not any(t["Key"]=="aws:autoscaling:groupName" for t in old.get("Tags",[]))
+          assert old.get("IamInstanceProfile",{}).get("Arn","").startswith(f"arn:aws:iam::{account}:instance-profile/")
+          print("PRIVATE_SOURCE:", old["Placement"]["AvailabilityZone"],old["InstanceType"],old["Architecture"])
+          old_user_data=ec2.describe_instance_attribute(InstanceId=old["InstanceId"],Attribute="userData").get("UserData",{}).get("Value","")
+          decoded=base64.b64decode(old_user_data).decode(errors="replace")
+          print("SOURCE_BOOT_SHAPE:",json.dumps({
+              "has_ecs_cluster_config":bool(re.search(r"ECS_CLUSTER\s*=\s*amaris-ecs-staging\b",decoded)),
+              "mentions_ecs_config":"/etc/ecs/ecs.config" in decoded,"uses_cfn_signal":"cfn-signal" in decoded,
+              "uses_docker_config":"/etc/docker" in decoded,
+              "ecs_custom_keys":sorted(set(re.findall(r"\b(ECS_[A-Z0-9_]+)\s*=",decoded))-{"ECS_CLUSTER"}),
+          },sort_keys=True))
+          assert re.search(r"\bECS_AWSVPC_BLOCK_IMDS\s*=\s*true\b",decoded,re.I)
+          assert re.search(r"\bECS_ENABLE_TASK_ENI\s*=\s*true\b",decoded,re.I)
+          image,=ec2.describe_images(ImageIds=[old["ImageId"]])["Images"]
+          print("SOURCE_AMI:", "aws_owned", image.get("ImageOwnerAlias")=="amazon",
+                "ecs_optimized", "ecs" in image.get("Name","").lower(), "arm64", image["Architecture"]=="arm64")
+          assert image.get("ImageOwnerAlias")=="amazon" and "ecs" in image.get("Name","").lower()
+          assert image["Architecture"]=="arm64" and image["State"]=="available"
+          root,=[v for v in old["BlockDeviceMappings"] if v["DeviceName"]==old["RootDeviceName"]]
+          vol,=ec2.describe_volumes(VolumeIds=[root["Ebs"]["VolumeId"]])["Volumes"]
+          print("SOURCE_VOLUME:",vol["Size"],vol["VolumeType"],"encrypted",vol["Encrypted"],"additional_volumes",len(old["BlockDeviceMappings"])-1)
+          assert len(old["BlockDeviceMappings"])==1 and vol["VolumeType"] in ("gp2","gp3")
+          app,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert (app["desiredCount"],app["runningCount"],app["pendingCount"])==(2,2,0)
+          for entry in app["loadBalancers"]:
+              group,=lb.describe_target_groups(TargetGroupArns=[entry["targetGroupArn"]])["TargetGroups"]
+              listener_protocols={x["Protocol"] for balancer in group["LoadBalancerArns"]
+                                  for p in lb.get_paginator("describe_listeners").paginate(LoadBalancerArn=balancer) for x in p["Listeners"]}
+              print("CURRENT_ALB_PROTOCOLS:",",".join(sorted(listener_protocols)))
+          profile=old["IamInstanceProfile"]["Arn"]
+          args={
+              "ImageId":old["ImageId"],"InstanceType":"t4g.large","MinCount":1,"MaxCount":1,
+              "IamInstanceProfile":{"Arn":profile},
+              "UserData":"#!/bin/bash\nset -eu\ninstall -d /etc/ecs\nprintf '%s\\n' ECS_CLUSTER=amaris-ecs-staging ECS_ENABLE_TASK_ENI=true ECS_AWSVPC_BLOCK_IMDS=true >> /etc/ecs/ecs.config\n",
+              "NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":old["SubnetId"],
+                                    "Groups":[g["GroupId"] for g in old["SecurityGroups"]],
+                                    "AssociatePublicIpAddress":False,"DeleteOnTermination":True}],
+              "MetadataOptions":{"HttpTokens":"required","HttpEndpoint":"enabled",
+                                 "HttpPutResponseHopLimit":old["MetadataOptions"]["HttpPutResponseHopLimit"]},
+              "BlockDeviceMappings":[{"DeviceName":old["RootDeviceName"],"Ebs":{
+                  "VolumeSize":vol["Size"],"VolumeType":"gp3","Encrypted":True,"DeleteOnTermination":True}}],
+              "TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"amaris-ecs-staging-private-8gib"},
+                   {"Key":"AmarisReplacement","Value":"staging-private-8gib-20261212"}]}],
+          }
+          try:
+              ec2.run_instances(DryRun=True,**args)
+          except ClientError as e:
+              code=e.response["Error"]["Code"]
+              print("REPLACEMENT_LAUNCH_DRY_RUN:",code)
+              if code!="DryRunOperation":
+                  raise SystemExit("Blocked: EC2 replacement launch was not authorized in dry run")
+          else:
+              raise SystemExit("Unexpected EC2 dry run result")
+
+          assert app["deploymentController"]["type"]=="ECS"
+          assert app["deploymentConfiguration"]["minimumHealthyPercent"]==100
+          assert len(app["deployments"])==1 and app["deployments"][0].get("rolloutState")=="COMPLETED"
+          assert [v["type"] for v in app["placementConstraints"]]==["distinctInstance"]
+          previous_id, public_id=old["InstanceId"],other["InstanceId"]
+          previous_host,=[h["containerInstanceArn"] for h in hosts if h["ec2InstanceId"]==previous_id]
+          public_host,=[h["containerInstanceArn"] for h in hosts if h["ec2InstanceId"]==public_id]
+          tag="staging-private-8gib-20261212"
+          marker=ec2.describe_instances(Filters=[{"Name":"tag:AmarisReplacement","Values":[tag]},
+                      {"Name":"instance-state-name","Values":["pending","running","stopping","stopped"]}])
+          assert not any(r["Instances"] for r in marker["Reservations"]), "Replacement already exists; do not create another"
+          def list_tasks(**kw):
+              return [a for p in ecs.get_paginator("list_tasks").paginate(cluster=cluster,desiredStatus="RUNNING",**kw) for a in p["taskArns"]]
+          def task_rows(arns):
+              if not arns:
+                  return []
+              r=ecs.describe_tasks(cluster=cluster,tasks=arns)
+              assert not r["failures"]
+              return r["tasks"]
+          web_name, jobs_name="amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          on_old=task_rows(list_tasks(containerInstance=previous_host))
+          on_public=task_rows(list_tasks(containerInstance=public_host))
+          assert len(on_old)==1 and on_old[0]["group"]=="service:"+web_name and on_old[0]["healthStatus"]=="HEALTHY"
+          assert sorted(t["group"] for t in on_public)==sorted(["service:"+web_name,"service:"+jobs_name])
+          assert all(t["lastStatus"]=="RUNNING" and t["healthStatus"]=="HEALTHY" for t in on_public)
+          public_tasks={t["taskArn"] for t in on_public}
+          public_web,=[t for t in on_public if t["group"]=="service:"+web_name]
+          target_groups=[entry["targetGroupArn"] for entry in app["loadBalancers"]]
+          assert target_groups
+          def lb_healthy(task):
+              ips={d["value"] for a in task.get("attachments",[]) for d in a.get("details",[]) if d["name"]=="privateIPv4Address"}
+              if not ips:
+                  return False
+              return all(any(x["Target"]["Id"] in ips and x["TargetHealth"]["State"]=="healthy"
+                             for x in lb.describe_target_health(TargetGroupArn=g)["TargetHealthDescriptions"])
+                         for g in target_groups)
+          def public_healthy():
+              rows=task_rows(sorted(public_tasks))
+              assert len(rows)==2 and all(t["healthStatus"]=="HEALTHY" and t["lastStatus"]=="RUNNING" for t in rows)
+              assert lb_healthy(public_web)
+              with urllib.request.urlopen("https://16.171.164.5/health/live/",timeout=10) as result:
+                  assert result.status==200 and result.geturl()=="https://16.171.164.5/health/live/"
+          def wait(label,timeout,check,pause=6):
+              end=time.monotonic()+timeout
+              while time.monotonic()<end:
+                  v=check()
+                  if v:
+                      return v
+                  time.sleep(pause)
+              raise RuntimeError("Timed out: "+label)
+          def read_registered(instance_id):
+              arns=sorted({a for status in ("ACTIVE","DRAINING") for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status=status) for a in p["containerInstanceArns"]})
+              if not arns:
+                  return None
+              result=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)
+              found=[h for h in result["containerInstances"] if h["ec2InstanceId"]==instance_id and h["agentConnected"]]
+              assert len(found)<=1
+              return found[0] if found else None
+          def ecs_state(arn,status):
+              msg=ecs.update_container_instances_state(cluster=cluster,containerInstances=[arn],status=status)
+              assert not msg["failures"] and msg["containerInstances"][0]["status"]==status
+          def state(instance_id):
+              rows=ec2.describe_instances(InstanceIds=[instance_id])["Reservations"]
+              result,=[x for r in rows for x in r["Instances"]]
+              return result
+          def web_ready(host_arn):
+              public_healthy()
+              view,=ecs.describe_services(cluster=cluster,services=[web_name])["services"]
+              assert view["taskDefinition"]==app["taskDefinition"] and view["desiredCount"]==2
+              assert view["deploymentConfiguration"]["minimumHealthyPercent"]==100
+              if (view["runningCount"],view["pendingCount"])!=(2,0):
+                  return False
+              t=task_rows(list_tasks(serviceName=web_name))
+              if len(t)!=2 or {x["containerInstanceArn"] for x in t}!={public_host,host_arn}:
+                  return False
+              return all(x["lastStatus"]=="RUNNING" and x["healthStatus"]=="HEALTHY"
+                         and x["taskDefinitionArn"]==app["taskDefinition"] and lb_healthy(x) for x in t)
+          def no_tasks(arn):
+              msg=ecs.describe_container_instances(cluster=cluster,containerInstances=[arn])
+              v,=msg["containerInstances"]
+              return not list_tasks(containerInstance=arn) and v["runningTasksCount"]==v["pendingTasksCount"]==0
+          try:
+              ec2.stop_instances(InstanceIds=[previous_id],DryRun=True)
+          except ClientError as e:
+              assert e.response["Error"]["Code"]=="DryRunOperation"
+          else:
+              raise RuntimeError("Unexpected EC2 stop dry-run response")
+          try:
+              ec2.start_instances(InstanceIds=[previous_id],DryRun=True)
+          except ClientError as e:
+              assert e.response["Error"]["Code"]=="DryRunOperation"
+          else:
+              raise RuntimeError("Unexpected EC2 start dry-run response")
+          replacement=None
+          draining=False
+          stopping=False
+          def interrupt(signum,frame):
+              raise RuntimeError("Interrupted; attempt rollback")
+          signal.signal(signal.SIGTERM,interrupt)
+          signal.signal(signal.SIGINT,interrupt)
+          public_healthy()
+          try:
+              launched=ec2.run_instances(ClientToken="amaris-8gib-staging-private-20261212-v1",**args)
+              new,=launched["Instances"]
+              replacement=new["InstanceId"]
+              assert replacement not in (previous_id,public_id)
+              print("PRIVATE_8_GIB_INSTANCE_LAUNCHED")
+              registered=wait("8 GiB host registered to ECS",300,lambda:read_registered(replacement))
+              memory=next(r["integerValue"] for r in registered["registeredResources"] if r["name"]=="MEMORY")
+              assert memory>=7000 and registered["status"]=="ACTIVE"
+              fresh=state(replacement)
+              assert fresh["InstanceType"]=="t4g.large" and not fresh.get("PublicIpAddress")
+              assert fresh["IamInstanceProfile"]["Arn"]==profile and fresh["SubnetId"]==old["SubnetId"]
+              print("NEW_PRIVATE_HOST_ECS_READY:",memory)
+              public_healthy()
+              draining=True
+              ecs_state(previous_host,"DRAINING")
+              wait("web service placed on the new host with both ALB targets healthy",420,lambda:web_ready(registered["containerInstanceArn"]))
+              wait("old private host drained",120,lambda:no_tasks(previous_host))
+              stopping=True
+              ec2.stop_instances(InstanceIds=[previous_id])
+              wait("drained 2 GiB host stopped",180,lambda:state(previous_id)["State"]["Name"]=="stopped")
+              assert web_ready(registered["containerInstanceArn"])
+              print("FIRST_REPLACEMENT_VERIFIED: 8 GiB, two healthy original-revision web replicas, singleton tasks unchanged")
+              print("OLD_PRIVATE_HOST_STOPPED_AND_RETAINED_FOR_ROLLBACK")
+              print("PUBLIC_HOST_NOT_CHANGED_NO_AIRFLOW_DEPLOYMENT")
+          except BaseException:
+              print("PRIVATE_REPLACEMENT_NOT_CONFIRMED; ROLLING_BACK")
+              if stopping:
+                  if state(previous_id)["State"]["Name"] in ("stopping","stopped"):
+                      wait("old instance is stopped",180,lambda:state(previous_id)["State"]["Name"]=="stopped")
+                      ec2.start_instances(InstanceIds=[previous_id])
+              if draining:
+                  current=wait("old host reconnected",220,lambda:read_registered(previous_id))
+                  if current["status"]=="DRAINING":
+                      ecs_state(current["containerInstanceArn"],"ACTIVE")
+              if replacement:
+                  registered=read_registered(replacement)
+                  if registered and not no_tasks(registered["containerInstanceArn"]):
+                      new_tasks=task_rows(list_tasks(containerInstance=registered["containerInstanceArn"]))
+                      assert all(t["group"]=="service:"+web_name for t in new_tasks)
+                      ecs_state(registered["containerInstanceArn"],"DRAINING")
+                      wait("discardable candidate has no tasks",240,lambda:no_tasks(registered["containerInstanceArn"]))
+                  assert any(t["Key"]=="AmarisReplacement" and t["Value"]==tag for t in state(replacement).get("Tags",[]))
+                  ec2.terminate_instances(InstanceIds=[replacement])
+                  print("DISCARDABLE_REPLACEMENT_TERMINATION_REQUESTED")
+              if draining:
+                  current=wait("old private host active",220,lambda:read_registered(previous_id))
+                  wait("healthy original web pair",320,lambda:web_ready(current["containerInstanceArn"]))
+                  print("ORIGINAL_WEB_PAIR_VERIFIED")
+              raise
+          PY
