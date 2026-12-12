@@ -6,7 +6,7 @@ import { MathActivityPanel } from "@/components/site/math-activity-panel";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
-import { grades, uploadVaultFile, type VaultItem } from "@/lib/math-tutor-vault";
+import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/math-tutor-vault";
 
 type Reference = { edition: string; title: string; url: string; license_url: string; section: string };
 
