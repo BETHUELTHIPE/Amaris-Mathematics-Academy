@@ -1,0 +1,147 @@
+name: Prepare versioned private broker client settings without switching staging traffic
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-valkey-recovery-client-settings.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency: {group: amaris-staging-broker-candidate-cutover, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Preserve staging application database indexes and stage new TLS references
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/broker-client"
+          "$RUNNER_TEMP/broker-client/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/broker-client/bin/python" -u - <<'PY'
+          import base64,boto3,ipaddress,json,re,time
+          from urllib.parse import urlsplit,urlunsplit,quote,parse_qs
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm,sm,iam=(svc(n) for n in ("ecs","ssm","secretsmanager","iam"))
+          apps=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-singleton-jobs"])["services"]
+          info={s["serviceName"]:ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"] for s in apps}
+          web=info["amaris-web-staging-stateless"];jobs=info["amaris-staging-singleton-jobs"]
+          assert (web["family"],web["revision"],jobs["family"],jobs["revision"])==("amaris-ecs-staging-alb-web",55,"amaris-ecs-staging-singleton-jobs",15)
+          backend,=[c for c in web["containerDefinitions"] if c["name"]=="backend"]
+          worker,=[c for c in jobs["containerDefinitions"] if c["name"]=="celery-worker"]
+          ref={x["name"]:x["valueFrom"] for x in backend["secrets"]}
+          wref={x["name"]:x["valueFrom"] for x in worker["secrets"]}
+          desired={"AMARIS_SHARED_DJANGO_CACHE_URL":"django-cache-url","AMARIS_SHARED_DJANGO_PUBLIC_CACHE_URL":"public-cache-url",
+                   "AMARIS_SHARED_CELERY_BROKER_URL":"celery-broker-url","AMARIS_SHARED_CELERY_RESULT_BACKEND":"celery-result-backend",
+                   "AMARIS_SHARED_VALKEY_CA":"trusted-ca"}
+          assert all(ref[k]==wref[k] for k in desired)
+          def secret(reference):
+              assert "staging" in reference.lower() and "production" not in reference.lower()
+              if reference.startswith("arn:aws:secretsmanager:"):
+                  pieces=reference.split(":")
+                  assert pieces[3:5]==[region,account]
+                  options={"SecretId":":".join(pieces[:7])}
+                  fields=pieces[7:]
+                  if len(fields)>1 and fields[1]:options["VersionStage"]=fields[1]
+                  if len(fields)>2 and fields[2]:options["VersionId"]=fields[2]
+                  val=sm.get_secret_value(**options)["SecretString"]
+                  return json.loads(val)[fields[0]] if fields and fields[0] else val
+              assert reference.startswith("/") or reference.startswith(f"arn:aws:ssm:{region}:{account}:parameter/")
+              return ssm.get_parameter(Name=reference,WithDecryption=True)["Parameter"]["Value"]
+          fail="read only approved staging candidate and original client references"
+          try:
+              runtime=json.loads(ssm.get_parameter(Name="/amaris/staging/valkey-recovery/v1/candidate",WithDecryption=True)["Parameter"]["Value"])
+              address=runtime["host"];key=runtime["password"];ca=runtime["ca"]
+              assert ipaddress.ip_address(address).is_private and re.fullmatch(r"[0-9a-f]{64}",key)
+              assert "Valkey strict CA" not in ca and ca.startswith("-----BEGIN CERTIFICATE-----")
+              old={k:secret(ref[k]) for k in desired}
+              previous={k:urlsplit(v) for k,v in old.items() if k!="AMARIS_SHARED_VALKEY_CA"}
+              assert len({x.hostname for x in previous.values()})==1
+              if "-----BEGIN CERTIFICATE-----" not in old["AMARIS_SHARED_VALKEY_CA"]:
+                  encoded=base64.b64encode(ca.encode()).decode()
+              else:encoded=ca
+              derived={"AMARIS_SHARED_VALKEY_CA":encoded}
+              layout={}
+              for k,value in previous.items():
+                  assert value.scheme=="rediss" and value.port==6379 and value.password
+                  assert re.fullmatch(r"/[0-9]{1,2}",value.path)
+                  assert parse_qs(value.query).get("ssl_cert_reqs",[""])[0] in ("required","CERT_REQUIRED")
+                  assert value.username in ("default","",None)
+                  updated=":"+quote(key,safe="")+"@"+address+":6379"
+                  derived[k]=urlunsplit((value.scheme,updated,value.path,value.query,""))
+                  layout[k]=value.path.removeprefix("/")
+              fail="store encrypted versioned staging-only parameters"
+              arns=[]
+              for n,slug in desired.items():
+                  path="/amaris/staging/valkey-recovery/v1/"+slug
+                  try:
+                      prior=ssm.get_parameter(Name=path,WithDecryption=True)["Parameter"]
+                      assert prior["Type"]=="SecureString" and prior["Value"]==derived[n]
+                  except ssm.exceptions.ParameterNotFound:
+                      ssm.put_parameter(Name=path,Value=derived[n],Type="SecureString",Tier="Standard",Overwrite=False,
+                        Description="Versioned Staging Valkey recovery client setting. Keep original references for rollback.")
+                  arns.append(f"arn:aws:ssm:{region}:{account}:parameter{path}")
+              fail="grant two scoped ECS execution roles read access to exactly the five staged client parameters"
+              encoded={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:GetParameters","Resource":arns,
+                         "Condition":{"StringEquals":{"aws:RequestedRegion":region},"Bool":{"aws:SecureTransport":"true"}}}]}
+              web_role=web["executionRoleArn"].rsplit("/",1)[-1]
+              assert web_role=="amaris-staging-web-airflow-dashboard-exec"
+              worker_old=jobs["executionRoleArn"].rsplit("/",1)[-1]
+              worker_name="amaris-staging-jobs-valkey-recovery-exec"
+              src=iam.get_role(RoleName=worker_old)["Role"]
+              assert not src.get("PermissionsBoundary") and not iam.list_attached_role_policies(RoleName=worker_old)["AttachedPolicies"]
+              keep={n:iam.get_role_policy(RoleName=worker_old,PolicyName=n)["PolicyDocument"] for n in iam.list_role_policies(RoleName=worker_old)["PolicyNames"]}
+              trust={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"},
+                       "Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":account},
+                          "ArnLike":{"aws:SourceArn":f"arn:aws:ecs:{region}:{account}:*"}}}]}
+              try: worker_role=iam.get_role(RoleName=worker_name)["Role"]
+              except iam.exceptions.NoSuchEntityException:
+                  worker_role=iam.create_role(RoleName=worker_name,AssumeRolePolicyDocument=json.dumps(trust),
+                       Description="Amaris staging singleton jobs execution only, with versioned private Valkey settings",
+                       Tags=[{"Key":"Project","Value":"Amaris"},{"Key":"Environment","Value":"staging"}])["Role"]
+              assert worker_role["AssumeRolePolicyDocument"]==trust
+              assert not iam.list_attached_role_policies(RoleName=worker_name)["AttachedPolicies"]
+              keep["AmarisStagingValkeyRecoveryClientReferences"]=encoded
+              current=set(iam.list_role_policies(RoleName=worker_name)["PolicyNames"])
+              assert current<=set(keep)
+              for name,policy in keep.items():
+                  if name in current:assert iam.get_role_policy(RoleName=worker_name,PolicyName=name)["PolicyDocument"]==policy
+                  else:iam.put_role_policy(RoleName=worker_name,PolicyName=name,PolicyDocument=json.dumps(policy))
+              name="AmarisStagingValkeyRecoveryClientReferences"
+              try: installed=iam.get_role_policy(RoleName=web_role,PolicyName=name)["PolicyDocument"]
+              except iam.exceptions.NoSuchEntityException:
+                  iam.put_role_policy(RoleName=web_role,PolicyName=name,PolicyDocument=json.dumps(encoded))
+              else:assert installed==encoded
+              print("VERIFIED_ORIGINAL_STAGING_REDIS_DATABASE_STRUCTURE",layout)
+              print("VERSIONED_ENCRYPTED_SETTINGS_PREPARED; EXISTING_TASKS_NOT_CHANGED")
+          except Exception as exc:
+              code=exc.response["Error"]["Code"] if isinstance(exc,ClientError) else ""
+              print("STAGING_CLIENT_PREPARATION_FAILED_GATE:",fail,type(exc).__name__,code)
+              raise SystemExit(1) from None
+          PY
