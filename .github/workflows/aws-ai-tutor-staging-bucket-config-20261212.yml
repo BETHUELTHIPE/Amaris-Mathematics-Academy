@@ -1,0 +1,111 @@
+name: Configure existing private AI Tutor staging storage
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/aws-ai-tutor-staging-bucket-config-20261212.yml]
+permissions: {}
+jobs:
+  staging-ai-tutor-storage-config:
+    concurrency: {group: amaris-staging-ai-tutor-storage-config, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Record a single Standard non-secret config parameter, without changing ECS or S3
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import os, re, sys
+          import boto3
+          from botocore.exceptions import ClientError
+
+          account, region = "110156539003", "eu-north-1"
+          cluster, name = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          path = "/amaris/staging/math-tutor/s3-bucket"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          assert os.environ.get("AWS_REGION") == region
+          ecs = boto3.client("ecs", region_name=region)
+          s3 = boto3.client("s3", region_name=region)
+          ssm = boto3.client("ssm", region_name=region)
+          def code(err): return err.response.get("Error", {}).get("Code", "Unknown")
+          def web():
+              result = ecs.describe_services(cluster=cluster, services=[name])
+              assert not result["failures"] and len(result["services"]) == 1
+              return result["services"][0]
+          try:
+              start = web()
+              assert start["serviceName"] == name and start["status"] == "ACTIVE"
+              assert start["desiredCount"] >= 1 and start["runningCount"] == start["desiredCount"] and not start["pendingCount"]
+              assert len(start["deployments"]) == 1 and start["deployments"][0].get("rolloutState") == "COMPLETED"
+              td = ecs.describe_task_definition(taskDefinition=start["taskDefinition"])["taskDefinition"]
+              back, = [c for c in td["containerDefinitions"] if c["name"] == "backend"]
+              bucket, = [r["value"] for r in back["environment"] if r["name"] == "AMARIS_HOMEWORK_S3_BUCKET"]
+              assert re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket) and ".." not in bucket
+              block = s3.get_public_access_block(Bucket=bucket, ExpectedBucketOwner=account)["PublicAccessBlockConfiguration"]
+              assert all(block.get(k) is True for k in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"))
+              print("STAGING_STUDENT_BUCKET_PUBLIC_BLOCK_VERIFIED")
+          except ClientError as e:
+              print("STORAGE_CONFIG_PREFLIGHT_UNVERIFIED", code(e))
+              sys.exit(2)
+
+          def get():
+              try:
+                  return ssm.get_parameter(Name=path, WithDecryption=False)["Parameter"]
+              except ClientError as e:
+                  if code(e) == "ParameterNotFound":
+                      return None
+                  print("STORAGE_CONFIG_PARAMETER_UNVERIFIED", code(e))
+                  raise SystemExit(3) from None
+          def validate(p):
+              if not p or p["Type"] != "String" or p["Value"] != bucket:
+                  print("EXISTING_PARAMETER_MISSING_OR_DIFFERENT_NO_OVERWRITE")
+                  raise SystemExit(4)
+
+          current = get()
+          if current:
+              validate(current)
+              print("MATCHING_PARAMETER_ALREADY_PRESENT")
+          else:
+              try:
+                  ssm.put_parameter(Name=path, Type="String", Tier="Standard", DataType="text",
+                      Value=bucket, Overwrite=False,
+                      Description="Existing private staging student S3 bucket used by the AI Tutor classroom. Non-secret.")
+                  print("STANDARD_BUCKET_CONFIG_CREATED")
+              except ClientError as e:
+                  if code(e) != "ParameterAlreadyExists":
+                      print("STORAGE_CONFIG_WRITE_DENIED_OR_UNAVAILABLE", code(e))
+                      raise SystemExit(5) from None
+                  print("CONCURRENT_CREATE_READBACK_REQUIRED")
+          confirmed = get()
+          validate(confirmed)
+          print("PARAMETER_READBACK_MATCH", path, "version", confirmed["Version"])
+          finish = web()
+          assert finish["taskDefinition"] == start["taskDefinition"]
+          assert finish["desiredCount"] == start["desiredCount"]
+          assert finish["runningCount"] == start["runningCount"]
+          assert all(d["rolloutState"] == "COMPLETED" for d in finish["deployments"])
+          print("ECS_AND_BUCKET_POLICIES_UNCHANGED_NO_KEY_OR_PROVIDER_CALL")
+          PY
