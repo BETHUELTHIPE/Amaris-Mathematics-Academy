@@ -53,3 +53,9 @@ body .content-wrapper { background:var(--ama-bg); }
   .content-wrapper .card-header { min-width:0; flex-wrap:wrap; overflow-wrap:anywhere; }
   .main-header .navbar-nav { min-width:0; flex-wrap:wrap; }
 }
+
+@media (max-width:575px) {
+  .content-wrapper .content-header .breadcrumb { float:none!important; display:flex; flex-wrap:wrap; min-width:0; max-width:100%; white-space:normal; padding-inline:0; }
+  .content-wrapper .content-header .breadcrumb-item { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+  .content-wrapper .content-header .col-sm-6 { flex:0 0 100%; max-width:100%; }
+}
