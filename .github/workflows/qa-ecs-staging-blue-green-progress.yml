@@ -50,7 +50,7 @@ jobs:
           print("CURRENT_REVISION_AND_COUNTS:",s["taskDefinition"].rsplit("/",1)[1],[s["desiredCount"],s["runningCount"],s["pendingCount"]])
           print("BAKE_TIME_MINUTES:",s["deploymentConfiguration"].get("bakeTimeInMinutes"))
           for hook in s["deploymentConfiguration"].get("lifecycleHooks",[]):
-              print("CONFIGURED_HOOK:",hook.get("lifecycleStages"),hook.get("hookDetails"),hook.get("hookType"))
+              print("CONFIGURED_HOOK:",hook.get("lifecycleStages"),sorted((hook.get("hookDetails") or {}).keys()),hook.get("hookType"))
           d=e.list_service_deployments(cluster=cluster,service=svc,maxResults=5)["serviceDeployments"]
           for j in e.describe_service_deployments(serviceDeploymentArns=[v["serviceDeploymentArn"] for v in d[:2]])["serviceDeployments"]:
               b=j.get("deploymentConfiguration",{}).get("bakeTimeInMinutes")
