@@ -1,0 +1,91 @@
+name: Scope each staging ECS role to only its Airflow mutual-TLS inputs
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-airflow-private-ui-trust-role-scopes.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-private-airflow-ui-trust, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify the two distinct execution roles and their narrowly scoped trust paths
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/air-trust-roles"
+          "$RUNNER_TEMP/air-trust-roles/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/air-trust-roles/bin/python" -u - <<'PY'
+          import boto3,json
+          from botocore.exceptions import ClientError
+          account,region,cluster="110156539003","eu-north-1","amaris-ecs-staging"
+          def client(name):return boto3.client(name,region_name=region)
+          assert client("sts").get_caller_identity()["Account"]==account
+          iam,ssm,ecs=(client(n) for n in ("iam","ssm","ecs"))
+          prefix="/amaris/staging/airflow/private-ui-mtls/v1/"
+          targ={"amaris-web-staging-stateless":(":56",2,["gateway-certificate","gateway-private-key","relay-ca"]),
+                "amaris-staging-airflow-private":(":2",1,["relay-certificate","relay-private-key","gateway-ca"])}
+          before={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=list(targ))["services"]}
+          assert before.keys()==targ.keys()
+          policy="AmarisStagingPrivateAirflowUiTrustV1"
+          to_create={}
+          seen=set()
+          for name,(rev,count,params) in targ.items():
+              s=before[name]
+              assert s["taskDefinition"].endswith(rev) and (s["desiredCount"],s["runningCount"],s["pendingCount"])==(count,count,0)
+              t=ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"]
+              arn=t["executionRoleArn"]
+              assert arn.startswith(f"arn:aws:iam::{account}:role/") and "staging" in arn.lower() and "prod" not in arn.lower()
+              role=arn.rsplit("/",1)[-1]
+              assert role not in seen
+              seen.add(role)
+              for param in params:
+                  got=ssm.get_parameter(Name=prefix+param,WithDecryption=False)["Parameter"]
+                  assert got["Type"]==("SecureString" if param.endswith("private-key") else "String")
+              resources=[f"arn:aws:ssm:{region}:{account}:parameter{prefix}{s}" for s in sorted(params)]
+              document={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:GetParameters","Resource":resources}]}
+              current=iam.list_role_policies(RoleName=role)["PolicyNames"]
+              if policy in current:
+                  assert iam.get_role_policy(RoleName=role,PolicyName=policy)["PolicyDocument"]==document
+              else:to_create[role]=document
+          made=[]
+          try:
+              for role,doc in to_create.items():
+                  iam.put_role_policy(RoleName=role,PolicyName=policy,PolicyDocument=json.dumps(doc))
+                  made.append(role)
+                  assert iam.get_role_policy(RoleName=role,PolicyName=policy)["PolicyDocument"]==doc
+              now={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=list(targ))["services"]}
+              assert all(now[n]["taskDefinition"]==s["taskDefinition"] and now[n]["runningCount"]==s["runningCount"] for n,s in before.items())
+              print("DISTINCT_STAGING_EXECUTION_ROLES_LIMITED_TO_THREE_EXACT_AIRFLOW_UI_PARAMETERS_EACH")
+              print("NO_AIRFLOW_OR_DJANGO_SERVICE_REVISION_CHANGE")
+          except Exception as ex:
+              if isinstance(ex,ClientError):print("STAGING_AIRFLOW_ROLE_SCOPE_AWS_STATUS",ex.response["Error"]["Code"])
+              for role in reversed(made):iam.delete_role_policy(RoleName=role,PolicyName=policy)
+              raise SystemExit(1) from None
+          PY
