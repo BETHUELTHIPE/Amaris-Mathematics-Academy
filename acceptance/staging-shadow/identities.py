@@ -35,7 +35,9 @@ def remote_python(ssm,host,container,source, seconds=65):
             # Do not echo remote output. Known exception class names suffice.
             tail=r.get("StandardErrorContent","")
             safe=[s for s in ("OperationalError","ImproperlyConfigured","AssertionError","ModuleNotFoundError","PermissionError","RuntimeError") if s in tail]
-            print("STAGING_FIXTURE_SAFE_FAILURE_CATEGORY",r["Status"],safe,flush=True)
+            relevant=[line for line in r.get("StandardOutputContent","").splitlines()
+                      if re.fullmatch(r"AIRFLOW_FIXTURE_CLI_SAFE_CODE [A-Za-z0-9_ ,:-]{1,140}",line)]
+            print("STAGING_FIXTURE_SAFE_FAILURE_CATEGORY",r["Status"],safe,relevant,flush=True)
             raise RuntimeError("Staging fixture command did not complete")
         return r["StandardOutputContent"].splitlines()
     raise TimeoutError("Staging fixture command did not finish")
@@ -99,7 +101,11 @@ password=secrets.token_urlsafe(32)
 argv=["python","/app/ops/shared_airflow/ecs_task.py","cli","users","create","--username",NAME,
        "--firstname","Stage","--lastname","Canary","--role","Viewer","--email",NAME+"@example.invalid","--password",password]
 result=subprocess.run(argv,capture_output=True,timeout=35)
-if result.returncode:raise RuntimeError("Viewer fixture creation did not complete")
+if result.returncode:
+    stage=(result.stdout+result.stderr).decode(errors="replace").lower()
+    flags=("valueerror","permissionerror","startup_failed","members","duplicate","invalid","timeout","denied","traceback","not found","killed","no such","connection")
+    print("AIRFLOW_FIXTURE_CLI_SAFE_CODE "+str(result.returncode)+" "+",".join(f.replace(" ","_") for f in flags if f in stage),flush=True)
+    raise RuntimeError("Viewer fixture creation did not complete")
 secret_reply({"password":password})
 '''
     return unpack(remote_python(ssm,host,rid,source),key)["password"]
@@ -110,8 +116,11 @@ def delete_airflow(ssm,host,rid,name):
     source=f"NAME={name!r}\n"+r'''
 import subprocess
 argv=["python","/app/ops/shared_airflow/ecs_task.py","cli","users","delete","--username",NAME]
-result=subprocess.run(argv,capture_output=True,timeout=35)
+result=subprocess.run(argv,capture_output=True,timeout=42)
 if result.returncode and b"not found" not in (result.stdout+result.stderr).lower():
+    stage=(result.stdout+result.stderr).decode(errors="replace").lower()
+    flags=("valueerror","permissionerror","startup_failed","members","duplicate","invalid","timeout","denied","traceback","not found","killed","no such","connection")
+    print("AIRFLOW_FIXTURE_CLI_SAFE_CODE "+str(result.returncode)+" "+",".join(f.replace(" ","_") for f in flags if f in stage),flush=True)
     raise RuntimeError("Airflow Viewer cleanup not proven")
 print("AIRFLOW_ACCEPTANCE_IDENTITY_CLEARED")
 '''
