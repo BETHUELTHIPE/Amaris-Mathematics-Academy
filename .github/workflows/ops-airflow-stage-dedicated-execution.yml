@@ -1,0 +1,99 @@
+name: Prepare dedicated Airflow ECS execution credentials for staging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-airflow-stage-dedicated-execution.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Prepare the exact staging-only role and runtime secret without changing site services
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-execution"
+          "$RUNNER_TEMP/airflow-execution/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-execution/bin/python" -I -u - <<'PY'
+          import base64,boto3,json,re,secrets,time
+          region,account="eu-north-1","110156539003"
+          svc=lambda n:boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,iam,ssm,logs=(svc(s) for s in ("ecs","iam","ssm","logs"))
+          w,=ecs.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"]
+          assert w["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:53") and w["runningCount"]==2 and w["pendingCount"]==0
+          td=ecs.describe_task_definition(taskDefinition=w["taskDefinition"])["taskDefinition"]
+          b,=[c for c in td["containerDefinitions"] if c["name"]=="backend"]
+          image=re.fullmatch(r"110156539003[.]dkr[.]ecr[.]eu-north-1[.]amazonaws[.]com/([a-z0-9_/-]+)@sha256:[a-f0-9]{64}",b["image"])
+          assert image
+          ecrrepo=f"arn:aws:ecr:{region}:{account}:repository/{image[1]}"
+          prefix="/amaris/staging/airflow/"
+          arn=lambda path:f"arn:aws:ssm:{region}:{account}:parameter{path}"
+          group="/aws/ecs/amaris-staging-airflow"
+          log_stream=f"arn:aws:logs:{region}:{account}:log-group:{group}:log-stream:airflow/airflow/*"
+          trust={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole",
+              "Condition":{"StringEquals":{"aws:SourceAccount":account},"ArnLike":{"aws:SourceArn":f"arn:aws:ecs:{region}:{account}:*"}}}]}
+          policy={"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"ecr:GetAuthorizationToken","Resource":"*","Condition":{"StringEquals":{"aws:RequestedRegion":region}}},
+              {"Effect":"Allow","Action":["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"],"Resource":ecrrepo},
+              {"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":log_stream},
+              {"Effect":"Allow","Action":"ssm:GetParameters","Resource":[arn(prefix+"metadata"),arn(prefix+"runtime")]}]}
+          role_name="AmarisStagingAirflowExecutionOnly"
+          tag={"Key":"AmarisPurpose","Value":"stage-airflow-only"}
+          i_policy="AmarisStagingAirflowAccess"
+          try:role=iam.get_role(RoleName=role_name)["Role"]
+          except iam.exceptions.NoSuchEntityException:
+              role=iam.create_role(RoleName=role_name,AssumeRolePolicyDocument=json.dumps(trust),
+                 Description="Amaris ECS staging Airflow execution only, no workload credentials",Tags=[tag])["Role"]
+          assert tag in iam.list_role_tags(RoleName=role_name)["Tags"]
+          assert role["AssumeRolePolicyDocument"]==trust
+          assert not iam.list_attached_role_policies(RoleName=role_name)["AttachedPolicies"]
+          specs=iam.list_role_policies(RoleName=role_name)["PolicyNames"]
+          assert set(specs)<= {i_policy}
+          if specs:
+              assert iam.get_role_policy(RoleName=role_name,PolicyName=i_policy)["PolicyDocument"]==policy
+          else:iam.put_role_policy(RoleName=role_name,PolicyName=i_policy,PolicyDocument=json.dumps(policy))
+          print("DEDICATED_EXECUTION_ROLE_READY")
+          val=ssm.get_parameter(Name=prefix+"metadata",WithDecryption=False)["Parameter"]
+          assert val["Type"]=="SecureString" and val["ARN"]==arn(prefix+"metadata")
+          try:val=ssm.get_parameter(Name=prefix+"runtime",WithDecryption=False)["Parameter"]
+          except ssm.exceptions.ParameterNotFound:
+              data={"fernet_key":base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+                    "jwt_secret":secrets.token_urlsafe(48),"api_secret":secrets.token_urlsafe(48)}
+              ssm.put_parameter(Name=prefix+"runtime",Type="SecureString",Tier="Standard",
+                   Value=json.dumps(data),Overwrite=False,Description="Airflow staging-only signing secrets.")
+              val=ssm.get_parameter(Name=prefix+"runtime",WithDecryption=False)["Parameter"]
+          assert val["Type"]=="SecureString" and val["ARN"]==arn(prefix+"runtime")
+          existing=[x for x in logs.describe_log_groups(logGroupNamePrefix=group)["logGroups"] if x["logGroupName"]==group]
+          if not existing:
+              logs.create_log_group(logGroupName=group,tags={"AmarisPurpose":"stage-airflow-only"})
+          logs.put_retention_policy(logGroupName=group,retentionInDays=7)
+          print("EXACT_AIRFLOW_EXECUTION_ROLE_AND_ENCRYPTED_RUNTIME_READY")
+          print("NO_STUDENT_CREDENTIALS_OR_WEBSITE_CONFIG_CHANGED")
+          PY
