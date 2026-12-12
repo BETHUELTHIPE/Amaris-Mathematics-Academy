@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError
 
 A,R,C="110156539003","eu-north-1","amaris-ecs-staging"
 WEB="amaris-web-staging-stateless"
-NAME="amaris-staging-private-native-monitors"
+NAME="amaris-staging-private-native-monitors-v1"
 FAMILY="amaris-staging-private-native-monitors"
 REG=f"{A}.dkr.ecr.{R}.amazonaws.com/amaris-staging-frontend"
 DIG={"grafana":"fe49dbf1c45a7156fa4565babfee918087752563e57f99acb3739ef6d75a7186",
@@ -37,6 +37,8 @@ w=original[WEB]
 assert w["taskDefinition"].endswith(":56") and (w["desiredCount"],w["runningCount"],w["pendingCount"])==(2,2,0)
 assert original["amaris-staging-singleton-jobs"]["taskDefinition"].endswith(":19")
 assert original["amaris-staging-airflow-private"]["taskDefinition"].endswith(":2")
+old=ecs.describe_services(cluster=C,services=["amaris-staging-private-native-monitors"])["services"]
+assert all(x["status"] in ("INACTIVE","DRAINING") and not x["runningCount"] and not x["pendingCount"] and not x["desiredCount"] for x in old),"Wait for the previous rolled-back task to disappear"
 assert all(x["status"]=="INACTIVE" for x in ecs.describe_services(cluster=C,services=[NAME])["services"]),"Do not overwrite a pre-existing support service"
 web_group,=w["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
 wsg,=ec2.describe_security_groups(GroupIds=[web_group])["SecurityGroups"]
