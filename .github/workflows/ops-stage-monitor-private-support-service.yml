@@ -38,7 +38,7 @@ jobs:
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
-      - name: Start existing-host private monitors with guarded directories and independent replica data checks
+      - name: Verify each existing staging replica can reach the native tools and read fresh data
         run: |
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/amaris-native-support"
