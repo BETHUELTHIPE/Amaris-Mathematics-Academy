@@ -236,3 +236,37 @@ class StudentWorkflowAdminTests(TestCase):
             response = self.client.get(home, secure=True)
             self.assertContains(response, "Airflow UI is not connected")
             self.assertNotContains(response, "https://ops.example.test/airflow/")
+
+    def test_numbered_stages_distinguish_verified_payment_from_waiting(self):
+        self.client.force_login(self.admin)
+        url = reverse("admin:amaris_student_workflow_detail", args=["course-orders"])
+        first = self.client.get(url, secure=True)
+        stages = first.context["sections"][0]["rows"][0]["steps"]
+        self.assertEqual([step.state for step in stages], ["done", "waiting", "done"])
+        self.assertContains(first, "STEP 1")
+        self.assertContains(first, "STEP 2")
+        self.assertContains(first, "STEP 3")
+        Payment.objects.filter(pk=self.payment.pk).update(gateway_verified_at=timezone.now())
+        after = self.client.get(url, {"fragment": 1}, secure=True)
+        self.assertEqual(after.context["sections"][0]["rows"][0]["steps"][1].state, "done")
+
+    def test_airflow_snapshot_samples_all_streams_but_never_exports_student_details(self):
+        import json
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from django.core.management import call_command, CommandError
+        from ops.shared_airflow.workflow_catalog import CATALOG
+
+        with TemporaryDirectory() as directory:
+            call_command("export_workflow_snapshot", directory=directory, stdout=StringIO())
+            path, = Path(directory).glob("snapshot-*.json")
+            payload = path.read_text()
+            data = json.loads(payload)["workflows"]
+            for role, streams in CATALOG.items():
+                self.assertEqual(set(data[role]), set(streams))
+            self.assertEqual(data["student"]["course-orders"]["stages"][1]["waiting"], 1)
+            for private in ("Demo", "Learner", "COURSE-DEMO", "hidden-student@example.test", "invoice-key"):
+                self.assertNotIn(private, payload)
+            with self.assertRaises(CommandError):
+                call_command("export_workflow_snapshot", directory=directory, stdout=StringIO())
