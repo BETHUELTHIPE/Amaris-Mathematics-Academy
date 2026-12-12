@@ -1,0 +1,113 @@
+name: Prepare immutable staging web and worker log-routing candidates
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-monitor-prepare-logging-revisions.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-monitor-logging-candidates, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify only log routing differs from live revisions; register without deploying
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/stage-candidates"
+          "$RUNNER_TEMP/stage-candidates/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/stage-candidates/bin/python" -u - <<'PY'
+          import boto3,copy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          group="/ecs/amaris-staging/monitored-apps-v1"
+          group_arn=f"arn:aws:logs:{region}:{account}:log-group:{group}"
+          def client(n):return boto3.client(n,region_name=region)
+          assert client("sts").get_caller_identity()["Account"]==account
+          ecs,logs,iam=[client(s) for s in ("ecs","logs","iam")]
+          gl=[g for p in logs.get_paginator("describe_log_groups").paginate(logGroupNamePrefix=group) for g in p["logGroups"] if g["logGroupName"]==group]
+          assert len(gl)==1 and gl[0]["retentionInDays"]==14
+          cfg={
+              "amaris-web-staging-stateless":(":56",2,"web","amaris-staging-admin-log-web-candidate"),
+              "amaris-staging-singleton-jobs":(":19",1,"worker","amaris-staging-admin-log-worker-candidate"),
+          }
+          actual={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=list(cfg))["services"]}
+          assert actual.keys()==cfg.keys()
+          allowed=set(ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members)-{"tags"}
+          plans={}
+          for n,(rev,count,prefix,family) in cfg.items():
+              s=actual[n]
+              assert (s["desiredCount"],s["runningCount"],s["pendingCount"])==(count,count,0) and s["taskDefinition"].endswith(rev)
+              task=ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"]
+              live={k:copy.deepcopy(v) for k,v in task.items() if k in allowed}
+              role=live["executionRoleArn"].rsplit("/",1)[-1]
+              assert "stag" in role.lower() and "prod" not in role.lower()
+              policy=iam.get_role_policy(RoleName=role,PolicyName="AmarisStagingMonitoringCloudWatchStreamsV1")["PolicyDocument"]
+              scopes={v for stmt in policy["Statement"] for v in stmt["Resource"]}
+              assert all(c["logConfiguration"]["logDriver"]=="json-file" for c in live["containerDefinitions"])
+              if prefix=="web":
+                  hard={c["name"]:c["memory"] for c in live["containerDefinitions"]}
+                  assert hard["backend"]==8192 and hard["frontend"]==4096
+              else:
+                  assert [c["name"] for c in live["containerDefinitions"]]==["celery-worker"]
+              wanted=copy.deepcopy(live)
+              wanted["family"]=family
+              for c in wanted["containerDefinitions"]:
+                  assert f"{group_arn}:log-stream:{prefix}/{c['name']}/*" in scopes
+                  c["logConfiguration"]={"logDriver":"awslogs","options":{
+                        "awslogs-group":group,"awslogs-region":region,"awslogs-stream-prefix":prefix,
+                        "mode":"non-blocking","max-buffer-size":"4m",
+                  }}
+              original=copy.deepcopy(wanted);original["family"]=live["family"]
+              for new,old in zip(original["containerDefinitions"],live["containerDefinitions"]):
+                  new["logConfiguration"]=old["logConfiguration"]
+              assert original==live,"A non-logging field changed"
+              plans[n]=(wanted,live)
+          registered=[]
+          try:
+              for n,(wanted,live) in plans.items():
+                  family=wanted["family"]
+                  keys=ecs.list_task_definitions(familyPrefix=family,status="ACTIVE",sort="DESC",maxResults=10)["taskDefinitionArns"]
+                  candidates=[]
+                  for arn in keys:
+                      d=ecs.describe_task_definition(taskDefinition=arn)["taskDefinition"]
+                      if {k:v for k,v in d.items() if k in allowed}==wanted:candidates.append(arn)
+                  if candidates:
+                      arn=candidates[0]
+                  else:
+                      result=ecs.register_task_definition(**wanted,tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"monitor-logging-candidate"}])["taskDefinition"]
+                      arn=result["taskDefinitionArn"]
+                      registered.append(arn)
+                      assert {k:v for k,v in result.items() if k in allowed}==wanted
+                  print("STAGING_LOGGING_TASK_REVISION_PREPARED",n,arn.rsplit("/",1)[-1])
+              current={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=list(cfg))["services"]}
+              assert all(current[n]["taskDefinition"]==actual[n]["taskDefinition"] and current[n]["runningCount"]==cfg[n][1] for n in cfg)
+              print("LIVE_STAGING_UNCHANGED_NO_TASK_STARTED_NO_DEPLOYMENT")
+          except Exception:
+              for arn in registered:ecs.deregister_task_definition(taskDefinition=arn)
+              raise
+          PY
