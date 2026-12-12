@@ -1,0 +1,91 @@
+name: Compare AWS staging key policy with actual request context
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ai-tutor-staging-key-context.yml]
+permissions: {}
+jobs:
+  staging-key-context:
+    concurrency: {group: amaris-staging-ai-tutor-key-policy-source, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Compare IAM simulation outcomes without fetching the credential
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import fnmatch
+          import re
+          import boto3
+          from botocore.exceptions import ClientError
+
+          region, account = "eu-north-1", "110156539003"
+          cluster, web = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          name = "amaris/staging/math-tutor/openai-api-key"
+          action = "secretsmanager:GetSecretValue"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs = boto3.client("ecs", region_name=region)
+          before = ecs.describe_services(cluster=cluster, services=[web])
+          assert not before["failures"] and len(before["services"]) == 1
+          service, = before["services"]
+          assert service["runningCount"] == service["desiredCount"] > 0 and service["pendingCount"] == 0
+          task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          assert task["family"] == "amaris-ecs-staging-alb-web"
+          role = task["executionRoleArn"]
+          assert role.startswith(f"arn:aws:iam::{account}:role/")
+          role_name = role.rsplit("/", 1)[1]
+          secret = boto3.client("secretsmanager", region_name=region).describe_secret(SecretId=name)
+          assert secret["Name"] == name and not secret.get("DeletedDate")
+          target = secret["ARN"]
+          assert re.fullmatch(re.escape(f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-") + r"[A-Za-z0-9]{6}", target)
+          iam = boto3.client("iam")
+          context = [
+              {"ContextKeyName": "aws:RequestedRegion", "ContextKeyValues": [region], "ContextKeyType": "string"},
+              {"ContextKeyName": "aws:PrincipalAccount", "ContextKeyValues": [account], "ContextKeyType": "string"},
+              {"ContextKeyName": "aws:ResourceAccount", "ContextKeyValues": [account], "ContextKeyType": "string"},
+              {"ContextKeyName": "aws:PrincipalArn", "ContextKeyValues": [role], "ContextKeyType": "string"},
+              {"ContextKeyName": "aws:SecureTransport", "ContextKeyValues": ["true"], "ContextKeyType": "boolean"},
+          ]
+          for label, kwargs in [
+              ("NO_CONTEXT", {}),
+              ("STOCKHOLM_TLS_CONTEXT", {"ContextEntries": context}),
+          ]:
+              result, = iam.simulate_principal_policy(
+                  PolicySourceArn=role, ActionNames=[action], ResourceArns=[target], **kwargs,
+              )["EvaluationResults"]
+              assert result["EvalActionName"] == action and result["EvalResourceName"] == target
+              print(label, "decision=" + result["EvalDecision"],
+                    "organizations=" + str(result.get("OrganizationsDecisionDetail", {}).get("AllowedByOrganizations", "not reported")),
+                    "boundary=" + str(result.get("PermissionsBoundaryDecisionDetail", {}).get("AllowedByPermissionsBoundary", "not reported")),
+                    "matched_types=" + (",".join(sorted({r["SourcePolicyType"] for r in result.get("MatchedStatements", [])})) or "none"))
+          print("IAM_SIMULATION_ONLY; NETWORK, FULL_SESSION_CONTEXT, AND ECS STARTUP NOT TESTED")
+          final, = ecs.describe_services(cluster=cluster, services=[web])["services"]
+          assert final["taskDefinition"] == service["taskDefinition"] and final["runningCount"] == service["runningCount"]
+          print("UNCHANGED:", task["family"] + ":" + str(task["revision"]))
+          print("NO_IAM_WRITES_NO_ECS_WRITES_NO_SECRET_VALUE_READ")
+          PY
