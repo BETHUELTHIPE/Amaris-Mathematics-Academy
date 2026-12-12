@@ -81,6 +81,63 @@ jobs:
                   "printf 'HOST_HAS_CERTBOT: '; if command -v certbot >/dev/null; then echo yes; else echo no; fi",
                   "printf 'HOST_HAS_ACME_SH: '; if test -x /root/.acme.sh/acme.sh; then echo yes; else echo no; fi",
                   "printf 'HOST_RENEWAL_TIMERS: '; systemctl list-timers --all --no-legend | awk 'tolower($0) ~ /acme|certbot|certificate/ {c++} END{print c+0}'",
+                  "printf 'HOST_443_PROCESS_TYPE: '; x=$(ss -H -ltnp '( sport = :443 )' 2>/dev/null); case \"$x\" in *docker-proxy*) echo docker-proxy;; *nginx*) echo nginx;; *haproxy*) echo haproxy;; *caddy*) echo caddy;; *python*) echo python;; *envoy*) echo envoy;; *) echo other;; esac",
+                  "printf 'HOST_PROXY_CONTAINER_NAMES: '; docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | awk '/:443->|:80->/ {print $1}' | grep -E '^[a-zA-Z0-9_-]{1,120} '; if ss -H -ltn '( sport = :443 )' | grep -q .; then echo yes; else echo no; fi",
+                  "printf 'NGINX_PROXIES_TO_AWS_ALB: '; if grep -ERqs 'proxy_pass[[:space:]]+https?://[^;]*elb\\.amazonaws\\.com' /etc/nginx 2>/dev/null; then echo yes; else echo no; fi",
+              ]
+              invoke=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[public["InstanceId"]],
+                                       Parameters={"commands":cmds,"executionTimeout":["25"]},TimeoutSeconds=40,
+                                       Comment="Read-only proxy and certificate tooling inventory before public staging host cutover")
+              cid=invoke["Command"]["CommandId"]
+              for _ in range(12):
+                  try:
+                      result=ssm.get_command_invocation(CommandId=cid,InstanceId=public["InstanceId"])
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(3);continue
+                  if result["Status"] in ("Pending","InProgress","Delayed"):
+                      time.sleep(3);continue
+                  print("HOST_DIAG_STATUS:",result["Status"])
+                  for ln in result["StandardOutputContent"].splitlines():
+                      if ln.startswith(("HOST_NGINX:","HOST_CADDY:","HOST_HAS_","HOST_RENEWAL_TIMERS:","NGINX_PROXIES_TO_AWS_ALB:","HOST_443_PROCESS_TYPE:","HOST_PROXY_CONTAINER_NAMES:","HOST_ACME_CLIENT_SYSTEMD:")):
+                          print(ln)
+                  break
+          except ClientError as e:
+              print("PROXY_INVENTORY_UNAVAILABLE:",e.response["Error"]["Code"])
+          service,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          d=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          environment=[(key,env.get("value","")) for c in d["containerDefinitions"] for env in c.get("environment",[]) if (key:=env["name"])]
+          print("RUNTIME_SETTINGS_CONTAINING_CURRENT_IP:",",".join(sorted({k for k,v in environment if ip in v})) or "none")
+          print("NO_CONFIG_CERTIFICATE_HOST_OR_DEPLOYMENT_CHANGE")
+          PY
+ | paste -sd, - || true",
+                  "printf 'HOST_ACME_CLIENT_SYSTEMD: '; systemctl list-unit-files --no-legend | awk 'tolower($1) ~ /acme|lego|certbot|tls|proxy/ {print $1}' | grep -E '^[a-zA-Z0-9_.@-]{1,120} '; if ss -H -ltn '( sport = :443 )' | grep -q .; then echo yes; else echo no; fi",
+                  "printf 'NGINX_PROXIES_TO_AWS_ALB: '; if grep -ERqs 'proxy_pass[[:space:]]+https?://[^;]*elb\\.amazonaws\\.com' /etc/nginx 2>/dev/null; then echo yes; else echo no; fi",
+              ]
+              invoke=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[public["InstanceId"]],
+                                       Parameters={"commands":cmds,"executionTimeout":["25"]},TimeoutSeconds=40,
+                                       Comment="Read-only proxy and certificate tooling inventory before public staging host cutover")
+              cid=invoke["Command"]["CommandId"]
+              for _ in range(12):
+                  try:
+                      result=ssm.get_command_invocation(CommandId=cid,InstanceId=public["InstanceId"])
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(3);continue
+                  if result["Status"] in ("Pending","InProgress","Delayed"):
+                      time.sleep(3);continue
+                  print("HOST_DIAG_STATUS:",result["Status"])
+                  for ln in result["StandardOutputContent"].splitlines():
+                      if ln.startswith(("HOST_NGINX:","HOST_CADDY:","HOST_HAS_","HOST_RENEWAL_TIMERS:","NGINX_PROXIES_TO_AWS_ALB:")):
+                          print(ln)
+                  break
+          except ClientError as e:
+              print("PROXY_INVENTORY_UNAVAILABLE:",e.response["Error"]["Code"])
+          service,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          d=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          environment=[(key,env.get("value","")) for c in d["containerDefinitions"] for env in c.get("environment",[]) if (key:=env["name"])]
+          print("RUNTIME_SETTINGS_CONTAINING_CURRENT_IP:",",".join(sorted({k for k,v in environment if ip in v})) or "none")
+          print("NO_CONFIG_CERTIFICATE_HOST_OR_DEPLOYMENT_CHANGE")
+          PY
+ | paste -sd, - || true",
                   "printf 'HOST_HAS_HTTPS_LISTENER: '; if ss -H -ltn '( sport = :443 )' | grep -q .; then echo yes; else echo no; fi",
                   "printf 'NGINX_PROXIES_TO_AWS_ALB: '; if grep -ERqs 'proxy_pass[[:space:]]+https?://[^;]*elb\\.amazonaws\\.com' /etc/nginx 2>/dev/null; then echo yes; else echo no; fi",
               ]
