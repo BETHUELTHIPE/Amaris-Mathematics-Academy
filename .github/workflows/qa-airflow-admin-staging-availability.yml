@@ -1,0 +1,86 @@
+name: Verify Airflow and current host capacity on AWS ECS staging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-admin-staging-availability.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Inspect running ECS task definitions and Airflow configuration flags
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import json
+          import re
+          import boto3
+
+          stage, region, account = "amaris-ecs-staging", "eu-north-1", "110156539003"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == account
+          ecs = boto3.client("ecs", region_name=region)
+          def list_all(op, field, **kwargs):
+              return [v for p in ecs.get_paginator(op).paginate(cluster=stage, **kwargs) for v in p[field]]
+          def describe(op, key, field, items, chunk):
+              rows = []
+              for i in range(0, len(items), chunk):
+                  result = getattr(ecs, op)(cluster=stage, **{key: items[i:i + chunk]})
+                  assert not result.get("failures")
+                  rows.extend(result[field])
+              return rows
+          services = describe("describe_services", "services", "services", list_all("list_services", "serviceArns"), 10)
+          web, = [s for s in services if s["serviceName"] == "amaris-web-staging-stateless"]
+          assert web["desiredCount"] == web["runningCount"] > 0
+          tasks = describe("describe_tasks", "tasks", "tasks", list_all("list_tasks", "taskArns", desiredStatus="RUNNING"), 100)
+          running = [t for t in tasks if t["lastStatus"] == "RUNNING"]
+          definitions = {key: ecs.describe_task_definition(taskDefinition=key)["taskDefinition"]
+                         for key in {s["taskDefinition"] for s in services} | {t["taskDefinitionArn"] for t in running}}
+          airborne = re.compile(r"airflow", re.I)
+          def airflow_definition(d):
+              return bool(airborne.search(d["family"])) or any(
+                  airborne.search(c["name"]) or airborne.search(c["image"]) or
+                  any(airborne.search(part) for part in c.get("command", []))
+                  for c in d["containerDefinitions"]
+              )
+          matches = [s for s in services if airborne.search(s["serviceName"]) or airflow_definition(definitions[s["taskDefinition"]])]
+          active = [t for t in running if airflow_definition(definitions[t["taskDefinitionArn"]])]
+          backend, = [c for c in definitions[web["taskDefinition"]]["containerDefinitions"] if c["name"] == "backend"]
+          airflow_keys = [x["name"] for x in backend.get("environment", []) if airborne.search(x["name"]) and x.get("value")]
+          airflow_keys += [x["name"] for x in backend.get("secrets", []) if airborne.search(x["name"])]
+          hosts = describe("describe_container_instances", "containerInstances", "containerInstances",
+                           list_all("list_container_instances", "containerInstanceArns", status="ACTIVE"), 100)
+          headroom = sorted(next(r["integerValue"] for r in h["remainingResources"] if r["name"] == "MEMORY")
+                            for h in hosts if h.get("agentConnected"))
+          print("AIRFLOW_SERVICES:", len(matches))
+          print("EXPLICIT_AIRFLOW_RUNNING_TASKS:", len(active))
+          print("DJANGO_AIRFLOW_RUNTIME_CONFIG_NAMES:", json.dumps(sorted(set(airflow_keys))))
+          print("CONNECTED_ACTIVE_HOST_UNRESERVED_MEMORY_MIB:", headroom)
+          print("WEB_COUNTS_DESIRED_RUNNING_PENDING:", [web[x] for x in ("desiredCount", "runningCount", "pendingCount")])
+          print("READ_ONLY; NO HOSTS, TASKS, EXPOSURE OR SETTINGS CHANGED")
+          PY
