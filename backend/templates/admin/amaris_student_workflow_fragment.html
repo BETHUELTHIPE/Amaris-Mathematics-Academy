@@ -1,4 +1,5 @@
 <p class="small text-muted">Last checked: <time datetime="{{ observed_at|date:'c' }}">{{ observed_at|date:"j M Y, H:i:s T" }}</time></p>
+{% include "admin/amaris_workflow_overview.html" %}
 {% for section in sections %}
 <section class="card mb-3" aria-labelledby="workflow-{{ section.slug }}">
   <div class="card-header d-flex flex-wrap justify-content-between align-items-center">
