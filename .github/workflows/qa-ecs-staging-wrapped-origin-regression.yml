@@ -58,15 +58,16 @@ jobs:
           allowed={host:old+","+new,csrf:"https://"+old+",https://"+new}
           assert {x["name"]:x["value"] for x in b["environment"] if x["name"] in allowed}==allowed
           assert any(x["name"]=="AMARIS_RUNTIME_ENV" for x in b["secrets"])
-          command=b["command"]
-          cmd=list(command)
-          assert b["entryPoint"]==["/bin/sh","-ec"] or (b["entryPoint"]==["/bin/sh"] and cmd.pop(0)=="-ec")
+          entry=[x for x in b.get("entryPoint",[]) if x]
+          argv=[*entry,*b["command"]]
+          assert argv[:2]==["/bin/sh","-ec"],"Unexpected wrapper invocation shape"
+          cmd=argv[2:]
           wrapper=cmd[0]
           tail='exec "$@"'
           assert wrapper.rstrip().endswith(tail) and wrapper.count(tail)==1 and "AMARIS_RUNTIME_ENV" in wrapper
           assert cmd[2:]==["/app/entrypoint.sh","gunicorn","amaris_cms.asgi:application","--config","/app/gunicorn.conf.py"]
           prefix=wrapper[:wrapper.rindex(tail)]
-          assert not set(allowed).intersection(re.findall(r"\bAMARIS_STAGING_WEB_[A-Z_]+",wrapper))
+          assert "AMARIS_STAGING_WEB_" not in wrapper
           # Preserve the runtime loader; put narrowly scoped, deployment-owned routing
           # settings after that loader so it cannot restore the old staging URL.
           fixed=prefix+'export DJANGO_ALLOWED_HOSTS="$AMARIS_STAGING_WEB_ALLOWED_HOSTS" DJANGO_CSRF_TRUSTED_ORIGINS="$AMARIS_STAGING_WEB_CSRF_ORIGINS"\n'+tail
