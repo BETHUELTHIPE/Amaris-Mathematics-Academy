@@ -44,14 +44,16 @@ jobs:
           python -m venv "$RUNNER_TEMP/amaris-shadow-clean"
           "$RUNNER_TEMP/amaris-shadow-clean/bin/pip" install --quiet boto3==1.44.22
           PYTHONPATH=acceptance/staging-shadow "$RUNNER_TEMP/amaris-shadow-clean/bin/python" -u - <<'PY'
-          import boto3,re
+          import boto3,re,base64,shlex
+          from datetime import datetime,timezone
           from identities import delete_django,delete_airflow
           region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
           def cl(n):return boto3.client(n,region_name=region)
           assert cl("sts").get_caller_identity()["Account"]==account
           ecs,ec2,ssm=(cl(n) for n in ("ecs","ec2","ssm"))
-          w,a=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-airflow-private"])["services"]
-          rows={p["serviceName"]:p for p in (w,a)}
+          requests=["amaris-web-staging-stateless","amaris-staging-airflow-private","amaris-staging-airflow-private-relay"]
+          rows={p["serviceName"]:p for p in ecs.describe_services(cluster=cluster,services=requests)["services"]}
+          assert set(rows)==set(requests)
           def running(name,container):
               live=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
               tasks=ecs.describe_tasks(cluster=cluster,tasks=live)["tasks"]
@@ -65,7 +67,28 @@ jobs:
           assert rows[web]["taskDefinition"].endswith(":56") and rows[web]["runningCount"]==2
           assert rows[air]["taskDefinition"].endswith(":2") and rows[air]["runningCount"]==1
           wh,wr=running(web,"backend")
-          ah,ar=running(air,"airflow")
+          oldhost,_=running(air,"airflow")
+          ah,ar=running("amaris-staging-airflow-private-relay","airflow")
+          assert rows["amaris-staging-airflow-private-relay"]["taskDefinition"].endswith(":1")
+          # The failed exact attempt finished local cleanup of its SG, so
+          # recover only its synthetic Viewer name from the bounded command
+          # metadata. The command had a public key, not an actual password.
+          stop=datetime(2026,12,12,23,11,12,tzinfo=timezone.utc)
+          history=ssm.list_commands(InstanceId=oldhost,MaxResults=30,Filters=[{"key":"InvokedAfter","value":"2026-12-12T23:09:55Z"}])
+          viewer_names=set()
+          for previous in history.get("Commands",[]):
+              if previous.get("Comment")!="Disposable private monitoring acceptance identity" or previous.get("RequestedDateTime",stop)>=stop:
+                  continue
+              commands=previous.get("Parameters",{}).get("commands",[])
+              if len(commands)!=1:continue
+              arguments=shlex.split(commands[0])
+              match=re.search(r"b64decode\('([A-Za-z0-9+/=]+)'\)",arguments[-1]) if arguments else None
+              if not match:continue
+              code=base64.b64decode(match[1]).decode()
+              viewer_names.update(re.findall(r"qa-stg-monitor-[a-f0-9]{14}",code))
+          assert len(viewer_names)==1,"Expected exactly one bounded failed fixture identity"
+          for name in viewer_names:delete_airflow(ssm,ah,ar,name)
+          print("EXACT_FAILED_ATTEMPT_AIRFLOW_VIEWER_CONFIRMED_ABSENT")
           webgroups=rows[web]["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
           wsg=ec2.describe_security_groups(GroupIds=webgroups)["SecurityGroups"]
           vpc,={g["VpcId"] for g in wsg}
