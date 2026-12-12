@@ -84,7 +84,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Verify the native Airflow Viewer sign-in in a fresh tab within the same Django session
+      - name: Verify the native Airflow Viewer form submission within the same Django session
         run: |
           set -euo pipefail
           umask 077
