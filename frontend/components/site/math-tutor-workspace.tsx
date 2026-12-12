@@ -75,6 +75,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   const [grade, setGrade] = useState("");
   const [topic, setTopic] = useState("");
   const [video, setVideo] = useState<VaultItem | null>(null);
+  const [videoRevision, setVideoRevision] = useState(0);
   const [quota, setQuota] = useState(initialQuota);
   const [canRetry, setCanRetry] = useState(false);
   const attempt = useRef<Attempt | null>(null);
@@ -203,6 +204,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       setCanRetry(false);
       setArchive(old => [item, ...old.filter(entry => entry.id !== item.id)]);
       setVideo(item);
+      if (answer.corrections) setVideoRevision(current => current + 1);
     } catch (caught) {
       if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "The lesson video is unavailable.");
     } finally {
@@ -289,7 +291,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         </fieldset>
       </form>
     </section>
-    {canPractise && <MathActivityPanel onExplain={canNarrate ? (item, result) => {
+    {canPractise && <MathActivityPanel videoRevision={videoRevision} onExplain={canNarrate ? (item, result) => {
       if (action.current) return;
       attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
       setGrade(item.track.startsWith("caps") ? "grade-" + item.level : "tvet");
