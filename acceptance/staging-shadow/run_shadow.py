@@ -20,7 +20,7 @@ from transport import browser_transport
 
 A,R,C="110156539003","eu-north-1","amaris-ecs-staging"
 WEB,AIR,JOBS,RELAY="amaris-web-staging-stateless","amaris-staging-airflow-private","amaris-staging-singleton-jobs","amaris-staging-airflow-private-relay"
-FAMILY,REV="amaris-staging-admin-native-monitoring-full-candidate",3
+FAMILY,REV="amaris-staging-admin-native-monitoring-full-candidate",4
 BROWSER_TEST=Path("acceptance/staging_monitor_private_browser.py").resolve()
 
 
