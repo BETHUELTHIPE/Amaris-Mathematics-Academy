@@ -1,0 +1,23 @@
+{% if monitoring_services %}
+<div class="ama-grid">
+  {% for tool in monitoring_services %}
+  <article class="ama-card">
+    <div class="ama-section-head"><h3>{{ tool.title }}</h3>
+      {% if tool.status == "reachable" %}<span class="ama-status ama-good">Reachable</span>
+      {% elif tool.status == "degraded" %}<span class="ama-status ama-caution">Degraded</span>
+      {% elif tool.status == "unavailable" or tool.status == "invalid_config" %}<span class="ama-status ama-bad">Unavailable</span>
+      {% elif tool.status == "checking" %}<span class="ama-status">Checking</span>
+      {% else %}<span class="ama-status">Not configured</span>{% endif %}
+    </div>
+    {% if tool.name == "grafana" %}<p>Service, host, and application metrics.</p>
+    {% elif tool.name == "prometheus" %}<p>Metric queries, scrape targets, and alert rules.</p>
+    {% else %}<p>Celery jobs and worker health.{% if tool.status == "degraded" %} No active worker heartbeat verified.{% endif %}</p>{% endif %}
+    {% if tool.configured and tool.status != "invalid_config" %}
+    <a class="ama-tool-link" data-tool="{{ tool.name }}" href="{% url 'admin:amaris_monitoring_console' tool=tool.name %}">Open {{ tool.title }} (read-only) <span aria-hidden="true">→</span></a>
+    {% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<p class="ama-card">Private monitoring consoles are not enabled for this deployment.</p>
+{% endif %}

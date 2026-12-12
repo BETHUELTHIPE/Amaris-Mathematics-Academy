@@ -1,0 +1,6 @@
+# Admin workspace acceptance
+The redesign adds permission-aware shortcuts to the index, a single operations page for workflows, private consoles and AWS, local responsive styling, and post-render console checks. Audit readers keep the same superuser boundaries. It removes unrelated admin-sidebar queries from the Airflow poll fragment. No schema, provider credentials, role or data changes are part of this patch.
+
+The browser acceptance logs in to Django, checks monitor links and authorization, opens all registered model list/add routes, and saves a synthetic announcement. Captured timings describe disposable PostgreSQL and no customer workload; they do not certify production latency. Diagnostic Django fixture servers stand in for Grafana, Prometheus and Flower. They prove private routing and UI behavior, not ECS upstream health. Native authentication for AWS consoles and Airflow remains separate. Do not use production credentials in automated acceptance.
+
+For staging acceptance verify actual private Grafana/Prometheus/Flower UI and their telemetry, the native Airflow operator URL using separate authentication, and role denial before calling all monitoring ready. Never expose the private services anonymously or infer service reachability from an HTTP 200 health page elsewhere.
