@@ -1,0 +1,108 @@
+name: Rebuild monitoring on fresh minimal Alpine runtimes and scan
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-rebuild-clean-monitor-runtimes.yml]
+permissions: {}
+jobs:
+  build-staging-dashboard:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Recreate from exact vendor applications and scan both minimal runtime images
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = '110156539003'
+          reg='110156539003.dkr.ecr.eu-north-1.amazonaws.com'
+          repo='amaris-staging-frontend'
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          cat > "$scratch/Dockerfile.grafana" <<'DOCKER'
+          ARG VENDOR
+          FROM ${VENDOR} AS official
+          FROM alpine:3.23
+          RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata \
+              && addgroup -S -g 472 grafana && adduser -S -D -H -u 472 -G grafana grafana \
+              && mkdir -p /var/lib/grafana /var/log/grafana /etc/grafana/provisioning && chown -R grafana:grafana /var/lib/grafana /var/log/grafana /etc/grafana
+          COPY --from=official /usr/share/grafana/ /usr/share/grafana/
+          COPY --from=official /etc/grafana/grafana.ini /etc/grafana/grafana.ini
+          COPY --from=official /run.sh /run.sh
+          ENV GF_PATHS_CONFIG=/etc/grafana/grafana.ini GF_PATHS_DATA=/var/lib/grafana GF_PATHS_HOME=/usr/share/grafana \
+              GF_PATHS_LOGS=/var/log/grafana GF_PATHS_PLUGINS=/var/lib/grafana/plugins GF_PATHS_PROVISIONING=/etc/grafana/provisioning
+          WORKDIR /usr/share/grafana
+          USER 472:472
+          EXPOSE 3000
+          ENTRYPOINT ["/run.sh"]
+          DOCKER
+          cat > "$scratch/Dockerfile.prometheus" <<'DOCKER'
+          ARG VENDOR
+          FROM ${VENDOR} AS official
+          FROM alpine:3.23
+          RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata \
+              && mkdir -p /prometheus /etc/prometheus && chown -R nobody:nobody /prometheus /etc/prometheus
+          COPY --from=official /bin/prometheus /bin/prometheus
+          COPY --from=official /bin/promtool /bin/promtool
+          USER nobody
+          WORKDIR /prometheus
+          EXPOSE 9090
+          ENTRYPOINT ["/bin/prometheus"]
+          DOCKER
+          for name in grafana prometheus; do
+            case "$name" in
+              grafana) digest='29478ca8425f05ea44b0ddb1499d8fa856dcdbe272bf0ca2a225645d9436b1f9'; binary=/usr/share/grafana/bin/grafana ;;
+              prometheus) digest='f07c5f70a757ea2032e9a1950d28850740f930df95804727d5e7d8ab586392ed'; binary=/bin/prometheus ;;
+            esac
+            tag="clean-monitor-$name-$GITHUB_RUN_ID"
+            docker build --build-arg "VENDOR=$reg/$repo@sha256:$digest" -f "$scratch/Dockerfile.$name" -t "$reg/$repo:$tag" "$scratch"
+            docker run --rm --network none --entrypoint "$binary" "$reg/$repo:$tag" --version
+            test "$(docker image inspect --format '{{.Architecture}}' "$reg/$repo:$tag")" = arm64
+            docker push "$reg/$repo:$tag" >/dev/null
+            hash="$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+            [[ "$hash" =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "SEALED_MONITOR_IMAGE $name $hash"
+            printf '%s %s\n' "$name" "$hash" >> "$RUNNER_TEMP/monitor-image-digests"
+            aws ecr start-image-scan --repository-name "$repo" --image-id imageDigest="$hash" >/dev/null 2>&1 || true
+          done
+          fail=0
+          while read -r name hash; do
+            ready=0
+            for attempt in $(seq 1 30); do
+              if results="$(aws ecr describe-image-scan-findings --repository-name "$repo" --image-id imageDigest="$hash" 2>/dev/null)"; then
+                if jq -e '.imageScanStatus.status == "COMPLETE"' <<<"$results" >/dev/null; then ready=1; break; fi
+              fi
+              sleep 8
+            done
+            if (( !ready )); then echo "MONITOR_IMAGE_SCAN_NOT_COMPLETE $name"; fail=1; continue; fi
+            echo "MONITOR_IMAGE_SCAN_COUNTS $name $(jq -c '.imageScanFindings.findingSeverityCounts' <<<"$results")"
+            if ! jq -e '((.imageScanFindings.findingSeverityCounts.HIGH // 0)+(.imageScanFindings.findingSeverityCounts.CRITICAL // 0)) == 0' <<<"$results" >/dev/null; then
+              jq -c '[.imageScanFindings.findings[] | select(.severity=="HIGH" or .severity=="CRITICAL") | {id:.name, severity, package:(.attributes|map(select(.key=="package_name" or .key=="package_version" or .key=="fixed_version")))}]' <<<"$results"
+              fail=1
+            fi
+          done < "$RUNNER_TEMP/monitor-image-digests"
+          if (( fail )); then exit 1; fi
