@@ -78,10 +78,24 @@ jobs:
               if key in ("DJANGO_ALLOWED_HOSTS","DJANGO_CSRF_TRUSTED_ORIGINS","GUNICORN_CMD_ARGS"):
                   print("DOCKER_ENV_PRESENCE:",key,"old", "16.171.164.5" in value,"new","51.20.206.175" in value,
                         "contains_django_host_flag","DJANGO_ALLOWED_HOSTS" in value)
+          known={"sh","bash","gunicorn","-c","--config","--env","/app/entrypoint.sh","/app/gunicorn.conf.py","amaris_cms.asgi:application"}
+          print("LAUNCH_RECOGNIZED_TOKENS:", [x for x in [a.get("Path","")]+[str(v) for v in a.get("Args",[])] if x in known], "total_args",len(a.get("Args",[])))
           print("MOUNT_TARGET_SHAPES:", [x["Destination"] for x in a.get("Mounts",[]) if x.get("Destination","").startswith(("/app","/run","/etc","/usr/local/"))])
           '
           docker exec -i __ID__ python - <<'D'
           from pathlib import Path
+          import hashlib
+          for filename in ("/app/entrypoint.sh","/app/gunicorn.conf.py"):
+              p=Path(filename)
+              if p.exists():
+                  data=p.read_bytes()
+                  print("ACTIVE_BOOT_FILE:",filename,hashlib.sha256(data).hexdigest(),
+                        b"DJANGO_ALLOWED_HOSTS" in data,b"DJANGO_CSRF_TRUSTED_ORIGINS" in data,
+                        b"16.171.164.5" in data)
+          raw=Path("/proc/1/environ").read_bytes().split(bytes([0]))
+          for field in (b"DJANGO_ALLOWED_HOSTS",b"DJANGO_CSRF_TRUSTED_ORIGINS",b"GUNICORN_CMD_ARGS"):
+              valid=[x.split(b"=",1)[1] for x in raw if x.startswith(field+b"=")]
+              print("MASTER_POLICY_VALUES:",field.decode(),len(valid),any(b"16.171.164.5" in v for v in valid),any(b"51.20.206.175" in v for v in valid))
           cmd=Path("/proc/1/cmdline").read_bytes()
           for label,value in (("gunicorn",b"gunicorn"),("env_host_flag",b"DJANGO_ALLOWED_HOSTS"),("oldip",b"16.171.164.5"),("newip",b"51.20.206.175")):
               print("MASTER_ARG_MARKER:",label,value in cmd)
@@ -98,7 +112,7 @@ jobs:
                   time.sleep(3);continue
               assert r["Status"]=="Success"
               for l in r["StandardOutputContent"].splitlines():
-                  if l.startswith(("STARTUP_SHAPE:","MOUNT_TARGET_SHAPES:","DOCKER_ENV_PRESENCE:","MASTER_ARG_MARKER:")):
+                  if l.startswith(("STARTUP_SHAPE:","MOUNT_TARGET_SHAPES:","DOCKER_ENV_PRESENCE:","MASTER_ARG_MARKER:","MASTER_POLICY_VALUES:","ACTIVE_BOOT_FILE:","LAUNCH_RECOGNIZED_TOKENS:")):
                       print(l)
               break
           else:raise SystemExit("Startup diagnostic did not complete")
