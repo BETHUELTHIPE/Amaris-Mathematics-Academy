@@ -1,5 +1,8 @@
 {% extends "admin/base_site.html" %}
 {% load static %}
+{% block extrastyle %}{{ block.super }}
+<link rel="stylesheet" href="{% static 'content/workflow-steps.css' %}">
+{% endblock %}
 {% block breadcrumbs %}
 <ol class="breadcrumb">
   <li class="breadcrumb-item"><a href="{% url 'admin:index' %}">Home</a></li>
