@@ -97,6 +97,15 @@ jobs:
           kinds=Counter()
           categories=Counter()
           states=[]
+          known_names=set(["content.tasks.upload_private_youtube_copy","content.tasks.publish_scheduled_content","content.tasks.reconcile_payments","content.tasks.deliver_transactional_email","content.tasks._booking_when","content.tasks._send_live_class_message","content.tasks.deliver_live_class_confirmation","content.tasks._pending_live_class_confirmations","content.tasks._booking_admin_email","content.tasks._deliver_one_live_class_confirmation","content.tasks.deliver_live_class_reminder","content.tasks._deliver_one_live_class_reminder","content.tasks.expire_live_class_holds","content.tasks._send_video_request_message","content.tasks.deliver_video_request_notifications","content.tasks._deliver_one_video_request_notification","content.tasks.expire_unpaid_video_requests","content.tasks.archive_invoice_pdf_task","content.tasks.archive_missing_invoice_pdfs","content.tasks.deliver_tutor_application_admin_notices","content.tasks.deliver_tutor_application_acknowledgements","content.tasks.replicate_private_homework","content.tasks.deliver_tutor_personnel_forms","amaris_cms.celery.telemetry_canary"])
+          scoped_unacked=Counter()
+          def approved_task_label(record):
+              frame=parse(record)
+              if isinstance(frame,list) and frame and isinstance(frame[0],dict):frame=frame[0]
+              if not isinstance(frame,dict):return "unrecognized"
+              headers=frame.get("headers",{})
+              task=headers.get("task","") if isinstance(headers,dict) else ""
+              return task if task in known_names else "unrecognized"
           limit=18000
           truncated=False
           def parse(blob):
@@ -165,6 +174,7 @@ jobs:
                       for _,item in c.hscan_iter(key,count=100):
                           if limit<=0:truncated=True;break
                           shape,category=envelope(item)
+                          scoped_unacked[approved_task_label(item)]+=1
                           counts[category]+=1;categories[category]+=1;kinds[shape]+=1
                           total+=1;limit-=1
                       states.append((db,"celery-unacked",length,dict(counts)))
@@ -172,7 +182,7 @@ jobs:
                   elif kind==b"zset" and key.endswith(b"unacked_index"):
                       states.append((db,"celery-unacked-index",c.zcard(key),{}))
           print("STAGING_OFFLINE_QUEUE_AUDIT:",json.dumps({"state_summaries":states,"envelope_counts":dict(kinds),
-                "job_categories":dict(categories),"truncated":truncated},sort_keys=True))
+                "job_categories":dict(categories),"verified_registered_unacked_tasks":dict(scoped_unacked),"truncated":truncated},sort_keys=True))
           print("STAGING_COPY_LOAD_COMPLETE_NO_WORKER_NO_MAIL")
           AUDIT
           """.replace("sha256:344891111a2750f5373a3eaa7d4b5d41f34597c12b2bb2c201055c275aae7683",digest)
