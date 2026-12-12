@@ -59,6 +59,10 @@ jobs:
           service,=ecs.describe_services(cluster=cluster,services=[name])["services"]
           assert service["desiredCount"]==service["runningCount"]==2 and service["pendingCount"]==0
           assert service["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+          cfg=service["deploymentConfiguration"]
+          print("EXACT_DEPLOYMENT_STRATEGY:",service["deploymentController"]["type"],cfg.get("strategy"),cfg.get("minimumHealthyPercent"),cfg.get("maximumPercent"))
+          print("DEPLOYMENT_NETWORK_AND_TARGETS:",[(x["containerName"],x["containerPort"],sorted(x.get("advancedConfiguration",{}).keys())) for x in service["loadBalancers"]])
+          print("DEPLOYMENT_POLICY_KEYS:",sorted(cfg))
           for e in service["events"]:
               if start<=e["createdAt"]<=stop:
                   print("ECS_EVENT:",e["createdAt"].isoformat(),redacted(e["message"]))
