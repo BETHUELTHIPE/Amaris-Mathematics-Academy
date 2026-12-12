@@ -12,7 +12,7 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
 
-from ops.shared_airflow.workflow_catalog import evidence, steps
+from ops.shared_airflow.workflow_catalog import add_stage_totals, evidence, steps
 
 from .library_models import LibraryResource
 from .services.video_request_access import playback_is_enabled
@@ -304,7 +304,7 @@ def render_tutor_workflows(site, request):
             "daily_uploads": daily,
             "uploads_total": sum(n for d, n in daily),
             "uploads_max": max(1, *(n for d, n in daily)),
-            "sections": _recent_streams(now),
+            "sections": add_stage_totals(_recent_streams(now)),
             "status_filter": status_filter,
             "page_obj": page,
             "poll_url": "?" + urlencode({**query, "fragment": "1"}),
