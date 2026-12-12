@@ -58,3 +58,25 @@ stop the student workflow dashboard.
 
 A sample memory budget or a successful GitHub Actions run is not a deployment.
 No live credentials, environment changes, or migrations are included in this PR.
+
+## Evidence for the unified candidate
+
+- [PostgreSQL and mobile Chromium](https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy/actions/runs/48989197890/job/150679575397):
+  34 Django checks, real Django operator login, student filtering, refresh of a
+  changed record without leaking another learner, and the independent launch
+  link. The disposable PostgreSQL provisioning test also covers a non-superuser
+  database owner and idempotent setup.
+- [Current existing-host check](https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy/actions/runs/48988388494/job/150677055311):
+  3459 MiB remaining in ECS reservations before Airflow. The initial private
+  PostgreSQL connection was blocked; Airflow was not deployed by this check.
+
+The isolated runtime and the Django page should be released separately, in
+that order. Run Airflow with its own 2048 MiB cap and credentials, no application
+database credential, no mail or real student DAGs in the initial smoke test,
+and a private task network identity. Allow PostgreSQL only from that task
+identity for ongoing service. The temporary private database-setup rule is
+not a runtime network rule and must not remain open. Register an authenticated
+operator ingress only after the runtime is healthy. Verify the native Admin
+launch in a browser using a non-shared Airflow account, and verify that a
+Viewer cannot trigger jobs. Enable scheduled student DAGs only as a separately
+tested change.
