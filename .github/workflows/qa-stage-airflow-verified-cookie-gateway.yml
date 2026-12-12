@@ -87,5 +87,5 @@ jobs:
           test "$(code --cookie 'sessionid=fixture-admin; session=fixture-airflow' "${uri}execution")" = 404
           curl -sS -D "$tmp/root-redirect" -o /dev/null --cookie 'sessionid=fixture-admin' "${uri}redirect-root"
           grep -qi '^Location: .*/airflow/' "$tmp/root-redirect"
-          grep -qiv '^Location: https://localhost:8443/' "$tmp/root-redirect"
+          ! grep -qi '^Location: https://localhost:8443/' "$tmp/root-redirect"
           echo 'GATEWAY_NATIVE_COOKIE_ISOLATION_ROOT_REDIRECT_AND_ACCESS_BOUNDARIES_VERIFIED'
