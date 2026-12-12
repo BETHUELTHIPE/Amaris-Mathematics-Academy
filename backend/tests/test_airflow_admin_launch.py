@@ -42,7 +42,7 @@ class AirflowAdminLaunchTests(TestCase):
 
     def test_safe_https_link_opens_separately_for_superuser(self):
         self.client.force_login(self.superuser)
-        for value in ("https://staging.example.com/airflow/", "https://192.0.2.12:443/airflow"):
+        for value in ("https://staging.example.com/airflow/", "https://192.0.2.12:443/airflow", "/airflow/"):
             with self.subTest(value=value), override_settings(AIRFLOW_UI_ENABLED=True, AIRFLOW_UI_URL=value):
                 response = self.client.get(reverse("admin:amaris_monitoring_home"), secure=True)
                 self.assertEqual(response.context_data["airflow_ui_url"], value)
@@ -56,6 +56,11 @@ class AirflowAdminLaunchTests(TestCase):
             "",
             "http://example.com",
             "//example.com",
+            "/admin/",
+            "/airflow",
+            "/airflow//",
+            "/airflow/?next=evil",
+            "/airflow/#fragment",
             "javascript:alert(1)",
             "https://user:secret@example.com",
             "https://example.com:8443",
@@ -101,6 +106,8 @@ class AirflowAdminLaunchTests(TestCase):
             self.assertEqual(response.content, b"")
             self.assertIn("no-store", response["Cache-Control"])
         self.assertEqual(self.client.post(url, secure=True).status_code, 405)
+        with override_settings(AIRFLOW_UI_URL="/airflow/"):
+            self.assertEqual(self.client.get(url, secure=True).status_code, 204)
         with override_settings(AIRFLOW_UI_ENABLED=False):
             self.assertEqual(self.client.get(url, secure=True).status_code, 403)
         with override_settings(AIRFLOW_UI_URL="http://staging.example.com/airflow/"):
