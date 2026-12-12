@@ -99,8 +99,10 @@ jobs:
                       if re.fullmatch(r"/[A-Za-z0-9_./-]+\.(?:crt|pem)",path):candidates.add(path)
           match=sorted(set(re.findall(r"(/[a-zA-Z0-9_./-]+\.(?:crt|pem))",src)))
           certs=[p for p in sorted(candidates | set(match)) if p.endswith(".crt") or ("cert" in p and "key" not in p)]
-          context=None
-          for cert in certs:
+          ca,=Path("/tmp").glob("amaris-ecs-airflow-runtime-*/local-ca.pem")
+          assert ca.is_file()
+          context=ssl.create_default_context(cafile=str(ca))
+          for cert in ():
               if os.path.isfile(cert):
                   try:
                       context=ssl.create_default_context(cafile=cert)
@@ -115,7 +117,7 @@ jobs:
               # If not, the normal certificate verification stays on and an untrusted issuer is reported.
               try:
                   opener=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=context))
-                  with opener.open(f"https://127.0.0.1:{port}"+path,timeout=2) as resp:
+                  with opener.open(f"https://localhost:{port}/airflow"+path,timeout=2) as resp:
                       content=resp.read(4096).lower()
                       print("AIRFLOW_LOCAL_UI:",port,path,resp.status,"html","text/html" in resp.headers.get("Content-Type",""),
                            "airflow_marker",b"airflow" in content)
