@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {path: web, persist-credentials: false}
       - uses: actions/checkout@v4
-        with: {path: api, persist-credentials: false, ref: c37812ce959e325adf1399755a8b3087e02ef5b5}
+        with: {path: api, persist-credentials: false, ref: 6a9c3a7092d9d7f6fb558c25712c4b75aab87b64}
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
