@@ -28,4 +28,5 @@ jobs:
           DJANGO_DEBUG: 'true'
         run: |
           python manage.py check
+          python manage.py collectstatic --noinput
           python manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin --verbosity 2
