@@ -2,7 +2,7 @@ name: Verify the Airflow link on exact AWS staging Django source
 on:
   push:
     branches: [feat/aws-staging-airflow-admin-ui-20261212]
-    paths: [.github/workflows/qa-airflow-admin-launch-aws-staging.yml, backend/tests/test_airflow_admin_launch.py, backend/content/test_student_workflow_admin.py, backend/tests/test_student_workflow_browser.py]
+    paths: [.github/workflows/qa-airflow-admin-launch-aws-staging.yml, backend/tests/test_airflow_admin_launch.py, backend/content/test_student_workflow_admin.py, backend/content/test_tutor_workflow_admin.py, backend/tests/test_student_workflow_browser.py]
   pull_request:
     branches: [feat/staging-tutor-workflows-20261211]
     paths:
@@ -36,7 +36,7 @@ jobs:
         run: |
           python manage.py check
           python manage.py collectstatic --noinput
-          python manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin content.test_student_workflow_admin --verbosity 2
+          python manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin content.test_student_workflow_admin content.test_tutor_workflow_admin --verbosity 2
       - name: Verify dedicated database and least-privilege login twice
         run: |
           python -u - <<'PY'
@@ -83,3 +83,73 @@ jobs:
           CHROME="$(command -v google-chrome || command -v chromium)"
           export CHROME
           python manage.py test tests.test_student_workflow_browser --verbosity 2
+  airflows-stage-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: Load every DAG in Airflow and exercise the observation contracts
+        env:
+          PYTHONPATH: backend
+          AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+        run: |
+          python -m pip install -q 'apache-airflow==3.3.2' --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.13.txt
+          python -u - <<'PY'
+          import importlib.util,io,json,sys
+          from datetime import datetime,UTC,timedelta
+          from contextlib import redirect_stdout
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from airflow.models.dagbag import DagBag
+          from ops.shared_airflow.workflow_catalog import CATALOG,STATES
+          file=Path("backend/ops/shared_airflow/ecs-dags/amaris_workflow_audits.py").resolve()
+          bag=DagBag(dag_folder=str(file),include_examples=False)
+          assert not bag.import_errors,bag.import_errors
+          count=0
+          for role,streams in CATALOG.items():
+              for key,labels in streams.items():
+                  identifier=f"amaris_{role}_{key.replace('-', '_')}_watch"
+                  dag=bag.dags[identifier]
+                  assert dag.is_paused_upon_creation and not dag.catchup and dag.max_active_runs==1
+                  assert len(dag.tasks)==len(labels)+1
+                  previous="validate_observation"
+                  for i,label in enumerate(labels,1):
+                      current=dag.get_task(f"step_{i:02d}")
+                      assert previous in current.upstream_task_ids
+                      assert not current.do_xcom_push
+                      assert current.task_display_name==f"STEP {i} · {label}"
+                      previous=current.task_id
+                      count+=1
+          spec=importlib.util.spec_from_file_location("workflow_audits_fixture",file)
+          mod=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          slot=datetime(2026,12,12,12,0,tzinfo=UTC)
+          aggregate={"version":1,"sample_limit":100,"observed_at":(slot+timedelta(minutes=1)).isoformat(),
+                     "workflows":{audience:{key:{"sampled":1,"stages":[{s:int(s=="waiting") for s in STATES}
+                                 for _ in titles]} for key,titles in streams.items()} for audience,streams in CATALOG.items()}}
+          with TemporaryDirectory() as td:
+              directory=Path(td)
+              mod.ROOT=directory
+              path=directory/"snapshot-20261212T1200Z.json"
+              path.write_text(json.dumps(aggregate))
+              interval_end=slot+timedelta(minutes=3)
+              capture=io.StringIO()
+              with redirect_stdout(capture):
+                  for role,streams in CATALOG.items():
+                      for key,titles in streams.items():
+                          dag=getattr(mod,f"amaris_{role}_{key.replace('-', '_')}_watch")
+                          dag.get_task("validate_observation").python_callable(data_interval_end=interval_end)
+                          for i in range(len(titles)):
+                              dag.get_task(f"step_{i+1:02d}").python_callable(i,data_interval_end=interval_end)
+              assert capture.getvalue().count("sample=1")==count
+              assert "waiting=1" in capture.getvalue()
+              for corrupt in ({"unexpected":"learner@example.test"},{"observed_at":slot.replace(hour=11).isoformat()}):
+                  path.write_text(json.dumps({**aggregate,**corrupt}))
+                  try:mod.read_snapshot(directory,interval_end)
+                  except ValueError:pass
+                  else:raise AssertionError("Invalid observation was accepted")
+          print(f"AIRFLOW_DAGS_AND_STAGES_VERIFIED dag_count={len(bag.dags)} stage_count={count}")
+          PY
