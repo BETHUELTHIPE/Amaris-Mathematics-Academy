@@ -83,7 +83,7 @@ jobs:
           exposed=[q for g in host_policy for q in g["IpPermissions"] if q["IpProtocol"]=="-1" or (q["IpProtocol"]=="tcp" and any(q["FromPort"]<=p<=q["ToPort"] for p in (8443,8444)))]
           print("EXISTING_AIRFLOW_RELAY_PORT_RULES",len(exposed))
           assert not exposed
-          d=ssm.send_command(InstanceIds=[i["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=28,
+          d=ssm.send_command(InstanceIds=[i["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=35,
                Parameters={"commands":["set -eu; test -z \"$(ss -ltnH | grep -E ':(8443|8444)([[:space:]]|$)' || true)\""],"executionTimeout":["20"]},
                Comment="Verify candidate Airflow relay ports unbound on the approved host")["Command"]["CommandId"]
           for _ in range(16):
