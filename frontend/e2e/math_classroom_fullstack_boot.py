@@ -81,7 +81,7 @@ class Auth(BaseHTTPRequestHandler):
 
 class SyntheticSocket:
     def __init__(self):
-        sound = b"".join(struct.pack("<h", int(1500*math.sin(2*math.pi*i*440/24000))) for i in range(9600))
+        sound = b"".join(struct.pack("<h", int(1500*math.sin(2*math.pi*i*440/24000))) for i in range(96000 if os.environ.get("AMARIS_E2E_WATCH") == "1" else 9600))
         self.events=iter([{"type":"session.created"},{"type":"session.updated"},
             {"type":"response.created","response":{"id":"loopback-response"}},
             {"type":"response.output_audio.delta","response_id":"loopback-response",
