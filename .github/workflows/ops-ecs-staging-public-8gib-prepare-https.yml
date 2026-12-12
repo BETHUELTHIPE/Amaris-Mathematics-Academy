@@ -194,7 +194,7 @@ jobs:
           signal.signal(signal.SIGTERM,interrupt)
           try:
               original_alive()
-              answer=ec2.run_instances(ClientToken="amaris-8gib-staging-public-20261212-v1",**args)
+              answer=ec2.run_instances(ClientToken="amaris-8gib-staging-public-20261212-v2",**args)
               node,=answer["Instances"]
               instance=node["InstanceId"]
               assert instance not in {old["InstanceId"],other["InstanceId"]}
@@ -203,6 +203,8 @@ jobs:
                     "Tags":[{"Key":"Name","Value":"amaris-staging-temporary-https"},{"Key":"AmarisReplacement","Value":tag}]}])
               allocation, ip=address["AllocationId"],address["PublicIp"]
               assert ip!="16.171.164.5" and re.fullmatch(r"[0-9.]+",ip)
+              wait("new EC2 host running before associating the public IP",200,
+                   lambda:current_instance(instance)["State"]["Name"]=="running")
               ec2.associate_address(InstanceId=instance,AllocationId=allocation,AllowReassociation=False)
               def ip_belongs():
                   entry,=ec2.describe_addresses(AllocationIds=[allocation])["Addresses"]
