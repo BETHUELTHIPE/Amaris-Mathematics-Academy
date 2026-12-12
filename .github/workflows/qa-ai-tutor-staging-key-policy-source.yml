@@ -132,6 +132,35 @@ jobs:
                   doc = read_only("managed policy document", lambda: iam.get_policy_version(PolicyArn=arn, VersionId=version))
                   if doc:
                       inspect(arn, doc["PolicyVersion"]["Document"])
+
+          if decision.get("OrganizationsDecisionDetail", {}).get("AllowedByOrganizations") is False:
+              import json
+              org = boto3.client("organizations", region_name="us-east-1")
+              checked = set()
+              node = account
+              depth = 0
+              while node and depth < 10:
+                  level = "account" if node == account else ("root" if node.startswith("r-") else "organizational-unit")
+                  pages = read_only("Organizations policies at " + level, lambda: list(
+                      org.get_paginator("list_policies_for_target").paginate(TargetId=node, Filter="SERVICE_CONTROL_POLICY")))
+                  if pages is None:
+                      break
+                  for summary in (p for page in pages for p in page["Policies"]):
+                      policy_id = summary["Id"]
+                      if policy_id in checked:
+                          continue
+                      checked.add(policy_id)
+                      policy = read_only("Organizations policy document", lambda: org.describe_policy(PolicyId=policy_id))
+                      if policy:
+                          inspect("SCP/" + level + "/" + summary["Name"] + "/" + policy_id, json.loads(policy["Policy"]["Content"]))
+                  if level == "root":
+                      break
+                  parents = read_only("Organizations parent of " + level, lambda: list(
+                      org.get_paginator("list_parents").paginate(ChildId=node)))
+                  nodes = [p["Id"] for page in (parents or []) for p in page["Parents"]]
+                  node = nodes[0] if len(nodes) == 1 else None
+                  depth += 1
+              print("ORGANIZATIONS_POLICY_DOCUMENTS_DISCOVERED:", len(checked))
           final, = ecs.describe_services(cluster=cluster, services=[web])["services"]
           assert final["taskDefinition"] == service["taskDefinition"] and final["runningCount"] == service["runningCount"]
           print("UNCHANGED:", task["family"] + ":" + str(task["revision"]))
