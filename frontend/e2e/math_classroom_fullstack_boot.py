@@ -84,8 +84,8 @@ class SyntheticSocket:
         sound = b"".join(struct.pack("<h", int(1500*math.sin(2*math.pi*i*440/24000))) for i in range(96000 if os.environ.get("AMARIS_E2E_WATCH") == "1" else 9600))
         self.events=iter([{"type":"session.created"},{"type":"session.updated"},
             {"type":"response.created","response":{"id":"loopback-response"}},
-            {"type":"response.output_audio.delta","response_id":"loopback-response",
-             "delta":base64.b64encode(sound).decode()},
+            *[{"type":"response.output_audio.delta","response_id":"loopback-response",
+               "delta":base64.b64encode(sound[i:i+19200]).decode()} for i in range(0,len(sound),19200)],
             {"type":"response.done","response":{"id":"loopback-response","status":"completed"}}])
 
     def send(self, payload):
