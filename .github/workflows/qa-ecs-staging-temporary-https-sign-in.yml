@@ -22,7 +22,7 @@ jobs:
           CHROME="$(command -v google-chrome || command -v chromium)"
           export CHROME
           python -u - <<'PY'
-          import json, os, secrets, urllib.request, urllib.error, re
+          import json, os, secrets, urllib.request, urllib.error, re, hashlib
           from urllib.parse import urlsplit
           from playwright.sync_api import sync_playwright
           urls=["https://16.171.164.5","https://51.20.206.175"]
@@ -69,7 +69,14 @@ jobs:
                           context=browser.new_context(viewport={"width":390,"height":844},ignore_https_errors=False)
                           page=context.new_page()
                           errors=[]
-                          page.on("response",lambda res:errors.append((urlsplit(res.url).path,res.status)) if res.status>=400 and urlsplit(res.url).netloc==urlsplit(base).netloc else None)
+                          def record(res):
+                              if res.status<400 or urlsplit(res.url).netloc!=urlsplit(base).netloc:
+                                  return
+                              body=(res.text() or "").lower()[:24000]
+                              tokens=[t for t in ("origin","csrf","forbidden","blocked","nginx","server action","invalid","security","cross-site","cross-origin","amzn") if t in body]
+                              errors.append((res.request.method,urlsplit(res.url).path,res.status,res.headers.get("content-type", ""),
+                                             res.headers.get("server",""),tokens,hashlib.sha256(body.encode()).hexdigest()[:10]))
+                          page.on("response",record)
                           try:
                               page.goto(base+"/login?next=%2Fdashboard",wait_until="domcontentloaded",timeout=25000)
                               page.locator('input[name="email"]').first.fill(email,timeout=10000)
