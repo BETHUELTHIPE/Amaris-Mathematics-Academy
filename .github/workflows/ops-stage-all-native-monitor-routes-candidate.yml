@@ -135,7 +135,22 @@ jobs:
           assert all(c["logConfiguration"]["logDriver"]=="awslogs" for c in base["containerDefinitions"])
           base["family"]="amaris-staging-admin-native-monitoring-full-candidate"
           made=ecs.register_task_definition(**base,tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"no-traffic-yet"}])["taskDefinition"]
-          assert {k:v for k,v in made.items() if k in keys}==base
+          def canonical(doc):
+              K={k:copy.deepcopy(v) for k,v in doc.items() if k in keys}
+              for box in K["containerDefinitions"]:
+                  for attr in ("environment","secrets"):
+                      if attr in box:
+                          box[attr]=sorted(box[attr],key=lambda item:item["name"])
+              return K
+          same=canonical(made)==canonical(base)
+          if not same:
+              M,B=canonical(made),canonical(base)
+              print("STAGING_TASK_DEFINITION_DIFFERING_FIELD_NAMES",sorted(k for k in set(M)|set(B) if M.get(k)!=B.get(k)))
+              for x,y in zip(M["containerDefinitions"],B["containerDefinitions"]):
+                  print("DIFFERING_CONTAINER_FIELDS",x["name"],sorted(k for k in set(x)|set(y) if x.get(k)!=y.get(k)))
+              ecs.deregister_task_definition(taskDefinition=made["taskDefinitionArn"])
+              raise AssertionError("ECS did not preserve the full staging candidate")
+
           assert ecs.describe_services(cluster=cluster,services=[web])["services"][0]["taskDefinition"]==rows[web]["taskDefinition"]
           print("ALL_STAGING_NATIVE_ROUTES_AND_CLOUDWATCH_CANDIDATE_REGISTERED",made["taskDefinitionArn"].rsplit("/",1)[-1])
           print("NO_WEB_OR_WORKER_SERVICE_UPDATE_CANDIDATE_BROWSER_GATE_PENDING")
