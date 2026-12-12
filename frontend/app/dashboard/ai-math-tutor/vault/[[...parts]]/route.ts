@@ -1,4 +1,4 @@
-import { getVerifiedStudentAccessToken } from "@/lib/auth";
+import { getVerifiedStudentRequestToken } from "@/lib/auth";
 import { boundedBody } from "@/lib/library-http";
 import { LibraryError } from "@/lib/library-api";
 import { requestStudentMathVault } from "@/lib/student-api";
@@ -28,9 +28,10 @@ async function requestVault(request: Request, props: Props, method: "GET" | "POS
   const [id, action, number] = parts;
   const root = parts.length === 0;
   const watch = parts.length === 2 && uuid.test(id) && action === "watch";
+  const progress = parts.length === 2 && uuid.test(id) && action === "progress";
   const finish = parts.length === 2 && uuid.test(id) && action === "finish";
   const part = parts.length === 3 && uuid.test(id) && action === "parts" && /^(?:[1-9]|[1-3][0-9])$/.test(number);
-  if (!(method === "GET" && (root || watch) || method === "POST" && (root || finish) || method === "PUT" && part)) {
+  if (!(method === "GET" && (root || watch || progress) || method === "POST" && (root || finish || progress) || method === "PUT" && part)) {
     return error("Not found.", 404);
   }
   if (method !== "GET" && !sameOrigin(request)) return error("Cross-site requests are not allowed.", 403);
@@ -38,14 +39,14 @@ async function requestVault(request: Request, props: Props, method: "GET" | "POS
     return error("Sign in to the student dashboard to view this file.", 403);
   }
   try {
-    const token = await getVerifiedStudentAccessToken();
+    const token = await getVerifiedStudentRequestToken();
     if (!token) return error("Sign in with your verified student account.", 401);
     const mime = request.headers.get("content-type")?.split(";")[0];
-    if (method === "PUT" && mime !== "application/octet-stream" || method === "POST" && root && mime !== "application/json") {
+    if (method === "PUT" && mime !== "application/octet-stream" || method === "POST" && (root || progress) && mime !== "application/json") {
       return error("Unsupported upload format.", 415);
     }
     const body = part ? await boundedBody(request, 5 * 1024 * 1024)
-      : method === "POST" && root ? await boundedBody(request, 20_000) : undefined;
+      : method === "POST" && (root || progress) ? await boundedBody(request, progress ? 1024 : 20_000) : undefined;
     const offset = new URL(request.url).searchParams.get("offset");
     if (offset !== null && !/^[0-9]{1,9}$/.test(offset)) return error("Invalid library page.", 400);
     const route = root ? method === "GET" && offset ? `?offset=${offset}` : "" : parts.join("/") + "/";

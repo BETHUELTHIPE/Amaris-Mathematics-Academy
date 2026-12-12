@@ -198,6 +198,15 @@ def main():
         assert peer.request.get(watched,headers={"Range":"bytes=0-15"}).status==404
         assert visitor.request.get(watched,max_redirects=0).status in (401,403,302,307)
 
+        if os.environ.get("AMARIS_E2E_WATCH") == "1":
+            progress_url=watched.removesuffix("/watch")+"/progress"
+            assert owner.request.get(progress_url).json()=={"prefix_ms":0,"finished":False}
+            assert peer.request.get(progress_url).status==404
+            expect(page.get_by_text("Your progress will be saved as you watch from the beginning.",exact=True)).to_be_visible()
+            video.evaluate("async media => { media.muted = true; await media.play(); }")
+            expect(page.get_by_text("Thanks for watching and learning with Amaris!",exact=True)).to_be_visible(timeout=75_000)
+            assert owner.request.get(progress_url).json()["finished"]
+            print("PASS real correction video saved playback and a verified end in Chromium")
         page.reload(wait_until="domcontentloaded")
         expect(page.get_by_role("button",name="Watch privately")).to_be_visible()
         page.get_by_role("button",name="Watch privately").click()

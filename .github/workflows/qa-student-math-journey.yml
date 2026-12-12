@@ -1,0 +1,24 @@
+name: Student Maths Classroom journey
+on:
+  push:
+    branches: ["feat/student-math-journey-20261212"]
+permissions:
+  contents: read
+jobs:
+  student-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Validate tracker state and production frontend build
+        working-directory: frontend
+        run: |
+          npm ci --include=dev
+          node --experimental-strip-types --test e2e/student-math-workflow.test.mts
+          npm run typecheck
+          npm test
