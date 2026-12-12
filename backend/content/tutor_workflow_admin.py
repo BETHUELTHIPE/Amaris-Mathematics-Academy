@@ -12,7 +12,10 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
 
+from ops.shared_airflow.workflow_catalog import evidence, steps
+
 from .library_models import LibraryResource
+from .services.video_request_access import playback_is_enabled
 from .models import LiveClassBooking, TutorAvailabilitySlot, VideoAsset, VideoRequest
 from .tutor_academic_models import TutorAcademicRecord
 from .tutor_finance_models import TutorCourseAssignment, TutorEarning, TutorPayout
@@ -75,11 +78,64 @@ def _weekly_uploads(now):
     return [(d, counts.get(d, 0)) for d in days]
 
 
-def _recent_streams(now):
+def tutor_live_steps(tutor, presence_enabled):
+    return steps("tutor", "live-classes", [
+        evidence(True),
+        evidence(tutor.has_booking),
+        evidence(tutor.host_present, "Last matching host signal; not a guarantee of ongoing teaching",
+                 applicable=presence_enabled and tutor.has_booking),
+    ])
+
+
+def tutor_steps(stream, row, now):
+    e = evidence
+    if stream == "availability":
+        signals = [e(True, at=row.starts_at), e(row.is_active, "Slot is closed" if not row.is_active else "")]
+    elif stream == "bookings":
+        verified = bool(row.gateway_verified_at and row.amount > 0)
+        signals = [e(True), e(verified, at=row.gateway_verified_at,
+                   attention=row.status == LiveClassBooking.Status.PAYMENT_REVIEW),
+                   e(verified and row.status in (LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED),
+                     at=row.slot.starts_at),
+                   e(verified and row.status == LiveClassBooking.Status.COMPLETED)]
+    elif stream == "lesson-videos":
+        signals = [e(True, at=row.created_at), e(row.is_published),
+                   e(row.is_published and (row.publish_at is None or row.publish_at <= now), at=row.publish_at)]
+    elif stream == "requested-videos":
+        ready = row.status == VideoRequest.Status.READY and bool(row.video_ready_at)
+        playable = playback_is_enabled(row)
+        signals = [e(True), e(bool(row.video_external_id.strip())), e(ready, at=row.video_ready_at),
+                   e(playable, attention=ready and not playable)]
+    elif stream == "academic":
+        signals = [e(True), e(bool(row.attendance), row.get_attendance_display(), attention=row.attendance == "missed"),
+                   e(row.homework == "submitted", row.get_homework_display()),
+                   e(bool(row.homework_backup_at), at=row.homework_backup_at)]
+    elif stream == "library":
+        signals = [e(True), e(row.is_published)]
+    elif stream == "assignments":
+        signals = [e(True), e(row.is_active)]
+    elif stream == "personnel":
+        responded = row.status in ("accepted", "submitted", "approved", "declined")
+        signals = [e(True, at=row.created_at), e(responded),
+                   e(row.status == "approved", row.get_status_display(), attention=row.status == "declined")]
+    elif stream == "earnings":
+        reversed_earning = row.state == TutorEarning.State.REVERSED
+        signals = [e(True), e(row.state in (TutorEarning.State.READY, TutorEarning.State.PAID), attention=reversed_earning),
+                   e(row.state == TutorEarning.State.PAID, applicable=not reversed_earning)]
+    elif stream == "payouts":
+        paid = row.state == TutorPayout.State.PAID
+        signals = [e(True), e(paid, attention=row.state == TutorPayout.State.FAILED),
+                   e(paid and bool(row.receipt_emailed_at), at=row.receipt_emailed_at)]
+    else:
+        raise ValueError("Unrecognized tutor workflow")
+    return steps("tutor", stream, signals)
+
+
+def _recent_streams(now, limit=4):
     tutor_ids = _tutors().values("pk")
     sources = (
         (
-            "Availability",
+            "availability", "Availability",
             TutorAvailabilitySlot,
             "tutor",
             "updated_at",
@@ -87,15 +143,15 @@ def _recent_streams(now):
             lambda r: ("Open slot" if r.is_active else "Closed slot", "Availability slot"),
         ),
         (
-            "Current and recent bookings",
+            "bookings", "Current and recent bookings",
             LiveClassBooking,
             "slot__tutor",
             "updated_at",
-            ("reference", "status"),
+            ("reference", "status", "amount", "gateway_verified_at", "slot__starts_at"),
             lambda r: (r.get_status_display(), r.reference),
         ),
         (
-            "Lesson video uploads",
+            "lesson-videos", "Lesson video uploads",
             VideoAsset,
             "submitted_by",
             "created_at",
@@ -110,19 +166,19 @@ def _recent_streams(now):
             ),
         ),
         (
-            "Requested video fulfilment",
+            "requested-videos", "Requested video fulfilment",
             VideoRequest,
             "assigned_tutor",
             "updated_at",
-            ("reference", "ticket_number", "status"),
+            ("reference", "ticket_number", "status", "amount", "gateway_verified_at", "video_ready_at", "video_external_id", "video_provider"),
             lambda r: (r.get_status_display(), r.ticket_number or r.reference),
         ),
         (
-            "Attendance and homework",
+            "academic", "Attendance and homework",
             TutorAcademicRecord,
             "booking__slot__tutor",
             "updated_at",
-            ("attendance", "homework", "booking__reference"),
+            ("attendance", "homework", "booking__reference", "homework_backup_at"),
             lambda r: (
                 f"{r.get_attendance_display() or 'Attendance not recorded'} / "
                 f"{r.get_homework_display() or 'Homework not recorded'}",
@@ -130,7 +186,7 @@ def _recent_streams(now):
             ),
         ),
         (
-            "Library uploads",
+            "library", "Library uploads",
             LibraryResource,
             "uploaded_by",
             "updated_at",
@@ -138,7 +194,7 @@ def _recent_streams(now):
             lambda r: ("Published" if r.is_published else "Unpublished", r.title),
         ),
         (
-            "Course assignments",
+            "assignments", "Course assignments",
             TutorCourseAssignment,
             "tutor",
             "updated_at",
@@ -146,7 +202,7 @@ def _recent_streams(now):
             lambda r: ("Active assignment" if r.is_active else "Inactive assignment", r.course.title),
         ),
         (
-            "Contracts, leave and resignations",
+            "personnel", "Contracts, leave and resignations",
             TutorPersonnelRecord,
             "tutor",
             "created_at",
@@ -154,7 +210,7 @@ def _recent_streams(now):
             lambda r: (r.get_status_display(), r.get_kind_display()),
         ),
         (
-            "Earnings",
+            "earnings", "Earnings",
             TutorEarning,
             "tutor",
             "updated_at",
@@ -162,7 +218,7 @@ def _recent_streams(now):
             lambda r: (r.get_state_display(), r.get_service_display()),
         ),
         (
-            "Payouts and receipts",
+            "payouts", "Payouts and receipts",
             TutorPayout,
             "earning__tutor",
             "updated_at",
@@ -171,14 +227,14 @@ def _recent_streams(now):
         ),
     )
     sections = []
-    for title, model, tutor, date_field, fields, describe in sources:
+    for slug, title, model, tutor, date_field, fields, describe in sources:
         selected = (date_field, *fields, f"{tutor}__first_name", f"{tutor}__last_name", f"{tutor}__username")
         joins = {field.rsplit("__", 1)[0] for field in selected if "__" in field}
         recent = (
             model.objects.filter(**{f"{tutor}__in": tutor_ids})
             .select_related(*sorted(joins))
             .only(*selected)
-            .order_by(f"-{date_field}", "-pk")[:4]
+            .order_by(f"-{date_field}", "-pk")[:limit]
         )
         rows = []
         for record in recent:
@@ -190,6 +246,7 @@ def _recent_streams(now):
                 {
                     "tutor": teacher.get_full_name() or teacher.get_username(),
                     "state": state,
+                    "steps": tutor_steps(slug, record, now),
                     "label": label,
                     "at": getattr(record, date_field),
                     "url": reverse(f"admin:content_{model._meta.model_name}_change", args=[record.pk]),
@@ -198,6 +255,7 @@ def _recent_streams(now):
         sections.append(
             {
                 "title": title,
+                "slug": slug,
                 "rows": rows,
                 "url": reverse(f"admin:content_{model._meta.model_name}_changelist"),
             }
@@ -226,6 +284,8 @@ def render_tutor_workflows(site, request):
         status_filter = ""
     page = Paginator(roster.only("first_name", "last_name", "username").order_by("first_name", "last_name", "pk"), 24)
     page = page.get_page(request.GET.get("page", "1"))
+    for member in page:
+        member.workflow_steps = tutor_live_steps(member, enabled)
     daily = _weekly_uploads(now)
     query = {"status": status_filter, "page": page.number}
     fragment = request.GET.get("fragment") == "1"

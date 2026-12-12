@@ -674,6 +674,10 @@ AMARIS_ADMIN_AWS_REGION = os.getenv(
     "AMARIS_ADMIN_AWS_REGION", os.getenv("AWS_REGION", "") if os.getenv("ECS_CONTAINER_METADATA_URI_V4") else ""
 ).strip()
 MONITORING_CONSOLE_ENABLED = env_bool("MONITORING_CONSOLE_ENABLED", False)
+# Optional authenticated Airflow UI; no server-side URL fetch or credential forwarding.
+AIRFLOW_UI_ENABLED = env_bool("AIRFLOW_UI_ENABLED")
+AIRFLOW_UI_URL = os.getenv("AIRFLOW_UI_URL", "")
+
 MONITORING_GRAFANA_URL = os.getenv("MONITORING_GRAFANA_URL", "").rstrip("/")
 MONITORING_PROMETHEUS_URL = os.getenv("MONITORING_PROMETHEUS_URL", "").rstrip("/")
 MONITORING_FLOWER_URL = os.getenv("MONITORING_FLOWER_URL", "").rstrip("/")

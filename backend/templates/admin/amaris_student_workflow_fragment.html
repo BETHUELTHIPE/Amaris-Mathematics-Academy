@@ -15,7 +15,7 @@
         <tbody>
           {% for row in section.rows %}
           <tr>
-            <th scope="row"><a href="{{ row.record_url }}">{{ row.label }}</a>{% if row.student %}<br><small>{{ row.student }}</small>{% endif %}</th>
+            <th scope="row"><a href="{{ row.record_url }}">{{ row.label }}</a>{% if row.student %}<br><small><a href="{{ row.student_url }}" aria-label="Show workflow records for {{ row.student }}">{{ row.student }}</a></small>{% endif %}</th>
             <td>
               <strong>{{ row.status }}</strong>
               <ul class="pl-3 mb-0">
@@ -35,8 +35,8 @@
 {% endfor %}
 {% if page_obj.has_other_pages %}
 <nav aria-label="Tracker pages">
-  {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+  {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}{% if student_query %}&amp;{{ student_query }}{% endif %}">Previous</a>{% endif %}
   <span class="mx-2">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
-  {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+  {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}{% if student_query %}&amp;{{ student_query }}{% endif %}">Next</a>{% endif %}
 </nav>
 {% endif %}

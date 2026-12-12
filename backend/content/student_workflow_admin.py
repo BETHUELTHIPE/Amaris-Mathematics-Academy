@@ -2,14 +2,17 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import re
 from urllib.parse import urlencode
 
 from django.core.paginator import Paginator
 from django.db.models import Model
-from django.http import Http404, HttpResponseNotAllowed
+from django.http import Http404, HttpResponseBadRequest, HttpResponseNotAllowed
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
+
+from ops.shared_airflow.workflow_catalog import evidence, steps
 
 from .library_models import LibraryResource
 from .models import Enrollment, LiveClassBooking, Payment, StudentRecord, VideoRequest
@@ -139,6 +142,55 @@ def library_state(row):
     )
 
 
+def student_steps(stream, row):
+    e = evidence
+    if stream == "accounts":
+        signals = [e(True, at=row.created_at), e(row.is_active, "Profile is inactive" if not row.is_active else "")]
+    elif stream == "bookings":
+        paid = bool(row.gateway_verified_at and row.amount > 0)
+        review = row.status == LiveClassBooking.Status.PAYMENT_REVIEW
+        closed = row.status in (LiveClassBooking.Status.CANCELLED, LiveClassBooking.Status.EXPIRED)
+        confirmed = row.status in (LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED) and paid
+        signals = [e(True), e(paid, "Payment requires review" if review else "" if paid else "Payment not verified",
+                              row.gateway_verified_at, attention=review),
+                   e(confirmed, row.get_status_display(), row.slot.starts_at, applicable=not closed),
+                   e(bool(row.invoice_number), applicable=not closed),
+                   e(bool(row.confirmation_sent_at), at=row.confirmation_sent_at, applicable=not closed),
+                   e(bool(row.reminder_sent_at), at=row.reminder_sent_at, applicable=not closed)]
+    elif stream == "course-orders":
+        paid = row.status == Payment.Status.PAID and row.gateway_verified_at and row.amount > 0
+        signals = [e(True), e(paid, "" if paid else "No current verified payment", row.gateway_verified_at,
+                   attention=row.status in (Payment.Status.FAILED, Payment.Status.REFUNDED)),
+                   e(bool(row.enrollment_id))]
+    elif stream == "course-progress":
+        enabled = row.has_verified_purchase and row.status in (Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED)
+        signals = [e(True), e(enabled, "" if enabled else "Paid course access not enabled"),
+                   e(bool(row.progress_updated_at), f"{row.progress_percent}% recorded progress", row.progress_updated_at),
+                   e(bool(row.completed_at) and enabled, at=row.completed_at)]
+    elif stream == "videos":
+        ready = row.status == VideoRequest.Status.READY and bool(row.video_ready_at)
+        playable = playback_is_enabled(row)
+        review = row.status == VideoRequest.Status.PAYMENT_REVIEW
+        signals = [e(True), e(bool(row.gateway_verified_at and row.amount > 0), attention=review, at=row.gateway_verified_at),
+                   e(bool(row.assigned_tutor_id)), e(bool(row.video_external_id.strip())), e(ready, at=row.video_ready_at),
+                   e(playable, "Playback enabled for requester" if playable else "Playback not enabled", attention=ready and not playable),
+                   e(bool(row.ready_notification_sent_at), at=row.ready_notification_sent_at)]
+    elif stream == "academic":
+        signals = [e(True), e(bool(row.zoom_joined_at), "Zoom join recorded" if row.zoom_joined_at else "No Zoom join recorded", row.zoom_joined_at),
+                   e(bool(row.homework_submitted_at), row.get_homework_display(), row.homework_submitted_at),
+                   e(bool(row.homework_primary_at), at=row.homework_primary_at),
+                   e(bool(row.homework_backup_at), "" if row.homework_backup_at else "No backup recorded", row.homework_backup_at)]
+    elif stream == "invoices":
+        signals = [e(True, at=row.issued_at), e(bool(row.pdf_generated_at), at=row.pdf_generated_at)]
+    elif stream == "notifications":
+        signals = [e(True, at=row.created_at), e(row.status == "sent", row.get_status_display(), attention=row.status == "failed")]
+    elif stream == "library":
+        signals = [e(True, row.get_resource_type_display()), e(row.is_published)]
+    else:
+        raise ValueError("Unrecognized student workflow")
+    return steps("student", stream, signals)
+
+
 @dataclass(frozen=True)
 class Tracker:
     slug: str
@@ -149,13 +201,16 @@ class Tracker:
     state: Callable
     student_path: str = ""
 
-    def queryset(self):
+    def queryset(self, student_id=None):
         selected = list(self.fields) + ["updated_at"]
         if self.student_path:
             related = self.student_path.replace(".", "__") + "__"
             selected += [related + "first_name", related + "last_name"]
         joins = {field.rsplit("__", 1)[0] for field in selected if "__" in field}
         records = self.model.objects.only(*selected).order_by("-updated_at", "-pk")
+        if student_id is not None:
+            key = "pk" if self.model is StudentRecord else self.student_path.replace(".", "__") + "_id"
+            records = records.filter(**{key: student_id})
         if self.model is Enrollment:
             records = records.annotate(has_verified_purchase=verified_course_purchase())
         return records.select_related(*sorted(joins)) if joins else records
@@ -165,14 +220,18 @@ class Tracker:
         for part in self.student_path.split(".") if self.student_path else ():
             subject = getattr(subject, part)
         student = ""
-        if self.student_path or self.model is StudentRecord:
+        student_url = ""
+        if subject is not None and (self.student_path or self.model is StudentRecord):
             student = " ".join(filter(None, (subject.first_name, subject.last_name))) or "Name not recorded"
+            student_url = reverse("admin:amaris_student_workflows") + "?" + urlencode({"student": subject.pk})
         status, milestones = self.state(record)
         return {
             "label": self.label(record),
             "student": student,
+            "student_url": student_url,
             "status": status,
             "milestones": milestones,
+            "steps": student_steps(self.slug, record),
             "updated": record.updated_at,
             "record_url": reverse(f"admin:content_{self.model._meta.model_name}_change", args=[record.pk]),
         }
@@ -194,6 +253,7 @@ TRACKERS = (
         (
             "reference",
             "status",
+            "amount",
             "slot__starts_at",
             "gateway_verified_at",
             "invoice_number",
@@ -288,30 +348,43 @@ TRACKERS = (
 )
 
 
-def render_student_workflows(site, request, stream=None):
+def render_student_workflows(site, request, stream=None, *, airflow_ui_url=""):
     if request.method not in ("GET", "HEAD"):
         return HttpResponseNotAllowed(["GET", "HEAD"])
     active = next((tracker for tracker in TRACKERS if tracker.slug == stream), None)
     if stream and active is None:
         raise Http404
     base_url = reverse("admin:amaris_student_workflows")
+    student_filter = request.GET.get("student", "").strip()
+    student_id = None
+    if student_filter:
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", student_filter) or int(student_filter) > 2**63 - 1:
+            return HttpResponseBadRequest("Enter a positive student profile ID.")
+        student_id = int(student_filter)
+    scoped = tuple(t for t in TRACKERS if t.student_path or t.model is StudentRecord)
+    if student_id is not None and active and active not in scoped:
+        raise Http404
+    student_query = urlencode({"student": student_id}) if student_id is not None else ""
+    suffix = "?" + student_query if student_query else ""
     page = None
     if active:
-        page = Paginator(active.queryset(), DETAIL_ROWS).get_page(request.GET.get("page", "1"))
+        page = Paginator(active.queryset(student_id), DETAIL_ROWS).get_page(request.GET.get("page", "1"))
     sections = []
-    for tracker in (active,) if active else TRACKERS:
+    for tracker in (active,) if active else (scoped if student_id is not None else TRACKERS):
         sections.append(
             {
                 "title": tracker.title,
                 "slug": tracker.slug,
-                "url": reverse("admin:amaris_student_workflow_detail", args=[tracker.slug]),
+                "url": reverse("admin:amaris_student_workflow_detail", args=[tracker.slug]) + suffix,
                 "rows": [
-                    tracker.row(record) for record in (page if page is not None else tracker.queryset()[:PREVIEW_ROWS])
+                    tracker.row(record) for record in (page if page is not None else tracker.queryset(student_id)[:PREVIEW_ROWS])
                 ],
             }
         )
     # Poll the exact page, never copy unbounded or unexpected query parameters into the refresh URL.
     poll_query = {"fragment": "1"}
+    if student_id is not None:
+        poll_query["student"] = student_id
     if page is not None:
         poll_query["page"] = page.number
     request.current_app = site.name
@@ -323,7 +396,12 @@ def render_student_workflows(site, request, stream=None):
             **({} if fragment else site.each_context(request)),
             "title": active.title if active else "Student workflow trackers",
             "sections": sections,
-            "overview_url": base_url,
+            "overview_url": base_url + suffix,
+            "unfiltered_url": base_url,
+            "student_id": student_id,
+            "student_query": student_query,
+            "airflow_ui_url": airflow_ui_url,
+            "preview_limit": PREVIEW_ROWS,
             "detail": active is not None,
             "page_obj": page,
             "observed_at": timezone.localtime(),

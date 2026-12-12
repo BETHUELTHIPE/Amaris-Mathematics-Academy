@@ -12,6 +12,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
 from .monitoring_status import is_private_monitoring_url, monitor_statuses
@@ -53,6 +54,37 @@ def _aws_monitoring_links():
         )
         links.append({"title": title, "url": url, "description": description})
     return links
+
+
+
+def _airflow_ui_url():
+    """An operator-supplied browser link. Django does not proxy Airflow or its credentials."""
+    if not settings.AIRFLOW_UI_ENABLED:
+        return ""
+    value = settings.AIRFLOW_UI_URL
+    if not value or len(value) > 512 or not re.fullmatch(r"[A-Za-z0-9:/._~-]+", value):
+        return ""
+    try:
+        parsed = urllib_parse.urlsplit(value)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme != "https"
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+        or "//" in parsed.path
+        or any(segment in {".", ".."} for segment in parsed.path.split("/"))
+    ):
+        return ""
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", hostname):
+        return ""
+    return value
 
 
 class AmarisAdminSite(AdminSite):
@@ -114,6 +146,11 @@ class AmarisAdminSite(AdminSite):
                 name="amaris_monitoring_home",
             ),
             path(
+                "monitoring/airflow-access/",
+                never_cache(self.airflow_access),
+                name="amaris_airflow_access",
+            ),
+            path(
                 "monitoring/<slug:tool>/",
                 self.admin_view(self.monitoring_console),
                 name="amaris_monitoring_console",
@@ -142,13 +179,27 @@ class AmarisAdminSite(AdminSite):
         self._require_superuser(request)
         from content.student_workflow_admin import render_student_workflows
 
-        return render_student_workflows(self, request, stream)
+        return render_student_workflows(self, request, stream, airflow_ui_url=_airflow_ui_url())
 
     def video_workflow(self, request):
         self._require_superuser(request)
         from content.video_workflow_admin import render_video_workflow
 
         return render_video_workflow(self, request)
+
+    def airflow_access(self, request):
+        """Status-only gate for a trusted HTTPS reverse proxy, not Airflow SSO."""
+        if request.method not in ("GET", "HEAD"):
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        user = request.user
+        allowed = (
+            user.is_authenticated
+            and user.is_active
+            and user.is_staff
+            and user.is_superuser
+            and _airflow_ui_url()
+        )
+        return HttpResponse(status=204 if allowed else 403)
 
     def monitoring_home(self, request):
         self._require_superuser(request)
@@ -159,6 +210,7 @@ class AmarisAdminSite(AdminSite):
                 **self.each_context(request),
                 "title": "Monitoring and operations",
                 "aws_monitoring_links": _aws_monitoring_links(),
+                "airflow_ui_url": _airflow_ui_url(),
                 "monitoring_services": (
                     [row for row in monitor_statuses() if row["configured"]]
                     if settings.MONITORING_CONSOLE_ENABLED

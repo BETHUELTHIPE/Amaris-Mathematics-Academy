@@ -10,18 +10,43 @@
 {% block content %}
 <section class="card mb-3">
   <div class="card-body">
-    <p class="mb-2">Read-only snapshots from the academy database. This page refreshes about every {{ refresh_seconds }} seconds while open and visible. No scheduler runs behind it.</p>
+    <p class="mb-2">Student activity comes directly from Django and refreshes about every {{ refresh_seconds }} seconds while this page is visible. Airflow job history is separate.</p>
     <button type="button" class="btn btn-outline-secondary" data-workflow-toggle hidden>Pause live refresh</button>
-    <a class="btn btn-outline-secondary" href="{{ request.path }}{% if detail %}?page={{ page_obj.number }}{% endif %}">Refresh now</a>
+    <a class="btn btn-outline-secondary" href="{{ request.path }}{% if detail %}?page={{ page_obj.number }}{% if student_query %}&amp;{{ student_query }}{% endif %}{% elif student_query %}?{{ student_query }}{% endif %}">Refresh now</a>
     <p class="mt-2 mb-0" role="status" data-workflow-status></p>
     <noscript><p>Automatic refresh requires JavaScript. Use Refresh now to load the latest records.</p></noscript>
     {% if not detail %}
+    <form class="mt-3" action="{{ unfiltered_url }}" method="get" aria-label="Filter by student">
+      <label for="workflow-student">Student profile ID</label>
+      <div class="d-flex flex-wrap align-items-center" style="gap: .5rem">
+        <input class="form-control w-auto" type="text" id="workflow-student" name="student" inputmode="numeric" maxlength="19" pattern="[1-9][0-9]{0,18}" value="{{ student_id|default_if_none:'' }}">
+        <button class="btn btn-primary" type="submit">View student workflows</button>
+        {% if student_id %}<a href="{{ unfiltered_url }}">Clear filter</a>{% endif %}
+        <a href="{% url 'admin:content_studentrecord_changelist' %}">Find a student profile</a>
+      </div>
+    </form>
+    {% if student_id %}<p class="mt-2 mb-0">Showing workflows for profile #{{ student_id }}. Academy-wide Library publication is not a student-specific workflow.</p>{% endif %}
     <nav class="mt-3" aria-label="Jump to a tracker">
       {% for section in sections %}<a class="btn btn-sm btn-outline-primary mb-1" href="{{ section.url }}">{{ section.title }}</a>{% endfor %}
     </nav>
     {% endif %}
   </div>
 </section>
+{% if not detail %}
+<section class="card mb-3" aria-labelledby="workflow-airflow-jobs">
+  <div class="card-body">
+    <h2 class="h5" id="workflow-airflow-jobs">Airflow jobs</h2>
+    <p class="mb-2">Use Airflow for scheduled runs, task history and failures. The live records below don’t depend on Airflow.</p>
+    {% if airflow_ui_url %}
+    <a class="btn btn-outline-primary" href="{{ airflow_ui_url }}" target="_blank" rel="noopener noreferrer">Open Airflow UI</a>
+    <span>Sign in to Airflow with your own account.</span>
+    {% else %}
+    <p class="mb-0">Airflow UI is not connected. Student trackers are still available below.</p>
+    {% endif %}
+  </div>
+</section>
+<p class="text-muted">Overview: up to {{ preview_limit }} latest records per tracker. Open a tracker for its full paginated history.</p>
+{% endif %}
 <div data-workflow-report data-poll-url="{{ poll_url }}" data-refresh-seconds="{{ refresh_seconds }}">
   {% include "admin/amaris_student_workflow_fragment.html" %}
 </div>
