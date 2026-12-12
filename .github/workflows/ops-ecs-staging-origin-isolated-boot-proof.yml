@@ -1,0 +1,188 @@
+name: Isolate and verify the staged gateway task before retrying rollout
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-origin-isolated-boot-proof.yml]
+permissions: {}
+jobs:
+  staging-origin-isolated:
+    concurrency: {group: amaris-staging-existing-host-resize, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+      - name: Test the failed revision on the spare replacement without routing any traffic through it
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/amaris-spare"
+          "$RUNNER_TEMP/amaris-spare/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/amaris-spare/bin/python" -I -u - <<'PY'
+          import boto3,time,signal,urllib.request,re
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          label="staging-public-8gib-20261212"
+          web="amaris-web-staging-stateless"
+          jobs="amaris-staging-singleton-jobs"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ec2,ecs,logs=(boto3.client(x,region_name=region) for x in ("ec2","ecs","logs"))
+          eip,=ec2.describe_addresses(Filters=[{"Name":"tag:AmarisReplacement","Values":[label]}])["Addresses"]
+          assert eip["PublicIp"]=="51.20.206.175" and eip["AssociationId"]
+          nid=eip["InstanceId"]
+          def instance():
+              n,=[i for r in ec2.describe_instances(InstanceIds=[nid])["Reservations"] for i in r["Instances"]]
+              assert n["InstanceType"]=="t4g.large" and n["PublicIpAddress"]==eip["PublicIp"]
+              assert any(t["Key"]=="AmarisReplacement" and t["Value"]==label for t in n["Tags"])
+              return n
+          i=instance()
+          assert i["State"]["Name"]=="stopped" and i["Placement"]["AvailabilityZone"]=="eu-north-1c"
+          def service_baseline():
+              answer=ecs.describe_services(cluster=cluster,services=[web,jobs])
+              assert not answer["failures"]
+              a={s["serviceName"]:s for s in answer["services"]}
+              assert (a[web]["desiredCount"],a[web]["runningCount"],a[web]["pendingCount"])==(2,2,0)
+              assert (a[jobs]["desiredCount"],a[jobs]["runningCount"],a[jobs]["pendingCount"])==(1,1,0)
+              assert a[web]["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+              return a[web]
+          old=service_baseline()
+          baseline={name:set(ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]) for name in (web,jobs)}
+          assert all(baseline[x] for x in baseline)
+          def check_old():
+              service_baseline()
+              for name,ids in baseline.items():
+                  assert set(ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"])==ids
+              r="https://16.171.164.5/health/live/"
+              with urllib.request.urlopen(r,timeout=12) as page:
+                  assert page.status==200 and page.geturl()==r
+          rev="amaris-ecs-staging-alb-web:50"
+          s=ecs.describe_task_definition(taskDefinition=rev)["taskDefinition"]
+          assert s["family"]=="amaris-ecs-staging-alb-web" and s["revision"]==50 and s["networkMode"]=="awsvpc"
+          assert {c["name"] for c in s["containerDefinitions"]}=={"backend","cms","frontend"}
+          cms,=[c for c in s["containerDefinitions"] if c["name"]=="cms"]
+          assert any("map $http_host $amaris_staging_host" in a for a in cms["command"])
+          network=old["networkConfiguration"]["awsvpcConfiguration"]
+          subs=ec2.describe_subnets(SubnetIds=network["subnets"])["Subnets"]
+          same_zone=[r["SubnetId"] for r in subs if r["AvailabilityZone"]==i["Placement"]["AvailabilityZone"] and r["VpcId"]==i["VpcId"]]
+          assert len(same_zone)>=1
+          network={**network,"subnets":same_zone,"assignPublicIp":"DISABLED"}
+          def nodes():
+              ids=sorted({a for mode in ("ACTIVE","DRAINING") for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status=mode)
+                   for a in p["containerInstanceArns"]})
+              rows=ecs.describe_container_instances(cluster=cluster,containerInstances=ids)["containerInstances"] if ids else []
+              match=[n for n in rows if n["ec2InstanceId"]==nid and n["agentConnected"]]
+              assert len(match)<=1
+              return match[0] if match else None
+          def wait(message,limit,predicate):
+              end=time.monotonic()+limit
+              while time.monotonic()<end:
+                  x=predicate()
+                  if x:return x
+                  time.sleep(5)
+              raise RuntimeError("Timed out: "+message)
+          def show_task(task):
+              def safe(v):
+                  val=re.sub(r"arn:[^\s,);]+|(?:https?://\S+)|\b[a-f0-9]{32,64}\b","<reference>",v or "")
+                  return val[:350]
+              print("ISOLATED_TASK_STATE:",task["lastStatus"],task.get("healthStatus"),task.get("stopCode"),safe(task.get("stoppedReason")))
+              for c in task["containers"]:
+                  print("ISOLATED_CONTAINER:",c["name"],c["lastStatus"],c.get("healthStatus"),c.get("exitCode"),safe(c.get("reason")))
+              opt=cms.get("logConfiguration",{}).get("options",{})
+              if opt.get("awslogs-group") and opt.get("awslogs-stream-prefix"):
+                  try:
+                      rows=logs.get_log_events(logGroupName=opt["awslogs-group"],
+                          logStreamName=opt["awslogs-stream-prefix"]+"/cms/"+task["taskArn"].rsplit("/",1)[1],limit=24)["events"]
+                      for row in rows:
+                          m=row["message"]
+                          if re.search(r"emerg|failed|duplicate|invalid|cannot|unknown directive|permission denied",m,re.I):
+                              print("ISOLATED_CMS_STARTUP:",safe(m))
+                  except Exception as e:
+                      print("ISOLATED_CMS_LOG_STREAM:",type(e).__name__)
+          ref=None
+          node_arn=None
+          activated=False
+          started=False
+          def interrupt(signum,frame):
+              raise RuntimeError("Canceled; cleaning up isolated staging probe")
+          signal.signal(signal.SIGINT,interrupt)
+          signal.signal(signal.SIGTERM,interrupt)
+          try:
+              check_old()
+              started=True
+              ec2.start_instances(InstanceIds=[nid])
+              n=wait("approved spare ECS agent boot and connect",230,nodes)
+              node_arn=n["containerInstanceArn"]
+              assert n["runningTasksCount"]==n["pendingTasksCount"]==0
+              if n["status"]=="DRAINING":
+                  changed=ecs.update_container_instances_state(cluster=cluster,containerInstances=[node_arn],status="ACTIVE")
+                  assert not changed["failures"]
+              activated=True
+              result=ecs.start_task(cluster=cluster,containerInstances=[node_arn],taskDefinition=s["taskDefinitionArn"],
+                                    networkConfiguration={"awsvpcConfiguration":network},
+                                    group="amaris-stage-isolated-origin-boot",startedBy="amaris-stage-origin-boot-test",
+                                    enableExecuteCommand=False)
+              if result.get("failures"):
+                  print("ISOLATED_START_TASK_FAILURE_REASONS:",[x.get("reason","") for x in result["failures"]])
+                  raise RuntimeError("Isolated staging task could not be placed on the spare host")
+              t,=result["tasks"]
+              ref=t["taskArn"]
+              assert t["containerInstanceArn"]==node_arn
+              print("ISOLATED_CANDIDATE_STARTED_WITHOUT_SERVICE_OR_ALB_REGISTRATION")
+              def check_task():
+                  t,=ecs.describe_tasks(cluster=cluster,tasks=[ref])["tasks"]
+                  if t["lastStatus"]=="STOPPED" or t.get("healthStatus")=="UNHEALTHY":
+                      return t
+                  if t["lastStatus"]=="RUNNING" and t.get("healthStatus")=="HEALTHY" and all(c["lastStatus"]=="RUNNING" for c in t["containers"]):
+                      return t
+              result=wait("isolated candidate passed ECS container health",215,check_task)
+              show_task(result)
+              assert result["lastStatus"]=="RUNNING" and result["healthStatus"]=="HEALTHY"
+              assert all(c["lastStatus"]=="RUNNING" for c in result["containers"])
+              check_old()
+              print("PASS: exact :50 boots healthy in isolation on the public 8 GiB replacement; no application traffic has moved")
+          finally:
+              if ref:
+                  t,=ecs.describe_tasks(cluster=cluster,tasks=[ref])["tasks"]
+                  if t["lastStatus"]!="STOPPED":
+                      ecs.stop_task(cluster=cluster,task=ref,reason="No-traffic staging probe cleanup")
+                      wait("isolated task stopped",130,lambda:ecs.describe_tasks(cluster=cluster,tasks=[ref])["tasks"][0]["lastStatus"]=="STOPPED")
+              if node_arn and activated:
+                  node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[node_arn])["containerInstances"]
+                  assert node["runningTasksCount"]==node["pendingTasksCount"]==0
+                  assert not ecs.list_tasks(cluster=cluster,containerInstance=node_arn,desiredStatus="RUNNING")["taskArns"]
+                  result=ecs.update_container_instances_state(cluster=cluster,containerInstances=[node_arn],status="DRAINING")
+                  assert not result["failures"]
+              if started:
+                  sleep_state=instance()["State"]["Name"]
+                  if sleep_state=="pending":
+                      wait("pending spare reaches running before stopping",100,lambda:instance()["State"]["Name"] in ("stopped","running"))
+                      sleep_state=instance()["State"]["Name"]
+                  if sleep_state=="running":
+                      ec2.stop_instances(InstanceIds=[nid])
+                  wait("spare host stopped after no-traffic proof",150,lambda:instance()["State"]["Name"]=="stopped")
+              check_old()
+              print("CLEANUP_VERIFIED: spare stopped; old web pair and singleton unchanged; no public cutover")
+          PY
