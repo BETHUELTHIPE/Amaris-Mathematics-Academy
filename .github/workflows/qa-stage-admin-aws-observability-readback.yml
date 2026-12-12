@@ -1,0 +1,80 @@
+name: Verify AWS console data behind the Django Admin monitoring links
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-admin-aws-observability-readback.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Check actual ECS, CloudWatch and X-Ray staging data without firing alarms
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/aws-mon"
+          "$RUNNER_TEMP/aws-mon/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/aws-mon/bin/python" -u - <<'PY'
+          import boto3
+          from datetime import datetime,timedelta,timezone
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,logs,cw,xray=[svc(n) for n in ("ecs","logs","cloudwatch","xray")]
+          now=datetime.now(timezone.utc)
+          services=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless","amaris-staging-singleton-jobs","amaris-staging-airflow-private"])["services"]
+          assert len(services)==3 and all(row["desiredCount"]==row["runningCount"]>0 for row in services)
+          print("AWS_ECS_MONITOR_DATA_SERVICES_HEALTHY",len(services))
+          inventory={}
+          for row in services:
+              defs=ecs.describe_task_definition(taskDefinition=row["taskDefinition"])["taskDefinition"]
+              for c in defs["containerDefinitions"]:
+                  lc=c.get("logConfiguration",{})
+                  group=lc.get("options",{}).get("awslogs-group","")
+                  if lc.get("logDriver")=="awslogs" and group and "stag" in group.lower():
+                      inventory.setdefault(group,set()).add(c["name"])
+          for group,labels in sorted(inventory.items()):
+              try:
+                  streams=logs.describe_log_streams(logGroupName=group,orderBy="LastEventTime",descending=True,limit=4)["logStreams"]
+                  edge=int((now-timedelta(hours=2)).timestamp()*1000)
+                  print("CLOUDWATCH_STAGING_LOG_SOURCE",sorted(labels),sum(s.get("lastEventTimestamp",0)>=edge for s in streams))
+              except ClientError as err: print("CLOUDWATCH_STAGING_LOG_API_UNAVAILABLE",err.response["Error"]["Code"])
+          for prefix in ("amaris-staging","Amaris-Staging"):
+              try:
+                  alarm=[a for pg in cw.get_paginator("describe_alarms").paginate(AlarmNamePrefix=prefix) for a in pg["MetricAlarms"]]
+                  if alarm:
+                      print("CLOUDWATCH_STAGING_ALARMS",len(alarm),{v:sum(a["StateValue"]==v for a in alarm) for v in ("OK","ALARM","INSUFFICIENT_DATA")})
+                      break
+              except ClientError as err:print("CLOUDWATCH_STAGING_ALARM_API_UNAVAILABLE",err.response["Error"]["Code"])
+          try:
+              summary=xray.get_trace_summaries(StartTime=now-timedelta(hours=1),EndTime=now,FilterExpression='service("amaris-staging")')
+              print("XRAY_MATCHING_STAGING_SERVICE_SUMMARIES_LAST_HOUR",len(summary.get("TraceSummaries",[])),bool(summary.get("NextToken")))
+          except ClientError as err:print("XRAY_STAGING_API_UNAVAILABLE",err.response["Error"]["Code"])
+          PY
