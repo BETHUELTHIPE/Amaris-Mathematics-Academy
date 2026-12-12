@@ -70,11 +70,17 @@ jobs:
               assert not restored["environment"]
               del restored["environment"]
           assert replay==stable
+          def canonical(d):
+              d=copy.deepcopy(d)
+              for c in d["containerDefinitions"]:
+                  if "environment" in c:
+                      c["environment"]=sorted(c["environment"],key=lambda v:v["name"])
+              return d
           refs=ecs.list_task_definitions(familyPrefix=family,sort="DESC",maxResults=8)["taskDefinitionArns"]
           match=[t for a in refs if a.split("/")[-1].startswith(family+":")
-                 if body(t:=ecs.describe_task_definition(taskDefinition=a)["taskDefinition"])==candidate]
+                 if canonical(body(t:=ecs.describe_task_definition(taskDefinition=a)["taskDefinition"]))==canonical(candidate)]
           new=match[0] if match else ecs.register_task_definition(**candidate)["taskDefinition"]
-          assert body(new)==candidate
+          assert canonical(body(new))==canonical(candidate)
           print("TRUSTED_8_4_CANDIDATE:",new["taskDefinitionArn"].rsplit("/",1)[1])
           print("ONLY_TWO_EXACT_DJANGO_HOST_AND_CSRF_VALUES_ADDED; NO_WILDCARD; NOT_DEPLOYED")
           PY
