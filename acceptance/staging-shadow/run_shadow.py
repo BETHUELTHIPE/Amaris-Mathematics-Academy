@@ -213,7 +213,7 @@ try:
                     if actual.returncode:
                         # Only emit the last source line and error class; neither values nor URLs.
                         trail=actual.stderr.splitlines()
-                        homes=[(int(m[1]),m[2]) for s in trail if (m:=re.search(r'line ([0-9]+), in (\w+)',s))]
+                        homes=[(int(m[1]),m[2]) for s in trail if "staging_monitor_private_browser.py" in s and (m:=re.search(r'line ([0-9]+), in ([a-zA-Z_<>]+)',s))]
                         safe=[s.split(":")[0] for s in trail if re.match(r"^(?:AssertionError|TimeoutError|Error|ValueError|RuntimeError):?",s)]
                         print("SHADOW_BROWSER_FAILURE_LOCATION",number,homes[-2:],safe[-2:],flush=True)
                         raise RuntimeError("Signed-in private staging browser gate did not pass")
@@ -234,17 +234,25 @@ try:
                 if current and current in inflight:stop(current)
         assert not failures,"Full signed-in gate failed on one or both existing staging hosts"
 finally:
-    for n in tuple(inflight):stop(n)
-    if spec:ecs.deregister_task_definition(taskDefinition=spec["taskDefinitionArn"])
-    if peer:
+    cleanup_errors=[]
+    def cleanup(label,fn):
+        try:fn()
+        except Exception as exc:
+            cleanup_errors.append(label)
+            print("STAGING_SHADOW_CLEANUP_SAFE_FAILURE",label,type(exc).__name__,flush=True)
+    for n in tuple(inflight): cleanup("shadow_task",lambda n=n:stop(n))
+    if did_viewer:cleanup("airflow_fixture",lambda:delete_airflow(ssm,airhost["InstanceId"],airrid,viewer))
+    if did_django:cleanup("django_fixtures",lambda:delete_django(ssm,basehost,baserid,django_names))
+    if spec:cleanup("shadow_definition",lambda:ecs.deregister_task_definition(taskDefinition=spec))
+    def remove_peer():
         for attempt in range(18):
-            try:ec2.delete_security_group(GroupId=peer);break
+            try:ec2.delete_security_group(GroupId=peer);return
             except ec2.exceptions.ClientError as e:
                 if e.response["Error"]["Code"]!="DependencyViolation" or attempt==17:raise
                 time.sleep(3)
-    if did_viewer:delete_airflow(ssm,airhost["InstanceId"],airrid,viewer)
-    if did_django:delete_django(ssm,basehost,baserid,django_names)
-    print("PRIVATE_STAGING_SHADOWS_AND_ACCEPTANCE_IDENTITIES_CLEANED",flush=True)
+    if peer:cleanup("temporary_peer",remove_peer)
     after={s["serviceName"]:s for s in ecs.describe_services(cluster=C,services=names)["services"]}
     assert all(after[n]["taskDefinition"]==s["taskDefinition"] and after[n]["runningCount"]==s["runningCount"] for n,s in services.items())
     print("LIVE_STAGING_REVISIONS_UNCHANGED_NO_TRAFFIC_SHIFT",flush=True)
+    assert not cleanup_errors,"One or more exact staging fixture cleanups need verification"
+    print("PRIVATE_STAGING_SHADOWS_AND_ACCEPTANCE_IDENTITIES_CLEANED",flush=True)
