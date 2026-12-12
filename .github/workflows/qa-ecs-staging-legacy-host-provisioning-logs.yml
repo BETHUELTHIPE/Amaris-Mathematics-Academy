@@ -1,0 +1,92 @@
+name: Read original staging ECS host provisioning evidence
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-legacy-host-provisioning-logs.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+      - name: Inspect narrowly scoped ECS agent and Docker startup evidence on the old staging host
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ecs-legacy-log"
+          "$RUNNER_TEMP/ecs-legacy-log/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/ecs-legacy-log/bin/python" -I -u - <<'PY'
+          import boto3,time,re
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ec2,ecs,ssm=(boto3.client(x,region_name=region) for x in ("ec2","ecs","ssm"))
+          entries=ec2.describe_instances(Filters=[{"Name":"ip-address","Values":["16.171.164.5"]},
+                                                 {"Name":"instance-state-name","Values":["running"]}])["Reservations"]
+          old,=[x for r in entries for x in r["Instances"]]
+          assert old["InstanceType"]=="t4g.small" and old["Placement"]["AvailabilityZone"]=="eu-north-1c"
+          web="amaris-web-staging-stateless"
+          ids=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
+          matches=[]
+          for t in ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]:
+              if t["lastStatus"]!="PROVISIONING":continue
+              n,=ecs.describe_container_instances(cluster=cluster,containerInstances=[t["containerInstanceArn"]])["containerInstances"]
+              if n["ec2InstanceId"]==old["InstanceId"]:
+                  matches.append(t["taskArn"].rsplit("/",1)[1])
+          if not matches:
+              print("NO_MATCHING_PENDING_TASK_ON_OLD_HOST")
+              raise SystemExit(0)
+          task,=matches
+          assert re.fullmatch("[a-f0-9]{32}",task)
+          shell=r"""
+          set -eu
+          echo "OLD_AGENT_RUNTIME:"
+          systemctl is-active ecs docker || true
+          echo "TASK_PROVISIONING_LOG_COUNTS:"
+          (zcat -f /var/log/ecs/ecs-agent.log* 2>/dev/null || true; journalctl -u ecs -u docker --utc --since '2026-12-12 13:02:00 UTC' --no-pager -o cat || true) |
+            awk '/__ID__/ { n++; x=tolower($0); if(x~/(eni|network|cni)/) net++; if(x~/(error|failed)/) errors++; if(x~/(timeout|deadline)/) timers++; if(x~/(image|pull)/) imgs++; if(x~/(mount|disk|space)/) disk++; if(x~/(docker|container runtime)/) runtime++; if(x~/(credential|permission|accessdenied)/) auth++ } END {print n+0,net+0,errors+0,timers+0,imgs+0,disk+0,runtime+0,auth+0}'
+          printf 'TASK_DOCKER_CONTAINERS: '; docker ps -a -q --filter 'label=com.amazonaws.ecs.task-arn=arn:aws:ecs:eu-north-1:110156539003:task/amaris-ecs-staging/__ID__' | wc -l
+          """.replace("__ID__",task)
+          m=ssm.send_command(InstanceIds=[old["InstanceId"]],DocumentName="AWS-RunShellScript",
+             Parameters={"commands":[shell],"executionTimeout":["30"]},TimeoutSeconds=45,
+             Comment="Read-only classification of the specific current staging ECS provisioning task")["Command"]["CommandId"]
+          for _ in range(14):
+              try:
+                  out=ssm.get_command_invocation(CommandId=m,InstanceId=old["InstanceId"])
+              except ssm.exceptions.InvocationDoesNotExist:
+                  time.sleep(3);continue
+              if out["Status"] in ("Pending","InProgress","Delayed"):
+                  time.sleep(3);continue
+              print("SSM_READBACK_STATUS:",out["Status"])
+              for l in out["StandardOutputContent"].splitlines():
+                  if l in ("active","inactive","failed","unknown","OLD_AGENT_RUNTIME:","TASK_PROVISIONING_LOG_COUNTS:") or l.startswith("TASK_DOCKER_CONTAINERS:") or re.fullmatch("[0-9 ]+",l):
+                      print(l)
+              break
+          print("NO_CONFIG_RESTART_OR_TASK_STOP")
+          PY
