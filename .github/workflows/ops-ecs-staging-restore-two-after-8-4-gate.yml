@@ -1,0 +1,99 @@
+name: Restore two staging web replicas on the completed revision
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-restore-two-after-8-4-gate.yml]
+permissions: {}
+jobs:
+  staging-origin-isolated:
+    concurrency: {group: amaris-staging-existing-host-resize, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+      - name: Recheck old HTTPS and restore normal desired count without retiring the old gateway
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ecs-scale-restore"
+          "$RUNNER_TEMP/ecs-scale-restore/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/ecs-scale-restore/bin/python" -I -u - <<'PY'
+          import boto3,time,urllib.request
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          web,job="amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2=(boto3.client(x,region_name=region) for x in ("ecs","ec2"))
+          def current():
+              r=ecs.describe_services(cluster=cluster,services=[web,job])
+              assert not r["failures"]
+              return {s["serviceName"]:s for s in r["services"]}
+          def healthy_old():
+              url="https://16.171.164.5/health/live/"
+              with urllib.request.urlopen(url,timeout=10) as r:
+                  assert r.status==200 and r.geturl()==url
+          def wait(what,s,fn):
+              end=time.monotonic()+s
+              while time.monotonic()<end:
+                  result=fn()
+                  if result:return result
+                  time.sleep(9)
+              raise RuntimeError("Timed out: "+what)
+          def stage():
+              a=current()[web]
+              assert a["taskDefinition"].endswith(("/amaris-ecs-staging-alb-web:49","/amaris-ecs-staging-alb-web:51"))
+              return a if len(a["deployments"])==1 and a["deployments"][0].get("rolloutState")=="COMPLETED" else False
+          live=wait("approved or prior revision settles",500,stage)
+          assert live["desiredCount"] in (1,2)
+          healthy_old()
+          if live["desiredCount"]==1:
+              assert live["runningCount"]>=1
+              ecs.update_service(cluster=cluster,service=web,desiredCount=2)
+              print("REQUESTED_ORIGINAL_REPLICA_COUNT_TWO")
+          def ready():
+              a=current()
+              v,j=a[web],a[job]
+              assert v["taskDefinition"]==live["taskDefinition"]
+              if (v["desiredCount"],v["runningCount"],v["pendingCount"],j["runningCount"],j["pendingCount"])!=(2,2,0,1,0):
+                  return False
+              ids=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
+              if len(ids)!=2:return False
+              rows=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+              if len(rows)!=2 or not all(t["taskDefinitionArn"]==live["taskDefinition"] and t["healthStatus"]=="HEALTHY" for t in rows):
+                  return False
+              return rows
+          rows=wait("two healthy staging web and singleton",350,ready)
+          healthy_old()
+          hosts={t["containerInstanceArn"] for t in rows}
+          hs=ecs.describe_container_instances(cluster=cluster,containerInstances=sorted(hosts))["containerInstances"]
+          boxes=ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in hs])["Reservations"]
+          print("STABLE_WEB_REVISION:",live["taskDefinition"].rsplit("/",1)[1])
+          print("ACTIVE_WEB_HOST_TYPES:",sorted(x["InstanceType"] for r in boxes for x in r["Instances"]))
+          print("TWO_WEB_ONE_SINGLETON_AND_ORIGINAL_HTTPS_VERIFIED; NO_OLD_HOST_RETIREMENT")
+          PY
