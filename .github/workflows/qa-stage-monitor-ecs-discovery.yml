@@ -1,0 +1,70 @@
+name: Verify scoped discovery against the real two ECS staging replicas
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-monitor-ecs-discovery.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-scoped-monitor-discovery, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Exercise policy checks and verify exact live staging targets read-only
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/discovery"
+          "$RUNNER_TEMP/discovery/bin/pip" install --quiet boto3==1.44.22
+          cd deploy/aws/monitoring-stage
+          "$RUNNER_TEMP/discovery/bin/python" -m unittest -v test_ecs_metrics_discovery
+          "$RUNNER_TEMP/discovery/bin/python" -u - <<'PY'
+          import boto3,ipaddress,json,tempfile
+          from pathlib import Path
+          from ecs_metrics_discovery import REGION,ACCOUNT,CLUSTER_ARN,SERVICE,CurrentTargets,atomically_write_file
+          assert boto3.client("sts").get_caller_identity()["Account"]==ACCOUNT
+          ecs=boto3.client("ecs",region_name=REGION)
+          ec2=boto3.client("ec2",region_name=REGION)
+          service,=ecs.describe_services(cluster=CLUSTER_ARN,services=[SERVICE])["services"]
+          assert (service["desiredCount"],service["runningCount"],service["pendingCount"])==(2,2,0)
+          subnets=service["networkConfiguration"]["awsvpcConfiguration"]["subnets"]
+          records=ec2.describe_subnets(SubnetIds=subnets)["Subnets"]
+          assert len({r["VpcId"] for r in records})==1 and len(records)>=2
+          networks=tuple(ipaddress.IPv4Network(row["CidrBlock"]) for row in records)
+          target=CurrentTargets(ecs,networks)
+          actual=target.fetch()
+          assert len(actual)==2 and all(any(ipaddress.IPv4Address(ip) in n for n in networks) for ip in actual)
+          with tempfile.TemporaryDirectory() as td:
+              file=Path(td)/"staging-django-targets.json"
+              atomically_write_file(file,actual)
+              output=json.loads(file.read_text())
+              assert len(output)==2 and all(group["targets"]==["127.0.0.1:8877"] for group in output)
+          print("LIVE_TWO_STAGING_REPLICAS_DISCOVERED_WITH_EXACT_SERVICE_NETWORK_AND_HEALTH_FILTERS")
+          PY
