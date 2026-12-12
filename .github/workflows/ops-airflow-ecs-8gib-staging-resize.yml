@@ -1,0 +1,328 @@
+name: Perform approved 8 GiB in-place staging host resize
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-airflow-ecs-8gib-staging-resize.yml]
+permissions: {}
+jobs:
+  staging-resize:
+    concurrency: {group: amaris-staging-existing-host-resize, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Drain one web replica, resize the existing host and verify recovery
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import signal
+          import time
+          import boto3
+          from botocore.exceptions import ClientError
+          import urllib.request
+
+          region, account, cluster = "eu-north-1", "110156539003", "amaris-ecs-staging"
+          stage_web, singleton = "amaris-web-staging-stateless", "amaris-staging-singleton-jobs"
+          identity = boto3.client("sts", region_name=region).get_caller_identity()
+          assert identity["Account"] == account
+          ecs, ec2, lb = (boto3.client(s, region_name=region) for s in ("ecs", "ec2", "elbv2"))
+          def listing(op, field, **params):
+              return [v for p in ecs.get_paginator(op).paginate(cluster=cluster, **params) for v in p[field]]
+          ids = listing("list_container_instances", "containerInstanceArns", status="ACTIVE")
+          assert len(ids) == 2
+          hosts = ecs.describe_container_instances(cluster=cluster, containerInstances=ids)
+          assert not hosts["failures"]
+          hosts = hosts["containerInstances"]
+          raw = ec2.describe_instances(InstanceIds=[h["ec2InstanceId"] for h in hosts])
+          instances = {x["InstanceId"]: x for r in raw["Reservations"] for x in r["Instances"]}
+          target, = [h for h in hosts if instances[h["ec2InstanceId"]]["Placement"]["AvailabilityZone"] == "eu-north-1a"]
+          survivor, = [h for h in hosts if h != target]
+          i = instances[target["ec2InstanceId"]]
+          assert i["InstanceType"] == "t4g.small" and i["RootDeviceType"] == "ebs" and i["Architecture"] == "arm64"
+          assert i["State"]["Name"] == "running" and not i.get("InstanceLifecycle")
+          assert i.get("PublicIpAddress") != "16.171.164.5"
+          assert instances[survivor["ec2InstanceId"]].get("PublicIpAddress") == "16.171.164.5"
+          assert not any(t["Key"] == "aws:autoscaling:groupName" for t in i.get("Tags", []))
+          assert all(h["agentConnected"] and h["status"] == "ACTIVE" and h["pendingTasksCount"] == 0 for h in hosts)
+          tasks = {}
+          for h in hosts:
+              arns = listing("list_tasks", "taskArns", containerInstance=h["containerInstanceArn"], desiredStatus="RUNNING")
+              tasks[h["containerInstanceArn"]] = ecs.describe_tasks(cluster=cluster, tasks=arns)["tasks"]
+          tt, = tasks[target["containerInstanceArn"]]
+          survivors = tasks[survivor["containerInstanceArn"]]
+          assert tt["group"] == "service:" + stage_web and tt["lastStatus"] == "RUNNING"
+          assert sorted(t["group"] for t in survivors) == sorted(["service:"+stage_web, "service:"+singleton])
+          assert all(t["lastStatus"] == "RUNNING" and t["healthStatus"] == "HEALTHY" for t in survivors)
+          web = ecs.describe_services(cluster=cluster, services=[stage_web])["services"][0]
+          assert (web["desiredCount"], web["runningCount"], web["pendingCount"]) == (2, 2, 0)
+          assert len(web["deployments"]) == 1 and web["deployments"][0].get("rolloutState") == "COMPLETED"
+          d = web["deploymentConfiguration"]
+          print("DEPLOYMENT_CONTROLS:", web["deploymentController"]["type"], d.get("strategy", "ROLLING"),
+                d.get("minimumHealthyPercent"), d.get("maximumPercent"))
+          print("WEB_NETWORK_MODE:", ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]["networkMode"])
+          keep_web, = [t for t in survivors if t["group"] == "service:"+stage_web]
+          assert web["loadBalancers"]
+          for route in web["loadBalancers"]:
+              tg = route["targetGroupArn"]
+              g, = lb.describe_target_groups(TargetGroupArns=[tg])["TargetGroups"]
+              candidates = {survivor["ec2InstanceId"]}
+              for attachment in keep_web.get("attachments", []):
+                  candidates.update(x["value"] for x in attachment.get("details", []) if x["name"] == "privateIPv4Address")
+              for c in keep_web["containers"]:
+                  candidates.update(n["privateIpv4Address"] for n in c.get("networkInterfaces", []) if n.get("privateIpv4Address"))
+              rows = lb.describe_target_health(TargetGroupArn=tg)["TargetHealthDescriptions"]
+              if not any(r["Target"]["Id"] in candidates and r["TargetHealth"]["State"] == "healthy" for r in rows):
+                  print("TARGETS_HEALTH:", g["TargetType"], [r["TargetHealth"]["State"] for r in rows])
+                  raise SystemExit("Blocked: no healthy target specifically on the surviving host")
+              print("SURVIVOR_TARGET_HEALTHY:", g["TargetType"])
+          with urllib.request.urlopen("https://16.171.164.5/health/live/", timeout=12) as page:
+              assert page.status == 200 and page.geturl() == "https://16.171.164.5/health/live/"
+          print("STAGING_HTTPS_BASELINE_200")
+          checks = [
+              ("stop", ec2.stop_instances, {"InstanceIds":[i["InstanceId"]]}),
+              ("start", ec2.start_instances, {"InstanceIds":[i["InstanceId"]]}),
+              ("modify_to_large", ec2.modify_instance_attribute, {"InstanceId":i["InstanceId"],"InstanceType":{"Value":"t4g.large"}}),
+              ("modify_rollback", ec2.modify_instance_attribute, {"InstanceId":i["InstanceId"],"InstanceType":{"Value":"t4g.small"}}),
+          ]
+          denies = []
+          for name, call, kwargs in checks:
+              try:
+                  call(DryRun=True, **kwargs)
+              except ClientError as e:
+                  code = e.response["Error"]["Code"]
+                  print("EC2_DRY_RUN:", name, code)
+                  if code != "DryRunOperation":
+                      denies.append(name)
+              else:
+                  raise SystemExit("Unexpected EC2 dry-run response; stop")
+
+          if denies:
+              raise SystemExit("Blocked: EC2 dry-run did not authorize all resize and rollback operations")
+          assert web["deploymentController"]["type"] == "ECS" and d.get("strategy", "ROLLING") == "ROLLING"
+          assert (d["minimumHealthyPercent"], d["maximumPercent"]) == (100, 200)
+          assert [c["type"] for c in web["placementConstraints"]] == ["distinctInstance"]
+
+          ec2_id = i["InstanceId"]
+          target_arn = target["containerInstanceArn"]
+          survivor_arn = survivor["containerInstanceArn"]
+          initial_task_rev = web["taskDefinition"]
+          survivor_task_ids = {t["taskArn"] for t in survivors}
+          changed_maintenance = False
+          drain_attempted = False
+          ec2_stop_attempted = False
+
+          def wait(label, timeout, predicate, interval=6):
+              end = time.monotonic() + timeout
+              while time.monotonic() < end:
+                  value = predicate()
+                  if value:
+                      return value
+                  time.sleep(interval)
+              raise RuntimeError("Timed out: " + label)
+
+          def health_url():
+              with urllib.request.urlopen("https://16.171.164.5/health/live/", timeout=10) as p:
+                  assert p.status == 200 and p.geturl() == "https://16.171.164.5/health/live/"
+
+          def require_survivor():
+              found = ecs.describe_tasks(cluster=cluster, tasks=sorted(survivor_task_ids))
+              assert not found["failures"] and len(found["tasks"]) == 2
+              assert all(t["lastStatus"] == "RUNNING" and t["healthStatus"] == "HEALTHY"
+                         and t["containerInstanceArn"] == survivor_arn for t in found["tasks"])
+              for route in web["loadBalancers"]:
+                  rows = lb.describe_target_health(TargetGroupArn=route["targetGroupArn"])["TargetHealthDescriptions"]
+                  assert any(r["Target"]["Id"] in candidates_by_group[route["targetGroupArn"]]
+                             and r["TargetHealth"]["State"] == "healthy" for r in rows)
+              health_url()
+
+          def live_service():
+              svc, = ecs.describe_services(cluster=cluster, services=[stage_web])["services"]
+              assert svc["taskDefinition"] == initial_task_rev and svc["desiredCount"] == 2
+              return svc
+
+          def set_minimum(percent):
+              svc = live_service()
+              current = svc["deploymentConfiguration"]
+              if current["minimumHealthyPercent"] == percent:
+                  return
+              assert current["minimumHealthyPercent"] in (50, 100) and current["maximumPercent"] == 200
+              assert current.get("strategy", "ROLLING") == "ROLLING"
+              # Send only the supported fields present on this exact service and preserve its options.
+              shape = ecs.meta.service_model.operation_model("UpdateService").input_shape.members["deploymentConfiguration"]
+              config = {k: v for k, v in current.items() if k in shape.members}
+              config["minimumHealthyPercent"] = percent
+              result = ecs.update_service(cluster=cluster, service=stage_web, deploymentConfiguration=config)["service"]
+              assert result["deploymentConfiguration"]["minimumHealthyPercent"] == percent
+              assert result["taskDefinition"] == initial_task_rev and result["desiredCount"] == 2
+
+          def ec2_instance():
+              records = ec2.describe_instances(InstanceIds=[ec2_id])
+              result, = [n for r in records["Reservations"] for n in r["Instances"]]
+              return result
+
+          def put_state(arn, status):
+              response = ecs.update_container_instances_state(cluster=cluster, containerInstances=[arn], status=status)
+              assert not response["failures"] and len(response["containerInstances"]) == 1
+              assert response["containerInstances"][0]["status"] == status
+
+          def drained():
+              require_survivor()
+              # Must not stop the EC2 instance while the known task, or any other task, is still present.
+              state, = ecs.describe_container_instances(cluster=cluster, containerInstances=[target_arn])["containerInstances"]
+              active = listing("list_tasks", "taskArns", containerInstance=target_arn, desiredStatus="RUNNING")
+              return state["runningTasksCount"] == 0 and state["pendingTasksCount"] == 0 and not active
+
+          def host_after_boot():
+              arns = list(set(listing("list_container_instances", "containerInstanceArns", status="ACTIVE")
+                      + listing("list_container_instances", "containerInstanceArns", status="DRAINING")))
+              arns = [a for a in arns if a != survivor_arn]
+              if not arns:
+                  return None
+              result = ecs.describe_container_instances(cluster=cluster, containerInstances=arns)["containerInstances"]
+              ready = [h for h in result if h["ec2InstanceId"] == ec2_id and h["agentConnected"]]
+              if len(ready) == 1:
+                  return ready[0]
+              return None
+
+          def restore_host_to_service(size):
+              assert ec2_instance()["InstanceType"] == size
+              host = wait("ECS agent reconnect", 180, host_after_boot)
+              memory = next(x["integerValue"] for x in host["registeredResources"] if x["name"] == "MEMORY")
+              assert size != "t4g.large" or memory >= 7000
+              if host["status"] == "DRAINING":
+                  put_state(host["containerInstanceArn"], "ACTIVE")
+              else:
+                  assert host["status"] == "ACTIVE"
+              set_minimum(100)
+              def two_healthy():
+                  require_survivor()
+                  svc = live_service()
+                  if (svc["runningCount"],svc["pendingCount"]) != (2, 0):
+                      return False
+                  arns = listing("list_tasks", "taskArns", serviceName=stage_web, desiredStatus="RUNNING")
+                  if len(arns) != 2:
+                      return False
+                  details = ecs.describe_tasks(cluster=cluster, tasks=arns)
+                  if details["failures"]:
+                      return False
+                  assert all(t["taskDefinitionArn"] == initial_task_rev for t in details["tasks"])
+                  if {t["containerInstanceArn"] for t in details["tasks"]} != {survivor_arn, host["containerInstanceArn"]}:
+                      return False
+                  if not all(t["lastStatus"] == "RUNNING" and t["healthStatus"] == "HEALTHY" for t in details["tasks"]):
+                      return False
+                  new_web, = [t for t in details["tasks"] if t["containerInstanceArn"] == host["containerInstanceArn"]]
+                  new_addresses = {v["value"] for a in new_web.get("attachments", []) for v in a.get("details", [])
+                                   if v["name"] == "privateIPv4Address"}
+                  for route in web["loadBalancers"]:
+                      rows = lb.describe_target_health(TargetGroupArn=route["targetGroupArn"])["TargetHealthDescriptions"]
+                      if not any(r["Target"]["Id"] in new_addresses and r["TargetHealth"]["State"] == "healthy" for r in rows):
+                          return False
+                  return True
+              wait("two healthy web replicas on separate hosts and ALB healthy", 300, two_healthy)
+              assert live_service()["deploymentConfiguration"]["minimumHealthyPercent"] == 100
+              print("HEALTHY_WEB_REPLICAS:", 2, "scheduler_and_worker_tasks_unchanged", True)
+              print("ECS_REGISTERED_MEMORY_MIB:", memory)
+
+          def state_is(wanted):
+              return ec2_instance()["State"]["Name"] == wanted
+
+          def roll_back():
+              print("ROLLBACK_STARTED")
+              if ec2_stop_attempted:
+                  here = ec2_instance()
+                  if here["State"]["Name"] in ("pending", "stopping"):
+                      here = wait("EC2 stable before rollback", 150,
+                          lambda: (v if (v := ec2_instance())["State"]["Name"] in ("running", "stopped") else None))
+                  if here["InstanceType"] != "t4g.small":
+                      if here["State"]["Name"] == "running":
+                          # A replacement replica may already be present on this host.
+                          h = host_after_boot()
+                          if h and h["runningTasksCount"]:
+                              set_minimum(50)
+                              put_state(h["containerInstanceArn"], "DRAINING")
+                              deadline = time.monotonic() + 150
+                              while time.monotonic() < deadline:
+                                  now = host_after_boot()
+                                  if now and now["runningTasksCount"] == 0 and now["pendingTasksCount"] == 0:
+                                      break
+                                  time.sleep(6)
+                              else:
+                                  raise RuntimeError("Rollback needs attention: resized host did not drain")
+                          ec2.stop_instances(InstanceIds=[ec2_id])
+                          wait("EC2 stop for rollback", 150, lambda: state_is("stopped"))
+                      ec2.modify_instance_attribute(InstanceId=ec2_id, InstanceType={"Value":"t4g.small"})
+                  if state_is("stopped"):
+                      ec2.start_instances(InstanceIds=[ec2_id])
+                  wait("EC2 running after rollback", 180, lambda: state_is("running"))
+              if drain_attempted or changed_maintenance:
+                  restore_host_to_service("t4g.small")
+              print("ROLLBACK_VERIFIED")
+
+          # Store the baseline target addresses, not task credentials.
+          surviving_ips = {x["value"] for a in keep_web.get("attachments", []) for x in a.get("details", [])
+                           if x["name"] == "privateIPv4Address"}
+          assert surviving_ips
+          candidates_by_group = {r["targetGroupArn"]: surviving_ips for r in web["loadBalancers"]}
+          def interrupt(signum, frame):
+              raise RuntimeError("Resize canceled; attempt rollback")
+          signal.signal(signal.SIGTERM, interrupt)
+          signal.signal(signal.SIGINT, interrupt)
+
+          try:
+              require_survivor()
+              changed_maintenance = True
+              set_minimum(50)
+              drain_attempted = True
+              put_state(target_arn, "DRAINING")
+              wait("one staging web task drained safely", 210, drained)
+              print("TARGET_DRAINED_AND_SURVIVOR_HEALTHY")
+              ec2_stop_attempted = True
+              ec2.stop_instances(InstanceIds=[ec2_id])
+              wait("existing EC2 host stopped", 150, lambda: state_is("stopped"))
+              ec2.modify_instance_attribute(InstanceId=ec2_id, InstanceType={"Value":"t4g.large"})
+              assert ec2_instance()["InstanceType"] == "t4g.large"
+              ec2.start_instances(InstanceIds=[ec2_id])
+              wait("existing EC2 host running after resize", 180, lambda: state_is("running"))
+              restore_host_to_service("t4g.large")
+          except BaseException as error:
+              print("RESIZE_NOT_CONFIRMED:", type(error).__name__)
+              try:
+                  roll_back()
+              except Exception as rollback_error:
+                  print("ROLLBACK_INCOMPLETE:", type(rollback_error).__name__)
+                  try:
+                      if changed_maintenance:
+                          set_minimum(100)
+                  except Exception:
+                      print("RESTORE_MINIMUM_HEALTHY_PERCENT_FAILED")
+                  raise
+              raise
+          print("SUCCESS: same staging host resized from t4g.small to t4g.large; original web revision and service settings restored")
+          print("NO_NEW_HOST_NO_PRODUCTION_CHANGE_NO_AIRFLOW_DEPLOYMENT")
+          PY
