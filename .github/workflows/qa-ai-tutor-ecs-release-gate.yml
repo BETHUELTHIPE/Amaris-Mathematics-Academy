@@ -56,7 +56,7 @@ jobs:
       CSP_REPORT_ONLY: 'true'
     steps:
       - uses: actions/checkout@v4
-        with: {path: web, ref: 38bcba7716ef80084426003b934e51ee6b3995db, persist-credentials: false}
+        with: {path: web, ref: "${{ github.sha }}", persist-credentials: false}
       - uses: actions/checkout@v4
         with: {path: api, ref: eb69291dbf45587216c51243091db1243bc13a82}
       - uses: actions/setup-node@v4
@@ -76,7 +76,7 @@ jobs:
           cd web/frontend
           npm ci --include=dev
           node --experimental-strip-types --test e2e/private_upstream.test.mts
-          node --test tests/math-tutor-presence.test.mjs
+          node --test tests/math-tutor-presence.test.mjs tests/math-media-auth.test.mjs
           npm run typecheck
       - name: Test real app-to-app calls in loopback network and disposable data only
         run: |
@@ -107,7 +107,7 @@ jobs:
       matrix:
         include:
           - {layer: backend, sha: eb69291dbf45587216c51243091db1243bc13a82, dockerfile: backend/Dockerfile, context: backend, port: 8000, health: /health/live/}
-          - {layer: frontend, sha: 38bcba7716ef80084426003b934e51ee6b3995db, dockerfile: deploy/aws/frontend.Dockerfile, context: frontend, port: 3000, health: /health/ready/}
+          - {layer: frontend, sha: "${{ github.sha }}", dockerfile: deploy/aws/frontend.Dockerfile, context: frontend, port: 3000, health: /health/ready/}
     env:
       TARGET_SHA: ${{ matrix.sha }}
       TARGET_LAYER: ${{ matrix.layer }}

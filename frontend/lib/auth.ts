@@ -64,6 +64,23 @@ export const getVerifiedStudentAccessToken = cache(async (): Promise<string | nu
   return data.session.access_token || null;
 });
 
+/**
+ * A byte-range request needs one request-local token snapshot. Use getSession
+ * only to load the candidate token; the Auth server verifies that exact token
+ * before this code accepts the identity. Django independently verifies paid
+ * access and file ownership on the upstream request.
+ */
+export async function getVerifiedStudentMediaToken(): Promise<string | null> {
+  if (!getSupabaseConfig()) return null;
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase.auth.getSession();
+  const session = data.session;
+  if (error || !session?.access_token || !session.user?.id) return null;
+  const { data: current, error: lookupError } = await supabase.auth.getUser(session.access_token);
+  if (lookupError || current.user?.id !== session.user.id || !current.user.email_confirmed_at) return null;
+  return session.access_token;
+}
+
 export async function requireVerifiedStudent(
   returnTo = "/dashboard",
 ): Promise<StudentIdentity> {
