@@ -1,0 +1,87 @@
+name: Check reusable private DNS and staging network paths without creating resources
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-monitor-private-addressing-options.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-monitor-addressing-readback, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Inspect existing private service discovery and approved host port boundaries
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/private-network"
+          "$RUNNER_TEMP/private-network/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/private-network/bin/python" -u - <<'PY'
+          import boto3,ipaddress
+          from botocore.exceptions import ClientError
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def aws(n):return boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,sd,r53=(aws(n) for n in ("ecs","ec2","servicediscovery","route53"))
+          names=["amaris-web-staging-stateless","amaris-staging-airflow-private","amaris-staging-singleton-jobs"]
+          svcs=ecs.describe_services(cluster=cluster,services=names)["services"]
+          assert len(svcs)==3
+          groups={s["serviceName"]:s["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"] for s in svcs}
+          records=ec2.describe_security_groups(GroupIds=sorted({g for a in groups.values() for g in a}))["SecurityGroups"]
+          vpc,={r["VpcId"] for r in records}
+          for s in svcs:
+              print("EXISTING_PRIVATE_DISCOVERY_FOR_SERVICE",s["serviceName"],bool(s.get("serviceRegistries")),bool(s.get("serviceConnectConfiguration",{}).get("enabled")))
+          try:
+              candidates=[n for pg in sd.get_paginator("list_namespaces").paginate(Filters=[{"Name":"TYPE","Values":["DNS_PRIVATE"],"Condition":"EQ"}]) for n in pg["Namespaces"] if "stag" in n["Name"].lower()]
+              verified=0
+              for n in candidates:
+                  zone=n.get("Properties",{}).get("DnsProperties",{}).get("HostedZoneId")
+                  if not zone:continue
+                  z=r53.get_hosted_zone(Id=zone)
+                  if z.get("HostedZone",{}).get("Config",{}).get("PrivateZone") and any(v["VPCId"]==vpc and v["VPCRegion"]==region for v in z.get("VPCs",[])):
+                      verified+=1
+              print("REUSABLE_STAGING_PRIVATE_DNS_NAMESPACES",verified)
+          except ClientError as e:
+              print("PRIVATE_DNS_LOOKUP_CANNOT_BE_VERIFIED",e.response["Error"]["Code"])
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          ports=(3000,9090,5555,8443)
+          for h in hosts:
+              item,=[i for row in ec2.describe_instances(InstanceIds=[h["ec2InstanceId"]])["Reservations"] for i in row["Instances"]]
+              if item["InstanceType"]!="t4g.xlarge" or not h["agentConnected"]:continue
+              rules=ec2.describe_security_groups(GroupIds=[g["GroupId"] for g in item["SecurityGroups"]])["SecurityGroups"]
+              ranges={p:0 for p in ports}
+              for group in rules:
+                  for perm in group["IpPermissions"]:
+                      exposed=sum(1 for r in perm.get("IpRanges",[]) if not ipaddress.IPv4Network(r["CidrIp"]).subnet_of(ipaddress.IPv4Network("10.0.0.0/8")))
+                      exposed+=len(perm.get("Ipv6Ranges",[]))+len(perm.get("PrefixListIds",[]))
+                      for p in ports:
+                          if perm["IpProtocol"]=="-1" or (perm["IpProtocol"]=="tcp" and perm.get("FromPort",0)<=p<=perm.get("ToPort",0)):
+                              ranges[p]+=exposed
+              print("APPROVED_HOST_NATIVE_PORT_INGRESS_CONSERVATIVE",bool(item.get("PublicIpAddress")),ranges)
+          PY
