@@ -49,10 +49,12 @@ jobs:
           s,=e.describe_services(cluster=cluster,services=[svc])["services"]
           print("CURRENT_REVISION_AND_COUNTS:",s["taskDefinition"].rsplit("/",1)[1],[s["desiredCount"],s["runningCount"],s["pendingCount"]])
           print("BAKE_TIME_MINUTES:",s["deploymentConfiguration"].get("bakeTimeInMinutes"))
+          for hook in s["deploymentConfiguration"].get("lifecycleHooks",[]):
+              print("CONFIGURED_HOOK:",hook.get("lifecycleStages"),hook.get("hookDetails"),hook.get("hookType"))
           d=e.list_service_deployments(cluster=cluster,service=svc,maxResults=5)["serviceDeployments"]
           for j in e.describe_service_deployments(serviceDeploymentArns=[v["serviceDeploymentArn"] for v in d[:2]])["serviceDeployments"]:
               b=j.get("deploymentConfiguration",{}).get("bakeTimeInMinutes")
-              print("LATEST_DEPLOYMENT:",j["status"],j.get("lifecycleStage"),str(j.get("startedAt")),b)
+              print("LATEST_DEPLOYMENT:",j["status"],j.get("lifecycleStage"),str(j.get("startedAt")),b,j.get("statusReason",""))
           for url in ("https://16.171.164.5/health/live/","https://51.20.206.175/health/live/"):
               with urllib.request.urlopen(url,timeout=10) as r:
                   print("HTTPS_HEALTH:",r.status,r.geturl()==url)
