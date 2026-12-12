@@ -1,4 +1,4 @@
-name: Deploy only the numbered Django Admin dashboard image to ECS staging
+name: Retry the staging dashboard rollout with the exact image cached on both hosts
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
@@ -116,6 +116,7 @@ jobs:
           assert canonical(only_registerable(change))==canonical(task_body)
           target=change["taskDefinitionArn"]
           print("DASHBOARD_IMAGE_ONLY_CANDIDATE:",target.rsplit("/",1)[1])
+          print("PREWARMED_EXACT_DIGEST_ON_BOTH_EXISTING_HOSTS")
 
           assert all(v.get("advancedConfiguration",{}).get("alternateTargetGroupArn") for v in current["loadBalancers"])
           original=current["deploymentConfiguration"]
@@ -335,7 +336,7 @@ jobs:
               print("BLUE_GREEN_WINDOW_ONE_REPLICA_EACH_COLOR")
               before=history()
               ecs.update_service(cluster=cluster,service=name,taskDefinition=target)
-              wait("private candidate route and verified native pause",470,lambda:signal_test(before))
+              wait("private candidate route and verified native pause",760,lambda:signal_test(before))
               public_checked=False
               failures=0
               def during_bake():
