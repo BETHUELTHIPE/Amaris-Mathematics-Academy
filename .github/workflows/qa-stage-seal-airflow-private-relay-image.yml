@@ -34,7 +34,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Seal a fresh Alpine Nginx candidate and reject high or critical findings
+      - name: Seal the exact non-root Airflow relay and reject high or critical findings
         run: |
           set -euo pipefail
           test "$(aws sts get-caller-identity --query Account --output text)" = '110156539003'
