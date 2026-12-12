@@ -132,30 +132,40 @@ jobs:
               raise SystemExit(0)
           total=0
           persistence=[]
-          for leaf in ("config","data"):
-              src=data/leaf
-              assert src.is_dir() and not src.is_symlink()
-              for p in src.rglob("*"):
-                  mode=p.lstat().st_mode
-                  if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                      raise ValueError("Unsupported special file in broker state")
-                  if stat.S_ISREG(mode):
-                      size=p.stat().st_size
-                      total+=size
-                      if leaf=="data" and p.suffix in (".rdb",".aof",".manifest"):
-                          persistence.append((p.relative_to(src),size))
+          source=(data/"data").resolve()
+          assert source.is_dir() and source.is_relative_to(root)
+          for p in source.rglob("*"):
+              if p.suffix not in (".rdb",".aof",".manifest"):continue
+              recognized=p.resolve()
+              assert recognized.is_file() and recognized.is_relative_to(source)
+              relative=p.relative_to(source)
+              assert all(re.fullmatch(r"[A-Za-z0-9_.-]+",str(part)) for part in relative.parts)
+              size=recognized.stat().st_size
+              total+=size
+              persistence.append((relative,recognized,size))
           assert persistence and total<5*1024**3 and shutil.disk_usage(parent).free>total+3*1024**3
           staging=Path(tempfile.mkdtemp(prefix=".broker-copy-",dir=parent))
           try:
               os.chmod(staging,0o700)
-              for leaf in ("config","data"):
-                  subprocess.run(["cp","-a","--",str(data/leaf),str(staging/leaf)],check=True)
-              # Integrity-check files only. No keys, payloads or credentials are logged.
+              directory=staging/"data"
+              directory.mkdir()
+              owner=source.stat()
+              os.chown(directory,owner.st_uid,owner.st_gid)
+              # Only preserve database files. Do not copy the retired TLS private keys or host settings.
               def sha(p):
                   with p.open("rb") as stream:return hashlib.file_digest(stream,"sha256").digest()
-              for relative,expected in persistence:
-                  copy=staging/"data"/relative
-                  assert copy.stat().st_size==expected and sha(data/"data"/relative)==sha(copy)
+              for relative,original,expected in persistence:
+                  copy=directory/relative
+                  copy.parent.mkdir(parents=True,exist_ok=True)
+                  for ancestor in copy.parents:
+                      if ancestor==directory:break
+                      old_dir=source/ancestor.relative_to(directory)
+                      oldstat=old_dir.stat()
+                      os.chown(ancestor,oldstat.st_uid,oldstat.st_gid)
+                  shutil.copy2(original,copy)
+                  file_owner=original.stat()
+                  os.chown(copy,file_owner.st_uid,file_owner.st_gid)
+                  assert copy.stat().st_size==expected and sha(original)==sha(copy)
               (staging/marker).write_text("verified staged broker state copy; do not start from this directory\n")
               staging.rename(target)
               print("BROKER_STATE_PRIVATE_COPY_READY",total,"bytes",len(persistence),"persistence files hash verified")
@@ -172,7 +182,13 @@ jobs:
               out=wait("private copy SSM timeout",330,result)
               for row in out["StandardOutputContent"].splitlines():
                   if row.startswith(("BROKER_STATE_PRIVATE_COPY_READY","BROKER_STATE_PRIVATE_COPY_ALREADY_PRESENT")):print(row)
-              assert out["Status"]=="Success","Read-only attachment or Docker metadata check failed"
+              if out["Status"]!="Success":
+                  error=out.get("StandardErrorContent","")
+                  import re
+                  frames=re.findall(r'File "<stdin>", line (\d+)',error)
+                  print("BROKER_COPY_FAILURE_CATEGORY",out.get("ResponseCode"),frames,
+                        [k for k in ("AssertionError","PermissionError","ValueError","No such file","unknown filesystem","device","mount") if k in error])
+              assert out["Status"]=="Success","Scoped broker persistence copy failed"
           finally:
               try:
                   if attach and copy and status()["Attachments"]:
