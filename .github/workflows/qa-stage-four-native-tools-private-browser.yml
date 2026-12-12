@@ -100,7 +100,7 @@ jobs:
             sleep 6
           done
           exit 1
-      - name: Verify the native Airflow shell and DAG data with the exact revision 4 Viewer session
+      - name: Verify the native Airflow sign-in is discoverable from Django Admin on exact revision 4
         run: |
           set -euo pipefail
           umask 077
