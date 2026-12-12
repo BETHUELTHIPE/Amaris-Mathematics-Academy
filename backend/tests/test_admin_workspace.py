@@ -133,7 +133,7 @@ class WorkspaceBrowserTests(LiveServerTestCase):
                         page.goto(root+reverse(route))
                         if not page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"):
                             culprits=page.evaluate("""() => [...document.querySelectorAll("body *")]
-                                .map(e => [e.tagName, String(e.className).slice(0,80), Math.round(e.getBoundingClientRect().right), e.scrollWidth])
+                                .map(e => [e.tagName, String(e.className).slice(0,80), Math.round(e.getBoundingClientRect().right), e.scrollWidth, e.parentElement?.className, e.parentElement?.parentElement?.className])
                                 .filter(r=>r[2]>innerWidth+2).sort((a,b)=>b[2]-a[2]).slice(0,12)""")
                             page.screenshot(path=str(output/f"overflow-{width}.png"))
                             self.fail((width,route,culprits))

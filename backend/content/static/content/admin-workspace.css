@@ -59,3 +59,11 @@ body .content-wrapper { background:var(--ama-bg); }
   .content-wrapper .content-header .breadcrumb-item { min-width:0; max-width:100%; overflow-wrap:anywhere; }
   .content-wrapper .content-header .col-sm-6 { flex:0 0 100%; max-width:100%; }
 }
+
+/* Jazzmin uses .content-header in 3.x and .app-content-header in newer layouts. */
+@media (max-width:767px) {
+  body :is(.content-header,.app-content-header) .row { display:flex; flex-direction:column; align-items:stretch!important; }
+  body :is(.content-header,.app-content-header) .row > div { flex:0 0 100%; width:100%; max-width:100%; min-width:0; }
+  body ol.breadcrumb { width:auto; max-width:100%; float:none!important; justify-content:flex-start; flex-wrap:wrap; padding-inline:0; margin-inline:0; }
+  body ol.breadcrumb li { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+}
