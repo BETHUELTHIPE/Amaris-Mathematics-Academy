@@ -1,0 +1,108 @@
+name: Verify Airflow capacity and RDS TLS path on the existing private ECS host
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-existing-private-host-rds-tls.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Read the exact staging host's headroom and verify encrypted RDS connectivity without credentials
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-tls"
+          "$RUNNER_TEMP/airflow-tls/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-tls/bin/python" -I -u - <<'PY'
+          import base64,boto3,re,time,shlex,urllib.request
+          region="eu-north-1"
+          def svc(name):return boto3.client(name,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]=="110156539003"
+          ec2,ecs,rds,ssm=(svc(x) for x in ("ec2","ecs","rds","ssm"))
+          cluster="amaris-ecs-staging"
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:53")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          nodes=ec2.describe_instances(Filters=[
+            {"Name":"tag:AmarisReplacement","Values":["staging-private-16gib-20261212"]},
+            {"Name":"instance-state-name","Values":["running"]}])["Reservations"]
+          host,=[v for r in nodes for v in r["Instances"]]
+          assert host["InstanceType"]=="t4g.xlarge" and not host.get("PublicIpAddress")
+          ids=[v for page in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE") for v in page["containerInstanceArns"]]
+          n,=[v for v in ecs.describe_container_instances(cluster=cluster,containerInstances=ids)["containerInstances"] if v["ec2InstanceId"]==host["InstanceId"]]
+          assert n["agentConnected"]
+          available={v["name"]:v.get("integerValue") for v in n["remainingResources"]}
+          print("ECS_AVAILABLE:",available.get("MEMORY"),"MiB",available.get("CPU"),"CPU units")
+          db,=[x for p in rds.get_paginator("describe_db_instances").paginate() for x in p["DBInstances"]
+               if "amaris" in x["DBInstanceIdentifier"].lower() and "staging" in x["DBInstanceIdentifier"].lower()
+               and x["DBSubnetGroup"]["VpcId"]==host["VpcId"] and x["Engine"]=="postgres"]
+          assert db["DBInstanceStatus"]=="available" and not db["PubliclyAccessible"] and db["StorageEncrypted"]
+          assert db["BackupRetentionPeriod"]>=7 and db["Endpoint"]["Port"]==5432
+          endpoint=db["Endpoint"]["Address"]
+          assert re.fullmatch(r"[a-z0-9.-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+          with urllib.request.urlopen("https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem",timeout=12) as response:
+              data=response.read(60000)
+          assert b"BEGIN CERTIFICATE" in data and len(data)<60000
+          cert=base64.b64encode(data).decode()
+          shell=r"""
+          set -eu
+          cert=$(mktemp)
+          result=$(mktemp)
+          trap 'rm -f "$cert" "$result"' EXIT
+          printf '%s' __CERT__ | base64 -d > "$cert"
+          awk '/^MemAvailable:/ {printf "HOST_LINUX_AVAILABLE_MIB: %d\n",$2/1024}' /proc/meminfo
+          if timeout 12 openssl s_client -starttls postgres -connect __TARGET__:5432 -servername __TARGET__ -CAfile "$cert" \
+              -verify_hostname __TARGET__ -verify_return_error -brief </dev/null >"$result" 2>&1 && grep -q 'Verification: OK' "$result"; then
+              echo 'RDS_PRIVATE_TLS_HOSTNAME_VERIFIED'
+          else
+              if grep -qiE 'timed out|no route|refused' "$result"; then
+                  echo 'RDS_CONNECTIVITY_NOT_AVAILABLE_FROM_PRIVATE_ECS_HOST'
+              else
+                  echo 'RDS_TLS_CONNECTION_NOT_VERIFIED'
+              fi
+          fi
+          """.replace("__CERT__",shlex.quote(cert)).replace("__TARGET__",shlex.quote(endpoint))
+          target=host["InstanceId"]
+          command=ssm.send_command(InstanceIds=[target],DocumentName="AWS-RunShellScript",TimeoutSeconds=35,
+               Parameters={"commands":[shell],"executionTimeout":["25"]},Comment="Read private staging RAM and verify RDS PostgreSQL TLS without credentials")["Command"]["CommandId"]
+          for _ in range(20):
+              try: ans=ssm.get_command_invocation(CommandId=command,InstanceId=target)
+              except ssm.exceptions.InvocationDoesNotExist:
+                  time.sleep(2);continue
+              if ans["Status"] in ("Pending","InProgress","Delayed"):
+                  time.sleep(2);continue
+              assert ans["Status"]=="Success","Private host probe did not complete"
+              for line in ans["StandardOutputContent"].splitlines():
+                  if line.startswith(("RDS_","HOST_LINUX_AVAILABLE_MIB:")):print(line)
+              assert "RDS_PRIVATE_TLS_HOSTNAME_VERIFIED" in ans["StandardOutputContent"]
+              break
+          else:raise SystemExit("Private host probe timed out")
+          print("NO_DB_CREDENTIAL_READ_OR_PROVISIONING_CHANGE")
+          PY
