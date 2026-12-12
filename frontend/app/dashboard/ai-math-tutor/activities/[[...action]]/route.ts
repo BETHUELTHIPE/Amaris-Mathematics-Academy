@@ -13,7 +13,7 @@ async function forward(request: Request, context: Context) {
   const { action = [] } = await context.params;
   const tail = action.join("/");
   const pdf = method === "GET" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/pdf$/i.test(tail);
-  if ((method === "GET" && tail && !pdf) || (method === "POST" && !["", "mark", "corrections", "review"].includes(tail))) return error("Not found.", 404);
+  if ((method === "GET" && tail && !pdf) || (method === "POST" && !["", "writing", "submission", "mark", "corrections", "review"].includes(tail))) return error("Not found.", 404);
   try {
     if (method === "POST") {
       const expected = new URL(request.url);
