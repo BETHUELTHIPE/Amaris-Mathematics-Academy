@@ -50,7 +50,7 @@ jobs:
           ecs,ssm=(boto3.client(s,region_name=region) for s in ("ecs","ssm"))
           ids=ecs.list_tasks(cluster=cluster,serviceName="amaris-web-staging-stateless",desiredStatus="RUNNING")["taskArns"]
           all=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
-          rows=[t for t in all if t["taskDefinitionArn"].endswith("/amaris-ecs-staging-alb-web:51") and t["healthStatus"]=="HEALTHY"]
+          rows=[t for t in all if t["taskDefinitionArn"].endswith("/amaris-ecs-staging-alb-web:52") and t["healthStatus"]=="HEALTHY"]
           assert rows,"No healthy exact candidate available to inspect"
           t=rows[0]
           c,=[x for x in t["containers"] if x["name"]=="backend" and x["lastStatus"]=="RUNNING"]
