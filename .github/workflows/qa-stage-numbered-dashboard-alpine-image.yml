@@ -77,9 +77,10 @@ jobs:
           DOCKER
           docker build --build-arg BASE="$base" -t amaris-workflow-admin:sealed -f "$scratch/Dockerfile" backend
           docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=false amaris-workflow-admin:sealed /app/manage.py check
-          docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=false amaris-workflow-admin:sealed /app/manage.py collectstatic --noinput >/dev/null
-          docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true amaris-workflow-admin:sealed /app/manage.py test \
-            tests.test_airflow_admin_launch tests.test_monitoring_admin content.test_student_workflow_admin content.test_tutor_workflow_admin --verbosity 1
+          docker run --rm --network none --entrypoint /bin/sh -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=false amaris-workflow-admin:sealed -ec '
+            python /app/manage.py collectstatic --noinput >/dev/null
+            python /app/manage.py test tests.test_airflow_admin_launch tests.test_monitoring_admin content.test_student_workflow_admin content.test_tutor_workflow_admin --verbosity 1
+          '
           repo="$(cut -d/ -f2- <<<"$base" | cut -d@ -f1)"
           tag="workflow-admin-$(cut -c1-12 <<<"$GITHUB_SHA")-$GITHUB_RUN_ID"
           docker tag amaris-workflow-admin:sealed "$reg/$repo:$tag"
