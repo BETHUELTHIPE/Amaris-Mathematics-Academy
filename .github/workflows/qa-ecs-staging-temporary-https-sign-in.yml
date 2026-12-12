@@ -1,0 +1,95 @@
+name: Verify synthetic student sign-in over the temporary staging HTTPS address
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-temporary-https-sign-in.yml]
+permissions: {}
+jobs:
+  staging-sign-in:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    steps:
+      - name: Install Chromium automation
+        run: python -m pip install --quiet 'playwright==1.60.0'
+      - name: Compare old and new gateways with a disposable verified staging student
+        env:
+          QA_PUBLIC_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          CHROME="$(command -v google-chrome || command -v chromium)"
+          export CHROME
+          python -I -u - <<'PY'
+          import json, os, secrets, urllib.request, urllib.error, re
+          from urllib.parse import urlsplit
+          from playwright.sync_api import sync_playwright
+          urls=["https://16.171.164.5","https://51.20.206.175"]
+          project="atyhhjwwxgzeurnwayay"
+          auth=f"https://{project}.supabase.co/auth/v1"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(url, expected, headers=None, data=None, method="GET"):
+              h=dict(headers or {})
+              payload=None
+              if data is not None:
+                  payload=json.dumps(data).encode()
+                  h["Content-Type"]="application/json"
+              req=urllib.request.Request(url,headers=h,data=payload,method=method)
+              try:
+                  with opener.open(req,timeout=16) as r:
+                      content=r.read()
+                      assert r.status in expected,r.status
+                      return json.loads(content) if content else None
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError("Unexpected HTTP "+str(e.code)) from None
+          for host in urls:
+              with opener.open(host+"/login",timeout=15) as r:
+                  assert r.status==200 and r.geturl()==host+"/login"
+          api_keys=request(f"https://api.supabase.com/v1/projects/{project}/api-keys?reveal=true",{200},
+                      {"Authorization":"Bearer "+os.environ["SUPABASE_ACCESS_TOKEN"]})
+          key,=[x["api_key"] for x in api_keys if x.get("name")=="service_role" and x.get("api_key","").startswith("eyJ")]
+          admin={"apikey":key,"Authorization":"Bearer "+key}
+          email="ecs-ip-cutover-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]+"@amaris-payfast-qa.invalid"
+          password=secrets.token_urlsafe(32)+"!9aA"
+          new=request(auth+"/admin/users",{200,201},admin,
+                      {"email":email,"password":password,"email_confirm":True,
+                       "user_metadata":{"full_name":"Amaris staging probe"}},method="POST")
+          uid=new["id"]
+          assert re.fullmatch("[a-f0-9-]{36}",uid)
+          try:
+              request(auth+"/token?grant_type=password",{200},{"apikey":os.environ["QA_PUBLIC_KEY"]},
+                      {"email":email,"password":password},method="POST")
+              with sync_playwright() as pw:
+                  browser=pw.chromium.launch(executable_path=os.environ["CHROME"],args=["--no-sandbox"])
+                  try:
+                      for index,base in enumerate(urls):
+                          context=browser.new_context(viewport={"width":390,"height":844},ignore_https_errors=False)
+                          page=context.new_page()
+                          errors=[]
+                          page.on("response",lambda res:errors.append((urlsplit(res.url).path,res.status)) if res.status>=400 and urlsplit(res.url).netloc==urlsplit(base).netloc else None)
+                          try:
+                              page.goto(base+"/login?next=%2Fdashboard",wait_until="domcontentloaded",timeout=25000)
+                              page.locator('input[name="email"]').first.fill(email,timeout=10000)
+                              page.locator('input[name="password"]').fill(password,timeout=10000)
+                              page.get_by_role("button",name="Log in securely").click(timeout=10000)
+                              page.wait_for_url(lambda x:x.startswith(base+"/dashboard"),timeout=30000)
+                              page.get_by_text("Student workspace",exact=True).first.wait_for(timeout=15000)
+                              assert urlsplit(page.url).netloc==urlsplit(base).netloc
+                              assert any(c["name"].startswith("sb-") and "auth-token" in c["name"] and c["secure"]
+                                         for c in context.cookies(base))
+                              print("SYNTHETIC_SIGN_IN_AND_PRIVATE_DASHBOARD_PASS:", "NEW_HTTPS" if index else "ORIGINAL_HTTPS")
+                          except Exception:
+                              print("BROWSER_SIGN_IN_FAILED:", "NEW_HTTPS" if index else "ORIGINAL_HTTPS",
+                                    "path",urlsplit(page.url).path,"http_errors",errors[-8:])
+                              raise RuntimeError("Staging signed-in browser test did not pass") from None
+                          finally:
+                              context.close()
+                  finally:
+                      browser.close()
+          finally:
+              request(auth+"/admin/users/"+uid,{200,204},admin,method="DELETE")
+              print("DISPOSABLE_AUTH_USER_REMOVED; NO_EMAIL_OR_PAYMENT")
+          PY
