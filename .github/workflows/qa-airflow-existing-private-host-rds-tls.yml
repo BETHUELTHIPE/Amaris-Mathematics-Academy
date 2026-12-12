@@ -65,6 +65,17 @@ jobs:
                and x["DBSubnetGroup"]["VpcId"]==host["VpcId"] and x["Engine"]=="postgres"]
           assert db["DBInstanceStatus"]=="available" and not db["PubliclyAccessible"] and db["StorageEncrypted"]
           assert db["BackupRetentionPeriod"]>=7 and db["Endpoint"]["Port"]==5432
+          db_groups={x["VpcSecurityGroupId"] for x in db["VpcSecurityGroups"] if x["Status"]=="active"}
+          ec_groups={v["GroupId"] for v in host["SecurityGroups"]}
+          db_sg=ec2.describe_security_groups(GroupIds=sorted(db_groups))["SecurityGroups"]
+          perms=[rule for sg in db_sg for rule in sg["IpPermissions"] if rule.get("IpProtocol")=="-1"
+                 or rule.get("IpProtocol")=="tcp" and rule.get("FromPort",0)<=5432<=rule.get("ToPort",0)]
+          import ipaddress
+          source=ipaddress.ip_address(host["PrivateIpAddress"])
+          usable=sum(1 for r in perms if any(v["GroupId"] in ec_groups for v in r.get("UserIdGroupPairs",[]))
+                     or any(source in ipaddress.ip_network(v["CidrIp"]) for v in r.get("IpRanges",[])))
+          print("RDS_POSTGRES_INGRESS_SOURCE_MATCHES:",usable)
+          print("RDS_POSTGRES_INGRESS_RULE_COUNT:",len(perms))
           endpoint=db["Endpoint"]["Address"]
           assert re.fullmatch(r"[a-z0-9.-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
           with urllib.request.urlopen("https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem",timeout=12) as response:
@@ -78,14 +89,20 @@ jobs:
           trap 'rm -f "$cert" "$result"' EXIT
           printf '%s' __CERT__ | base64 -d > "$cert"
           awk '/^MemAvailable:/ {printf "HOST_LINUX_AVAILABLE_MIB: %d\n",$2/1024}' /proc/meminfo
-          if timeout 12 openssl s_client -starttls postgres -connect __TARGET__:5432 -servername __TARGET__ -CAfile "$cert" \
-              -verify_hostname __TARGET__ -verify_return_error -brief </dev/null >"$result" 2>&1 && grep -q 'Verification: OK' "$result"; then
+          set +e
+          timeout 12 openssl s_client -starttls postgres -connect __TARGET__:5432 -servername __TARGET__ -CAfile "$cert" \
+              -verify_hostname __TARGET__ -verify_return_error -brief </dev/null >"$result" 2>&1
+          rc=$?
+          set -e
+          if grep -q 'Verification: OK' "$result"; then
               echo 'RDS_PRIVATE_TLS_HOSTNAME_VERIFIED'
           else
-              if grep -qiE 'timed out|no route|refused' "$result"; then
+              if [ "$rc" -eq 124 ] || grep -qiE 'timed out|no route|refused' "$result"; then
                   echo 'RDS_CONNECTIVITY_NOT_AVAILABLE_FROM_PRIVATE_ECS_HOST'
               else
-                  echo 'RDS_TLS_CONNECTION_NOT_VERIFIED'
+                  echo "RDS_TLS_CONNECTION_NOT_VERIFIED openssl_exit=$rc"
+                  if grep -qiE 'unknown option|invalid command|unknown protocol' "$result"; then echo RDS_OPENSSL_POSTGRES_MODE_UNSUPPORTED; fi
+                  if grep -qiE 'verify error|certificate verify failed' "$result"; then echo RDS_CERTIFICATE_REJECTED; fi
               fi
           fi
           """.replace("__CERT__",shlex.quote(cert)).replace("__TARGET__",shlex.quote(endpoint))
