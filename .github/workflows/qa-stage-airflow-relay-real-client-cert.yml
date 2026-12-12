@@ -1,0 +1,132 @@
+name: Verify the real private Airflow relay accepts the exact staging gateway identity
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-airflow-relay-real-client-cert.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-staging-airflow-relay-real-cert, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read, actions: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Use the staging gateway's actual client-certificate role in a private inert test task
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/airflow-mtls-check"
+          "$RUNNER_TEMP/airflow-mtls-check/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/airflow-mtls-check/bin/python" -u - <<'PY'
+          import boto3,time,socket,ipaddress,re
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def cl(n):return boto3.client(n,region_name=region)
+          assert cl("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,logs=(cl(n) for n in ("ecs","ec2","logs"))
+          web="amaris-web-staging-stateless"
+          relay="amaris-staging-airflow-private-relay"
+          rows={s["serviceName"]:s for s in ecs.describe_services(cluster=cluster,services=[web,relay])["services"]}
+          assert rows[web]["taskDefinition"].endswith(":56") and rows[web]["runningCount"]==2 and rows[relay]["runningCount"]==1
+          t,=ecs.list_tasks(cluster=cluster,serviceName=relay,desiredStatus="RUNNING")["taskArns"]
+          relay_task,=ecs.describe_tasks(cluster=cluster,tasks=[t])["tasks"]
+          n,=ecs.describe_container_instances(cluster=cluster,containerInstances=[relay_task["containerInstanceArn"]])["containerInstances"]
+          host,=[i for r in ec2.describe_instances(InstanceIds=[n["ec2InstanceId"]])["Reservations"] for i in r["Instances"]]
+          ip=ipaddress.IPv4Address(host["PrivateIpAddress"])
+          assert ip.is_private and host["InstanceType"]=="t4g.xlarge"
+          defn=ecs.describe_task_definition(taskDefinition="amaris-staging-admin-native-monitoring-full-candidate:2")["taskDefinition"]
+          cms,=[c for c in defn["containerDefinitions"] if c["name"]=="cms"]
+          backend,=[c for c in defn["containerDefinitions"] if c["name"]=="backend"]
+          secrets=[s for s in cms["secrets"] if s["name"] in {"AMARIS_AIRFLOW_GATEWAY_CERT","AMARIS_AIRFLOW_GATEWAY_KEY","AMARIS_AIRFLOW_RELAY_CA"}]
+          assert len(secrets)==3 and all("/staging/airflow/private-ui-mtls/v1/" in s["valueFrom"] for s in secrets)
+          live=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
+          rows2=ecs.describe_tasks(cluster=cluster,tasks=live)["tasks"]
+          assert len(rows2)==2 and all(t["healthStatus"]=="HEALTHY" for t in rows2)
+          real,=[t for t in rows2 if t["containerInstanceArn"]==n["containerInstanceArn"]]
+          eni,=[{v["name"]:v["value"] for v in a["details"]} for a in real["attachments"] if a["type"]=="ElasticNetworkInterface"]
+          net=rows[web]["networkConfiguration"]["awsvpcConfiguration"]
+          assert eni["subnetId"] in net["subnets"]
+          probe=r"""
+          import http.client,os,socket,ssl,tempfile
+          from pathlib import Path
+          root="airflow-relay.staging.amaris.internal"
+          class Relay(http.client.HTTPSConnection):
+              def connect(self):
+                  raw=socket.create_connection(("__PRIVATE_IP__",8444),timeout=6)
+                  self.sock=self._context.wrap_socket(raw,server_hostname=root)
+          with tempfile.TemporaryDirectory() as d:
+              prefix=Path(d)
+              for k,f in (("AMARIS_AIRFLOW_GATEWAY_CERT","cert"),("AMARIS_AIRFLOW_GATEWAY_KEY","key"),("AMARIS_AIRFLOW_RELAY_CA","ca")):
+                  t=prefix/f
+                  t.write_text(os.environ[k])
+                  t.chmod(0o600)
+              secure=ssl.create_default_context(cafile=str(prefix/"ca"))
+              secure.load_cert_chain(str(prefix/"cert"),str(prefix/"key"))
+              for name,path in (("root","/airflow/"),("login","/airflow/auth/login/"),("api","/airflow/api/v2/dags?limit=1"),("execution","/airflow/execution/")):
+                  target=Relay(root,8444,context=secure,timeout=8)
+                  try:
+                      target.request("GET",path)
+                      with target.getresponse() as r:
+                          body=r.read(250000).lower()
+                          print("RELAY_REAL_CERT_HTTP_RESULT",name,r.status,b'password' in body,b'<form' in body,flush=True)
+                  finally:target.close()
+          """.replace("__PRIVATE_IP__",str(ip))
+          spec=run=None
+          try:
+              args={"name":"cms","image":backend["image"],"entryPoint":["python","-u"],"command":["-c",probe],"memory":128,"cpu":32,
+                    "essential":True,"secrets":secrets,"logConfiguration":cms["logConfiguration"]}
+              spec=ecs.register_task_definition(family="amaris-staging-native-airflow-mtls-canary",networkMode="awsvpc",
+                   executionRoleArn=defn["executionRoleArn"],runtimePlatform=defn["runtimePlatform"],
+                   requiresCompatibilities=["EC2"],containerDefinitions=[args])["taskDefinition"]["taskDefinitionArn"]
+              answer=ecs.start_task(cluster=cluster,taskDefinition=spec,containerInstances=[n["containerInstanceArn"]],
+                   networkConfiguration={"awsvpcConfiguration":{"subnets":[eni["subnetId"]],"securityGroups":net["securityGroups"],"assignPublicIp":"DISABLED"}},
+                   startedBy="staging-airflow-relay-client-canary")
+              assert not answer["failures"]
+              run,=[it["taskArn"] for it in answer["tasks"]]
+              for _ in range(50):
+                  r,=ecs.describe_tasks(cluster=cluster,tasks=[run])["tasks"]
+                  if r["lastStatus"]=="STOPPED":break
+                  time.sleep(2)
+              else:raise TimeoutError("Private mTLS canary did not stop")
+              stream="web/cms/"+run.rsplit("/",1)[-1]
+              for _ in range(15):
+                  try:events=logs.get_log_events(logGroupName="/ecs/amaris-staging/monitored-apps-v1",logStreamName=stream,limit=30)["events"]
+                  except logs.exceptions.ResourceNotFoundException:time.sleep(2);continue
+                  lines=[e["message"] for e in events]
+                  safe=[s for s in lines if s.startswith("RELAY_REAL_CERT_HTTP_RESULT ")]
+                  for line in safe:print(line)
+                  if safe or lines:break
+                  time.sleep(2)
+              assert r["containers"][0].get("exitCode")==0 and len(safe)==4
+              assert "RELAY_REAL_CERT_HTTP_RESULT login 200 True True" in safe
+              assert "RELAY_REAL_CERT_HTTP_RESULT execution 404 False False" in safe
+              print("REAL_PRIVATE_STAGING_MTLS_GATEWAY_IDENTITY_OPENED_NATIVE_AIRFLOW_SIGN_IN")
+          finally:
+              if run:
+                  current,=ecs.describe_tasks(cluster=cluster,tasks=[run])["tasks"]
+                  if current["lastStatus"]!="STOPPED":ecs.stop_task(cluster=cluster,task=run,reason="End staging Airflow mTLS canary")
+              if spec:ecs.deregister_task_definition(taskDefinition=spec)
+          PY
