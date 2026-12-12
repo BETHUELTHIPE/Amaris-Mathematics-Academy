@@ -64,6 +64,7 @@ with sync_playwright() as p:
     b=p.chromium.launch(proxy={"server":proxy},args=["--ignore-certificate-errors-spki-list="+pin])
     for viewport in ({"width":390,"height":844},{"width":1440,"height":900}):
         results={}
+        print("STAGE_BROWSER_GATE_CHECKPOINT viewport",viewport["width"],flush=True)
         anon=b.new_context(viewport=viewport)
         anon_page=anon.new_page()
         for target in list(PATHS.values())+[""]:
@@ -85,12 +86,19 @@ with sync_playwright() as p:
         login(page,"AMARIS_MONITOR_ADMIN_USER","AMARIS_MONITOR_ADMIN_PASSWORD")
         assert hit(page,ROOT)[0]==200
         for label,path in PATHS.items():
+            print("STAGE_BROWSER_GATE_CHECKPOINT admin",label,flush=True)
             link=page.locator(f'a[href="{ROOT+path}"]')
-            expect(link.first).to_be_visible()
             t=time.monotonic()
-            with page.expect_navigation(wait_until="domcontentloaded",timeout=12000) as nav:
-                link.first.click()
-            response=nav.value
+            if label in {"Student workflows","Tutor workflows","Video requests"}:
+                # These trackers have their own Admin navigation, not a
+                # native-console shortcut from the monitoring directory.
+                response=page.goto(BASE+ROOT+path,wait_until="domcontentloaded",timeout=12000)
+            else:
+                print("STAGE_BROWSER_GATE_CHECKPOINT shortcut-count",label,link.count(),flush=True)
+                expect(link.first).to_be_visible()
+                with page.expect_navigation(wait_until="domcontentloaded",timeout=12000) as nav:
+                    link.first.click()
+                response=nav.value
             assert response and response.status==200,label
             path_now=same_origin(page.url)
             assert path_now.startswith(ROOT+path) or path_now.rstrip("/")==(ROOT+path).rstrip("/"),label
@@ -114,6 +122,7 @@ with sync_playwright() as p:
             expect(link).to_be_visible()
             external=urlsplit(link.get_attribute("href"))
             assert external.scheme=="https" and external.hostname=="eu-north-1.console.aws.amazon.com"
+        print("STAGE_BROWSER_GATE_CHECKPOINT native-Airflow",flush=True)
         airway=page.locator('a[href^="/airflow/"]').first
         expect(airway).to_be_visible()
         if airway.get_attribute("target")=="_blank":
