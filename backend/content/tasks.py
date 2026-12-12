@@ -660,3 +660,10 @@ def deliver_tutor_personnel_forms() -> int:
     from content.services.tutor_personnel import deliver_one
     ids = list(TutorPersonnelRecord.objects.filter(submitted_at__isnull=False, emailed_at__isnull=True, retry_at__lte=timezone.now()).order_by("retry_at").values_list("pk", flat=True)[:5])
     return sum(deliver_one(pk) for pk in ids)
+
+
+@shared_task(ignore_result=True)
+def deliver_math_lesson_notices() -> int:
+    from .math_lesson_watch_notices import send_watch_notices
+
+    return send_watch_notices()
