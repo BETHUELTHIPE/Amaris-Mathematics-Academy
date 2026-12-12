@@ -105,7 +105,7 @@ jobs:
                   match=re.match(r"([a-zA-Z0-9_.-]+) (Up|Exited|Created|Restarting)",line)
                   if match:print("EXISTING_MONITOR_CONTAINER:",*match.groups())
               # Containers are marked Up before Grafana/Flower finish loading.
-              time.sleep(25)
+              time.sleep(62)
               config=command(node,"docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' amaris-private-grafana amaris-private-prometheus amaris-private-flower; for r in /api/health /admin/monitoring/grafana/api/health /admin/monitoring/grafana/; do printf 'GRAFANA_LOCAL_HTTP %s ' \"$r\"; curl --max-time 3 -o /dev/null -s -w '%{http_code}\n' \"http://127.0.0.1:3000$r\"; done")
               for line in config["StandardOutputContent"].splitlines():
                   if line.startswith(("amaris-private-","GRAFANA_LOCAL_HTTP")):print(line)
@@ -152,6 +152,7 @@ jobs:
                         "matches_staging_origin",target.hostname in ("16.171.164.5","51.20.206.175"))
           ready={x["name"]:x["status"] for x in monitor_statuses()}
           print("REPLICA_MONITOR_HEALTH:",ready)
+          assert ready=={"grafana":"reachable","prometheus":"reachable","flower":"reachable"}, "Private monitor readiness not verified"
           operator=get_user_model()(username="temporary-in-memory-check",is_staff=True,is_superuser=True,is_active=True)
           for tool,path,marker in (
              ("grafana","","grafana"),("prometheus","","prometheus"),("flower","","flower")):
@@ -173,7 +174,11 @@ jobs:
                       req=RequestFactory().get(nxt,secure=True,HTTP_HOST="51.20.206.175")
                       req.user=operator
                       target=site.monitoring_console(req,tool,nxt[len(route):])
-                      print("ACTUAL_PRIVATE_CONSOLE_FOLLOWED:",tool,target.status_code,marker.encode() in target.content.lower())
+                      seen=marker.encode() in target.content.lower()
+                      print("ACTUAL_PRIVATE_CONSOLE_FOLLOWED:",tool,target.status_code,seen)
+                      assert target.status_code==200 and seen
+                  else:raise AssertionError("Private console redirect rejected")
+              else:assert res.status_code==200 and seen
           CHECK
           """.replace("__CONTAINER__",rid)
                   result=command(host["ec2InstanceId"],script)
