@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { CorrectionLessonPlayer } from "@/components/site/correction-lesson-player";
 import { MathActivityPanel } from "@/components/site/math-activity-panel";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
-import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/math-tutor-vault";
+import { grades, uploadVaultFile, type VaultItem } from "@/lib/math-tutor-vault";
 
 type Reference = { edition: string; title: string; url: string; license_url: string; section: string };
 
@@ -185,6 +186,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
           if (response.status === 429) setQuota(old => ({ ...old, remaining: 0 }));
           throw new Error(payload.detail || "Could not start this lesson. Try again.");
         }
+        if (answer.corrections) setVideoRevision(value => value + 1);
         current = { ...current, generationId: payload.generation_id };
         attempt.current = current;
         setQuota({ limit: payload.videos_limit ?? quota.limit,
@@ -352,9 +354,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       {video && <div ref={player} className="space-y-2">
         <h3 className="font-bold">{video.topic} · Private lesson</h3>
         <div className="relative">
-          <video key={video.id} controls playsInline preload="metadata" disablePictureInPicture disableRemotePlayback
-            controlsList="nodownload noremoteplayback nofullscreen" aria-label="Private AI whiteboard lesson"
-            onContextMenu={event => event.preventDefault()} src={vaultWatchUrl(video.id)} className="w-full rounded-xl bg-[#0b2247]" />
+          <CorrectionLessonPlayer key={video.id} asset={video.id} onStage={() => setVideoRevision(current => current + 1)} />
           <span aria-hidden="true" className="pointer-events-none absolute right-2 top-2 max-w-[80%] break-words rounded bg-[#0b2247] px-2 py-1 text-xs text-white">Private · {owner.name}</span>
         </div>
       </div>}
