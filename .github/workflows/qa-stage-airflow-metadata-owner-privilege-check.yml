@@ -1,0 +1,318 @@
+name: Prove the Airflow chart ownership repair inside a rolled-back staging transaction
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-airflow-metadata-owner-privilege-check.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    concurrency: {group: amaris-airflow-staging-metadata, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Install signed AWS Session Manager tooling in the disposable runner
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/amaris-airflow-meta"
+          mkdir -p "$work/gpg"
+          cd "$work"
+          export GNUPGHOME="$work/gpg"
+          cat > signer.asc <<'KEY'
+          -----BEGIN PGP PUBLIC KEY BLOCK-----
+          
+          mFIEZ5ERQxMIKoZIzj0DAQcCAwQjuZy+IjFoYg57sLTGhF3aZLBaGpzB+gY6j7Ix
+          P7NqbpXyjVj8a+dy79gSd64OEaMxUb7vw/jug+CfRXwVGRMNtIBBV1MgU1NNIFNl
+          c3Npb24gTWFuYWdlciA8c2Vzc2lvbi1tYW5hZ2VyLXBsdWdpbi1zaWduZXJAYW1h
+          em9uLmNvbT4gKEFXUyBTeXN0ZW1zIE1hbmFnZXIgU2Vzc2lvbiBNYW5hZ2VyIFBs
+          dWdpbiBMaW51eCBTaWduZXIgS2V5KYkBAAQQEwgAqAUCZ5ERQ4EcQVdTIFNTTSBT
+          ZXNzaW9uIE1hbmFnZXIgPHNlc3Npb24tbWFuYWdlci1wbHVnaW4tc2lnbmVyQGFt
+          YXpvbi5jb20+IChBV1MgU3lzdGVtcyBNYW5hZ2VyIFNlc3Npb24gTWFuYWdlciBQ
+          bHVnaW4gTGludXggU2lnbmVyIEtleSkWIQR5WWNxJM4JOtUB1HosTUr/b2dX7gIe
+          AwIbAwIVCAAKCRAsTUr/b2dX7rO1AQCa1kig3lQ78W/QHGU76uHx3XAyv0tfpE9U
+          oQBCIwFLSgEA3PDHt3lZ+s6m9JLGJsy+Cp5ZFzpiF6RgluR/2gA861M=
+          =2DQm
+          -----END PGP PUBLIC KEY BLOCK-----
+          KEY
+          gpg --batch --import signer.asc
+          fingerprint="$(gpg --batch --with-colons --fingerprint 2C4D4AFF6F6757EE | awk -F: '$1=="fpr" {print $10;exit}')"
+          test "$fingerprint" = '7959637124CE093AD501D47A2C4D4AFF6F6757EE'
+          base='https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb'
+          curl -fsS --connect-timeout 8 --max-time 30 "$base" -o plugin.deb
+          curl -fsS --connect-timeout 8 --max-time 15 "$base.sig" -o plugin.sig
+          gpg --batch --verify plugin.sig plugin.deb
+          sudo dpkg -i plugin.deb
+          python -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install --quiet 'boto3==1.44.22' 'psycopg[binary]==3.3.4'
+          curl -fsS --connect-timeout 8 --max-time 20 https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem -o "$work/rds.pem"
+      - name: Verify strictly read-only views in the existing isolated database; remove temporary access
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/amaris-airflow-meta"
+          cd "$work"
+          "$work/venv/bin/python" -u - <<'PY'
+          import contextlib,io,json,os,re,secrets,signal,socket,subprocess,tempfile,time
+          import boto3,psycopg
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          from psycopg import sql
+          from psycopg.conninfo import make_conninfo
+          
+          from psycopg import sql
+          
+          AIR="amaris_airflow_staging"
+          OWNER="amaris_airflow_charts_owner"
+          READER="amaris_airflow_dashboard_reader"
+          VIEWS=("dags_v1","trend_v1","steps_v1")
+          COLS={"dag":("dag_id","is_paused"),"dag_run":("dag_id","id","run_id","run_after","state"),
+                "task_instance":("dag_id","run_id","map_index","task_id","state")}
+          
+          
+          def identifier(value):return sql.Identifier(value)
+          
+          
+          def named(fmt,*names):return sql.SQL(fmt).format(*map(identifier,names))
+          
+          
+          def scoped_outside(con):
+              return con.execute("""SELECT n.nspname,c.relname,c.relkind
+                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog','information_schema','amaris_airflow')
+                AND n.nspname NOT LIKE 'pg_%%' AND c.relkind IN ('r','p','v','m','f')
+                AND has_table_privilege('amaris_airflow_staging',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+                ORDER BY 1,2""").fetchall()
+          
+          
+          def migrate(con):
+              print("AIRFLOW_SCOPE_SQL_STAGE: p1")
+              assert con.execute("SELECT current_database()").fetchone()==(AIR,)
+              assert int(con.execute("SHOW server_version_num").fetchone()[0])>=160000
+              expected=[("airflow_dashboard",v,"v") for v in sorted(VIEWS)]
+              assert scoped_outside(con)==expected,"Unexpected objects accessible to the Airflow role"
+              before=con.execute("""SELECT c.relname,pg_get_viewdef(c.oid),c.relowner::regrole::text
+                 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                 WHERE n.nspname='airflow_dashboard' ORDER BY c.relname""").fetchall()
+              assert [(v,o) for v,_,o in before]==[(v,AIR) for v in sorted(VIEWS)]
+              print("AIRFLOW_SCOPE_SQL_STAGE: p2")
+              assert con.execute("SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='airflow_dashboard'").fetchone()==(AIR,)
+              print("AIRFLOW_SCOPE_SQL_STAGE: p3")
+              assert con.execute("SELECT 1 FROM pg_roles WHERE rolname=%s",(OWNER,)).fetchone() is None
+              admin,=con.execute("SELECT current_user").fetchone()
+              print("AIRFLOW_SCOPE_SQL_STAGE: p4")
+              con.execute(named("CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS",OWNER))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p5")
+              con.execute(named("GRANT {} TO {} WITH INHERIT FALSE, SET TRUE",OWNER,AIR))
+              quiet_admin=not con.execute("SELECT pg_has_role(current_user,%s,'SET')",(AIR,)).fetchone()[0]
+              print("AIRFLOW_SCOPE_SQL_STAGE: p6")
+              if quiet_admin:con.execute(named("GRANT {} TO {} WITH INHERIT FALSE, SET TRUE",AIR,admin))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p7")
+              con.execute(named("GRANT CREATE ON DATABASE {} TO {}",AIR,OWNER))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p8")
+              con.execute(named("SET LOCAL ROLE {}",AIR))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p9")
+              con.execute(named("GRANT USAGE ON SCHEMA amaris_airflow TO {}",OWNER))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p10")
+              con.execute(named("GRANT USAGE,CREATE ON SCHEMA airflow_dashboard TO {}",OWNER))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p11")
+              for table,cols in COLS.items():
+                  print("AIRFLOW_SCOPE_SQL_STAGE: p12")
+                  con.execute(sql.SQL("GRANT SELECT ({}) ON {} TO {}").format(sql.SQL(",").join(map(identifier,cols)),sql.Identifier("amaris_airflow",table),identifier(OWNER)))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p13")
+              for view in VIEWS:
+                  print("AIRFLOW_SCOPE_SQL_STAGE: p14")
+                  con.execute(sql.SQL("ALTER VIEW {} OWNER TO {}").format(sql.Identifier("airflow_dashboard",view),identifier(OWNER)))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p15")
+              con.execute(named("ALTER SCHEMA airflow_dashboard OWNER TO {}",OWNER))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p16")
+              con.execute("RESET ROLE")
+              print("AIRFLOW_SCOPE_SQL_STAGE: p17")
+              con.execute(named("REVOKE CREATE ON DATABASE {} FROM {}",AIR,OWNER))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p18")
+              con.execute(named("REVOKE {} FROM {}",OWNER,AIR))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p19")
+              if quiet_admin:con.execute(named("REVOKE {} FROM {}",AIR,admin))
+              assert scoped_outside(con)==[]
+              print("AIRFLOW_SCOPE_SQL_STAGE: p20")
+              assert con.execute("""SELECT rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication
+                FROM pg_roles WHERE rolname=%s""",(OWNER,)).fetchone()==(False,)
+              print("AIRFLOW_SCOPE_SQL_STAGE: p21")
+              assert con.execute("""SELECT has_database_privilege(%s,current_database(),'CREATE'),
+                  has_schema_privilege(%s,'amaris_airflow','CREATE'),pg_has_role(%s,%s,'MEMBER')""",(OWNER,OWNER,AIR,OWNER)).fetchone()==(False,False,False)
+              print("AIRFLOW_SCOPE_SQL_STAGE: p22")
+              assert con.execute("""SELECT has_schema_privilege(%s,'amaris_airflow','USAGE'),
+                  has_schema_privilege(%s,'airflow_dashboard','CREATE')""",(READER,READER)).fetchone()==(False,False)
+              after=con.execute("""SELECT c.relname,pg_get_viewdef(c.oid),c.relowner::regrole::text
+                 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                 WHERE n.nspname='airflow_dashboard' ORDER BY c.relname""").fetchall()
+              assert after==[(v,d,OWNER) for v,d,_ in before]
+              print("AIRFLOW_SCOPE_SQL_STAGE: p23")
+              assert con.execute("SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname='airflow_dashboard'").fetchone()==(OWNER,)
+              assert set(con.execute("""SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='airflow_dashboard' AND c.relkind='v' AND has_table_privilege(%s,c.oid,'SELECT')
+                AND NOT has_table_privilege(%s,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')""",(READER,READER)).fetchall())=={(v,) for v in VIEWS}
+              # Dry run tests the real views as the holder before rollback. Master already has permission to SET ROLE for the newly created role.
+              print("AIRFLOW_SCOPE_SQL_STAGE: p24")
+              if not con.execute("SELECT pg_has_role(current_user,%s,\'SET\')",(OWNER,)).fetchone()[0]:
+                  print("AIRFLOW_SCOPE_SQL_STAGE: p25")
+                  con.execute(named("GRANT {} TO {} WITH INHERIT FALSE, SET TRUE",OWNER,admin))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p26")
+              con.execute(named("SET LOCAL ROLE {}",OWNER))
+              print("AIRFLOW_SCOPE_SQL_STAGE: p27")
+              assert con.execute("SELECT count(*) FROM airflow_dashboard.dags_v1 WHERE paused").fetchone()==(20,)
+              print("AIRFLOW_SCOPE_SQL_STAGE: p28")
+              assert con.execute("SELECT count(*) FROM airflow_dashboard.trend_v1").fetchone()==(0,)
+              print("AIRFLOW_SCOPE_SQL_STAGE: p29")
+              assert con.execute("SELECT count(*) FROM airflow_dashboard.steps_v1").fetchone()==(0,)
+              print("AIRFLOW_SCOPE_SQL_STAGE: p30")
+              con.execute("RESET ROLE")
+          region,aid,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          name="/amaris/staging/airflow/metadata"
+          param="/amaris/staging/airflow/dashboard-reader-url"
+          airrole=db_name="amaris_airflow_staging"
+          config=Config(connect_timeout=5,read_timeout=12,retries={"max_attempts":1})
+          def svc(n):return boto3.client(n,region_name=region,config=config)
+          assert svc("sts").get_caller_identity()["Account"]==aid
+          ec2,ecs,rds,ssm,sm=(svc(n) for n in ("ec2","ecs","rds","ssm","secretsmanager"))
+          ruby,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert ruby["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:56")
+          assert (ruby["desiredCount"],ruby["runningCount"],ruby["pendingCount"])==(2,2,0)
+          rr=ec2.describe_instances(Filters=[
+              {"Name":"tag:AmarisReplacement","Values":["staging-private-16gib-20261212"]},
+              {"Name":"instance-state-name","Values":["running"]}])["Reservations"]
+          host,=[i for r in rr for i in r["Instances"]]
+          assert not host.get("PublicIpAddress") and host["InstanceType"]=="t4g.xlarge"
+          import ipaddress
+          source=ipaddress.ip_address(host["PrivateIpAddress"])
+          vpc,=ec2.describe_vpcs(VpcIds=[host["VpcId"]])["Vpcs"]
+          assert source.is_private and source in ipaddress.ip_network(vpc["CidrBlock"])
+          db,=[x for p in rds.get_paginator("describe_db_instances").paginate() for x in p["DBInstances"]
+               if "amaris" in x["DBInstanceIdentifier"].lower() and "staging" in x["DBInstanceIdentifier"].lower()
+               and x["DBSubnetGroup"]["VpcId"]==host["VpcId"] and x["Engine"]=="postgres"]
+          assert not db["PubliclyAccessible"] and db["StorageEncrypted"] and db["DBInstanceStatus"]=="available"
+          assert db["BackupRetentionPeriod"]>=7 and db["Endpoint"]["Port"]==5432
+          group,=[s["VpcSecurityGroupId"] for s in db["VpcSecurityGroups"] if s["Status"]=="active"]
+          security,=ec2.describe_security_groups(GroupIds=[group])["SecurityGroups"]
+          assert security["VpcId"]==host["VpcId"]
+          assert not any(x.get("CidrIp")=="0.0.0.0/0" for p in security["IpPermissions"]
+              if p.get("IpProtocol")=="-1" or p.get("FromPort",0)<=5432<=p.get("ToPort",0) for x in p.get("IpRanges",[]))
+          endpoint=db["Endpoint"]["Address"]
+          master=db["MasterUserSecret"]
+          assert master["SecretStatus"]=="active" and re.fullmatch(r"[a-z0-9.-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+          ref=master["SecretArn"]
+          assert ref.startswith(f"arn:aws:secretsmanager:{region}:{aid}:secret:rds!")
+          if sm.describe_secret(SecretId=ref).get("DeletedDate"):raise ValueError("RDS admin secret is not active")
+          cidr=str(source)+"/32"
+          port=15439
+          args={"host":[endpoint],"portNumber":["5432"],"localPortNumber":[str(port)]}
+          perm={"IpProtocol":"tcp","FromPort":5432,"ToPort":5432,"IpRanges":[
+              {"CidrIp":cidr,"Description":"Temporary approved Amaris Airflow metadata setup"}]}
+          gate="tunnel authorization"
+          proc=None
+          rule=None
+          def cancelled(*_):raise InterruptedError("Provisioning cancelled")
+          signal.signal(signal.SIGTERM,cancelled)
+          signal.signal(signal.SIGINT,cancelled)
+          try:
+              with tempfile.TemporaryFile() as session_log:
+                  proc=subprocess.Popen(
+                    ["aws","ssm","start-session","--target",host["InstanceId"],"--document-name","AWS-StartPortForwardingSessionToRemoteHost",
+                     "--parameters",json.dumps(args),"--region",region],
+                    stdout=session_log,stderr=session_log,start_new_session=True)
+                  for _ in range(20):
+                      if proc.poll() is not None:raise PermissionError("SSM forwarding not available")
+                      session_log.seek(0)
+                      if b"Waiting for connections" in session_log.read():break
+                      time.sleep(1)
+                  else:raise TimeoutError("SSM did not establish a private tunnel")
+                  print("PRIVATE_SSM_TUNNEL_ESTABLISHED")
+                  gate="temporary RDS network rule"
+                  reply=ec2.authorize_security_group_ingress(GroupId=group,IpPermissions=[perm])
+                  row,=reply["SecurityGroupRules"]
+                  rule=row["SecurityGroupRuleId"]
+                  assert row.get("CidrIpv4")==cidr and row.get("GroupId")==group
+                  gate="verified PostgreSQL TLS"
+                  cmd=["openssl","s_client","-starttls","postgres","-connect",f"127.0.0.1:{port}","-servername",endpoint,
+                       "-verify_hostname",endpoint,"-verify_return_error","-CAfile","rds.pem","-brief"]
+                  for _ in range(4):
+                      try:
+                          t=subprocess.run(cmd,input=b"",capture_output=True,timeout=10,check=False)
+                          if b"Verification: OK" in t.stdout+t.stderr:break
+                      except subprocess.TimeoutExpired:pass
+                      time.sleep(2)
+                  else:raise RuntimeError("PostgreSQL TLS identity was not verified")
+                  print("PRIVATE_RDS_TLS_HOSTNAME_VERIFIED")
+                  gate="AWS-managed RDS administrator access"
+                  admin=json.loads(sm.get_secret_value(SecretId=ref)["SecretString"])
+                  assert admin["username"]==db["MasterUsername"]
+                  conf=dict(host=endpoint,hostaddr="127.0.0.1",port=port,sslmode="verify-full",sslrootcert=os.path.abspath("rds.pem"),
+                            connect_timeout=6,options="-c statement_timeout=20000 -c lock_timeout=4000")
+                  def admin_db(dbname,**kw):
+                      return psycopg.connect(**conf,dbname=dbname,user=admin["username"],password=admin["password"],**kw)
+                  gate="verify existing exact metadata database and paused DAG state"
+                  original=json.loads(ssm.get_parameter(Name=name,WithDecryption=True)["Parameter"]["Value"])
+                  assert (original["host"],original["database"],original["username"],original["schema"])==(endpoint,db_name,airrole,"amaris_airflow")
+                  def runtime():
+                      return psycopg.connect(**conf,dbname=db_name,user=airrole,password=original["password"])
+                  with runtime() as con:
+                      assert con.execute("SELECT current_database(),current_schema()").fetchone()==(db_name,"amaris_airflow")
+                      assert con.execute("SELECT count(*) FROM airflow_dashboard.dags_v1 WHERE paused").fetchone()==(20,)
+                      assert con.execute("SELECT count(*) FROM airflow_dashboard.trend_v1").fetchone()==(0,)
+                  gate="prove exact transactional view ownership transfer"
+                  con=admin_db(db_name)
+                  try:
+                      migrate(con)
+                      print("AIRFLOW_SCOPE_DRY_RUN_EXACT_THREE_VIEWS_AND_ZERO_RUNTIME_OUTSIDE_ACCESS")
+                  finally:
+                      con.rollback()
+                      con.close()
+                  with runtime() as con:
+                      assert scoped_outside(con)==[("airflow_dashboard",v,"v") for v in sorted(VIEWS)]
+                      assert con.execute("SELECT 1 FROM pg_roles WHERE rolname=%s",(OWNER,)).fetchone() is None
+                  print("AIRFLOW_SCOPE_DRY_RUN_ROLLED_BACK_NO_PERSISTENT_SQL_CHANGE")
+          except Exception as ex:
+              code=(ex.response["Error"]["Code"] if isinstance(ex,ClientError) else getattr(ex,"sqlstate",None))
+              import traceback
+              frames=traceback.extract_tb(ex.__traceback__)
+              lines=[(f.name,f.lineno) for f in frames if f.filename=="<stdin>"]
+              hint=str(ex).lower()
+              markers=[v for v in ("must be member","must be owner","permission denied for database","permission denied for schema","permission denied for view","permission denied for table","permission denied to grant role","grantor","admin option","set role") if v in hint]
+              print("FAILED_GATE:",gate,type(ex).__name__,code or "",lines,markers)
+              raise SystemExit(1) from None
+          finally:
+              try:
+                  if rule is not None:
+                      removed=ec2.revoke_security_group_ingress(GroupId=group,SecurityGroupRuleIds=[rule])
+                      assert removed.get("Return") is True
+                      print("TEMPORARY_RDS_PRIVATE_RULE_REMOVED")
+              finally:
+                  if proc and proc.poll() is None:
+                      os.killpg(proc.pid,signal.SIGTERM)
+                      with contextlib.suppress(subprocess.TimeoutExpired):proc.wait(timeout=6)
+          PY
