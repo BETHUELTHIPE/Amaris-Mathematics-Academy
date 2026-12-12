@@ -38,7 +38,7 @@ jobs:
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
-      - name: Remove only exact orphaned staging shadow fixtures and extensionless roles
+      - name: Verify exact synthetic Viewer absence even when the CLI reports a missing account
         run: |
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/amaris-shadow-clean"
