@@ -1,0 +1,305 @@
+name: Restore the approved original staging revision and two healthy replicas
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-ecs-staging-restore-after-native-pause.yml]
+permissions: {}
+jobs:
+  staging-origin-isolated:
+    concurrency: {group: amaris-staging-existing-host-resize, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+      - name: Reuse exact healthy isolated gateway revision with bounded task placement and rollback
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/amaris-retry"
+          "$RUNNER_TEMP/amaris-retry/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/amaris-retry/bin/python" -I -u - <<'PY'
+          import boto3,time,signal,urllib.request
+          from copy import deepcopy
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          name,jname="amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          label="staging-public-8gib-20261212"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2=(boto3.client(x,region_name=region) for x in ("ecs","ec2"))
+          addr,=ec2.describe_addresses(Filters=[{"Name":"tag:AmarisReplacement","Values":[label]}])["Addresses"]
+          assert addr["PublicIp"]=="51.20.206.175" and addr.get("AssociationId")
+          ni=addr["InstanceId"]
+          def instance():
+              rec,=[v for row in ec2.describe_instances(InstanceIds=[ni])["Reservations"] for v in row["Instances"]]
+              assert rec["InstanceType"]=="t4g.large" and rec["PublicIpAddress"]=="51.20.206.175"
+              return rec
+          assert instance()["State"]["Name"]=="running"
+          def services():
+              result=ecs.describe_services(cluster=cluster,services=[name,jname])
+              assert not result.get("failures")
+              return {v["serviceName"]:v for v in result["services"]}
+          sv=services()
+          current=sv[name]
+          assert current["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:49")
+          assert current["desiredCount"] in (1,2)
+          assert [x["type"] for x in current["placementConstraints"]]==["distinctInstance"]
+          assert current["deploymentController"]["type"]=="ECS" and current["deploymentConfiguration"].get("strategy")=="BLUE_GREEN"
+          previous=current["taskDefinition"]
+          stream=ecs.list_tasks(cluster=cluster,serviceName=jname,desiredStatus="RUNNING")["taskArns"]
+          assert len(stream)==1
+          change=ecs.describe_task_definition(taskDefinition="amaris-ecs-staging-alb-web:49")["taskDefinition"]
+          proxy,=[x for x in change["containerDefinitions"] if x["name"]=="cms"]
+          assert any("proxy_set_header Host 16.171.164.5;" in s for s in proxy["command"])
+          target=change["taskDefinitionArn"]
+
+          assert all(v.get("advancedConfiguration",{}).get("alternateTargetGroupArn") for v in current["loadBalancers"])
+          original=current["deploymentConfiguration"]
+          assert (original["minimumHealthyPercent"],original["maximumPercent"])==(100,200)
+          bake=original.get("bakeTimeInMinutes",0)
+          print("PRESERVE_BLUE_GREEN_BAKE_MINUTES:",bake)
+          assert 0<=bake<=10, "Maintenance stopped: configured bake time exceeds approved short staging window"
+          scale=boto3.client("application-autoscaling",region_name=region).describe_scalable_targets(
+              ServiceNamespace="ecs",ResourceIds=[f"service/{cluster}/{name}"],ScalableDimension="ecs:service:DesiredCount")
+          assert not scale["ScalableTargets"], "Do not reduce desired count under an active scaling policy"
+          active_old=ecs.list_tasks(cluster=cluster,serviceName=jname,desiredStatus="RUNNING")["taskArns"]
+          assert len(active_old)==1
+          def urls_live(new=False):
+              for ip in (("16.171.164.5","51.20.206.175") if new else ("16.171.164.5",)):
+                  url=f"https://{ip}/health/live/"
+                  with urllib.request.urlopen(url,timeout=10) as q:
+                      assert q.status==200 and q.geturl()==url
+          def wait(what,seconds,test):
+              end=time.monotonic()+seconds
+              while time.monotonic()<end:
+                  v=test()
+                  if v:return v
+                  time.sleep(8)
+              raise RuntimeError("Timed out: "+what)
+          def node():
+              arns=sorted({a for status in ("ACTIVE","DRAINING") for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status=status) for a in p["containerInstanceArns"]})
+              ready=[x for x in ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+                     if x["ec2InstanceId"]==ni and x["agentConnected"]]
+              assert len(ready)<=1
+              return ready[0] if ready else None
+          def stable(task,wanted,detect=False):
+              rows=services()
+              w,j=rows[name],rows[jname]
+              if (j["desiredCount"],j["runningCount"],j["pendingCount"])!=(1,1,0):return False
+              if detect and w["taskDefinition"]!=task:
+                  raise RuntimeError("ECS rolled back from requested staging revision")
+              if w["taskDefinition"]!=task or (w["desiredCount"],w["runningCount"],w["pendingCount"])!=(wanted,wanted,0):
+                  return False
+              # Requires one completed service deployment, with live tasks on separate hosts when back at 2.
+              if len(w["deployments"])!=1 or w["deployments"][0].get("rolloutState")!="COMPLETED":
+                  return False
+              refs=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+              if len(refs)!=wanted:return False
+              tasks=ecs.describe_tasks(cluster=cluster,tasks=refs)["tasks"]
+              if len(tasks)!=wanted or len({t["containerInstanceArn"] for t in tasks})!=wanted:return False
+              return all((t["taskDefinitionArn"],t["lastStatus"],t["healthStatus"])==(task,"RUNNING","HEALTHY") for t in tasks)
+          def no_tasks(host):
+              item,=ecs.describe_container_instances(cluster=cluster,containerInstances=[host])["containerInstances"]
+              return not item["runningTasksCount"] and not item["pendingTasksCount"]
+
+          from datetime import datetime,timezone
+          import re,ipaddress
+          from botocore.exceptions import ClientError
+          assert original.get("alarms",{}).get("enable") and original["alarms"].get("rollback")
+          pause,=[x for x in original["lifecycleHooks"] if x.get("targetType")=="PAUSE" and "POST_TEST_TRAFFIC_SHIFT" in x.get("lifecycleStages",[])]
+          assert pause["timeoutConfiguration"]["action"]=="ROLLBACK"
+          assert "ContinueServiceDeployment" in ecs.meta.service_model.operation_names
+          alb,ssm=(boto3.client(x,region_name=region) for x in ("elbv2","ssm"))
+          mapping,=current["loadBalancers"]
+          a=mapping["advancedConfiguration"]
+          pubrule,testrule=a["productionListenerRule"],a["testListenerRule"]
+          assert pubrule!=testrule and mapping["containerName"]=="cms" and mapping["containerPort"]==8080
+          def group(rule):
+              r,=alb.describe_rules(RuleArns=[rule])["Rules"]
+              action,=[x for x in r["Actions"] if x["Type"]=="forward"]
+              if "ForwardConfig" in action:
+                  g,=[x["TargetGroupArn"] for x in action["ForwardConfig"]["TargetGroups"] if x.get("Weight",1)>0]
+                  return g
+              return action["TargetGroupArn"]
+          blue_group=group(pubrule)
+          green_group,={mapping["targetGroupArn"],a["alternateTargetGroupArn"]}-{blue_group}
+          def ips_for(group_arn):
+              rows=alb.describe_target_health(TargetGroupArn=group_arn)["TargetHealthDescriptions"]
+              assert rows and all(z["Target"]["Port"]==8080 and z["TargetHealth"]["State"]=="healthy" for z in rows)
+              return {z["Target"]["Id"] for z in rows}
+          def history():
+              return {x["serviceDeploymentArn"] for x in ecs.list_service_deployments(cluster=cluster,service=name,maxResults=10)["serviceDeployments"]}
+          def identity(deployment):
+              state,=ecs.describe_service_deployments(serviceDeploymentArns=[deployment])["serviceDeployments"]
+              assert state["serviceArn"]==current["serviceArn"] and state["clusterArn"]==current["clusterArn"]
+              rev=state["targetServiceRevision"]["arn"]
+              detail,=ecs.describe_service_revisions(serviceRevisionArns=[rev])["serviceRevisions"]
+              assert detail["taskDefinition"]==target and detail["serviceArn"]==current["serviceArn"]
+              return state
+          def gate_candidate(state):
+              summary=state["targetServiceRevision"]
+              assert (summary["requestedTaskCount"],summary["runningTaskCount"],summary["pendingTaskCount"])==(1,1,0)
+              ids=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+              all_t=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+              row,=[t for t in all_t if t["taskDefinitionArn"]==target]
+              assert row["lastStatus"]==row["desiredStatus"]=="RUNNING" and row["healthStatus"]=="HEALTHY"
+              assert {x["name"] for x in row["containers"] if x["lastStatus"]=="RUNNING"}=={"backend","cms","frontend"}
+              ip,=[z["value"] for q in row["attachments"] if q["type"]=="ElasticNetworkInterface" and q["status"]=="ATTACHED"
+                   for z in q["details"] if z["name"]=="privateIPv4Address"]
+              assert ipaddress.IPv4Address(ip).is_private
+              assert group(pubrule)==blue_group and group(testrule)==green_group
+              assert ip not in ips_for(blue_group) and ips_for(green_group)=={ip}
+              return row
+          def probe(row,end):
+              f,=[c for c in row["containers"] if c["name"]=="frontend"]
+              assert f.get("imageDigest") and re.fullmatch(r"[a-f0-9]{64}",f["runtimeId"])
+              assert f["image"]==next(v["image"] for v in change["containerDefinitions"] if v["name"]=="frontend")
+              info,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+              assert info["agentConnected"] and datetime.now(timezone.utc)<end
+              script=r"""
+          set -eu
+          timeout --kill-after=2 20 docker exec -i __CONTAINER__ node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          for (const host of ['16.171.164.5','51.20.206.175']) {
+            const base = 'http://127.0.0.1:8080';
+            const request = async path => fetch(base + path,{
+              headers:{host,'x-forwarded-proto':'https'},redirect:'manual',signal:AbortSignal.timeout(3500)});
+            for (const path of ['/health/live/','/login']) {
+              const r=await request(path); assert.equal(r.status,200);
+              await r.body.cancel();
+            }
+            const dash=await request('/dashboard');
+            assert.match(dash.headers.get('cache-control')||'',/private/);
+            assert.match(dash.headers.get('cache-control')||'',/no-store/);
+            if ([302,303,307,308].includes(dash.status)) {
+              assert.equal(new URL(dash.headers.get('location'),'https://'+host).pathname,'/login');
+              await dash.body.cancel();
+            } else {
+              assert.equal(dash.status,200);
+              const b=await dash.text();
+              assert(b.includes('/login?next='));
+              assert(!b.includes('Your contact details'));
+            }
+          }
+          console.log('PASS_PRIVATE_GATEWAY_BOTH_ORIGINS');
+          JS
+          """.replace("__CONTAINER__",f["runtimeId"])
+              i=info["ec2InstanceId"]
+              cmd=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=30,
+                     Parameters={"commands":[script],"executionTimeout":["24"]},Comment="Read-only check of original :49 staging recovery")["Command"]["CommandId"]
+              while (end-datetime.now(timezone.utc)).total_seconds()>10:
+                  try:
+                      result=ssm.get_command_invocation(InstanceId=i,CommandId=cmd)
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(2)
+                      continue
+                  if result["Status"] not in ("Pending","InProgress","Delayed"):
+                      assert result["Status"]=="Success" and "PASS_PRIVATE_GATEWAY_BOTH_ORIGINS" in result["StandardOutputContent"]
+                      return
+                  time.sleep(2)
+              raise RuntimeError("Native hook deadline left no safe time for test verification")
+          def signal_test(before):
+              additions=history()-before
+              assert len(additions)<=1, "Unexpected concurrent staging deployment"
+              if not additions:return False
+              dep,=additions
+              state=identity(dep)
+              assert state["status"] not in {"FAILED","ROLLBACK_IN_PROGRESS","ROLLBACK_SUCCESSFUL","STOPPED"}
+              if state["lifecycleStage"]!="POST_TEST_TRAFFIC_SHIFT":return False
+              hooks=[h for h in state.get("lifecycleHookDetails",[]) if h.get("targetType")=="PAUSE" and h.get("status")=="AWAITING_ACTION"]
+              if not hooks:return False
+              hook,=hooks
+              assert hook["timeoutAction"]=="ROLLBACK" and (hook["expiresAt"]-datetime.now(timezone.utc)).total_seconds()>35
+              row=gate_candidate(state)
+              probe(row,hook["expiresAt"])
+              fresh=identity(dep)
+              again,=[h for h in fresh["lifecycleHookDetails"] if h.get("status")=="AWAITING_ACTION" and h.get("targetType")=="PAUSE"]
+              assert again["hookId"]==hook["hookId"] and fresh["lifecycleStage"]=="POST_TEST_TRAFFIC_SHIFT"
+              assert gate_candidate(fresh)["taskArn"]==row["taskArn"]
+              assert (again["expiresAt"]-datetime.now(timezone.utc)).total_seconds()>10
+              approved=ecs.continue_service_deployment(serviceDeploymentArn=dep,hookId=hook["hookId"],action="CONTINUE")
+              assert approved["serviceDeploymentArn"]==dep
+              print("NATIVE_PAUSE_PASSED_AFTER_CANDIDATE_ONLY_PRIVATE_PROBES")
+              return True
+
+          from datetime import timedelta
+          urls_live()
+          def current_deployment():
+              matches=[]
+              for ref in history():
+                  data,=ecs.describe_service_deployments(serviceDeploymentArns=[ref])["serviceDeployments"]
+                  if data["createdAt"] < datetime(2026,12,12,12,52,tzinfo=timezone.utc):
+                      continue
+                  if data["status"]!="IN_PROGRESS":
+                      continue
+                  try:
+                      identity(ref)
+                  except AssertionError:
+                      continue
+                  matches.append(ref)
+              assert len(matches)<=1
+              return matches[0] if matches else None
+          original_settings=services()[name]["deploymentConfiguration"]
+          desired=services()[name]["desiredCount"]
+          if not stable(previous,desired):
+              dep=current_deployment()
+              if dep:
+                  print("RECOVERY_TASK_49_IN_PROGRESS")
+                  def allow_if_needed():
+                      state=identity(dep)
+                      if state["status"]=="SUCCESSFUL":
+                          return True
+                      if state["status"] in ("FAILED","STOPPED","ROLLBACK_IN_PROGRESS","ROLLBACK_SUCCESSFUL"):
+                          return False
+                      if state.get("lifecycleStage")!="POST_TEST_TRAFFIC_SHIFT":
+                          return state.get("lifecycleStage") in {"PRODUCTION_TRAFFIC_SHIFT","POST_PRODUCTION_TRAFFIC_SHIFT","BAKE_TIME","CLEAN_UP"}
+                      staged=history()
+                      return signal_test(staged-{dep})
+                  wait("original private gate validated",430,allow_if_needed)
+              else:
+                  print("WAITING_FOR_ECS_AUTOMATIC_ROLLBACK")
+              wait("original staging revision stable",730,lambda:stable(previous,services()[name]["desiredCount"]))
+          if services()[name]["desiredCount"]==1:
+              ecs.update_service(cluster=cluster,service=name,desiredCount=2)
+          wait("2 original healthy staging web replicas",410,lambda:stable(previous,2))
+          assert services()[name]["deploymentConfiguration"]==original_settings
+          urls_live()
+          print("RECOVERY_VERIFIED_49_TWO_WEB_ONE_JOB; ORIGINAL_URL_HTTPS_200")
+          spare=node()
+          if spare and instance()["State"]["Name"]=="running":
+              ref=spare["containerInstanceArn"]
+              a=ecs.update_container_instances_state(cluster=cluster,containerInstances=[ref],status="DRAINING")
+              assert not a["failures"]
+              wait("spare contains no staging tasks",320,lambda:no_tasks(ref))
+              wait("original pair healthy after spare drained",290,lambda:stable(previous,2))
+              assert no_tasks(ref)
+              ec2.stop_instances(InstanceIds=[ni])
+              wait("unused spare stopped; EIP retained",165,lambda:instance()["State"]["Name"]=="stopped")
+              assert stable(previous,2)
+              urls_live()
+              print("SPARE_STOPPED_EIP_RETAINED; PUBLIC_OLD_STAGING_PRESERVED")
+          PY
