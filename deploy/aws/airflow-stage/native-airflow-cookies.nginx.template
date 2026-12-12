@@ -1,0 +1,19 @@
+# http scope. Forward the exact two cookie names observed in the real Airflow
+# FAB sign-in. Do not forward Django cookies, username headers or Basic auth.
+map $cookie__token $amaris_airflow_token {
+    default "";
+    ~^[A-Za-z0-9._~-]+$ "_token=$cookie__token";
+}
+map $cookie_session $amaris_airflow_session {
+    default "";
+    ~^[A-Za-z0-9._~-]+$ "session=$cookie_session";
+}
+map "$amaris_airflow_token|$amaris_airflow_session" $amaris_native_airflow_cookies {
+    default "";
+    ~^([^|]+)\|([^|]+)$ "$1; $2";
+    ~^([^|]+)\|$ "$1";
+    ~^\|([^|]+)$ "$1";
+}
+map $http_authorization $amaris_native_airflow_authorization {
+    default "";
+}
