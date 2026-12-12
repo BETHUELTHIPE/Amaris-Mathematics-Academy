@@ -1,6 +1,8 @@
 # Private staging ECS sidecar. This is not the public Django admin gateway.
 # Bind only the task interface. Supply provisioned TLS cert/key and the
 # actual loopback Airflow CA from a shared read-only runtime mount.
+pid /tmp/amaris-airflow-relay.pid;
+error_log stderr warn;
 events { worker_connections 128; }
 http {
     access_log off;
