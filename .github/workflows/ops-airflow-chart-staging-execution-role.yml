@@ -1,0 +1,116 @@
+name: Scope staging chart credentials to a dedicated ECS web execution role
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-airflow-chart-staging-execution-role.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify the old role cannot read the charts secret and scope the new role
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/chart-role"
+          "$RUNNER_TEMP/chart-role/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/chart-role/bin/python" -u - <<'PY'
+          import boto3,json,fnmatch
+          from botocore.exceptions import ClientError
+          region, account, cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def s(n): return boto3.client(n,region_name=region)
+          assert s("sts").get_caller_identity()["Account"]==account
+          ecs,iam,ssm=(s(n) for n in ("ecs","iam","ssm"))
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:54") and (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          task=ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          old=task["executionRoleArn"].rsplit("/",1)[1]
+          assert old=="amaris-ecs-staging-TaskExecutionRole-FGVLkx2suapn"
+          role=iam.get_role(RoleName=old)["Role"]
+          assert not role.get("PermissionsBoundary") and not iam.list_attached_role_policies(RoleName=old)["AttachedPolicies"]
+          policies={n:iam.get_role_policy(RoleName=old,PolicyName=n)["PolicyDocument"] for n in iam.list_role_policies(RoleName=old)["PolicyNames"]}
+          assert len(policies)==6
+          param="/amaris/staging/airflow/dashboard-reader-url"
+          resource=f"arn:aws:ssm:{region}:{account}:parameter{param}"
+          actions=["ssm:GetParameter","ssm:GetParameters","ssm:GetParametersByPath"]
+          context=[{"ContextKeyName":"aws:RequestedRegion","ContextKeyValues":[region],"ContextKeyType":"string"},
+                   {"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"}]
+          def decision(arn):
+              return {x["EvalActionName"]:x["EvalDecision"] for x in iam.simulate_principal_policy(
+                  PolicySourceArn=arn,ActionNames=actions,ResourceArns=[resource],ContextEntries=context)["EvaluationResults"]}
+          def patterns(values):
+              return [values] if isinstance(values,str) else values
+          for policy in policies.values():
+              for rule in policy["Statement"]:
+                  if rule["Effect"]!="Allow":continue
+                  if "NotAction" in rule or "NotResource" in rule:
+                      raise RuntimeError("Unexpected broad base policy; stop without access changes")
+                  if any(fnmatch.fnmatchcase(a.lower(),p.lower()) for a in actions for p in patterns(rule["Action"])) and any(
+                      fnmatch.fnmatchcase(resource,p) for p in patterns(rule["Resource"])):
+                      raise RuntimeError("Existing shared role policies match candidate parameter; stop before rollout")
+          print("SHARED_WEB_WORKER_ROLE_HAS_NO_POLICY_MATCH_FOR_READER_PARAMETER")
+          assert all(x!="allowed" for x in decision(role["Arn"]).values())
+          safe=ssm.describe_parameters(ParameterFilters=[{"Key":"Name","Option":"Equals","Values":[param]}])["Parameters"]
+          if not safe:
+              # Database provisioning may still be running. It cannot be opened until authenticated readback.
+              print("DATABASE_PROVISIONING_NOT_YET_VISIBLE;PREPARE_ROLE_WITH_NO_EXISTING_PARAMETER")
+          else:
+              assert len(safe)==1 and safe[0]["Type"]=="SecureString"
+          name="amaris-staging-web-airflow-dashboard-exec"
+          trust={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"},
+                    "Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":account},
+                    "ArnLike":{"aws:SourceArn":f"arn:aws:ecs:{region}:{account}:*"}}}]}
+          tags=[{"Key":"Project","Value":"amaris"},{"Key":"Environment","Value":"staging"},{"Key":"Purpose","Value":"airflow-dashboard-web-only"}]
+          try:
+              dedicated=iam.get_role(RoleName=name)["Role"]
+              assert dedicated["AssumeRolePolicyDocument"]==trust
+              assert {x["Key"]:x["Value"] for x in dedicated.get("Tags",[])}=={x["Key"]:x["Value"] for x in tags}
+          except iam.exceptions.NoSuchEntityException:
+              dedicated=iam.create_role(RoleName=name,AssumeRolePolicyDocument=json.dumps(trust),
+                 Description="Amaris ECS staging web task only: previous permissions plus one Airflow chart read credential",
+                 Tags=tags)["Role"]
+          final=dict(policies)
+          final["AmarisAirflowChartReadOnlyCredential"]={"Version":"2012-10-17","Statement":[
+             {"Effect":"Allow","Action":"ssm:GetParameters","Resource":resource,
+              "Condition":{"Bool":{"aws:SecureTransport":"true"},"StringEquals":{"aws:RequestedRegion":region}}}
+          ]}
+          current=set(iam.list_role_policies(RoleName=name)["PolicyNames"])
+          assert current<=set(final) and not iam.list_attached_role_policies(RoleName=name)["AttachedPolicies"]
+          for title,doc in final.items():
+              if title in current:
+                  assert iam.get_role_policy(RoleName=name,PolicyName=title)["PolicyDocument"]==doc
+              else:
+                  iam.put_role_policy(RoleName=name,PolicyName=title,PolicyDocument=json.dumps(doc))
+          import time
+          for _ in range(12):
+              if decision(dedicated["Arn"])["ssm:GetParameters"]=="allowed":break
+              time.sleep(3)
+          else:raise RuntimeError("Dedicated execution role was not allowed by policy simulation")
+          print("DEDICATED_WEB_EXECUTION_ROLE_SIMULATION_ALLOWED;SHARED_ROLE_DENIED;NO_NETWORK_OR_SERVICE_CHANGE")
+          PY
