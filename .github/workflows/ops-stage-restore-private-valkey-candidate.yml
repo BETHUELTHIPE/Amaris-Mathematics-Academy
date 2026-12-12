@@ -1,0 +1,251 @@
+name: Restore private staging Valkey on existing ECS hardware without attaching workers
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-restore-private-valkey-candidate.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    concurrency: {group: amaris-staging-broker-candidate-cutover, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Verify restored broker, TLS and staging-private reachability without reconnecting the live app
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/valkey-restore"
+          "$RUNNER_TEMP/valkey-restore/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/valkey-restore/bin/python" -u - <<'PY'
+          import base64,boto3,ipaddress,json,re,secrets,signal,subprocess,tempfile,time
+          from pathlib import Path
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ecr,ssm=(svc(n) for n in ("ecs","ec2","ecr","ssm"))
+          d="sha256:344891111a2750f5373a3eaa7d4b5d41f34597c12b2bb2c201055c275aae7683"
+          image=f"{account}.dkr.ecr.{region}.amazonaws.com/amaris-staging-frontend@{d}"
+          scan=ecr.describe_image_scan_findings(repositoryName="amaris-staging-frontend",imageId={"imageDigest":d})
+          assert scan["imageScanStatus"]["status"]=="COMPLETE"
+          q=scan["imageScanFindings"].get("findingSeverityCounts",{})
+          assert q.get("HIGH",0)==q.get("CRITICAL",0)==0
+          base,jobs=sorted(ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless",
+               "amaris-staging-singleton-jobs"])["services"],key=lambda x:x["serviceName"],reverse=True)
+          assert base["serviceName"]=="amaris-web-staging-stateless" and base["taskDefinition"].endswith(":55")
+          assert jobs["serviceName"]=="amaris-staging-singleton-jobs" and jobs["taskDefinition"].endswith(":15")
+          assert (base["desiredCount"],base["runningCount"],base["pendingCount"])==(2,2,0)
+          webdef=ecs.describe_task_definition(taskDefinition=base["taskDefinition"])["taskDefinition"]
+          sources=set()
+          for svc_def in (base,jobs):
+              g=svc_def.get("networkConfiguration",{}).get("awsvpcConfiguration",{}).get("securityGroups",[])
+              assert g
+              sources.update(g)
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          nodes=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          hosts=[i for row in ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in nodes if n.get("agentConnected")])["Reservations"] for i in row["Instances"]]
+          private,=[i for i in hosts if i["InstanceType"]=="t4g.xlarge" and not i.get("PublicIpAddress") and i["State"]["Name"]=="running"]
+          node,=[n for n in nodes if n["ec2InstanceId"]==private["InstanceId"]]
+          assert next(a["integerValue"] for a in node["remainingResources"] if a["name"]=="MEMORY")>=1300
+          iid=private["InstanceId"]
+          ip=private["PrivateIpAddress"]
+          assert ipaddress.ip_address(ip).is_private
+          eni,=[e for e in private["NetworkInterfaces"] if e["Attachment"]["DeviceIndex"]==0]
+          initial=[g["GroupId"] for g in eni["Groups"]]
+          assert len(initial)<5
+          groups=ec2.describe_security_groups(GroupIds=initial)["SecurityGroups"]
+          for sg in groups:
+              for rule in sg["IpPermissions"]:
+                  if rule.get("IpProtocol")=="-1" or rule.get("FromPort",0)<=6379<=rule.get("ToPort",0):
+                      assert not rule["IpRanges"] and not rule["Ipv6Ranges"],"Do not attach a broker to a CIDR-accessible host port"
+          def command(host,shell,near=38):
+              ident=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=near+6,
+                  Parameters={"commands":[shell],"executionTimeout":[str(near)]},Comment="Restore staging-only broker candidate; never print plaintext credentials")["Command"]["CommandId"]
+              for _ in range(near//2+8):
+                  try: x=ssm.get_command_invocation(CommandId=ident,InstanceId=host)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if x["Status"] not in ("InProgress","Pending","Delayed"):return x
+                  time.sleep(2)
+              raise TimeoutError("scoped private command did not return")
+          path="/amaris/staging/valkey-recovery/v1/candidate"
+          assert not ssm.describe_parameters(ParameterFilters=[{"Key":"Name","Option":"Equals","Values":[path]}])["Parameters"]
+          enc=None
+          changed=False
+          sg_id=None
+          task=None
+          definition=None
+          created=False
+          published=False
+          def abort(*_):raise InterruptedError("cancelled by workflow")
+          signal.signal(signal.SIGTERM,abort)
+          signal.signal(signal.SIGINT,abort)
+          try:
+              with tempfile.TemporaryDirectory() as tmp:
+                  folder=Path(tmp)
+                  key=folder/"key.pem"
+                  pub=folder/"pub.pem"
+                  subprocess.run(["openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:4096","-out",str(key)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  subprocess.run(["openssl","pkey","-in",str(key),"-pubout","-out",str(pub)],check=True)
+                  envelope=base64.b64encode(pub.read_bytes()).decode()
+                  shell=r"""
+          set -eu
+          umask 077
+          path=/opt/amaris-staging/broker-runtime-v1
+          src=/opt/amaris-staging/broker-recovery-v1
+          test -f "$src/AMARIS_BROKER_COPY_READY"
+          test ! -e "$path"
+          test "$(awk '/MemAvailable/ {print $2; exit}' /proc/meminfo)" -gt 1800000
+          test -z "$(ss -ltn | awk '$4 ~ /:6379$/')"
+          test "$(awk '/MemAvailable/ {print $2; exit}' /proc/meminfo)" -gt 1500000
+          work="$(mktemp -d /opt/amaris-staging/.broker-runtime-setup.XXXXXX)"
+          tmp="$(mktemp -d /run/amaris-pki.XXXXXX)"
+          trap 'rm -rf "$tmp"; test ! -d "$work" || rm -rf "$work"' EXIT
+          mkdir -p "$work/config"
+          cp -a "$src/data" "$work/data"
+          printf '%s' "__PUBLIC_KEY__" | base64 -d > "$tmp/envelope.pem"
+          openssl req -x509 -newkey rsa:3072 -nodes -days 90 -subj '/CN=Amaris staging Valkey CA v1' \
+               -keyout "$tmp/ca.key" -out "$work/config/ca.pem" >/dev/null 2>&1
+          openssl req -new -newkey rsa:3072 -nodes -subj '/CN=Amaris staging Valkey' \
+               -keyout "$work/config/server.key" -out "$tmp/server.csr" >/dev/null 2>&1
+          printf 'subjectAltName=IP:__PRIVATE_IP__\nextendedKeyUsage=serverAuth\n' > "$tmp/extensions"
+          openssl x509 -req -days 90 -sha256 -in "$tmp/server.csr" -CA "$work/config/ca.pem" -CAkey "$tmp/ca.key" \
+               -CAcreateserial -out "$work/config/server.pem" -extfile "$tmp/extensions" >/dev/null 2>&1
+          openssl verify -verify_ip __PRIVATE_IP__ -CAfile "$work/config/ca.pem" "$work/config/server.pem" >/dev/null
+          pass="$(openssl rand -hex 32)"
+          password_hash="$(printf '%s' "$pass" | sha256sum | cut -d' ' -f1)"
+          printf 'user default on #%s ~* &* +@all -flushall -flushdb -config -shutdown -replicaof -slaveof -migrate -acl\n' "$password_hash" > "$work/config/users.acl"
+          cat > "$work/config/valkey.conf" <<'CFG'
+          bind __PRIVATE_IP__
+          port 0
+          tls-port 6379
+          tls-cert-file /config/server.pem
+          tls-key-file /config/server.key
+          tls-ca-cert-file /config/ca.pem
+          tls-auth-clients no
+          protected-mode yes
+          aclfile /config/users.acl
+          dir /data
+          appendonly yes
+          appendfsync everysec
+          aof-load-truncated no
+          maxmemory 400mb
+          maxmemory-policy noeviction
+          CFG
+          uid="$(stat -c %u "$work/data")"
+          gid="$(stat -c %g "$work/data")"
+          test "$uid" -gt 0
+          chmod 0750 "$work/config"
+          chown -R "$uid:$gid" "$work/config"
+          chmod 0444 "$work/config/ca.pem" "$work/config/server.pem"
+          chmod 0400 "$work/config/server.key" "$work/config/users.acl" "$work/config/valkey.conf"
+          # Only the ciphertext and public CA return to the runner, never the Redis password or private TLS key.
+          printf '%s' "$pass" | openssl pkeyutl -encrypt -pubin -inkey "$tmp/envelope.pem" \
+              -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 > "$tmp/envelope.enc"
+          mv "$work" "$path"
+          printf 'BROKER_ENVELOPE '; base64 -w0 "$tmp/envelope.enc"; printf '\n'
+          printf 'BROKER_PUBLIC_CA '; base64 -w0 "$path/config/ca.pem"; printf '\n'
+          """.replace("__PUBLIC_KEY__",envelope).replace("__PRIVATE_IP__",ip)
+                  answer=command(iid,shell,52)
+                  assert answer["Status"]=="Success"
+                  created=True
+                  stdout={}
+                  for line in answer["StandardOutputContent"].splitlines():
+                      k,_,v=line.partition(" ")
+                      if k in ("BROKER_ENVELOPE","BROKER_PUBLIC_CA"):stdout[k]=v
+                  assert set(stdout)=={"BROKER_ENVELOPE","BROKER_PUBLIC_CA"}
+                  pw=subprocess.check_output(["openssl","pkeyutl","-decrypt","-inkey",str(key),"-pkeyopt","rsa_padding_mode:oaep","-pkeyopt","rsa_oaep_md:sha256"],input=base64.b64decode(stdout["BROKER_ENVELOPE"]),stderr=subprocess.DEVNULL).decode()
+                  assert re.fullmatch(r"[0-9a-f]{64}",pw)
+                  ca=base64.b64decode(stdout["BROKER_PUBLIC_CA"]).decode()
+                  assert ca.startswith("-----BEGIN CERTIFICATE-----")
+                  pubout=ssm.put_parameter(Name=path,Type="SecureString",Tier="Standard",Overwrite=False,
+                           Value=json.dumps({"host":ip,"port":6379,"password":pw,"ca":ca}),
+                           Description="Unconnected test-ready staging Valkey candidate. Never use in production.")
+                  published=True
+                  assert pubout["Version"]==1
+              sg_id=ec2.create_security_group(GroupName="amaris-staging-private-valkey-candidate",
+                     Description="Staging application and worker tasks only to existing private Valkey host",
+                     VpcId=private["VpcId"],TagSpecifications=[{"ResourceType":"security-group","Tags":[
+                       {"Key":"Project","Value":"Amaris"},{"Key":"Environment","Value":"staging"}]}])["GroupId"]
+              sg,=ec2.describe_security_groups(GroupIds=[sg_id])["SecurityGroups"]
+              if sg["IpPermissionsEgress"]:
+                  ec2.revoke_security_group_egress(GroupId=sg_id,IpPermissions=sg["IpPermissionsEgress"])
+              ec2.authorize_security_group_ingress(GroupId=sg_id,IpPermissions=[{"IpProtocol":"tcp","FromPort":6379,"ToPort":6379,
+                  "UserIdGroupPairs":[{"GroupId":v,"Description":"Amaris Stockholm staging task only"} for v in sorted(sources)]}])
+              assert len(sources)<=2
+              changed=True
+              ec2.modify_network_interface_attribute(NetworkInterfaceId=eni["NetworkInterfaceId"],Groups=[*initial,sg_id])
+              definition=ecs.register_task_definition(family="amaris-staging-valkey-recovery",requiresCompatibilities=["EC2"],
+                 networkMode="host",runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},
+                 executionRoleArn=webdef["executionRoleArn"],
+                 placementConstraints=[{"type":"memberOf","expression":"ec2InstanceId == "+iid}],
+                 volumes=[{"name":k,"host":{"sourcePath":"/opt/amaris-staging/broker-runtime-v1/"+k}} for k in ("data","config")],
+                 containerDefinitions=[{"name":"valkey","image":image,"essential":True,"memory":640,"cpu":256,
+                   "portMappings":[{"containerPort":6379,"hostPort":6379,"protocol":"tcp"}],
+                   "command":["valkey-server","/config/valkey.conf"],
+                   "mountPoints":[{"sourceVolume":"data","containerPath":"/data","readOnly":False},
+                                  {"sourceVolume":"config","containerPath":"/config","readOnly":True}],
+                   "logConfiguration":{"logDriver":"json-file","options":{"max-size":"4m","max-file":"2"}}}])["taskDefinition"]["taskDefinitionArn"]
+              started=ecs.start_task(cluster=cluster,taskDefinition=definition,containerInstances=[node["containerInstanceArn"]],startedBy="amaris-staging-valkey-recovery-candidate")
+              if started["failures"]:print("BROKER_PLACEMENT_REASON",[x.get("reason","") for x in started["failures"]])
+              assert not started["failures"]
+              task,=[t["taskArn"] for t in started["tasks"]]
+              for _ in range(60):
+                  row,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                  if row["lastStatus"]=="RUNNING":break
+                  assert row["lastStatus"]!="STOPPED",[(e["name"],e.get("exitCode")) for e in row["containers"]]
+                  time.sleep(4)
+              else:raise TimeoutError("candidate ECS task did not become RUNNING")
+              test=r"""
+          set -eu
+          # The ACL file contains only the password hash. Never read runtime secret material into logs.
+          cert=/opt/amaris-staging/broker-runtime-v1/config/ca.pem
+          for i in $(seq 1 22); do
+            if timeout 4 openssl s_client -connect __IP__:6379 -verify_ip __IP__ -verify_return_error -CAfile "$cert" -brief </dev/null 2>&1 | grep -q 'Verification: OK'; then
+               echo VERIFIED_BROKER_CERTIFICATE_AND_PRIVATE_TLS_LISTENER
+               exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+          """.replace("__IP__",ip)
+              checked=command(iid,test,75)
+              assert checked["Status"]=="Success" and "VERIFIED_BROKER_CERTIFICATE_AND_PRIVATE_TLS_LISTENER" in checked["StandardOutputContent"]
+              print("BROKER_CANDIDATE_STAGING_TLS_READY_NO_APP_OR_WORKER_RECONNECTED")
+              print("BROKER_CANDIDATE_TASK_REVISION",definition.rsplit("/",1)[1])
+              print("NO_RETIRED_HOST_BOOT_NO_PRODUCTION_CHANGE")
+          except BaseException:
+              if task:ecs.stop_task(cluster=cluster,task=task,reason="Do not retain an unverified staging broker candidate")
+              if changed:ec2.modify_network_interface_attribute(NetworkInterfaceId=eni["NetworkInterfaceId"],Groups=initial)
+              if sg_id:
+                  for attempt in range(10):
+                      try:ec2.delete_security_group(GroupId=sg_id);break
+                      except ec2.exceptions.ClientError:time.sleep(3)
+              if published:ssm.delete_parameter(Name=path)
+              if definition:ecs.deregister_task_definition(taskDefinition=definition)
+              if created:print("PRIVATE_RUNTIME_COPY_RETAINED_FOR_SAFE_INSPECTION")
+              raise
+          PY
