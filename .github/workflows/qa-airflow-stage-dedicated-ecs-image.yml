@@ -23,14 +23,9 @@ jobs:
           set -euo pipefail
           curl -fsS --connect-timeout 8 --max-time 30 https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem -o backend/ops/shared_airflow/aws-rds-eu-north-1.pem
           grep -q 'BEGIN CERTIFICATE' backend/ops/shared_airflow/aws-rds-eu-north-1.pem
-          docker build --build-arg AMARIS_IMAGE_VARIANT=shared-airflow --tag amaris-airflow-shared:sealed backend
-          docker build --tag amaris-airflow-ecs:sealed - <<'DOCKER'
-          FROM amaris-airflow-shared:sealed
-          ENTRYPOINT ["python", "-u", "/app/ops/shared_airflow/ecs_task.py"]
-          CMD []
-          DOCKER
+          docker build --tag amaris-airflow-ecs:sealed -f backend/ops/shared_airflow/Dockerfile.ecs backend/ops/shared_airflow
           test "$(docker image inspect amaris-airflow-ecs:sealed --format '{{.Architecture}}')" = arm64
-          docker run --network none --rm --entrypoint python amaris-airflow-ecs:sealed -m py_compile /app/ops/shared_airflow/ecs_task.py /app/ops/shared_airflow/ecs-dags/airflow_ecs_canary.py
+          docker run --network none --rm --entrypoint python amaris-airflow-ecs:sealed -c 'from pathlib import Path; [compile(p.read_text(), str(p), "exec") for p in Path("/app/ops/shared_airflow").rglob("*.py")]'
           if docker run --network none --rm amaris-airflow-ecs:sealed; then exit 1; fi
           docker run --network none --rm --entrypoint /opt/airflow-venv/bin/airflow amaris-airflow-ecs:sealed version
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
@@ -88,6 +83,9 @@ jobs:
               if status in ("COMPLETE","ACTIVE"):
                   high,critical=counts.get("HIGH",0),counts.get("CRITICAL",0)
                   print("AIRFLOW_SCAN:",status,"HIGH",high,"CRITICAL",critical)
+                  for f in scan.get("imageScanFindings",{}).get("findings",[]):
+                      if f.get("severity") in {"HIGH","CRITICAL"}:
+                          print("BLOCKING_PACKAGE:",f.get("name"),*[a.get("value") for a in f.get("attributes",[]) if a.get("key") in {"package_name","package_version","fixed_in_version"}])
                   assert not high and not critical, "Airflow image has deployment-blocking findings"
                   break
               if status not in ("PENDING","IN_PROGRESS"):
