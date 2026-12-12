@@ -1,0 +1,116 @@
+name: Find staging log and trace transport gaps without touching production
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-trace-log-transport-audit.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Identify live Django and collector transport without exposing data
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/monitor-audit"
+          "$RUNNER_TEMP/monitor-audit/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/monitor-audit/bin/python" -u - <<'PY'
+          import boto3,time,re
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=(svc(n) for n in ("ecs","ssm"))
+          name="amaris-web-staging-stateless"
+          web,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:56")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          ids=ecs.list_tasks(cluster=cluster,serviceName=name)["taskArns"]
+          assert len(ids)==2
+          tasks=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+          for i,row in enumerate(tasks,1):
+              assert row["healthStatus"]=="HEALTHY"
+              backend,=[c for c in row["containers"] if c["name"]=="backend"]
+              rid=backend["runtimeId"]
+              assert re.fullmatch(r"[a-f0-9]{64}",rid)
+              host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+              script=r"""
+          set -eu
+          timeout 30 docker exec -i __CONTAINER__ python -u - <<'AUDIT'
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          import socket, ssl, ipaddress
+          prefixes=(b"AMARIS_OTEL_",b"OTEL_",b"AWS_XRAY_",b"AMARIS_XRAY_")
+          seen=set()
+          asapp=0
+          for p in Path("/proc").iterdir():
+              if not p.name.isdecimal():continue
+              try:
+                  argv=(p/"cmdline").read_bytes().lower()
+                  if b"gunicorn" not in argv and b"amaris_cms" not in argv:continue
+                  env=dict(v.split(b"=",1) for v in (p/"environ").read_bytes().split(b"\x00") if v.startswith(prefixes) and b"=" in v)
+              except (OSError,ValueError):continue
+              asapp+=1
+              value=env.get(b"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",b"").decode()
+              mode="missing"
+              if value:
+                  try:
+                      check=urlsplit(value)
+                      assert check.path=="/v1/traces" and not check.username and check.hostname
+                      address=ipaddress.ip_address(socket.gethostbyname(check.hostname))
+                      scope="loopback" if address.is_loopback else "private" if address.is_private else "public"
+                      if scope in {"private","loopback"}:
+                          with socket.create_connection((check.hostname,check.port or (443 if check.scheme=="https" else 80)),timeout=2) as sock:
+                              if check.scheme=="https":
+                                  with ssl.create_default_context().wrap_socket(sock,server_hostname=check.hostname):pass
+                          mode=scope+"-reachable"
+                      else: mode="unexpected-public"
+                  except (OSError,ValueError,AssertionError):mode="unreachable-or-invalid"
+              seen.add((env.get(b"AMARIS_OTEL_ENABLED")==b"true",mode))
+          print("RUNNING_TRACE_PROCESSES:",asapp,sorted(seen))
+          AUDIT
+          for name in amazon-cloudwatch-agent aws-otel-collector aws-xray-daemon; do
+            state="$(systemctl is-active "$name" 2>/dev/null || true)"
+            printf 'HOST_COLLECTOR_UNIT: %s %s\\n' "$name" "$state"
+          done
+          docker ps --format '{{.Names}}' | grep -Eic 'cloudwatch|otel|xray|fluent|vector' | sed 's/^/HOST_COLLECTOR_CONTAINER_COUNT: /'
+          """.replace("__CONTAINER__",rid)
+              ihost=host["ec2InstanceId"]
+              command=ssm.send_command(InstanceIds=[ihost],DocumentName="AWS-RunShellScript",TimeoutSeconds=36,
+                  Parameters={"commands":[script],"executionTimeout":["34"]},Comment="Read-only admin monitoring health and availability")["Command"]["CommandId"]
+              for _ in range(18):
+                  try: value=ssm.get_command_invocation(CommandId=command,InstanceId=ihost)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if value["Status"] in {"Pending","InProgress","Delayed"}:time.sleep(2);continue
+                  assert value["Status"]=="Success"
+                  print("REPLICA:",i)
+                  for line in value["StandardOutputContent"].splitlines():
+                      if line.startswith(("RUNNING_TRACE_PROCESSES:","HOST_COLLECTOR_UNIT:","HOST_COLLECTOR_CONTAINER_COUNT:")):print(line)
+                  break
+              else:raise RuntimeError("Read-only runtime check timed out")
+          PY
