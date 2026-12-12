@@ -116,6 +116,31 @@ def synthetic_ocr(path,payload,**_kwargs):
         {"type":"output_text","text":json.dumps({"answers":readings})},
     ]}]}).encode()
 
+def synthetic_pdf_solver(path, payload, **_kwargs):
+    """Recognise only the release worksheet; no request can fall through to a provider."""
+    from io import BytesIO
+    from pypdf import PdfReader
+
+    assert path == "responses" and payload["store"] is False
+    parts = payload["input"][0]["content"]
+    supplied = [part for part in parts if part.get("type") == "input_file"]
+    assert len(supplied) == 1 and supplied[0]["filename"] == "selected-maths-pages.pdf"
+    pdf = PdfReader(BytesIO(base64.b64decode(supplied[0]["file_data"].split(",", 1)[1])))
+    assert len(pdf.pages) == 1 and pdf.pages[0].extract_text().strip() == "Solve 3x + 2 = 17"
+    assert not any(word in pdf.pages[0].extract_text() for word in ("cover", "appendix"))
+    data = {
+        "status": "solved", "question": "Solve 3x + 2 = 17", "answer": "x = 5", "answer_latex": "x=5",
+        "check": "3 times 5 plus 2 gives 17.", "clarification": "", "steps": [
+            {"title": "Subtract 2", "explanation": "Subtract 2 from both sides.",
+             "board": "3x = 15", "latex": "3x=15", "narration": "Subtract two from both sides."},
+            {"title": "Divide by 3", "explanation": "Divide both sides by 3.",
+             "board": "x = 5", "latex": "x=5", "narration": "Divide by three to get five."},
+        ],
+    }
+    return json.dumps({"status": "completed", "output": [{"type": "message", "content": [
+        {"type": "output_text", "text": json.dumps(data)}]}]}).encode()
+
+
 def no_paid_provider(*args,**kwargs):
     raise AssertionError("Non-fixture provider calls are not permitted here")
 
@@ -145,7 +170,7 @@ def serve():
         Payment.objects.create(student=learner,course=course,status=Payment.Status.PAID,provider=Payment.Provider.PAYFAST,
             reference=f"synthetic-classroom-test-{learner.pk}",amount=100,paid_at=timezone.now(),gateway_verified_at=timezone.now())
     math_activity_views.provider=synthetic_ocr
-    math_tutor_views.provider=no_paid_provider
+    math_tutor_views.provider = synthetic_pdf_solver if os.environ.get("AMARIS_E2E_RELEASE") == "1" else no_paid_provider
     def ws(url, **kwargs):
         assert url=="wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini"
         assert kwargs["header"]==["Authorization: Bearer no-provider-synthetic-fixture"]
