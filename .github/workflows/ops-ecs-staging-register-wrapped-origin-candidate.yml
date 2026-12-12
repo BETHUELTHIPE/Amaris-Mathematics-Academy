@@ -93,7 +93,7 @@ jobs:
           existing=ecs.list_task_definitions(familyPrefix=family,sort="DESC",maxResults=6)["taskDefinitionArns"]
           matches=[r for arn in existing if arn.rsplit("/",1)[1].startswith(family+":") and
                    canonical(body(r:=ecs.describe_task_definition(taskDefinition=arn,include=["TAGS"])))==canonical(candidate)]
-          new=matches[0] if matches else ecs.register_task_definition(**candidate)
+          new=matches[0] if matches else ecs.register_task_definition(**{k:v for k,v in candidate.items() if k!="tags" or v})
           ver=ecs.describe_task_definition(taskDefinition=new["taskDefinition"]["taskDefinitionArn"],include=["TAGS"])
           assert canonical(body(ver))==canonical(candidate)
           print("WRAPPED_ORIGIN_CANDIDATE:",ver["taskDefinition"]["taskDefinitionArn"].rsplit("/",1)[1])
