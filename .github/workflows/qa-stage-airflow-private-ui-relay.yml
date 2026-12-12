@@ -1,0 +1,78 @@
+name: Test private Airflow relay mutual TLS and read-only restrictions
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths:
+      - .github/workflows/qa-stage-airflow-private-ui-relay.yml
+      - deploy/aws/airflow-stage/private-ui-relay.nginx.template
+permissions:
+  contents: read
+jobs:
+  relay-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Test exact private relay with temporary certificates and a simulated upstream
+        run: |
+          set -euo pipefail
+          ROOT="$(mktemp -d)"
+          CONTAINER="airflow-private-relay-test"
+          cleanup() {
+            docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+            if [[ -n "${SERVER_PID:-}" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+            rm -rf "$ROOT"
+          }
+          trap cleanup EXIT
+          openssl req -x509 -nodes -days 1 -newkey rsa:2048 -subj '/CN=staging relay' -keyout "$ROOT/relay.key" -out "$ROOT/relay.pem" -addext 'subjectAltName=DNS:localhost' >/dev/null 2>&1
+          openssl req -x509 -nodes -days 1 -newkey rsa:2048 -subj '/CN=staging local Airflow' -keyout "$ROOT/upstream.key" -out "$ROOT/upstream.pem" -addext 'subjectAltName=DNS:localhost' >/dev/null 2>&1
+          openssl req -x509 -nodes -days 1 -newkey rsa:2048 -subj '/CN=staging Django gateway certificate' -keyout "$ROOT/client.key" -out "$ROOT/client.pem" >/dev/null 2>&1
+          cp deploy/aws/airflow-stage/private-ui-relay.nginx.template "$ROOT/nginx.tpl"
+          sed -e 's@__AIRFLOW_PRIVATE_TASK_ADDRESS__@127.0.0.1@g' \
+              -e 's@__AIRFLOW_RELAY_CERT_NAME__@localhost@g' \
+              -e 's@__AIRFLOW_RELAY_CERT_PATH__@/probe/relay.pem@g' \
+              -e 's@__AIRFLOW_RELAY_KEY_PATH__@/probe/relay.key@g' \
+              -e 's@__AIRFLOW_GATEWAY_CLIENT_CA_PATH__@/probe/client.pem@g' \
+              -e 's@__AIRFLOW_LOOPBACK_CA_PATH__@/probe/upstream.pem@g' \
+              "$ROOT/nginx.tpl" >"$ROOT/nginx.conf"
+          cat >"$ROOT/upstream.py" <<'PY'
+          import http.server,ssl,sys
+          from pathlib import Path
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  assert self.headers["Host"]=="localhost:8443"
+                  self.send_response(200)
+                  self.end_headers()
+                  self.wfile.write(b"staging native Airflow fixture")
+              def do_POST(self):
+                  assert self.path=="/airflow/auth/login/"
+                  assert not self.headers.get("Authorization")
+                  self.send_response(204)
+                  self.end_headers()
+          base=Path(sys.argv[1])
+          httpd=http.server.HTTPServer(("127.0.0.1",8443),Handler)
+          tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          tls.load_cert_chain(base/"upstream.pem",base/"upstream.key")
+          httpd.socket=tls.wrap_socket(httpd.socket,server_side=True)
+          httpd.serve_forever()
+          PY
+          python "$ROOT/upstream.py" "$ROOT" >"$ROOT/upstream.txt" 2>&1 &
+          SERVER_PID=$!
+          docker run -d --name "$CONTAINER" --network host --mount "type=bind,source=$ROOT,target=/probe,readonly" nginx:1.29-alpine nginx -c /probe/nginx.conf -g 'daemon off;'
+          code() { curl --silent --output /dev/null --write-out '%{http_code}' --max-time 4 --cacert "$ROOT/relay.pem" "$@"; }
+          ui=https://localhost:8444/airflow
+          for i in $(seq 1 10); do
+            if curl -sS --fail --cacert "$ROOT/relay.pem" --cert "$ROOT/client.pem" --key "$ROOT/client.key" "$ui/" | grep -q 'staging native Airflow fixture'; then break; fi
+            if [[ "$i" == 10 ]]; then docker logs "$CONTAINER"; exit 1; fi
+            sleep 1
+          done
+          cert=(--cert "$ROOT/client.pem" --key "$ROOT/client.key")
+          status="$(code "$ui/" || true)"
+          [[ "$status" == 400 || "$status" == 496 || "$status" == 000 ]]
+          [[ "$(code "${cert[@]}" -X POST "$ui/auth/login/")" == 204 ]]
+          [[ "$(code "${cert[@]}" -X POST "$ui/api/v2/dags/example/dagRuns")" == 403 ]]
+          [[ "$(code "${cert[@]}" "$ui/execution")" == 404 ]]
+          [[ "$(code "${cert[@]}" "$ui/execution/")" == 404 ]]
+          [[ "$(code "${cert[@]}" "$ui/api/v2/connections")" == 403 ]]
+          [[ "$(code "${cert[@]}" -X DELETE "$ui/auth/login/")" == 405 ]]
+          echo STAGING_AIRFLOW_PRIVATE_RELAY_MTLS_AND_READ_ONLY_UI_CONTRACT_PASSED
