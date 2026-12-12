@@ -1,19 +1,33 @@
 # Airflow UI on AWS staging: deployment gates
 
-This patch is based on the backend revision running on AWS staging. Django Admin
+This patch is based on the backend image running on AWS staging. Django Admin
 shows the Airflow card under Monitoring → Operations dashboard. A superuser can
-launch the full UI only after `AIRFLOW_UI_ENABLED=true` and a validated HTTPS
+launch the full UI from Operations or Student workflow trackers only after `AIRFLOW_UI_ENABLED=true` and a validated HTTPS
 `AIRFLOW_UI_URL` are set. Airflow requires its own authentication; Django does
 not embed it, forward a session, expose an API token, or fetch the configured URL.
 
+## Student workflow dashboard
+
+The Admin dashboard reads the academy's persisted workflow state directly from
+Django and polls every 15 seconds while visible. The default overview shows up
+to three recent records per tracker; each detail tracker has paginated history.
+Click a learner's name or enter a profile ID to scope all applicable trackers.
+The filter persists during refresh and pagination. Library publication remains
+an academy-wide tracker. This dashboard does not treat an Airflow task run as
+proof of a payment, successful Zoom attendance, playback, or delivery.
+
+Airflow job history is separate. Its launch link stays hidden when not
+configured; neither a failed Airflow service nor an unconfigured link should
+stop the student workflow dashboard.
+
 ## Provisioning boundary
 
-- Use one isolated Airflow runtime on the existing **private staging 8 GiB ARM64
+- Use one isolated Airflow runtime on the existing **private staging 16 GiB ARM64
   host**, not inside a web replica. Establish a monitored memory/CPU limit and
   fail closed on insufficient measured headroom. Do not add a host or open a
   public Airflow port.
 - Use a separate Airflow metadata database on the existing private AWS staging
-  PostgreSQL instance, subject to owner approval. Do not use the student
+  PostgreSQL instance, subject to owner approval and verified private connectivity. Do not use the student
   Supabase credentials or change application grants. Set up a dedicated
   non-superuser login and a private schema; no CREATE ROLE, CREATE DATABASE, or
   BYPASSRLS privileges. Use a verified TLS connection and grant only the
