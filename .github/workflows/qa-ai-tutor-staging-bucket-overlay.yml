@@ -1,0 +1,79 @@
+name: Dry-run AI Tutor storage wiring on the exact staging task
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ai-tutor-staging-bucket-overlay.yml]
+permissions: {}
+jobs:
+  staging-storage-candidate:
+    concurrency: {group: amaris-staging-ai-tutor-storage-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test the staging-only overlay guards
+        run: python -m unittest discover -s deploy/aws/math-tutor-stage -p 'test_*.py' -v
+      - name: Read the ECS baseline and prove only two non-secret storage values are proposed
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          PYTHONPATH=deploy/aws/math-tutor-stage python -u - <<'PY'
+          import boto3
+          from staging_storage import ACCOUNT, AI_BUCKET, AI_REGION, FLAGS, INPUT_BUCKET, PARAMETER, REGION, keyed, with_staging_storage
+
+          stage = "amaris-ecs-staging"
+          web = "amaris-web-staging-stateless"
+          assert boto3.client("sts", region_name=REGION).get_caller_identity()["Account"] == ACCOUNT
+          ecs = boto3.client("ecs", region_name=REGION)
+          ssm = boto3.client("ssm", region_name=REGION)
+          s3 = boto3.client("s3", region_name=REGION)
+          answer = ecs.describe_services(cluster=stage, services=[web])
+          assert not answer["failures"] and len(answer["services"]) == 1
+          service = answer["services"][0]
+          assert service["runningCount"] == service["desiredCount"] > 0 and service["pendingCount"] == 0
+          task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          param = ssm.get_parameter(Name=PARAMETER, WithDecryption=False)["Parameter"]
+          preview = with_staging_storage(task, param)
+          old, = [c for c in task["containerDefinitions"] if c["name"] == "backend"]
+          projected, = [c for c in preview["containerDefinitions"] if c["name"] == "backend"]
+          env_before = keyed(old["environment"], "value")
+          env_after = keyed(projected["environment"], "value")
+          assert env_after == {**env_before, AI_BUCKET: env_before[INPUT_BUCKET], AI_REGION: REGION}
+          assert all(env_before.get(flag) == env_after.get(flag) for flag in FLAGS)
+          projected["environment"] = old["environment"]
+          assert task == preview, "the storage overlay cannot change any other container or task setting"
+          block = s3.get_public_access_block(Bucket=param["Value"], ExpectedBucketOwner=ACCOUNT)["PublicAccessBlockConfiguration"]
+          assert all(block.get(k) is True for k in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"))
+          finish, = ecs.describe_services(cluster=stage, services=[web])["services"]
+          assert finish["taskDefinition"] == service["taskDefinition"]
+          assert finish["runningCount"] == service["runningCount"]
+          print("BUCKET_CONFIG_VERIFIED_PRIVATE_PARAMETER_VERSION", param["Version"])
+          print("PREVIEW_ONLY_BACKEND_ENV_NAMES", AI_BUCKET, AI_REGION)
+          print("UNCHANGED_ACTIVE_STAGING_REVISION", task["family"] + ":" + str(task["revision"]))
+          print("NO_ECS_WRITE_NO_PUBLISH_NO_SECRET_VALUES_NO_PROVIDER_CALL")
+          PY
