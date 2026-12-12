@@ -1,0 +1,124 @@
+name: Dry-run approved 8 GiB ECS staging host resize
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-airflow-ecs-resize-dryrun.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Check live workload placement and EC2 permissions without stopping anything
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          import urllib.request
+
+          region, account, cluster = "eu-north-1", "110156539003", "amaris-ecs-staging"
+          stage_web, singleton = "amaris-web-staging-stateless", "amaris-staging-singleton-jobs"
+          identity = boto3.client("sts", region_name=region).get_caller_identity()
+          assert identity["Account"] == account
+          ecs, ec2, lb = (boto3.client(s, region_name=region) for s in ("ecs", "ec2", "elbv2"))
+          def listing(op, field, **params):
+              return [v for p in ecs.get_paginator(op).paginate(cluster=cluster, **params) for v in p[field]]
+          ids = listing("list_container_instances", "containerInstanceArns", status="ACTIVE")
+          assert len(ids) == 2
+          hosts = ecs.describe_container_instances(cluster=cluster, containerInstances=ids)
+          assert not hosts["failures"]
+          hosts = hosts["containerInstances"]
+          raw = ec2.describe_instances(InstanceIds=[h["ec2InstanceId"] for h in hosts])
+          instances = {x["InstanceId"]: x for r in raw["Reservations"] for x in r["Instances"]}
+          target, = [h for h in hosts if instances[h["ec2InstanceId"]]["Placement"]["AvailabilityZone"] == "eu-north-1a"]
+          survivor, = [h for h in hosts if h != target]
+          i = instances[target["ec2InstanceId"]]
+          assert i["InstanceType"] == "t4g.small" and i["RootDeviceType"] == "ebs" and i["Architecture"] == "arm64"
+          assert i["State"]["Name"] == "running" and not i.get("InstanceLifecycle")
+          assert i.get("PublicIpAddress") != "16.171.164.5"
+          assert instances[survivor["ec2InstanceId"]].get("PublicIpAddress") == "16.171.164.5"
+          assert not any(t["Key"] == "aws:autoscaling:groupName" for t in i.get("Tags", []))
+          assert all(h["agentConnected"] and h["status"] == "ACTIVE" and h["pendingTasksCount"] == 0 for h in hosts)
+          tasks = {}
+          for h in hosts:
+              arns = listing("list_tasks", "taskArns", containerInstance=h["containerInstanceArn"], desiredStatus="RUNNING")
+              tasks[h["containerInstanceArn"]] = ecs.describe_tasks(cluster=cluster, tasks=arns)["tasks"]
+          tt, = tasks[target["containerInstanceArn"]]
+          survivors = tasks[survivor["containerInstanceArn"]]
+          assert tt["group"] == "service:" + stage_web and tt["lastStatus"] == "RUNNING"
+          assert sorted(t["group"] for t in survivors) == sorted(["service:"+stage_web, "service:"+singleton])
+          assert all(t["lastStatus"] == "RUNNING" and t["healthStatus"] == "HEALTHY" for t in survivors)
+          web = ecs.describe_services(cluster=cluster, services=[stage_web])["services"][0]
+          assert (web["desiredCount"], web["runningCount"], web["pendingCount"]) == (2, 2, 0)
+          assert len(web["deployments"]) == 1 and web["deployments"][0].get("rolloutState") == "COMPLETED"
+          d = web["deploymentConfiguration"]
+          print("DEPLOYMENT_CONTROLS:", web["deploymentController"]["type"], d.get("strategy", "ROLLING"),
+                d.get("minimumHealthyPercent"), d.get("maximumPercent"))
+          print("WEB_NETWORK_MODE:", ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]["networkMode"])
+          keep_web, = [t for t in survivors if t["group"] == "service:"+stage_web]
+          assert web["loadBalancers"]
+          for route in web["loadBalancers"]:
+              tg = route["targetGroupArn"]
+              g, = lb.describe_target_groups(TargetGroupArns=[tg])["TargetGroups"]
+              candidates = {survivor["ec2InstanceId"]}
+              for attachment in keep_web.get("attachments", []):
+                  candidates.update(x["value"] for x in attachment.get("details", []) if x["name"] == "privateIPv4Address")
+              for c in keep_web["containers"]:
+                  candidates.update(n["privateIpv4Address"] for n in c.get("networkInterfaces", []) if n.get("privateIpv4Address"))
+              rows = lb.describe_target_health(TargetGroupArn=tg)["TargetHealthDescriptions"]
+              if not any(r["Target"]["Id"] in candidates and r["TargetHealth"]["State"] == "healthy" for r in rows):
+                  print("TARGETS_HEALTH:", g["TargetType"], [r["TargetHealth"]["State"] for r in rows])
+                  raise SystemExit("Blocked: no healthy target specifically on the surviving host")
+              print("SURVIVOR_TARGET_HEALTHY:", g["TargetType"])
+          with urllib.request.urlopen("https://16.171.164.5/health/live/", timeout=12) as page:
+              assert page.status == 200 and page.geturl() == "https://16.171.164.5/health/live/"
+          print("STAGING_HTTPS_BASELINE_200")
+          checks = [
+              ("stop", ec2.stop_instances, {"InstanceIds":[i["InstanceId"]]}),
+              ("start", ec2.start_instances, {"InstanceIds":[i["InstanceId"]]}),
+              ("modify_to_large", ec2.modify_instance_attribute, {"InstanceId":i["InstanceId"],"InstanceType":{"Value":"t4g.large"}}),
+              ("modify_rollback", ec2.modify_instance_attribute, {"InstanceId":i["InstanceId"],"InstanceType":{"Value":"t4g.small"}}),
+          ]
+          denies = []
+          for name, call, kwargs in checks:
+              try:
+                  call(DryRun=True, **kwargs)
+              except ClientError as e:
+                  code = e.response["Error"]["Code"]
+                  print("EC2_DRY_RUN:", name, code)
+                  if code != "DryRunOperation":
+                      denies.append(name)
+              else:
+                  raise SystemExit("Unexpected EC2 dry-run response; stop")
+          print("NO_MUTATIONS")
+          if denies:
+              raise SystemExit("Blocked: EC2 dry-run did not authorize all resize and rollback operations")
+          PY
