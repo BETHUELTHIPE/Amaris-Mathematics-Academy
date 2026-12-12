@@ -1,0 +1,138 @@
+name: Verify temporary Airflow core-only UI on the existing staging ECS hosts
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-airflow-core-ui-only-ecs.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 11
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Verify the Viewer in an isolated Airflow API-only task; leave existing scheduler untouched
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/air-core-candidate"
+          "$RUNNER_TEMP/air-core-candidate/bin/pip" install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/air-core-candidate/bin/python" -u - <<'PY'
+          import boto3,re,time,uuid,base64,signal
+          from pathlib import Path
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          def svc(n):return boto3.client(n,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs,ssm,ec2,ecr=(svc(n) for n in ("ecs","ssm","ec2","ecr"))
+          svc_name="amaris-staging-airflow-private"
+          air,=ecs.describe_services(cluster=cluster,services=[svc_name])["services"]
+          assert air["taskDefinition"].endswith(":2") and (air["desiredCount"],air["runningCount"],air["pendingCount"])==(1,1,0)
+          live=ecs.describe_task_definition(taskDefinition=air["taskDefinition"])["taskDefinition"]
+          original,=live["containerDefinitions"]
+          assert original["name"]=="airflow" and not original.get("portMappings") and not live.get("taskRoleArn")
+          match=re.fullmatch(r"110156539003[.]dkr[.]ecr[.]eu-north-1[.]amazonaws[.]com/([A-Za-z0-9./_-]+)@(sha256:[0-9a-f]{64})",original["image"])
+          assert match
+          scan=ecr.describe_image_scan_findings(repositoryName=match[1],imageId={"imageDigest":match[2]})
+          assert scan["imageScanStatus"]["status"] in {"COMPLETE","ACTIVE"}
+          assert not any(scan["imageScanFindings"].get("findingSeverityCounts",{}).get(k,0) for k in ("HIGH","CRITICAL"))
+          assert {s["name"] for s in original["secrets"]}=={"AMARIS_AIRFLOW_METADATA","AMARIS_AIRFLOW_RUNTIME"}
+          arns=ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          hosts=ecs.describe_container_instances(cluster=cluster,containerInstances=arns)["containerInstances"]
+          instances=ec2.describe_instances(InstanceIds=[n["ec2InstanceId"] for n in hosts if n["agentConnected"]])
+          target,=[i for row in instances["Reservations"] for i in row["Instances"]
+                   if i["InstanceType"]=="t4g.xlarge" and i.get("PublicIpAddress") and i["State"]["Name"]=="running"]
+          node,=[n for n in hosts if n["ec2InstanceId"]==target["InstanceId"]]
+          assert next(x["integerValue"] for x in node["remainingResources"] if x["name"]=="MEMORY")>=1450
+          groups=air["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"]
+          boxes=ec2.describe_security_groups(GroupIds=groups)["SecurityGroups"]
+          assert all(sg["VpcId"]==target["VpcId"] and not sg["IpPermissions"] for sg in boxes)
+          root="/var/tmp/amaris-air-core-ui-"+uuid.uuid4().hex[:10]
+          raw=base64.b64encode(Path("deploy/aws/airflow-stage/core_ui_only.py").read_bytes()).decode()
+          def private_shell(body,seconds=30,label="staging core-only Airflow UI"):
+              i=target["InstanceId"]
+              cmd=ssm.send_command(InstanceIds=[i],DocumentName="AWS-RunShellScript",TimeoutSeconds=seconds+5,
+                   Parameters={"commands":[body],"executionTimeout":[str(seconds)]},Comment=label)["Command"]["CommandId"]
+              for _ in range(seconds//2+8):
+                  try:r=ssm.get_command_invocation(CommandId=cmd,InstanceId=i)
+                  except ssm.exceptions.InvocationDoesNotExist:time.sleep(2);continue
+                  if r["Status"] in ("Pending","InProgress","Delayed"):time.sleep(2);continue
+                  for line in r["StandardOutputContent"].splitlines():
+                      if line.startswith(("AIRFLOW_NATIVE_TEST_CONFIG:","AIRFLOW_NATIVE_TEST_FAILED:","REAL_AIRFLOW_NATIVE_","AIRFLOW_DISPOSABLE_VIEWER_","AIRFLOW_CORE_SHADOW_SCOPE_")):
+                          print(line)
+                  assert r["Status"]=="Success",label
+                  return
+              raise TimeoutError("Host command timeout")
+          def abort(*_):raise InterruptedError("Cancelled")
+          signal.signal(signal.SIGTERM,abort)
+          signal.signal(signal.SIGINT,abort)
+          definition=task=None
+          mkdir=False
+          try:
+              private_shell(f"set -eu; mkdir -m 0755 {root}; mkdir -m 0755 {root}/src; mkdir -m 1777 {root}/relay; printf '%s' '{raw}' | base64 -d > {root}/src/core.py")
+              mkdir=True
+              obj={"name":"airflow","image":original["image"],"entryPoint":["python","-u"],"command":["/test/core.py"],"memory":1280,"memoryReservation":1024,
+                   "cpu":192,"essential":True,"secrets":original["secrets"],"mountPoints":[
+                       {"sourceVolume":"src","containerPath":"/test","readOnly":True},
+                       {"sourceVolume":"relay","containerPath":"/run/amaris-airflow-relay","readOnly":False}],
+                   "logConfiguration":{"logDriver":"json-file","options":{"max-size":"3m","max-file":"1"}}}
+              definition=ecs.register_task_definition(family="amaris-staging-airflow-core-ui-shadow",requiresCompatibilities=["EC2"],
+                  runtimePlatform=live["runtimePlatform"],executionRoleArn=live["executionRoleArn"],networkMode="awsvpc",
+                  volumes=[{"name":name,"host":{"sourcePath":root+"/"+name}} for name in ("src","relay")],containerDefinitions=[obj])["taskDefinition"]["taskDefinitionArn"]
+              result=ecs.start_task(cluster=cluster,taskDefinition=definition,containerInstances=[node["containerInstanceArn"]],
+                  networkConfiguration={"awsvpcConfiguration":{"assignPublicIp":"DISABLED","subnets":[target["SubnetId"]],"securityGroups":groups}},
+                  startedBy="staging-airflow-ui-only-no-scheduler")
+              assert not result["failures"]
+              task,=[t["taskArn"] for t in result["tasks"]]
+              for _ in range(38):
+                  row,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                  if row["lastStatus"]=="RUNNING":
+                      rid,=[r["runtimeId"] for r in row["containers"]]
+                      assert re.fullmatch("[a-f0-9]{64}",rid)
+                      break
+                  if row["lastStatus"]=="STOPPED":
+                      safe=" ".join([row.get("stoppedReason","")]+[c.get("reason","") for c in row["containers"]]).lower()
+                      print("AIRFLOW_CORE_UI_START_CLASS",[x for x in ("memory","image","network","permission","resource","secret","pull") if x in safe])
+                      raise AssertionError("Core-only shadow stopped")
+                  time.sleep(3)
+              else:raise TimeoutError("No staging Airflow shadow task reached RUNNING")
+              private_shell(f"set -eu; for _ in $(seq 1 15); do docker exec {rid} test -s /run/amaris-airflow-relay/local-ca.pem && exit 0; sleep 3; done; exit 1",52,"Core-only API certificate readiness")
+              code="set -eu\ntimeout 160 docker exec -i __CONTAINER__ python -u - <<'NATIVE'\nfrom pathlib import Path\nfrom html.parser import HTMLParser\nimport hmac,http.cookiejar,json,ssl,subprocess\nimport urllib.request,urllib.error,urllib.parse\nimport secrets,time,os,re\nsource=\"https://localhost:8443/airflow\"\nca=Path(\"/run/amaris-airflow-relay/local-ca.pem\")\nassert ca.is_file()\nctx=ssl.create_default_context(cafile=str(ca))\nbucket=http.cookiejar.CookieJar()\nclass LocalOnly(urllib.request.HTTPRedirectHandler):\n    def redirect_request(self,req,fd,code,msg,headers,new):\n        next=urllib.parse.urlsplit(new)\n        print(\"AIRFLOW_NATIVE_REDIRECT_CLASS:\",code,next.scheme in {\"https\",\"http\"},next.scheme==\"https\",\n              next.netloc==\"localhost:8443\",next.hostname==\"localhost\",next.path in {\"/\",\"/airflow\"},\n              next.path.startswith(\"/airflow/\"),next.path.startswith(\"/auth/\"))\n        if next.scheme!=\"https\" or next.netloc!=\"localhost:8443\" or next.username or next.fragment:\n            raise RuntimeError(\"The native redirect was not on the same approved loopback origin\")\n        if next.path in {\"/\",\"/airflow\"}:\n            # Equivalent safe path behind the future strict Admin gateway.\n            new=urllib.parse.urlunsplit(next._replace(path=\"/airflow/\"))\n        elif not next.path.startswith(\"/airflow/\"):\n            raise RuntimeError(\"The native redirect was outside the private Airflow path\")\n        return super().redirect_request(req,fd,code,msg,headers,new)\nopener=urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),urllib.request.HTTPCookieProcessor(bucket),LocalOnly())\nsubject=\"stg-native-ui-\"+secrets.token_hex(6)\npassword=secrets.token_urlsafe(32)\n# The API child has the effective runtime configuration. Export only Airflow settings,\n# never log values. A Docker exec process otherwise has only the original task inputs.\nruntime={}\nfor entry in Path(\"/proc\").iterdir():\n    if not entry.name.isdecimal():\n        continue\n    try:\n        argv=(entry/\"cmdline\").read_bytes().split(b\"\\x00\")\n        if not any(b\"api-server\" in arg or b\"uvicorn\" in arg for arg in argv):\n            continue\n        candidate=dict(part.split(b\"=\",1) for part in (entry/\"environ\").read_bytes().split(b\"\\x00\") if part.startswith((b\"AIRFLOW__\",b\"AIRFLOW_HOME=\",b\"SSL_CERT_FILE=\")) and b\"=\" in part)\n        if len(candidate)>len(runtime):\n            runtime=candidate\n    except (OSError,ValueError):\n        continue\nchild_env={**os.environ,**{k.decode():v.decode() for k,v in runtime.items()}}\nprint(\"AIRFLOW_NATIVE_TEST_CONFIG:\",bool(runtime),b\"AIRFLOW__DATABASE__SQL_ALCHEMY_CONN\" in runtime,b\"AIRFLOW__CORE__AUTH_MANAGER\" in runtime)\nimport sys,tempfile\nsys.path.insert(0,\"/app/ops/shared_airflow\")\nfrom ecs_task import read_secrets,boot_environment,verify_metadata_role\nphases=((\"read_scoped_configuration\",read_secrets),)\nallow={\"Wrong metadata scope\",\"Wrong metadata host\",\"Missing metadata credential\",\"Missing Stockholm RDS CA bundle\",\"Invalid Airflow runtime signing key\",\"A separate PostgreSQL metadata credential is required\",\"Airflow must not reuse the application's database role\",\"Off-host metadata connections must require TLS\",\"A dedicated private metadata schema is required\",\"Airflow runtime secrets are missing\",\"Airflow metadata role is overprivileged\",\"Metadata role must own its private schema\",\"Metadata role must default to its private schema and cannot create public tables\",\"Metadata role can access application tables\"}\nwith tempfile.TemporaryDirectory(prefix=\"amaris-airflow-scope-check-\") as temp:\n    step=\"scoped_inputs\"\n    try:\n        cfg=read_secrets()\n        step=\"private_runtime_config\"\n        boot_environment(cfg, Path(temp))\n        step=\"database_role_scope\"\n        verify_metadata_role(cfg)\n        print(\"AIRFLOW_NATIVE_TEST_CONFIG: isolated database role and private runtime verified\")\n    except Exception as exc:\n        print(\"AIRFLOW_NATIVE_TEST_FAILED: metadata guard\",step,type(exc).__name__,str(exc) if str(exc) in allow else \"unclassified\")\n        raise SystemExit(2) from None\ndef cli(*args):\n    p=subprocess.run([\"python\",\"/app/ops/shared_airflow/ecs_task.py\",\"cli\",*args],capture_output=True,text=True,timeout=45,env=child_env)\n    if p.returncode:\n        message=(p.stdout+\" \"+p.stderr).lower()\n        tags=[v for v in (\"usage:\",\"no such\",\"invalid\",\"email\",\"permission denied\",\"duplicate\",\"certificate\",\"connection\",\"cannot\",\"does not exist\",\"authentication\",\"secret\",\"runtimeerror\",\"alembic\",\"integrityerror\",\"not found\",\"operationalerror\") if v in message]\n        classes=sorted(set(re.findall(r\"(?m)^([A-Za-z][A-Za-z0-9_.]{0,100}(?:Error|Exception))(?=:)\", p.stdout+\"\\n\"+p.stderr)))\n        markers=re.findall(r\"(?m)^AIRFLOW_RUNTIME_STARTUP_FAILED ([A-Za-z][A-Za-z0-9_]{0,100})$\",p.stdout)\n        print(\"AIRFLOW_NATIVE_TEST_FAILED: cli\",args[:2],p.returncode,tags,classes,markers, len(p.stdout),len(p.stderr))\n    return p.returncode\nclass Login(HTMLParser):\n    def __init__(self):\n        super().__init__();self.forms=[];self.current=None\n    def handle_starttag(self,tag,attrs):\n        pair=dict(attrs)\n        if tag==\"form\":\n            self.current={\"action\":pair.get(\"action\",\"\"),\"method\":pair.get(\"method\",\"get\").lower(),\"fields\":{}}\n            self.forms.append(self.current)\n        if tag==\"input\" and self.current is not None and pair.get(\"name\"):\n            self.current[\"fields\"][pair[\"name\"]]=pair.get(\"value\",\"\")\n    def handle_endtag(self,tag):\n        if tag==\"form\":self.current=None\nname=subject+\"@example.invalid\"\nstage=\"create disposable Viewer\"\nattempted=False\ntry:\n    assert cli(\"users\",\"create\",\"--username\",subject,\"--firstname\",\"Staging\",\"--lastname\",\"Canary\",\n               \"--role\",\"Viewer\",\"--email\",name,\"--password\",password)==0\n    attempted=True\n    stage=\"render native form over verified TLS\"\n    with opener.open(source+\"/auth/login/\",timeout=12) as response:\n        location=response.geturl()\n        parser=Login();parser.feed(response.read(400000).decode(\"utf-8\"))\n    options=[f for f in parser.forms if \"username\" in f[\"fields\"] and \"password\" in f[\"fields\"]]\n    form,=options\n    assert form[\"method\"]==\"post\"\n    url=urllib.parse.urljoin(location,form[\"action\"])\n    check=urllib.parse.urlsplit(url)\n    assert check.netloc==\"localhost:8443\" and check.scheme==\"https\" and check.path.startswith(\"/airflow/\")\n    form[\"fields\"].update(username=subject,password=password)\n    stage=\"submit native sign-in form\"\n    auth=urllib.request.Request(url,data=urllib.parse.urlencode(form[\"fields\"]).encode(),\n         headers={\"Content-Type\":\"application/x-www-form-urlencoded\",\"Origin\":\"https://localhost:8443\",\"Referer\":location})\n    with opener.open(auth,timeout=12) as response:response.read(400000)\n    stage=\"verify authenticated view and expected cookie names\"\n    with opener.open(source+\"/api/v2/dags?limit=1\",timeout=12) as response:\n        assert response.status==200 and \"dags\" in json.load(response)\n    names=sorted({c.name for c in bucket})\n    print(\"AIRFLOW_NATIVE_TEST_CONFIG:\",\"AIRFLOW_NATIVE_REDIRECT_CLASS:\",\"AIRFLOW_NATIVE_COOKIE_NAMES:\",[n for n in names if n in {\"_token\",\"session\",\"csrf_token\",\"_refresh_token\"}])\n    assert \"sessionid\" not in names and \"csrftoken\" not in names\n    stage=\"deny mutation using disposable Viewer\"\n    missing=source+\"/api/v2/dags/amaris-isolated-nonexistent-readonly-candidate/dagRuns\"\n    action=urllib.request.Request(missing,data=b'{\"logical_date\":null}',headers={\"Content-Type\":\"application/json\"})\n    try:\n        opener.open(action,timeout=12).close()\n    except urllib.error.HTTPError as err:assert err.code==403\n    else:raise AssertionError(\"Viewer write denied check did not return 403\")\n    print(\"REAL_AIRFLOW_NATIVE_VIEWER_HTML_LOGIN_COOKIE_AND_MUTATION_GATE_VERIFIED\")\nexcept Exception as ex:\n    print(\"AIRFLOW_NATIVE_TEST_FAILED:\",stage,type(ex).__name__,getattr(ex,\"code\",\"\"))\n    raise SystemExit(1) from None\nfinally:\n    if attempted:\n        assert cli(\"users\",\"delete\",\"--username\",subject)==0,\"Disposable Viewer cleanup did not complete\"\n        print(\"AIRFLOW_DISPOSABLE_VIEWER_REMOVED\")\nNATIVE\n"
+              private_shell(code.replace("__CONTAINER__",rid),165,"Verify native Airflow core-only Viewer login and mutation denial")
+              read,=ecs.describe_services(cluster=cluster,services=[svc_name])["services"]
+              assert read["taskDefinition"]==air["taskDefinition"] and read["runningCount"]==1
+              print("CORE_UI_SHADOW_VIEWER_VERIFIED_EXISTING_SCHEDULER_AND_SERVICE_UNCHANGED")
+          finally:
+              if task:
+                  ecs.stop_task(cluster=cluster,task=task,reason="End private Airflow core-only UI acceptance")
+                  for _ in range(24):
+                      v,=ecs.describe_tasks(cluster=cluster,tasks=[task])["tasks"]
+                      if v["lastStatus"]=="STOPPED":break
+                      time.sleep(3)
+              if definition:ecs.deregister_task_definition(taskDefinition=definition)
+              if mkdir:private_shell(f"rm -rf -- {root}")
+          PY
