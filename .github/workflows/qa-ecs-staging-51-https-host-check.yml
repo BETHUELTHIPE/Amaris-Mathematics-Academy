@@ -54,6 +54,11 @@ jobs:
           for rev in (49,51):
               t=ecs.describe_task_definition(taskDefinition=f"amaris-ecs-staging-alb-web:{rev}")["taskDefinition"]
               for c in t["containerDefinitions"]:
+
+                  if c["name"]=="backend":
+                      for field in ("command","entryPoint"):
+                          for k in ("DJANGO_ALLOWED_HOSTS","DJANGO_CSRF_TRUSTED_ORIGINS","16.171.164.5"):
+                              print("BACKEND_STARTUP_SCOPE:",rev,field,k,str(c.get(field,[])).count(k))
                   for field in ("environment","secrets"):
                       fleet=[x["name"] for x in c.get(field,[]) if re.search(r"HOST|ORIGIN|CSRF|SITE_URL|BASE_URL|DJANGO_DEBUG",x["name"]) and
                               not re.search(r"PASS|KEY|TOKEN|SECRET",x["name"])]
