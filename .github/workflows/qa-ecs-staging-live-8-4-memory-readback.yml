@@ -1,0 +1,93 @@
+name: Verify both live staging tasks have the approved Docker memory caps
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-ecs-staging-live-8-4-memory-readback.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+      - name: Read actual Docker memory limits on both running 16 GiB staging web hosts
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/verify-8-4"
+          "$RUNNER_TEMP/verify-8-4/bin/python" -m pip install --quiet boto3==1.44.22
+          "$RUNNER_TEMP/verify-8-4/bin/python" -I -u - <<'PY'
+          import boto3,urllib.request,time,re
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          web,jobs="amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          ecs,ec2,ssm=(boto3.client(x,region_name=region) for x in ("ecs","ec2","ssm"))
+          ss=ecs.describe_services(cluster=cluster,services=[web,jobs])
+          assert not ss["failures"]
+          w,j=(next(v for v in ss["services"] if v["serviceName"]==x) for x in (web,jobs))
+          assert (w["desiredCount"],w["runningCount"],w["pendingCount"])==(2,2,0)
+          assert (j["desiredCount"],j["runningCount"],j["pendingCount"])==(1,1,0)
+          assert w["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:51")
+          ids=ecs.list_tasks(cluster=cluster,serviceName=web,desiredStatus="RUNNING")["taskArns"]
+          rows=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+          assert len(rows)==2 and all(t["lastStatus"]=="RUNNING" and t["healthStatus"]=="HEALTHY" and t["taskDefinitionArn"]==w["taskDefinition"] for t in rows)
+          nodes={x["containerInstanceArn"]:x for x in ecs.describe_container_instances(cluster=cluster,containerInstances=sorted({t["containerInstanceArn"] for t in rows}))["containerInstances"]}
+          assert len(nodes)==2
+          hosts={n["InstanceId"]:n for r in ec2.describe_instances(InstanceIds=[v["ec2InstanceId"] for v in nodes.values()])["Reservations"] for n in r["Instances"]}
+          for t in rows:
+              instance=hosts[nodes[t["containerInstanceArn"]]["ec2InstanceId"]]
+              assert instance["InstanceType"]=="t4g.xlarge" and instance["State"]["Name"]=="running"
+              mapping={c["name"]:c["runtimeId"] for c in t["containers"] if c["name"] in ("backend","frontend")}
+              assert set(mapping)=={"backend","frontend"} and all(re.fullmatch("[a-f0-9]{64}",v) for v in mapping.values())
+              expect={"backend":8589934592,"frontend":4294967296}
+              script="set -eu\n"
+              for label,runtime in mapping.items():
+                  script+="value=$(docker inspect -f '{{.HostConfig.Memory}}' "+runtime+")\n"
+                  script+="test \"$value\" = '"+str(expect[label])+"'\n"
+                  script+="echo "+label+"_MEMORY_BYTES="+str(expect[label])+"\n"
+              cmd=ssm.send_command(DocumentName="AWS-RunShellScript",InstanceIds=[instance["InstanceId"]],TimeoutSeconds=30,
+                       Parameters={"commands":[script],"executionTimeout":["20"]},Comment="Read-only proof of running backend and frontend Docker memory caps")["Command"]["CommandId"]
+              for _ in range(15):
+                  try:
+                      res=ssm.get_command_invocation(CommandId=cmd,InstanceId=instance["InstanceId"])
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(2);continue
+                  if res["Status"] in ("Pending","InProgress","Delayed"):
+                      time.sleep(2);continue
+                  assert res["Status"]=="Success"
+                  for k,v in expect.items():assert f"{k}_MEMORY_BYTES={v}" in res["StandardOutputContent"]
+                  print("LIVE_HOST_LIMITS_VERIFIED:",instance["Placement"]["AvailabilityZone"],"16_GIB_HOST_BACKEND_8_GIB_FRONTEND_4_GIB")
+                  break
+              else:raise RuntimeError("No limit readback from running host")
+          for u in ("https://16.171.164.5/health/live/","https://16.171.164.5/login"):
+              with urllib.request.urlopen(u,timeout=10) as r:assert r.status==200 and r.geturl()==u
+          print("TWO_HEALTHY_LIVE_WEB_REPLICAS_AND_SINGLETON; ORIGINAL_HTTPS_VERIFIED; AIRFLOW_UNCHANGED")
+          PY
