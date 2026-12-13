@@ -72,31 +72,66 @@ def main():
     if not key:
         key = env_secret(boto3.client("secretsmanager", region_name=REGION),
                          "amaris/staging/math-tutor/openai-api-key").strip()
+    provider_ok = False
     if not key:
         print("PROVIDER: BLOCKED no dedicated staging key available")
     else:
-        # Single tiny original arithmetic question. No personal or textbook data.
-        payload = json.dumps({"model": env.get("AMARIS_MATH_TUTOR_MODEL", "gpt-5-mini"),
-                              "input": "Return only the number that equals 17 plus 25.",
-                              "max_output_tokens": 256, "store": False}).encode()
-        req = urllib.request.Request("https://api.openai.com/v1/responses", data=payload,
-                                     headers={"Authorization": "Bearer " + key,
-                                              "Content-Type": "application/json"})
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        preferred = (env.get("AMARIS_MATH_TUTOR_MODEL", "gpt-5-mini"), "gpt-5-mini",
+                     "gpt-4.1-mini", "gpt-4o-mini", "gpt-4.1", "gpt-4o", "gpt-5-nano")
+        # Query capabilities with the same authorized key; no logging of
+        # organization-specific or fine-tuned model IDs.
         try:
-            with urllib.request.urlopen(req, timeout=45) as response:
-                data = json.load(response)
-            answer = "".join(c.get("text", "") for item in data.get("output", [])
-                             for c in item.get("content", []) if c.get("type") == "output_text")
-            print("PROVIDER:", "PASS arithmetic canary" if answer.strip().strip(".") == "42" else
-                  "BLOCKED unexpected or incomplete response")
+            req = urllib.request.Request("https://api.openai.com/v1/models", headers=headers)
+            with urllib.request.urlopen(req, timeout=25) as response:
+                available = {row["id"] for row in json.load(response).get("data", [])}
         except urllib.error.HTTPError as exc:
+            print("MODEL DISCOVERY: BLOCKED", exc.code)
+            available = set()
+        options = [name for name in dict.fromkeys(preferred) if name in available]
+        print("MODEL DISCOVERY: allowed standard candidates", json.dumps(options))
+        for model in options[:2]:
+            payload = json.dumps({"model": model,
+                                  "input": "Return only the number that equals 17 plus 25.",
+                                  "max_output_tokens": 256, "store": False}).encode()
+            req = urllib.request.Request("https://api.openai.com/v1/responses", data=payload, headers=headers)
             try:
-                code = json.loads(exc.read(8192)).get("error", {}).get("code")
-            except Exception:
-                code = None
-            print("PROVIDER: BLOCKED", exc.code, code if code in
-                  {"insufficient_quota", "credit_balance_exhausted", "invalid_api_key", "model_not_found",
-                   "rate_limit_exceeded"} else "provider_error")
+                with urllib.request.urlopen(req, timeout=45) as response:
+                    data = json.load(response)
+                answer = "".join(c.get("text", "") for item in data.get("output", [])
+                                 for c in item.get("content", []) if c.get("type") == "output_text")
+                provider_ok = answer.strip().strip(".") == "42"
+                print("PROVIDER:", model, "PASS arithmetic canary" if provider_ok else
+                      "BLOCKED unexpected or incomplete response")
+                if provider_ok:
+                    break
+            except urllib.error.HTTPError as exc:
+                try:
+                    code = json.loads(exc.read(8192)).get("error", {}).get("code")
+                except Exception:
+                    code = None
+                print("PROVIDER: BLOCKED", model, exc.code, code if code in
+                      {"insufficient_quota", "credit_balance_exhausted", "invalid_api_key", "model_not_found",
+                       "rate_limit_exceeded"} else "provider_error")
+                if exc.code in (401, 429):
+                    break
+    # No deployment or flag switch may follow a failed prerequisite.
+    blockers = []
+    if not provider_ok:
+        blockers.append("live AI provider")
+    if not manifest_count:
+        blockers.append("approved topic manifests")
+    if not (env.get("AMARIS_MATH_CURRICULUM_MANIFEST_HASHES") or "AMARIS_MATH_CURRICULUM_MANIFEST_HASHES" in secret_names):
+        blockers.append("release hash binding")
+    if not (env.get("AMARIS_MATH_TUTOR_S3_BUCKET") or "AMARIS_MATH_TUTOR_S3_BUCKET" in secret_names):
+        blockers.append("private lesson vault binding")
+    if not (secret_names & {"AMARIS_MATH_TUTOR_API_KEY", "OPENAI_API_KEY"}):
+        blockers.append("ECS secret binding")
+    if not env.get("AMARIS_MATH_TUTOR_SPEECH_MODEL"):
+        blockers.append("speech configuration")
+    print("ACTIVATION GATE:", json.dumps({"passed": not blockers, "blockers": blockers}))
+    if blockers:
+        raise SystemExit(1)
     print("READ_ONLY_COMPLETE: no ECS or IAM mutations. Candidate files are not active releases.")
 
 
