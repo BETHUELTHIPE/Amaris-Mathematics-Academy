@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 10200)
-Total output lines: 1172
-
 from datetime import timedelta
 
 from django import forms
@@ -538,7 +535,35 @@ class EnrollmentAdmin(TimeStampedAdmin):
 
 
 @admin.register(Payment)
-class Pay…200 tokens truncated…reated_at",
+class PaymentAdmin(TimeStampedAdmin):
+    list_display = (
+        "reference",
+        "student",
+        "course",
+        "provider",
+        "amount",
+        "currency",
+        "status",
+        "gateway_verified_at",
+    )
+    list_filter = ("status", "provider", "currency", "gateway_verified_at", "paid_at", "created_at")
+    search_fields = ("reference", "provider_reference", "student__email", "course__title")
+    autocomplete_fields = ("student", "course", "enrollment")
+    readonly_fields = (
+        "reference",
+        "student",
+        "course",
+        "enrollment",
+        "provider",
+        "provider_reference",
+        "amount",
+        "currency",
+        "status",
+        "paid_at",
+        "gateway_verified_at",
+        "verification_source",
+        "raw_response",
+        "created_at",
         "updated_at",
     )
 
