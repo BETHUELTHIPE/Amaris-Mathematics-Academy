@@ -28,7 +28,7 @@ class TopicLessonRejected(ValueError):
 def archive_context(client, curriculum):
     """Read exact approved topic/year pairs from a separate release-pinned S3 index."""
     scope, topic = curriculum["scope"], curriculum["topic"]["id"]
-    if not re.fullmatch(r"caps/grade-(?:[789]|1[012])/(?:mathematics|mathematical-literacy)/(?:en|af)", scope) or not SLUG.fullmatch(topic):
+    if not re.fullmatch(r"(?:caps|ieb)/grade-(?:[789]|1[012])/(?:mathematics|mathematical-literacy)/(?:en|af)", scope) or not SLUG.fullmatch(topic):
         raise CurriculumUnavailable("Invalid approved scope")
     prefix = f"curriculum/v1/{scope}/topics/{topic}/"
     try:
@@ -57,6 +57,8 @@ def archive_context(client, curriculum):
                         or not all(isinstance(ref[k], str) and 0 < len(ref[k].strip()) <= limit
                                    for k, limit in (("title", 240), ("locator", 160), ("rights", 500), ("excerpt", 2200)))):
                     raise TopicLessonRejected("Invalid or unapproved exam reference")
+                if scope.startswith("ieb/") and ref.get("authority") != "IEB":
+                    raise TopicLessonRejected("IEB-issued examination evidence required")
                 seen.add(ref["id"])
                 pair.append({k: ref[k] for k in ("id", "kind", "year", "pair_id", "title", "locator", "rights", "sha256", "excerpt")})
             if pair[0]["pair_id"] != pair[1]["pair_id"]:
@@ -87,7 +89,7 @@ def validate_story(story, curriculum, archive):
     """Validate coverage, pacing contract and source IDs before a render can start."""
     if not isinstance(story, list) or len(story) != len(SCHEDULE):
         raise TopicLessonRejected("Expected exactly thirty timed boards")
-    foundation = {r["id"] for r in curriculum["references"] if r["kind"] in ("policy", "textbook")}
+    foundation = {r["id"] for r in curriculum["references"] if r["kind"] in ("policy", "assessment-guideline", "textbook")}
     pairs = {pair[0]["year"]: pair for pair in archive["years"]}
     if set(pairs) != set(YEARS):
         raise TopicLessonRejected("Incomplete archive")
