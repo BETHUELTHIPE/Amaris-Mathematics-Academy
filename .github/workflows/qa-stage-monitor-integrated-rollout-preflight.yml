@@ -1,4 +1,4 @@
-name: Check existing host placement and staging role boundaries for integrated monitoring
+name: Recheck existing ECS placement and role boundaries for Admin monitoring release
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
