@@ -114,3 +114,40 @@ def story_digest(story, curriculum, archive):
     return hashlib.sha256(json.dumps({"scenes": story, "curriculum": curriculum["release_sha256"],
                                       "archive": archive["release_sha256"]},
                                      sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def generate_story(curriculum, archive):
+    """Generate a strictly structured script; invalid output cannot reach rendering."""
+    from django.conf import settings
+    from .math_tutor_views import provider
+
+    string = {"type": "string"}
+    fields = {"kind": {"type": "string", "enum": ["concept", "exam-question", "exam-solution", "practice", "recap"]},
+              "year": {"type": ["integer", "null"]}, "title": string,
+              "lines": {"type": "array", "items": string}, "narration": string,
+              "source_ids": {"type": "array", "items": string}}
+    schema = {"type": "object", "properties": {"scenes": {"type": "array", "items": {
+        "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}},
+        "required": ["scenes"], "additionalProperties": False}
+    evidence = {"curriculum": curriculum, "archive": archive, "schedule": SCHEDULE}
+    raw = provider("responses", {
+        "model": settings.AMARIS_MATH_TUTOR_MODEL, "store": False, "max_output_tokens": 14000,
+        "instructions": TEACHER_INSTRUCTIONS + (
+            " Return thirty scenes, each exactly thirty seconds in the supplied order. "
+            "Each scene needs 1–5 short whiteboard lines and 35–65 spoken words, with pauses for thinking. "
+            "Exam question and solution scenes for a year must cite both matching source IDs. "
+            "For other scenes cite only policy or textbook IDs. "
+            "Write speech in natural spoken words; pronounce mathematics without symbolic shorthand. "
+            "Keep the solution and the question consistent across consecutive scenes."),
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": json.dumps(evidence, ensure_ascii=False)}]}],
+        "text": {"format": {"type": "json_schema", "name": "topic_lesson_story", "strict": True, "schema": schema}},
+    }, maximum=300000, accept="application/json")
+    try:
+        result = json.loads(raw)
+        if result["status"] != "completed":
+            raise TopicLessonRejected("Incomplete lesson generation")
+        parts = [part["text"] for row in result["output"] if row.get("type") == "message"
+                 for part in row.get("content", []) if part.get("type") == "output_text"]
+        return validate_story(json.loads("".join(parts))["scenes"], curriculum, archive)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise TopicLessonRejected("Unusable generated lesson") from exc
