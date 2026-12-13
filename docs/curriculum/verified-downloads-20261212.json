@@ -145,6 +145,102 @@
     "caps-mathematical_literacy-10-en-learner-epub": {
       "sha256": "7a051f72369c34a7a6335afb1a985930e61ccb169df26bd4db9da5b639cd32a8",
       "bytes": 128728746
+    },
+    "ncv-mathematics-level-2-en-learner-epub": {
+      "sha256": "881f0968936e797a6f0fa4df305b92641c52add3812871ae39a791c2ee1e4a99",
+      "bytes": 49009925
+    },
+    "ncv-mathematics-level-2-en-learner-pdf": {
+      "sha256": "c85561eca415a2c4288388f313e0a62a5a25fc8a21c12b7351e13866cfe4453c",
+      "bytes": 7089873
+    },
+    "ncv-mathematics-level-2-af-learner-epub": {
+      "sha256": "cf8f9b23826d4453c0dfc9b15ddbdf4bbed6066799082d0b2173c7e19852530c",
+      "bytes": 55132297
+    },
+    "ncv-mathematics-level-2-af-learner-pdf": {
+      "sha256": "f494a649206be790886147fd0748654f62505c7a5faa776023669d61290c3b3c",
+      "bytes": 7110233
+    },
+    "ncv-mathematical_literacy-level-2-en-learner-epub": {
+      "sha256": "7a051f72369c34a7a6335afb1a985930e61ccb169df26bd4db9da5b639cd32a8",
+      "bytes": 128728746
+    },
+    "ncv-mathematical_literacy-level-2-en-learner-pdf": {
+      "sha256": "e0a81781afa9890d510fea0a792786b446e9a493f85bf48daae5ca2eb0eae1f5",
+      "bytes": 16480442
+    },
+    "ncv-mathematical_literacy-level-2-af-learner-epub": {
+      "sha256": "40eb8a505b6555075c4c096a00d2b96d38e2a51bd9045f6ee0b5be2ff1eaa521",
+      "bytes": 131827281
+    },
+    "ncv-mathematical_literacy-level-2-af-learner-pdf": {
+      "sha256": "451752313275c4952274dbf9fcdd122fc691af6ff056a25a086f5059b0ef42fb",
+      "bytes": 13705400
+    },
+    "ncv-mathematics-level-3-en-learner-epub": {
+      "sha256": "45be47abfdb209bad368522c49643dc431d285d6b0a8261da55d0b597c7db807",
+      "bytes": 34751539
+    },
+    "ncv-mathematics-level-3-en-learner-pdf": {
+      "sha256": "2faceec6b4d10589482d26f7f99e7c2e085237963385fcac36448a36e7fcbd1a",
+      "bytes": 11284036
+    },
+    "ncv-mathematics-level-3-af-learner-epub": {
+      "sha256": "f2ab08eec696f6ad6cb979e376374d9d567a67ea091aa73d9d3a50b6fb102750",
+      "bytes": 34713043
+    },
+    "ncv-mathematics-level-3-af-learner-pdf": {
+      "sha256": "76eba8f86ae972644241f0569357c9c9c211b9152e5163de540ab855a114fffa",
+      "bytes": 11343243
+    },
+    "ncv-mathematical_literacy-level-3-en-learner-epub": {
+      "sha256": "7a051f72369c34a7a6335afb1a985930e61ccb169df26bd4db9da5b639cd32a8",
+      "bytes": 128728746
+    },
+    "ncv-mathematical_literacy-level-3-en-learner-pdf": {
+      "sha256": "e0a81781afa9890d510fea0a792786b446e9a493f85bf48daae5ca2eb0eae1f5",
+      "bytes": 16480442
+    },
+    "ncv-mathematical_literacy-level-3-af-learner-epub": {
+      "sha256": "40eb8a505b6555075c4c096a00d2b96d38e2a51bd9045f6ee0b5be2ff1eaa521",
+      "bytes": 131827281
+    },
+    "ncv-mathematical_literacy-level-3-af-learner-pdf": {
+      "sha256": "451752313275c4952274dbf9fcdd122fc691af6ff056a25a086f5059b0ef42fb",
+      "bytes": 13705400
+    },
+    "ncv-mathematics-level-4-en-learner-epub": {
+      "sha256": "0d7554f2d0df805133f3be38a3a5ffe20e5963fd5318e40e77c63490a413adc8",
+      "bytes": 40361251
+    },
+    "ncv-mathematics-level-4-en-learner-pdf": {
+      "sha256": "5193bd2250426d53fbee2b26a2baca0e06acb20495af19cce13b052e099f8d13",
+      "bytes": 5015777
+    },
+    "ncv-mathematics-level-4-af-learner-epub": {
+      "sha256": "cb5b1f826c7e20d57770cf881f13eb66d5d4a247105b990cc4419ed342d5eb82",
+      "bytes": 40330086
+    },
+    "ncv-mathematics-level-4-af-learner-pdf": {
+      "sha256": "93afc37dc0ef15c9c1b673f951463489a88e4a8d2328e850ef94ab6e4e2eb10d",
+      "bytes": 4952883
+    },
+    "ncv-mathematical_literacy-level-4-en-learner-epub": {
+      "sha256": "7a051f72369c34a7a6335afb1a985930e61ccb169df26bd4db9da5b639cd32a8",
+      "bytes": 128728746
+    },
+    "ncv-mathematical_literacy-level-4-en-learner-pdf": {
+      "sha256": "e0a81781afa9890d510fea0a792786b446e9a493f85bf48daae5ca2eb0eae1f5",
+      "bytes": 16480442
+    },
+    "ncv-mathematical_literacy-level-4-af-learner-epub": {
+      "sha256": "40eb8a505b6555075c4c096a00d2b96d38e2a51bd9045f6ee0b5be2ff1eaa521",
+      "bytes": 131827281
+    },
+    "ncv-mathematical_literacy-level-4-af-learner-pdf": {
+      "sha256": "451752313275c4952274dbf9fcdd122fc691af6ff056a25a086f5059b0ef42fb",
+      "bytes": 13705400
     }
   }
 }
