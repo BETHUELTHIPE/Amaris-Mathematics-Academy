@@ -89,7 +89,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha=a6ea4319bfa4dfdc3dfb1359ad96d2be7472ea6f
+          sha=673a689467dd383dd667893ae632b6cb101f08fe
           for i in $(seq 1 70); do
             result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha")"
             state="$(jq -r '.workflow_runs[] | select(.path==".github/workflows/ops-stage-admin-workspace-integrated-candidate.yml") | (.status + ":" + (.conclusion // ""))' <<<"$result")"
@@ -100,7 +100,7 @@ jobs:
             sleep 6
           done
           exit 1
-      - name: Verify the redesigned Admin and all four native tools on exact private revision 5
+      - name: Verify the redesigned Admin and all four native tools on exact private revision 6
         run: |
           set -euo pipefail
           umask 077
