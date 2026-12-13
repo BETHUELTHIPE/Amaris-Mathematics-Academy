@@ -1,0 +1,81 @@
+name: Build marketing drafts on the exact running staging backend
+on:
+  push:
+    branches: [qa/staging-marketing-overlay-20261213]
+    paths: [.github/workflows/qa-marketing-overlay.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-marketing-image-build
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read, actions: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ba6e45f4bba3bcebebe460b829861ae08459501d
+      - name: Build and test against disposable PostgreSQL; never alter the ECS service
+        env:
+          LIVE_DIGEST: sha256:9a7837c86212aeb80ef667d3493773f49b2eaa36e667a4f2baadeb995a9ee1d5
+          RELEASE_SHA: ba6e45f4bba3bcebebe460b829861ae08459501d
+        run: |
+          set -euo pipefail
+          repo="110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend"
+          live=$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)
+          test "${live##*/}" = amaris-staging-admin-native-monitoring-full-candidate:6
+          current=$(aws ecs describe-task-definition --task-definition "$live" --query 'taskDefinition.containerDefinitions[?name==`backend`].image | [0]' --output text)
+          test "$current" = "$repo@$LIVE_DIGEST"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
+          docker pull "$current"
+          test "$(docker inspect --format '{{.Config.User}}' "$current")" = amaris
+          test "$(docker inspect --format '{{.Config.WorkingDir}}' "$current")" = /app
+          trap 'docker rm -f marketing-db >/dev/null 2>&1 || true; docker network rm marketing-checks >/dev/null 2>&1 || true; docker logout "${repo%%/*}" >/dev/null 2>&1 || true' EXIT
+          cat > /tmp/Dockerfile.marketing <<'EOF'
+          ARG BASE
+          FROM ${BASE}
+          USER root
+          ARG RELEASE_SHA
+          LABEL org.opencontainers.image.revision="${RELEASE_SHA}"
+          COPY --chown=amaris:amaris marketing /app/marketing
+          RUN python -m venv /tmp/amaris-patch && /tmp/amaris-patch/bin/pip --disable-pip-version-check --python /usr/local/bin/python install --no-deps --no-cache-dir Django==5.2.20 && rm -rf /tmp/amaris-patch && python -c 'import django; assert django.get_version() == "5.2.20"'
+          RUN python -c "from pathlib import Path; p=Path('/app/amaris_cms/settings.py'); s=p.read_text(); marker='INSTALLED_APPS = ['; assert s.count(marker)==1 and not Path('/app/content').is_symlink(); p.write_text(s.replace(marker,marker+'\\n    \\\"marketing\\\",'))"
+          USER amaris
+          EOF
+          docker build --pull --build-arg BASE="$current" --build-arg RELEASE_SHA="$RELEASE_SHA" -t amaris-marketing-candidate -f /tmp/Dockerfile.marketing backend
+          test "$(docker inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{.Config.User}}' "$current")" = "$(docker inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{.Config.User}}' amaris-marketing-candidate)"
+          docker network create marketing-checks
+          docker run -d --name marketing-db --network marketing-checks -e POSTGRES_USER=marketing_qa -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine
+          for i in $(seq 1 30); do if docker exec marketing-db pg_isready -U marketing_qa; then break; fi; sleep 2; done
+          docker exec marketing-db pg_isready -U marketing_qa
+          docker run --rm --network marketing-checks -e DATABASE_URL=postgresql://marketing_qa@marketing-db:5432/marketing_qa -e DJANGO_SECRET_KEY=synthetic-qa-placeholder-not-used-elsewhere -e DJANGO_SECURE_SSL_REDIRECT=true --entrypoint python amaris-marketing-candidate manage.py test marketing --verbosity 2
+          echo "ARM64 image passed migration and six signed-in HTTPS workflow checks on isolated PostgreSQL. ECS was unchanged."
