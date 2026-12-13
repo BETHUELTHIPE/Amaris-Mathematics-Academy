@@ -35,7 +35,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Read the candidate service revision and native gate
+      - name: Verify the candidate replica count after the blue-green monitoring period
         run: |
           set -euo pipefail
           python -m pip install --quiet boto3==1.44.22
