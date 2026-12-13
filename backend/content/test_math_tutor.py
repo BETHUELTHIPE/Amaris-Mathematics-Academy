@@ -46,32 +46,35 @@ class MathTutorTests(APITestCase):
         self.other = self.make_student("other")
         self.solve = reverse("student-math-tutor")
         self.narrate = reverse("student-math-tutor-narration")
+        self.curriculum = patch("content.math_tutor_views.required_context", return_value={
+            "scope": "caps/grade-12/mathematics/en", "academic_year": 2026,
+            "topic": {"id": "algebra", "sequence": 1}, "release_sha256": "a" * 64,
+            "references": [{"id": "fixture", "kind": "textbook", "excerpt": "Synthetic reference excerpt."}],
+        }).start()
+        self.addCleanup(patch.stopall)
 
-    @override_settings(AMARIS_MATH_REFERENCE_DB="/tmp/approved-amaris-reference.sqlite")
     @patch("content.math_tutor_views.reserve_usage")
     @patch("content.math_tutor_views.provider", return_value=provider_answer())
-    @patch("content.math_tutor_views.find_references")
-    def test_selected_reference_context_and_metadata_are_private(self, refs, provider, _quota):
+    def test_selected_reference_context_and_metadata_are_private(self, provider, _quota):
+        from content.math_required_curriculum import CurriculumUnavailable
         self.pay(self.student)
         self.sign_in(self.student)
-        refs.return_value = [{"edition": "fixture", "title": "Synthetic book",
-                              "url": "https://example.test/textbook", "section": "algebra",
-                              "license_url": "https://creativecommons.org/licenses/by/3.0/",
-                              "excerpt": "Synthetic reference excerpt."}]
         body = {"question": "2x+3=11", "grade": "grade-12", "topic": "Algebra"}
-        old = self.client.post(self.solve, body, format="json", secure=True)
-        self.assertEqual(old.status_code, 200)
-        refs.assert_not_called()
+        self.assertEqual(self.client.post(self.solve, body, format="json", secure=True).status_code, 400)
+        provider.assert_not_called()
+        self.curriculum.assert_not_called()
         response = self.client.post(self.solve, {**body, "reference_subject": "mathematics"},
                                     format="json", secure=True)
-        refs.assert_called_once_with("/tmp/approved-amaris-reference.sqlite", curriculum="caps",
-                                     grade=12, subject="mathematics", language="en", topic="Algebra")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
-        self.assertEqual(response.data["related_references"][0]["edition"], "fixture")
+        self.assertEqual(response.data["related_references"][0]["id"], "fixture")
         self.assertNotIn("excerpt", response.data["related_references"][0])
         self.assertIn("Synthetic reference excerpt.", str(provider.call_args.args[1]))
         self.assertFalse(provider.call_args.args[1]["store"])
+        provider.reset_mock()
+        self.curriculum.side_effect = CurriculumUnavailable()
+        self.assertEqual(self.client.post(self.solve, {**body, "reference_subject": "mathematics"},
+                                         format="json", secure=True).status_code, 503)
+        provider.assert_not_called()
 
     @override_settings(AMARIS_MATH_TUTOR_SPEECH_MODEL="gpt-realtime-2.1-mini")
     @patch("content.math_tutor_views.reserve_usage")
@@ -82,7 +85,7 @@ class MathTutorTests(APITestCase):
         self.pay(self.student)
         self.pay(self.other)
         self.sign_in(self.student)
-        solve = self.client.post(self.solve, {"grade": "grade-10", "topic": "Linear equations", "question": "2x+3=11"},
+        solve = self.client.post(self.solve, {"grade": "grade-10", "topic": "Linear equations", "question": "2x+3=11", "reference_subject": "mathematics"},
                                  format="json", secure=True)
         self.assertEqual(solve.status_code, 200)
         token = solve.data["solution_token"]
@@ -154,7 +157,7 @@ class MathTutorTests(APITestCase):
         }
         with patch("content.math_tutor_vault.s3", return_value=store):
             response = self.client.post(self.solve, {"question": "2x+3=11", "asset": str(saved.pk),
-                                       "grade": "grade-12", "topic": "Algebra"}, format="json", secure=True)
+                                       "grade": "grade-12", "topic": "Algebra", "reference_subject": "mathematics"}, format="json", secure=True)
         store.get_object.assert_called_once_with(Bucket="fixture-bucket", Key="private/test-photo")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Cache-Control"], "private, no-store")
@@ -162,7 +165,7 @@ class MathTutorTests(APITestCase):
         self.assertEqual(response.data["check"], "2(4) + 3 = 11.")
         sent = provider.call_args.args[1]
         self.assertFalse(sent["store"])
-        self.assertTrue(sent["input"][0]["content"][1]["image_url"].startswith("data:image/jpeg;base64,"))
+        self.assertTrue(sent["input"][1]["content"][1]["image_url"].startswith("data:image/jpeg;base64,"))
         self.assertNotIn("signed-work.png", str(sent))
         signed = response.data["solution_token"]
         ticket = self.client.post(reverse("student-math-tutor-generation"),
@@ -186,7 +189,7 @@ class MathTutorTests(APITestCase):
     def test_unclear_questions_do_not_receive_a_solution_or_video_token(self, provider, quota):
         self.pay(self.student)
         self.sign_in(self.student)
-        result = self.client.post(self.solve, {"question": "blurred example", "grade": "grade-12", "topic": "Algebra"}, format="json", secure=True)
+        result = self.client.post(self.solve, {"question": "blurred example", "grade": "grade-12", "topic": "Algebra", "reference_subject": "mathematics"}, format="json", secure=True)
         self.assertEqual(result.data, {"status": "clarify", "clarification": "Is the coefficient two?"})
 
     def test_large_pdf_is_sent_to_provider_only_as_selected_pages(self):
