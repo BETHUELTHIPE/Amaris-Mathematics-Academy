@@ -1,0 +1,103 @@
+name: Verify a candidate fallback vision model without changing the AI Tutor configuration
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-vision-fallback-access.yml]
+permissions: {}
+jobs:
+  staging-key-context:
+    concurrency: {group: amaris-staging-ai-tutor-key-policy-source, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {ref: d60121a72df2c6eca9b0f191ef3c1cdb9446c6ee, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: Install requirements before loading the staging credential
+        run: python -m pip install --quiet -r backend/requirements.txt
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Run one synthetic arithmetic image probe with GPT-4.1 mini only
+        working-directory: backend
+        run: |
+          set -eu
+          python -u - <<'PY'
+          import base64,io,json,os,re,urllib.error,urllib.request,wave
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          from PIL import Image,ImageDraw,ImageFont
+          os.environ.pop("OPENAI_API_KEY",None)
+          os.environ["DJANGO_SETTINGS_MODULE"]="amaris_cms.settings"
+          import django
+          django.setup()
+          region,account="eu-north-1","110156539003"
+          opts=Config(connect_timeout=5,read_timeout=8,retries={"max_attempts":1})
+          assert boto3.client("sts",region_name=region,config=opts).get_caller_identity()["Account"]==account
+          client=boto3.client("secretsmanager",region_name=region,config=opts)
+          name="amaris/staging/math-tutor/openai-api-key"
+          try:
+              info=client.describe_secret(SecretId=name)
+              assert info["Name"]==name and not info.get("DeletedDate")
+              assert re.fullmatch(re.escape(f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-")+r"[A-Za-z0-9]{6}",info["ARN"])
+              key=client.get_secret_value(SecretId=info["ARN"],VersionStage="AWSCURRENT")["SecretString"].strip()
+              assert re.fullmatch(r"sk-[A-Za-z0-9_-]{20,280}",key)
+          except (ClientError, AssertionError):
+              print("PROVIDER_STAGING_KEY_ACCESS_NOT_VERIFIED")
+              raise SystemExit(1) from None
+          img=Image.new("RGB",(320,100),"white")
+          d=ImageDraw.Draw(img)
+          d.text((60,21),"2 + 3 = ?",font=ImageFont.load_default(size=38),fill="black")
+          raw=io.BytesIO()
+          img.save(raw,format="PNG")
+          ask={"model":"gpt-4.1-mini","store":False,"max_output_tokens":64,
+               "input":[{"role":"user","content":[{"type":"input_text","text":"Read this synthetic arithmetic question and return only its answer as digits."},
+                       {"type":"input_image","image_url":"data:image/png;base64,"+base64.b64encode(raw.getvalue()).decode(),"detail":"low"}]}]}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+          req=urllib.request.Request("https://api.openai.com/v1/responses",method="POST",data=json.dumps(ask).encode(),
+              headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
+          passed=[]
+          try:
+              with opener.open(req,timeout=20) as reply:
+                  result=json.loads(reply.read(48000))
+              outputs=[item["text"] for msg in result.get("output",[]) for item in msg.get("content",[]) if item.get("type")=="output_text"]
+              assert result.get("status")=="completed" and len(outputs)==1 and outputs[0].strip() in {"5","5."}
+              print("LIVE_STAGING_SYNTHETIC_VISION_ANSWER_VERIFIED")
+              passed.append("vision")
+          except urllib.error.HTTPError as err:
+              try: code=json.loads(err.read(4000)).get("error",{}).get("code")
+              except Exception:code=None
+              tag=code if code in {"insufficient_quota","rate_limit_exceeded","model_not_found","invalid_api_key"} else "unclassified"
+              print("LIVE_STAGING_VISION_NOT_VERIFIED",err.code,tag)
+              if err.code in (401,403,429):raise SystemExit(1) from None
+          except Exception as err:
+              print("LIVE_STAGING_VISION_NOT_VERIFIED",type(err).__name__)
+          print("MODEL_SELECTION_NOT_CHANGED_NO_STUDENT_DATA_NO_DEPLOYMENT")
+          if passed!=["vision"]:raise SystemExit(1)
+          PY
