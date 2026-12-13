@@ -1,0 +1,92 @@
+name: Inventory private AWS staging storage for AI Tutor
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-rds-s3-inventory.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inventory only staging resources; no credentials or data read
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          def attempt(label, fn):
+              try:
+                  return fn()
+              except ClientError as exc:
+                  print(label, exc.response["Error"]["Code"])
+          ec2 = boto3.client("ec2")
+          ecs = boto3.client("ecs")
+          vpcs = set()
+          clusters = attempt("ECS_CLUSTER_INVENTORY", lambda: [
+             arn for page in ecs.get_paginator("list_clusters").paginate()
+             for arn in page["clusterArns"] if "amaris" in arn.lower() and "stag" in arn.lower()
+             and "prod" not in arn.lower()
+          ]) or []
+          for cluster in clusters:
+              services = attempt("ECS_SERVICE_INVENTORY", lambda: [
+                  arn for page in ecs.get_paginator("list_services").paginate(cluster=cluster)
+                  for arn in page["serviceArns"] if "prod" not in arn.lower()
+              ]) or []
+              for arn in services:
+                  service = ecs.describe_services(cluster=cluster, services=[arn])["services"][0]
+                  subnets = service.get("networkConfiguration", {}).get("awsvpcConfiguration", {}).get("subnets", [])
+                  if subnets:
+                      nets = attempt("ECS_SUBNET_INVENTORY",lambda: ec2.describe_subnets(SubnetIds=subnets)["Subnets"])
+                      vpcs.update(row["VpcId"] for row in (nets or []))
+                  print("STAGING_ECS_SERVICE",service["serviceName"],service["runningCount"],service["desiredCount"])
+          rds = boto3.client("rds")
+          databases = attempt("RDS_INVENTORY",lambda:[
+             row for page in rds.get_paginator("describe_db_instances").paginate()
+             for row in page["DBInstances"] if "stag" in row["DBInstanceIdentifier"].lower()
+             and "amaris" in row["DBInstanceIdentifier"].lower()
+             and "prod" not in row["DBInstanceIdentifier"].lower()
+          ]) or []
+          for row in databases:
+              print("STAGING_RDS",row["DBInstanceIdentifier"],row["Engine"],row["EngineVersion"],
+                    row["DBInstanceStatus"],"private",not row["PubliclyAccessible"],"encrypted",row["StorageEncrypted"],
+                    "in_staging_ecs_vpc",row["DBSubnetGroup"]["VpcId"] in vpcs if vpcs else "unknown",
+                    "backup_retention_days",row["BackupRetentionPeriod"])
+          s3 = boto3.client("s3")
+          buckets = attempt("S3_BUCKET_INVENTORY",lambda:[
+              row["Name"] for page in s3.get_paginator("list_buckets").paginate()
+              for row in page["Buckets"] if "amaris" in row["Name"].lower() and "stag" in row["Name"].lower()
+              and "prod" not in row["Name"].lower() and any(x in row["Name"].lower() for x in ("tutor","homework","student","media"))
+          ]) or []
+          for name in buckets:
+              marking = attempt("S3_PUBLIC_ACCESS_SETTINGS",lambda:s3.get_public_access_block(Bucket=name)["PublicAccessBlockConfiguration"])
+              enc = attempt("S3_ENCRYPTION",lambda:s3.get_bucket_encryption(Bucket=name)["ServerSideEncryptionConfiguration"])
+              policy = attempt("S3_POLICY_STATUS",lambda:s3.get_bucket_policy_status(Bucket=name)["PolicyStatus"]["IsPublic"])
+              print("STAGING_S3",name,"blocks_public_access",all(marking.values()) if marking else "unverified",
+                    "default_encryption",bool(enc),"public_policy",policy)
+          print("NO_WRITES_NO_OBJECT_READS_NO_SECRETS",len(databases),len(buckets))
+          PY
