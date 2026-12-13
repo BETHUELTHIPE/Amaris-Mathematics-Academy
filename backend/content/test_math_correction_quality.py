@@ -5,7 +5,7 @@ import math
 import struct
 import uuid
 import wave
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as utc
 from unittest import skipUnless
 from unittest.mock import Mock, patch
 
@@ -20,7 +20,7 @@ from .math_activity_bank import make_items
 from .math_activity_models import MathTutorActivity as Activity
 from .math_activity_review import MathActivityReview
 from .math_correction_quality import (
-    ArtifactRejected, _word_tokens, canonical_story, render_available, verify_video,
+    ArtifactRejected, _word_tokens, canonical_story, lesson_title, render_available, verify_video,
 )
 from .math_correction_tasks import render_verified_correction
 from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration as Generation
@@ -40,6 +40,14 @@ def fixture_audio():
 
 
 class NarrationProofTests(SimpleTestCase):
+    def test_title_uses_curriculum_label_and_south_african_date(self):
+        when = datetime(2026, 12, 11, 22, 58, tzinfo=utc.utc)
+        title = lesson_title("number-patterns", when)
+        self.assertEqual(title.topic, "Number patterns")
+        self.assertEqual(title.scheduled_local, "12 December 2026  •  00:58 SAST")
+        self.assertEqual(lesson_title("algebra", when).topic, "Algebra")
+
+
     def test_operators_and_numeric_values_must_match(self):
         good = _word_tokens("Four minus eight equals minus four.")
         self.assertEqual(good, _word_tokens("4 − 8 = -4!"))
@@ -212,10 +220,12 @@ class CorrectionQualityAPITests(APITestCase):
         def prove_media_checks(movie, expected):
             # Check that playable but visually unrelated media is rejected by
             # the real checker, not just when a mock raises a quality error.
+            self.assertEqual(expected[0][0].name, "title-card.png")
+            self.assertAlmostEqual(expected[0][1], 3, delta=0.25)
             wrong_board = movie.parent / "unrelated.png"
             Image.new("RGB", (1280, 720), "#182030").save(wrong_board)
             with self.assertRaisesRegex(ArtifactRejected, "frame_does_not_match_board"):
-                verify_video(movie, [(wrong_board, seconds) for _, seconds in expected])
+                verify_video(movie, [(wrong_board, expected[0][1]), *expected[1:]])
             return verify_video(movie, expected)
 
         with patch("content.math_correction_tasks.verify_video", side_effect=prove_media_checks):

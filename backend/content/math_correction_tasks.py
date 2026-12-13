@@ -13,7 +13,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .math_activity_models import MathTutorActivity
-from .math_correction_quality import CorrectionRejected, ArtifactRejected, canonical_story, render_canonical_video, verify_video
+from .math_correction_quality import CorrectionRejected, ArtifactRejected, canonical_story, lesson_title, render_canonical_video, verify_video
 from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration as Generation
 
 logger = logging.getLogger(__name__)
@@ -133,7 +133,7 @@ def _render(row):
         reserve_usage(row.student, "narration")
     _advance(row, Generation.Stage.RENDERING)
     with TemporaryDirectory(prefix="amaris-correction-") as temp:
-        movie, expected = render_canonical_video(Path(temp), scenes)
+        movie, expected = render_canonical_video(Path(temp), scenes, title=lesson_title(activity.topic, row.created_at))
         _advance(row, Generation.Stage.VERIFYING)
         digest, checksum = verify_video(movie, expected)
         _snapshot(row)

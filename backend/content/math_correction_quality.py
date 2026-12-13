@@ -11,6 +11,7 @@ import subprocess
 import wave
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
@@ -23,6 +24,10 @@ from .math_tutor_assets import MathTutorAsset
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 MAX_BYTES = 32 * 1024 * 1024
 MAX_SCENE_SECONDS = 40
+TITLE_CARD_SECONDS = 3
+ACADEMY_NAME = "Amaris Mathematics Academy"
+ACADEMY_LOGO = Path(__file__).with_name("brand") / "amaris-academy-icon-192.png"
+SAST = ZoneInfo("Africa/Johannesburg")
 WIDTH, HEIGHT = 1280, 720
 
 
@@ -47,6 +52,19 @@ class Scene:
         return (f"Question {self.number}. {self.question} "
                 f"I read your final answer as {self.submitted}. "
                 f"{' '.join(self.steps)} The correct final answer is {self.answer}.")
+
+
+@dataclass(frozen=True)
+class LessonTitle:
+    topic: str
+    scheduled_local: str
+
+
+def lesson_title(topic, created_at):
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", topic) or len(topic) > 90 or created_at.utcoffset() is None:
+        raise CorrectionRejected("invalid_title_details")
+    local = created_at.astimezone(SAST)
+    return LessonTitle(topic.replace("-", " ").capitalize(), f"{local:%d %B %Y}  •  {local:%H:%M} SAST")
 
 
 def canonical_story(activity):
@@ -89,7 +107,7 @@ def canonical_story(activity):
 
 
 def render_available():
-    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe") and Path(FONT).is_file())
+    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe") and Path(FONT).is_file() and ACADEMY_LOGO.is_file())
 
 
 def _run(args, timeout):
@@ -119,13 +137,48 @@ def _duration(probe):
     return seconds
 
 
+def _title_card(title, path):
+    card = Image.new("RGB", (WIDTH, HEIGHT), "#eef5ff")
+    draw = ImageDraw.Draw(card)
+    draw.rounded_rectangle((50, 42, WIDTH - 50, HEIGHT - 42), radius=28, fill="white", outline="#c8d8ed", width=3)
+    draw.rounded_rectangle((86, 86, 186, 186), radius=18, fill="#f1f6ff")
+    try:
+        with Image.open(ACADEMY_LOGO) as official:
+            if official.format != "PNG" or official.size != (192, 192):
+                raise ArtifactRejected("invalid_academy_logo")
+            icon = official.convert("RGBA").resize((84, 84), Image.Resampling.LANCZOS)
+            card.paste(icon, (94, 94), icon)
+    except OSError:
+        raise ArtifactRejected("invalid_academy_logo") from None
+    draw.text((225, 100), ACADEMY_NAME, font=ImageFont.truetype(FONT, 47), fill="#102952")
+    draw.text((227, 153), "VERIFIED CLASS ACTIVITY CORRECTION", font=ImageFont.truetype(FONT, 23), fill="#344e76")
+    draw.line((90, 219, WIDTH - 90, 219), fill="#d4dfed", width=3)
+    for size in range(76, 37, -2):
+        topic_font = ImageFont.truetype(FONT, size)
+        if draw.textlength(title.topic, font=topic_font) <= WIDTH - 190:
+            break
+    else:
+        raise CorrectionRejected("title_card_overflow")
+    draw.text((90, 290), title.topic, font=topic_font, fill="#102952")
+    draw.text((95, 450), f"Requested  {title.scheduled_local}", font=ImageFont.truetype(FONT, 32), fill="#344e76")
+    draw.text((95, 610), "Amaris AI Tutor  ·  Private student lesson", font=ImageFont.truetype(FONT, 24), fill="#425672")
+    card.save(path, "PNG")
+
+
+def _encode_board(board, audio, part):
+    _ffmpeg("-loop", "1", "-framerate", "12", "-i", board, "-i", audio,
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "1", "-shortest", part)
+    return _duration(_probe(part))
+
+
 def _whiteboard(scene, path):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#f7fbff")
     draw = ImageDraw.Draw(image)
     title = ImageFont.truetype(FONT, 39)
     body = ImageFont.truetype(FONT, 27)
     draw.rectangle((0, 0, WIDTH, 107), fill="#102952")
-    draw.text((62, 30), f"Amaris Maths Tutor  •  Question {scene.number}", font=title, fill="white")
+    draw.text((62, 30), f"{ACADEMY_NAME}  •  Question {scene.number}", font=title, fill="white")
     draw.text((62, 675), "AI-generated narration • verified against the marked assignment", font=body, fill="#425672")
     y = 137
     paragraphs = [(scene.question, "#132b51"), (f"Your answer as read: {scene.submitted}", "#69482a")]
@@ -234,12 +287,24 @@ def _speak(text, audio):
                 out.writeframes(wav.readframes(wav.getnframes()))
 
 
-def render_canonical_video(directory, scenes):
-    """Render only approved boards and a fixed script as two media streams."""
+def render_canonical_video(directory, scenes, *, title):
+    """Render the approved title card, boards and fixed script as two streams."""
     if not render_available():
         raise ArtifactRejected("renderer_unavailable")
-    segments = []
-    expected = []
+    intro = directory / "title-card.png"
+    silent = directory / "title-card.wav"
+    intro_segment = directory / "title-card.mp4"
+    _title_card(title, intro)
+    with wave.open(str(silent), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(24000)
+        audio.writeframes(bytes(TITLE_CARD_SECONDS * 24000 * 2))
+    intro_seconds = _encode_board(intro, silent, intro_segment)
+    if abs(intro_seconds - TITLE_CARD_SECONDS) > 0.25:
+        raise ArtifactRejected("invalid_title_duration")
+    segments = [intro_segment]
+    expected = [(intro, intro_seconds)]
     for index, scene in enumerate(scenes):
         board = directory / f"board-{index}.png"
         audio = directory / f"audio-{index}.wav"
@@ -250,17 +315,15 @@ def render_canonical_video(directory, scenes):
         length = _duration(media)
         if not 0.5 <= length <= MAX_SCENE_SECONDS or not any(s["codec_type"] == "audio" for s in media["streams"]):
             raise ArtifactRejected("invalid_narration")
-        _ffmpeg("-loop", "1", "-framerate", "12", "-i", board, "-i", audio,
-                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
-                "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "1", "-shortest", part)
-        seconds = _duration(_probe(part))
+        seconds = _encode_board(board, audio, part)
         expected.append((board, seconds))
         segments.append(part)
     listing = directory / "segments.txt"
     listing.write_text("".join(f"file '{path.name}'\n" for path in segments), encoding="utf-8")
     movie = directory / "verified.mp4"
     _ffmpeg("-f", "concat", "-safe", "1", "-i", listing, "-c", "copy",
-            "-map_metadata", "-1", "-movflags", "+faststart", movie)
+            "-map_metadata", "-1", "-metadata", f"title={title.topic}",
+            "-metadata", f"artist={ACADEMY_NAME}", "-movflags", "+faststart", movie)
     return movie, expected
 
 
