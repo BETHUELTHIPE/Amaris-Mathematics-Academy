@@ -127,4 +127,15 @@ jobs:
           if all_deployments:
               roll,=aws("ecs","describe-service-deployments","--service-deployment-arns",all_deployments[0]["serviceDeploymentArn"])["serviceDeployments"]
               print("STAGING_WEB_NATIVE_ROLLOUT_STATE",roll["status"],roll.get("lifecycleStage"),roll["targetServiceRevision"].get("runningTaskCount"),roll["targetServiceRevision"].get("pendingTaskCount"))
+          events=[e["message"].lower() for e in web.get("events",[])[:12]]
+          checks=("unable to place","insufficient memory","least available memory","unhealthy","draining","registered","steady state","deployment failed","rollback","resourceinitializationerror","capacity")
+          print("STAGING_RECENT_EVENT_CATEGORIES",[sorted(x for x in checks if x in msg) for msg in events])
+          for desired in ("RUNNING","STOPPED"):
+              task_ids=aws("ecs","list-tasks","--cluster",cluster,"--service-name",names[0],"--desired-status",desired,"--max-results","10")["taskArns"]
+              if not task_ids:continue
+              for item in aws("ecs","describe-tasks","--cluster",cluster,"--tasks",*task_ids)["tasks"]:
+                  reason=item.get("stoppedReason","").lower()
+                  print("STAGING_WEB_TASK_PHASE",item["taskDefinitionArn"].rsplit("/",1)[-1],item["lastStatus"],item.get("healthStatus"),
+                        item.get("stopCode"),[x for x in checks if x in reason],
+                        [(v["name"],v.get("lastStatus"),v.get("exitCode")) for v in item["containers"]])
           PY
