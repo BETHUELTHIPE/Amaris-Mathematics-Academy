@@ -7,6 +7,10 @@ Parameters:
   SchedulerRoleArn:
     Type: String
     AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/amaris-staging-campaign-scheduler'
+  StagingSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
+  StagingSecurityGroups:
+    Type: List<AWS::EC2::SecurityGroup::Id>
   EnableSchedule:
     Type: String
     Default: 'false'
@@ -35,6 +39,11 @@ Resources:
           LaunchType: EC2
           TaskDefinitionArn: !Ref TaskDefinitionArn
           TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: DISABLED
+              Subnets: !Ref StagingSubnets
+              SecurityGroups: !Ref StagingSecurityGroups
         RetryPolicy:
           MaximumEventAgeInSeconds: 1800
           MaximumRetryAttempts: 2

@@ -54,11 +54,15 @@ def _checked_storage():
     from content.services import announcement_storage as storage
 
     approved_bucket = os.getenv("AMARIS_CAMPAIGN_STAGING_BUCKET", "")
-    approved_db = os.getenv("AMARIS_CAMPAIGN_STAGING_DB_HOST", "")
+    project = os.getenv("AMARIS_CAMPAIGN_STAGING_DB_PROJECT", "")
     database = settings.DATABASES["default"]
+    host, user = database.get("HOST", ""), database.get("USER", "")
+    approved_db = project == "atyhhjwwxgzeurnwayay" and (
+        host == f"db.{project}.supabase.co" or (host.endswith(".pooler.supabase.com") and user.endswith(f".{project}"))
+    )
     if not (approved_bucket and approved_bucket == settings.ACADEMY_MEDIA_BUCKET
             and settings.ACADEMY_MEDIA_REGION == "eu-north-1" and storage.aws_ready()
-            and approved_db and database.get("HOST") == approved_db
+            and approved_db
             and database.get("ENGINE") == "django.db.backends.postgresql"):
         raise CommandError("Staging PostgreSQL and private S3 must match the dedicated task configuration.")
     return storage

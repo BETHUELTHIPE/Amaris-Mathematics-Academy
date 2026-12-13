@@ -29,10 +29,10 @@ it is not auto-imported at deployment. Run `python manage.py test marketing` for
   ECS task on the existing Stockholm staging cluster. This checks the next slot in a seven-day
   preparation window and schedules it for 09:00 South African time, 14 days apart. It skips
   missing briefs; it rejects conflicting approved briefs; it never backfills missed slots.
-- The dedicated task (not the web replicas) needs the verified staging PostgreSQL host and
-  existing private announcements S3 bucket, carried in `AMARIS_CAMPAIGN_STAGING_DB_HOST`
+- The dedicated task (not the web replicas) needs the verified staging PostgreSQL project and
+  existing private announcements S3 bucket, carried in `AMARIS_CAMPAIGN_STAGING_DB_PROJECT`
   and `AMARIS_CAMPAIGN_STAGING_BUCKET`. Set `AMARIS_CAMPAIGN_TARGET=aws-ecs-staging`.
-  The command checks ECS metadata, DB host, and the AWS-only media adapter before writing.
+  The command checks ECS metadata, DB project, and the AWS-only media adapter before writing.
   Do not use production credentials. The task needs scope-limited S3 PutObject/GetObject.
 - The task image needs stock FFmpeg/FFprobe with libflite, libx264 and AAC, plus DejaVu Sans.
   Use the verified staging backend image as its base, preserving the AWS announcement adapter.
@@ -58,7 +58,7 @@ Staging web rollout: carry forward only the Announcements cache-decorator change
 `content/views.py` into the verified staging source; do not replace the existing AWS-aware
 media handler or switch the web image to the PR's older source base. Deploy compatible
 marketing admin code so authorized staff can review or withdraw scheduled campaigns.
-The scheduled job is a bridge-network EC2 task. Set its task-level limits and private
+The scheduled job is a private awsvpc EC2 task. Set its task-level limits and private
 log routing using existing configuration; verify a task can be placed without scaling
 or preempting the web/worker services. The scheduler role should permit only RunTask
 against the dedicated task definition and only the relevant ECS cluster, plus PassRole
@@ -70,3 +70,11 @@ staging CloudFormation change set with `CAPABILITY_NAMED_IAM` before execution. 
 the scheduler trust only allows its dedicated staging schedule group and use the stack's
 exact task definition and scheduler role outputs in `staging-campaign-schedule.yml`.
 Use the scheduler's default disabled state until the one-shot ECS acceptance is green.
+
+The dedicated role is now declared separately in `deploy/ecs/staging-campaign-role.yml`.
+The task uses only one dedicated, encrypted staging `DATABASE_URL` reference and generates
+an ephemeral Django signing key for the batch process. Do not reuse the web task's full
+runtime bundle: it can contain payment, notification, and other unrelated configuration.
+Set the GitHub Staging environment variable `AMARIS_CAMPAIGN_DB_SECRET_ARN` to the database-only
+reference (the ARN, not the connection string). Verify that only the task execution role
+can retrieve it as required. No campaign schedules are created or enabled without a task.
