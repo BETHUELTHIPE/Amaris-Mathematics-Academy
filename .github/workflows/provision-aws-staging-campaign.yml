@@ -46,8 +46,6 @@ jobs:
           mask-aws-account-id: true
       - name: Create the approved restricted staging Scheduler role
         run: python scripts/release/provision_staging_campaign.py role
-      - name: Verify the existing staging roles and protected configuration first
-        run: python scripts/release/provision_staging_campaign.py preflight
       - name: Build the dedicated ARM64 task from the verified staging image
         run: |
           set -euo pipefail
@@ -75,5 +73,7 @@ jobs:
           docker tag campaign-staging:verified "$registry/amaris-staging-frontend:$tag"
           docker push "$registry/amaris-staging-frontend:$tag"
           echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Verify the existing staging roles and protected configuration for registration
+        run: python scripts/release/provision_staging_campaign.py preflight
       - name: Provision the approved staging task and run a disposable real S3 test
         run: python scripts/release/provision_staging_campaign.py deploy-canary
