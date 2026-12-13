@@ -2,6 +2,7 @@ import Link from "next/link";
 import {
   Bell,
   BookOpen,
+  Calculator,
   CreditCard,
   GitBranch,
   LayoutDashboard,
@@ -10,11 +11,12 @@ import {
 } from "lucide-react";
 import styles from "./student-dashboard.module.css";
 
-export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "profile";
+export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "profile" | "math-tutor";
 
 const items = [
   { key: "overview", label: "Overview", href: "/dashboard", icon: LayoutDashboard },
   { key: "courses", label: "My courses", href: "/dashboard#my-courses", icon: BookOpen },
+  { key: "math-tutor", label: "AI Mathematics Tutor", href: "/dashboard/ai-math-tutor", icon: Calculator },
   { key: "library", label: "Library", href: "/dashboard/library", icon: LibraryBig },
   { key: "workflows", label: "My workflows", href: "/dashboard#my-workflows", icon: GitBranch },
   { key: "orders", label: "Orders & payments", href: "/dashboard/orders", icon: CreditCard },

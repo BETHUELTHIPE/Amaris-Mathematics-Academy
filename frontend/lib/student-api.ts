@@ -1,3 +1,4 @@
+import { fetchPrivateUpstream } from "@/lib/private-upstream";
 import { cache } from "react";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
@@ -390,4 +391,46 @@ export async function saveStudentProgress(input: {
 
 export function getStudentHomework(reference: string): Promise<{assigned: boolean; submitted: boolean; filename: string}> {
   return studentFetch(`/student/live-classes/bookings/${encodeURIComponent(reference)}/homework/`);
+}
+
+export async function requestStudentMathTutor(action: "access" | "solve" | "narration" | "generation", body?: Blob, contentType?: string) {
+  if (__E2E_SYNTHETIC_STUDENT__ && action === "access") {
+    return Response.json({ eligible: true, activities: true, narration: true, videos_limit: 5, videos_remaining: 5, videos_reset_at: "2100-01-01T00:00:00+02:00" });
+  }
+  const token = await accessToken();
+  const endpoint = action === "narration" || action === "generation" ? `/student/math-tutor/${action}/` : "/student/math-tutor/";
+  return fetchPrivateUpstream(`${cmsBaseUrl()}${endpoint}`, {
+    method: action === "access" ? "GET" : "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: action === "narration" ? "audio/wav, audio/mpeg, application/json" : "application/json",
+      ...(contentType ? { "Content-Type": contentType } : {}),
+    },
+    body,
+    cache: "no-store",
+    signal: AbortSignal.timeout(action === "access" ? 4_000 : 52_000),
+  });
+}
+
+export async function requestStudentMathVault(path: string, method: "GET" | "POST" | "PUT", options: { body?: Blob; contentType?: string; range?: string; signal?: AbortSignal; token?: string } = {}) {
+  const token = options.token ?? await accessToken();
+  return fetchPrivateUpstream(`${cmsBaseUrl()}/student/math-tutor/vault/${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options.contentType ? { "Content-Type": options.contentType } : {}),
+      ...(options.range ? { Range: options.range } : {}),
+    },
+    body: options.body,
+    cache: "no-store",
+    // Do not cut off a legitimate long-lived video stream after a wall-clock timeout.
+    signal: method === "GET" && path.endsWith("/watch/") ? options.signal : AbortSignal.timeout(39_000),
+  });
+}
+
+export async function requestStudentMathActivity(path: string, method: "GET" | "POST", body: Blob | undefined, token: string) {
+  return fetchPrivateUpstream(cmsBaseUrl() + "/student/math-tutor/activities/" + (path ? path + "/" : ""), {
+    method, headers: { Authorization: "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body, cache: "no-store", signal: AbortSignal.timeout(90_000),
+  });
 }
