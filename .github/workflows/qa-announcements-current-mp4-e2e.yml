@@ -44,9 +44,9 @@ jobs:
         run: |
           set -eu
           python -m pip install -q boto3==1.44.22 playwright==1.56.0 requests==2.32.5
-          python -m playwright install chromium
+          if ! command -v google-chrome >/dev/null; then python -m playwright install chromium; fi
           python -u - <<'PY'
-          import hashlib,json,os,re,secrets,shlex,time
+          import hashlib,json,os,re,secrets,shlex,shutil,time
           from urllib.parse import urlsplit
           import boto3,requests
           from playwright.sync_api import sync_playwright
@@ -131,7 +131,7 @@ jobs:
                   assert len(objects)==1 and objects[0]["kind"]=="video"
                   o=objects[0]
                   with sync_playwright() as pw:
-                      browser=pw.chromium.launch()
+                      browser=(pw.chromium.launch(channel="chrome") if shutil.which("google-chrome") else pw.chromium.launch(channel="chromium"))
                       for width in (390,1440):
                           ctx=browser.new_context(ignore_https_errors=True,viewport={"width":width,"height":844})
                           ctx.route("**/*",lambda route: route.continue_() if urlsplit(route.request.url).hostname in {ip,s3host} else route.abort())
@@ -155,7 +155,22 @@ jobs:
                           assert requests.get(signed._replace(query="").geturl(),timeout=8).status_code in (401,403)
                           ranged=requests.get(signed.geturl(),headers={"Range":"bytes=0-63"},timeout=9)
                           assert ranged.status_code==206 and ranged.content==data.content[:64]
-                          print("CURRENT_STAGING_ANNOUNCEMENT_MP4_IN_PRIVATE_S3_AND_PLAYED",idx,width,flush=True)
+                          print("CURRENT_STAGING_ANNOUNCEMENT_MP4_S3_HASH_AND_RANGE",idx,width,flush=True)
+                      blocked=[]
+                      s3_status=[]
+                      page.on("console",lambda msg: blocked.append("media-src") if "Content Security Policy" in msg.text and "media-src" in msg.text else None)
+                      page.on("response",lambda response: s3_status.append(response.status) if urlsplit(response.url).hostname==s3host else None)
+                      try:
+                          clip.evaluate("async v => {v.muted=true; await v.play();}")
+                          page.wait_for_function("v => v.currentTime>0",arg=clip.element_handle(),timeout=12000)
+                      except Exception:
+                          result=clip.evaluate("""v => ({error:v.error?.code||0, network:v.networkState, ready:v.readyState,
+                            codec:v.canPlayType('video/mp4; codecs="avc1.42E01E"'),
+                            host:v.currentSrc ? new URL(v.currentSrc).hostname : "none"})""")
+                          result["host"]="s3" if result["host"]==s3host else "staging" if result["host"]==ip else "other"
+                          print("CURRENT_STAGING_BROWSER_PLAYBACK_DIAGNOSTIC",idx,width,result,blocked,s3_status,flush=True)
+                          raise
+                      print("CURRENT_STAGING_ANNOUNCEMENT_MP4_IN_PRIVATE_S3_AND_PLAYED",idx,width,flush=True)
                           ctx.close()
                       browser.close()
               finally:
