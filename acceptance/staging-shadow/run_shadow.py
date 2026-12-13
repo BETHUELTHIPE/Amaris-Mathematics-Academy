@@ -20,7 +20,7 @@ from transport import browser_transport
 
 A,R,C="110156539003","eu-north-1","amaris-ecs-staging"
 WEB,AIR,JOBS,RELAY="amaris-web-staging-stateless","amaris-staging-airflow-private","amaris-staging-singleton-jobs","amaris-staging-airflow-private-relay"
-FAMILY,REV="amaris-staging-admin-native-monitoring-full-candidate",5
+FAMILY,REV="amaris-staging-admin-native-monitoring-full-candidate",6
 BROWSER_TEST=Path("acceptance/staging_monitor_private_browser.py").resolve()
 
 
@@ -32,7 +32,7 @@ assert client("sts").get_caller_identity()["Account"]==A
 ecs,ec2,ssm,logs=(client(n) for n in ("ecs","ec2","ssm","logs"))
 names=[WEB,AIR,JOBS,RELAY]
 services={s["serviceName"]:s for s in ecs.describe_services(cluster=C,services=names)["services"]}
-for n,r,count in ((WEB,":56",2),(AIR,":2",1),(JOBS,":19",1),(RELAY,":1",1)):
+for n,r,count in ((WEB,":59",2),(AIR,":2",1),(JOBS,":19",1),(RELAY,":1",1)):
     assert services[n]["taskDefinition"].endswith(r)
     assert (services[n]["desiredCount"],services[n]["runningCount"],services[n]["pendingCount"])==(count,count,0)
 web=services[WEB]
