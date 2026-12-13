@@ -1,11 +1,11 @@
-name: Test and seal updated Amaris Assistant staging images
+name: Test and seal the Assistant HTTPS gateway frontend fix
 on:
   push:
     branches: [ops/package-assistant-release-20261213]
     paths: [.github/workflows/aws-stage-assistant-release-package.yml]
 permissions: {contents: read}
 env:
-  FRONT: 1a5a4a9048ea306c47850f144f3f0fd0b125728b
+  FRONT: 15ce75308c2d498c795ac8f2fe7733c694a76163
   BACK: 8a50d06aa59ddc9b2a3363770a3e9906e9d3a416
   BACK_BASE: 514690afa1c4b8e08c2547de8a4702e525fa7e6e
 jobs:
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: 1a5a4a9048ea306c47850f144f3f0fd0b125728b
+          ref: 15ce75308c2d498c795ac8f2fe7733c694a76163
           path: paired-frontend
       - uses: actions/setup-python@v5
         with:
@@ -100,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [frontend, backend]
+        component: [frontend]
     environment: {name: staging, deployment: false}
     permissions: {contents: read, id-token: write}
     env:
