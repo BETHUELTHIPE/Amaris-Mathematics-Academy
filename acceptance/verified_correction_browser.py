@@ -259,14 +259,26 @@ def assert_smtp_for_asset(asset_id):
     os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
     django.setup()
     from content.math_correction_notification_models import MathCorrectionReadyNotice as Notice
-    rows=list(Notice.objects.filter(asset_id=asset_id))
-    if len(rows)!=3 or not all(r.state==Notice.State.SENT for r in rows):
+    from concurrent.futures import ThreadPoolExecutor
+    from django.db import connections
+
+    def persisted_receipts():
+        # The sync Playwright driver owns an asyncio loop on this thread.
+        # Keep receipt queries on a normal Django thread, not an async-unsafe override.
+        try:
+            return list(Notice.objects.filter(asset_id=asset_id).values_list("pk","audience","state"))
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        rows=pool.submit(persisted_receipts).result(timeout=8)
+    if len(rows)!=3 or not all(state==Notice.State.SENT for _,_,state in rows):
         return False
     addresses={"student":"classroom-owner@example.test","guardian":"guardian@example.test","admin":"admin@example.test"}
-    assert set(addresses)=={r.audience for r in rows}
-    for row in rows:
-        path=fixture_root()/"mail"/addresses[row.audience]
-        assert path.read_text().splitlines()==[f"<{row.pk}@academy.example.test>"]
+    assert set(addresses)=={audience for _,audience,_ in rows}
+    for pk,audience,_ in rows:
+        path=fixture_root()/"mail"/addresses[audience]
+        assert path.read_text().splitlines()==[f"<{pk}@academy.example.test>"]
     print("PASS real Celery notification job and three letterhead messages in isolated SMTP mailboxes")
     return True
 
