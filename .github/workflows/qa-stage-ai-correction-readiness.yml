@@ -12,6 +12,7 @@ jobs:
     environment: {name: staging, deployment: false}
     permissions: {id-token: write, contents: read}
     env:
+      STAGING_ACTIONS_GENERAL_PROVIDER_KEY_PRESENT: ${{ secrets.OPENAI_API_KEY != '' }}
       STAGING_ACTIONS_AI_KEY_PRESENT: ${{ secrets.AMARIS_MATH_TUTOR_API_KEY != '' }}
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
@@ -68,6 +69,7 @@ jobs:
                       except ClientError as e:
                           print("STAGING_BUCKET_PUBLIC_BLOCK_UNVERIFIED",e.response["Error"]["Code"])
           print("DEDICATED_STAGING_ACTIONS_KEY_EXISTS",os.getenv("STAGING_ACTIONS_AI_KEY_PRESENT")=="true")
+          print("GENERAL_STAGING_ACTIONS_KEY_EXISTS",os.getenv("STAGING_ACTIONS_GENERAL_PROVIDER_KEY_PRESENT")=="true")
           print("NO_PROVIDER_CALLS_NO_SECRETS_READ_NO_RUNTIME_MUTATION")
           import time,re
           ssm=aws("ssm")
