@@ -94,6 +94,101 @@ def release_extra(page, audit, peer, visitor):
     print("PASS browser PDF upload stays private, only one page reaches model fixture, two-step solution returns")
 
 
+def correction_progress(page, activity_id):
+    """Use fixture-owned durable job status; no actual renderer or notification."""
+    generation_id = "d1ee6dbf-e23e-485c-b751-c13f83c87158"
+    asset_id = "9c8ac6ea-cbd3-4fa2-8938-b575a8ebf05f"
+    unrelated_id = "13c39059-b64c-41f5-b4cc-a31e7378ac43"
+    server = {"stage": "queued", "requests": 0}
+    browser_render_requests = []
+    page.on("request", lambda r: browser_render_requests.append(r.method)
+        if r.url == PATH+"/narration" or (r.url.startswith(PATH+"/vault") and r.method in ("POST","PUT")) else None)
+
+    def status(row):
+        if row.get("id") == activity_id:
+            workflow = row.setdefault("workflow", {})
+            workflow["correction_video_status"] = server["stage"]
+            workflow["correction_video_asset_id"] = asset_id if server["stage"] == "ready" else None
+            workflow["correction_video_ready"] = server["stage"] == "ready"
+            workflow["correction_video_requested"] = True
+        return row
+
+    def history(route):
+        if route.request.method != "GET":
+            route.continue_()
+            return
+        res = route.fetch()
+        value = res.json()
+        if res.ok:
+            value["history"] = [status(row) for row in value["history"]]
+            value["history"].insert(0, {
+                **value["history"][0], "id": unrelated_id,
+                "workflow": {"correction_video_status":"ready","correction_video_asset_id":unrelated_id},
+            })
+        route.fulfill(response=res, json=value)
+
+    def corrections(route):
+        res = route.fetch()
+        value = res.json()
+        if res.ok:
+            status(value["activity"])
+        route.fulfill(response=res, json=value)
+
+    def reserve(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        server["requests"] += 1
+        server["stage"] = "queued"
+        route.fulfill(status=202, json={
+            "mode":"verified_correction","generation_id":generation_id,"videos_limit":5,
+            "videos_remaining":5-server["requests"],
+        })
+
+    page.route(PATH+"/generation", reserve)
+    page.route(PATH+"/activities", history)
+    page.route(PATH+"/activities/corrections", corrections)
+
+    page.get_by_role("button",name="Create and save narrated lesson").click()
+    screen = page.locator("[data-video-stage]")
+    expect(screen).to_have_attribute("data-video-stage","queued")
+    bar = page.get_by_role("progressbar",name="Correction video in progress")
+    expect(bar).to_be_visible()
+    assert bar.get_attribute("value") is None, "a queue cannot imply a completion percentage"
+    assert server["requests"] == 1
+    assert page.get_by_role("button",name="Watch this correction video privately").count() == 0
+
+    server["stage"] = "checking"
+    expect(screen).to_have_attribute("data-video-stage","checking",timeout=12_000)
+    server["stage"] = "rendering"
+    expect(screen).to_have_attribute("data-video-stage","rendering",timeout=12_000)
+    server["stage"] = "verifying"
+    expect(screen).to_have_attribute("data-video-stage","verifying",timeout=12_000)
+    page.reload(wait_until="domcontentloaded")
+    open_history(page)
+    row = page.locator("details li").filter(has_text="3/5").last
+    row.get_by_role("button",name="Review corrections").click()
+    page.get_by_role("button",name="Explain where I made mistakes").click()
+    expect(screen).to_have_attribute("data-video-stage","verifying",timeout=12_000)
+    assert server["requests"] == 1, "opening the same activity must not submit another generation"
+    assert page.get_by_role("button",name="Watch this correction video privately").count() == 0
+
+    server["stage"] = "failed"
+    expect(screen).to_have_attribute("data-video-stage","failed",timeout=12_000)
+    expect(bar).to_have_count(0)
+    page.get_by_role("button",name="Start another video (uses a lesson)").click()
+    expect(screen).to_have_attribute("data-video-stage","queued",timeout=12_000)
+    server["stage"] = "saving"
+    expect(screen).to_have_attribute("data-video-stage","saving",timeout=12_000)
+    server["stage"] = "ready"
+    expect(screen).to_have_attribute("data-video-stage","ready",timeout=12_000)
+    expect(bar).to_have_count(0)
+    page.get_by_role("button",name="Watch this correction video privately").click()
+    expect(page.locator("video")).to_have_attribute("src",f"/dashboard/ai-math-tutor/vault/{asset_id}/watch")
+    assert server["requests"] == 2 and not browser_render_requests
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+
+
 def main():
     with urlopen("http://127.0.0.1:3002/fixture/sessions",timeout=3) as f:
         auth=json.load(f)
@@ -181,6 +276,11 @@ def main():
         assert visitor.request.get(pdf,max_redirects=0).status in (401,403,302,307)
         page.get_by_role("button",name="Explain where I made mistakes").click()
         expect(page.get_by_role("heading",name="Let’s clear up these mistakes")).to_be_visible()
+        if os.environ.get("AMARIS_E2E_CORRECTION_PROGRESS") == "1":
+            correction_progress(page, info.json()["activity"]["id"])
+            print("PASS verified-mode correction progress, reload, failure and exact asset selection from authenticated synthetic history")
+            browser.close()
+            return
         voices=[]
         page.on("response",lambda r: voices.append((r.status,r.headers.get("content-type","")))
                 if r.url==PATH+"/narration" else None)
