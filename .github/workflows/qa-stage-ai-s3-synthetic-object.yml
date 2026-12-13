@@ -37,7 +37,7 @@ jobs:
           set -eu
           python -m pip install --quiet boto3==1.44.22
           python -u - <<'PY'
-          import re, shlex, time, uuid
+          import os, re, shlex, time
           import boto3
           def svc(name):return boto3.client(name,region_name="eu-north-1")
           assert svc("sts").get_caller_identity()["Account"]=="110156539003"
@@ -68,8 +68,13 @@ jobs:
                   runtime,=[c["runtimeId"] for c in task["containers"] if c["name"]==box and c["lastStatus"]=="RUNNING"]
                   assert re.fullmatch(r"[0-9a-f]{64}",runtime)
                   node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
-                  key=f"students/math-tutor/v1/qa-never-created/grade-10/access-check/{uuid.uuid4()}"
+                  run_id,attempt=(os.environ[k] for k in ("GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT"))
+                  assert run_id.isdecimal() and attempt.isdecimal()
+                  key=f"students/math-tutor/v1/qa-never-created/grade-10/access-check/{run_id}-{attempt}-{label.lower()}{idx}"
                   assert not versions(key),"Refusing to use an existing versioned key"
+                  # Validate the existing operator's exact cleanup permission, without granting it to the app.
+                  admin_s3.delete_object(Bucket=bucket,Key=key,VersionId="null",ExpectedBucketOwner="110156539003")
+                  assert not versions(key)
                   checked_keys.append(key)
                   script=r"""
           set -eu
@@ -95,9 +100,6 @@ jobs:
                   raise RuntimeError("Unexpected object; do not replace or delete")
               except ClientError as exc:
                   if exc.response["Error"]["Code"]!="NoSuchKey":raise
-              stage="CLEANUP_PERMISSION"
-              # Test permission on the absent null version, without creating a delete marker.
-              s3.delete_object(**object_args,VersionId="null")
               stage="PUT"
               written=s3.put_object(**object_args,Body=payload,ContentLength=len(payload),ContentType="text/plain",
                                     ServerSideEncryption="AES256",CacheControl="private, no-store",
@@ -128,24 +130,6 @@ jobs:
                   result="OTHER_S3_ERROR"
           except BotoCoreError:
               result="CLIENT_OR_CONNECTIVITY_ERROR"
-          finally:
-              # If the PUT response was lost, the runner's separate exact-key version cleanup handles it.
-              if created and version_id:
-                  cleanup_ok=False
-                  for _ in range(2):
-                      try:
-                          s3.delete_object(**object_args,VersionId=version_id)
-                          cleanup_ok=True
-                          break
-                      except (ClientError,BotoCoreError):
-                          pass
-                  assert cleanup_ok,"Synthetic cleanup failed"
-                  try:
-                      obj=s3.get_object(**object_args,Range="bytes=0-0")
-                      obj["Body"].close()
-                      raise RuntimeError("Synthetic object remains")
-                  except ClientError as exc:
-                      assert exc.response["Error"]["Code"]=="NoSuchKey"
           print("S3_TASK_RESULT",stage,result)
           S3
           """.replace("__RUNTIME__",shlex.quote(runtime)).replace("__BUCKET__",repr(bucket)).replace("__KEY__",repr(key))
