@@ -24,7 +24,7 @@ ACCOUNT = "110156539003"
 REGION = "eu-north-1"
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "docs/curriculum/source-catalog.json"
-PINS = ROOT / "docs/curriculum/verified-downloads-20261212.json"
+PINS = ROOT / "docs/curriculum/verified-downloads-20261214.json"
 
 
 def scope(entry):
