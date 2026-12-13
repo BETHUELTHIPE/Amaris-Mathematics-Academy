@@ -161,3 +161,5 @@ jobs:
           assert len(done)==3 and not any("FAILED" in outcome for outcome in done.values())
           print("SYNTHETIC_TEST_ONLY_ALL_ATTEMPTED_WRITES_CLEANED_NO_SECRET_VALUES_NO_ECS_CHANGES")
           PY
+
+# Verify the scoped worker permission using real staging task credentials.
