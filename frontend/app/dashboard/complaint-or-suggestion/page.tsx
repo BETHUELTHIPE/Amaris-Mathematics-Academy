@@ -10,14 +10,14 @@ export const metadata: Metadata = {
 };
 
 export default async function StudentSupportPage() {
-  await requireVerifiedStudent("/dashboard/complaint-or-suggestion");
+  const student = await requireVerifiedStudent("/dashboard/complaint-or-suggestion");
   return (
     <StudentDashboardShell
       active="support"
       title="Complaint or Suggestion Box"
       description="Tell us about a problem with an Amaris service or share an idea for improving it."
     >
-      <StudentSupportChat />
+      <StudentSupportChat studentName={student.fullName} />
     </StudentDashboardShell>
   );
 }

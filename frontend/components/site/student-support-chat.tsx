@@ -36,7 +36,7 @@ async function readSupport<T>(response: Response): Promise<T> {
   return data as T;
 }
 
-export function StudentSupportChat() {
+export function StudentSupportChat({ studentName }: { studentName: string | null }) {
   const [history, setHistory] = useState<History | null>(null);
   const [kind, setKind] = useState<Kind>("complaint");
   const [draft, setDraft] = useState("");
@@ -151,7 +151,9 @@ export function StudentSupportChat() {
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e0e9f5] px-4 py-4 sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
           <MessageSquareText aria-hidden="true" className="size-9 shrink-0 rounded-lg bg-[#edf4ff] p-2 text-[#154677]" />
-          <h2 id="support-chat-heading" className="text-xl font-semibold text-[#0b2a5b]">Support conversation</h2>
+          <h2 id="support-chat-heading" className="min-w-0 text-xl font-semibold text-[#0b2a5b] [overflow-wrap:anywhere]">
+            {studentName ? `Welcome, ${studentName}` : "Welcome"}
+          </h2>
         </div>
         <button type="button" className={secondary} disabled={!history?.turns.length || !!busy} onClick={() => setConfirmClear(true)}>
           <Trash2 aria-hidden="true" className="size-4" /> Clear chat
