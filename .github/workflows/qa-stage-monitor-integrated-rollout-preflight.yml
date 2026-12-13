@@ -106,4 +106,21 @@ jobs:
                   print("WEB_REVISION_IMAGE_DIGEST",name,a["image"].partition("@")[2])
           fields={"taskDefinitionArn","revision","registeredAt","registeredBy","deregisteredAt","status","requiresAttributes","compatibilities","containerDefinitions"}
           print("WEB_REVISION_TASK_LEVEL_DRIFT",sorted(k for k in set(web_task)|set(old) if k not in fields and web_task.get(k)!=old.get(k)))
+          old_role=old["executionRoleArn"]
+          new_role=web_task["executionRoleArn"]
+          scope=aws("ecs","describe-task-definition","--task-definition","amaris-staging-admin-native-monitoring-full-candidate:4")["taskDefinition"]
+          cms=next(c for c in scope["containerDefinitions"] if c["name"]=="cms")
+          keys=[a["valueFrom"] for a in cms["secrets"] if a["name"] in {"AMARIS_AIRFLOW_GATEWAY_CERT","AMARIS_AIRFLOW_GATEWAY_KEY","AMARIS_AIRFLOW_RELAY_CA"}]
+          assert len(keys)==3 and all(":parameter/amaris/staging/airflow/private-ui-mtls/v1/" in k for k in keys)
+          tests=[("gateway-trust",["ssm:GetParameters"],keys),
+                 ("web-logging",["logs:CreateLogStream","logs:PutLogEvents"],[
+                      "arn:aws:logs:eu-north-1:110156539003:log-group:/ecs/amaris-staging/monitored-apps-v1:log-stream:web/"+name+"/"+"0"*32
+                      for name in ("backend","cms","frontend")])]
+          for label,role in (("old",old_role),("current",new_role)):
+              for capability,actions,resources in tests:
+                  try:
+                      result=aws("iam","simulate-principal-policy","--policy-source-arn",role,"--action-names",*actions,"--resource-arns",*resources)["EvaluationResults"]
+                      print("STAGING_EXECUTION_ROLE_SIMULATION",label,capability,[(x["EvalActionName"],x["EvalDecision"]) for x in result])
+                  except subprocess.CalledProcessError:
+                      print("STAGING_EXECUTION_ROLE_SIMULATION_UNAVAILABLE",label,capability)
           PY
