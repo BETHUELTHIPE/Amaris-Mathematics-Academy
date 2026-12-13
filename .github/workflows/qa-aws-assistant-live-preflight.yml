@@ -81,7 +81,7 @@ jobs:
                        c["name"]: {
                            "cpu": c.get("cpu"), "reservation": c.get("memoryReservation"),
                            "hard_limit": c.get("memory"),
-                           "dedicated_database_bound": any(s["name"] == "ASSISTANT_DATABASE_URL" for s in c.get("secrets", []))
+                           "dedicated_database_bound": any(s["name"] == "AMARIS_ASSISTANT_DATABASE_URL" for s in c.get("secrets", []))
                        } for c in td["containerDefinitions"]})
                   progress = ecs.list_service_deployments(cluster=cluster, service=name, maxResults=6)["serviceDeployments"]
                   print("ECS_RECENT_NATIVE_STATUS", [d["status"] for d in progress])
@@ -133,6 +133,17 @@ jobs:
           except OSError as exc:
               print("DB_TCP_POOLER", type(exc).__name__)
               raise SystemExit(1) from None
+          import subprocess
+          from pathlib import Path
+          ca = Path(os.environ["RUNNER_TEMP"]) / "supabase-prod-ca-2021.crt"
+          subprocess.run(["curl","--fail","--silent","--show-error","--proto","=https","--max-time","20",
+                          "https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt",
+                          "-o",str(ca)], check=True)
+          fingerprint = subprocess.check_output(
+              ["openssl", "x509", "-in", str(ca), "-noout", "-fingerprint","-sha256"], text=True).strip()
+          assert fingerprint.partition("=")[2] == "80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA"
+          print("VERIFIED_PROVIDER_CA", True)
+          settings["OPTIONS"]["sslrootcert"] = str(ca)
           labels = {
               "authentication failed": "authentication",
               "tenant or user not found": "pooler_identity",
@@ -148,6 +159,7 @@ jobs:
               "connection refused": "refused",
               "options": "startup_options",
           }
+          successful = False
           for use_options in (False, True):
               options = dict(settings["OPTIONS"])
               if not use_options:
@@ -158,6 +170,11 @@ jobs:
                           cursor.execute("SET TRANSACTION READ ONLY")
                           cursor.execute("SELECT current_user = 'amaris_assistant_app', current_schema() = 'amaris_assistant'")
                           matches = cursor.fetchone()
+                          cursor.execute("SELECT has_schema_privilege(current_user, 'amaris_assistant', 'CREATE'), has_table_privilege(current_user,'amaris_assistant.django_migrations','SELECT'), has_table_privilege(current_user,'amaris_assistant.assistant_history_assistantturn','INSERT')")
+                          acl = cursor.fetchone()
+                      assert matches[0] and acl == (False, False, True) and conn.pgconn.ssl_in_use
+                      successful |= use_options and matches[1]
+                      print("STAGING_ASSISTANT_ROLE_RESTRICTIONS_OK", True)
                       print("ASSISTANT_DB_PROBE", "with_startup_options", use_options, "TLS", conn.pgconn.ssl_in_use,
                             "role_and_schema_match", matches)
               except psycopg.Error as exc:
@@ -165,4 +182,15 @@ jobs:
                   reasons = sorted({code for key, code in labels.items() if key in message})
                   sqlstate = exc.sqlstate if re.fullmatch(r"[0-9A-Z]{5}", exc.sqlstate or "") else None
                   print("ASSISTANT_DB_PROBE", "with_startup_options", use_options, type(exc).__name__, sqlstate, reasons)
+          print("STAGING_CERTIFICATE_AND_STARTUP_OPTIONS_PASS", successful)
+          try:
+              web, = ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+              definition = ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+              role = definition["executionRoleArn"]
+              parameter_arn = "arn:aws:ssm:eu-north-1:110156539003:parameter/amaris/aws-staging/assistant/database-url"
+              decision = boto3.client("iam").simulate_principal_policy(PolicySourceArn=role,ActionNames=["ssm:GetParameters"],ResourceArns=[parameter_arn])
+              print("STAGING_EXECUTION_ROLE_CAN_READ_ASSISTANT_PARAMETER",
+                    [row["EvalDecision"] for row in decision["EvaluationResults"]])
+          except ClientError as exc:
+              print("STAGING_EXECUTION_ROLE_PARAMETER_CHECK", exc.response["Error"]["Code"])
           PY
