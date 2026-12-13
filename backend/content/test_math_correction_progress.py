@@ -59,10 +59,11 @@ class CorrectionProgressTests(APITestCase):
             state = self.workflow()
             self.assertEqual(state["correction_video_status"], stage)
             self.assertIsNone(state["correction_video_asset_id"])
-        MathTutorGeneration.objects.filter(pk=generation.pk).update(stage="ready")
-        lesson = self.lesson(generation, self.other)
+        MathTutorGeneration.objects.filter(pk=generation.pk).update(
+            stage="ready", verified_at=now, verification_digest="b"*64,
+        )
         self.assertEqual(self.workflow()["correction_video_status"], "failed")
-        MathTutorGeneration.objects.filter(pk=generation.pk).update(verified_at=now, verification_digest="b"*64)
+        lesson = self.lesson(generation, self.other)
         self.assertEqual(self.workflow()["correction_video_status"], "failed")
         self.assertIsNone(self.workflow()["correction_video_asset_id"])
         lesson.student = self.owner
