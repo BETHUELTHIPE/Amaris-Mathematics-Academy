@@ -23,17 +23,16 @@ function sameOrigin(request: Request) {
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-async function requestVault(request: Request, props: Props, method: "GET" | "POST" | "PUT" | "DELETE") {
+async function requestVault(request: Request, props: Props, method: "GET" | "POST" | "PUT") {
   const parts = (await props.params).parts ?? [];
   const [id, action, number] = parts;
   const root = parts.length === 0;
-  const item = parts.length === 1 && uuid.test(id);
   const watch = parts.length === 2 && uuid.test(id) && action === "watch";
   const progress = parts.length === 2 && uuid.test(id) && action === "progress";
   const finish = parts.length === 2 && uuid.test(id) && action === "finish";
   const part = parts.length === 3 && uuid.test(id) && action === "parts" && /^(?:[1-9]|[1-3][0-9])$/.test(number);
   if (!(method === "GET" && (root || watch || progress) || method === "POST" && (root || finish || progress)
-    || method === "PUT" && part || method === "DELETE" && item)) {
+    || method === "PUT" && part)) {
     return error("Not found.", 404);
   }
   if (method !== "GET" && !sameOrigin(request)) return error("Cross-site requests are not allowed.", 403);
@@ -72,7 +71,7 @@ async function requestVault(request: Request, props: Props, method: "GET" | "POS
       // Fetch may decompress a response; don't copy its original compressed length.
       if (value && !(key === "Content-Length" && res.headers.has("Content-Encoding"))) output.set(key, value);
     }
-    return new Response(res.status === 204 ? null : res.body, { status: res.status, headers: output });
+    return new Response(res.body, { status: res.status, headers: output });
   } catch (caught) {
     if (caught instanceof LibraryError) return error(caught.message, caught.status);
     return error("Private S3 storage is temporarily unavailable. Please try again.", 503);
@@ -82,4 +81,3 @@ async function requestVault(request: Request, props: Props, method: "GET" | "POS
 export const GET = (request: Request, props: Props) => requestVault(request, props, "GET");
 export const POST = (request: Request, props: Props) => requestVault(request, props, "POST");
 export const PUT = (request: Request, props: Props) => requestVault(request, props, "PUT");
-export const DELETE = (request: Request, props: Props) => requestVault(request, props, "DELETE");

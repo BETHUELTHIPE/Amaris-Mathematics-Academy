@@ -30,8 +30,6 @@ MIB = 1024 * 1024
 PART_SIZE = 5 * MIB
 SOURCE = {"application/pdf": 60 * MIB, "image/jpeg": 8 * MIB, "image/png": 8 * MIB, "image/webp": 8 * MIB}
 VIDEO = {"video/webm": 180 * MIB, "video/mp4": 180 * MIB}
-ASSET_PREFIX = "students/math-tutor/v1/"
-LESSON_PREFIX = ASSET_PREFIX + "lessons/"
 GRADES = [(f"grade-{n}", f"Grade {n}") for n in range(7, 13)] + [
     ("tvet", "TVET"), ("university", "University"), ("other", "Other level"),
 ]
@@ -61,11 +59,10 @@ def owner_asset(student, asset_id, **filters):
     return get_object_or_404(Asset, id=asset_id, student=student, **filters)
 
 
-def build_key(student, grade, topic, asset_id, *, lesson=False):
+def build_key(student, grade, topic, asset_id):
     # Topic labels can contain accidental PII. Keep even user-entered labels out of object keys.
     topic_id = hashlib.sha256(topic.casefold().encode()).hexdigest()[:24]
-    prefix = LESSON_PREFIX if lesson else ASSET_PREFIX
-    return f"{prefix}{student.supabase_user_id}/{grade}/{topic_id}/{asset_id}"
+    return f"students/math-tutor/v1/{student.supabase_user_id}/{grade}/{topic_id}/{asset_id}"
 
 
 def _valid_type(mime, sample):
@@ -161,8 +158,6 @@ class MathVaultView(MathTutorBase):
                 raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
             existing = Asset.objects.filter(generation=generation).first()
             if existing:
-                if existing.status == Asset.Status.DELETED:
-                    raise ValidationError("This video was deleted. Start a new lesson instead.")
                 if existing.status == Asset.Status.PENDING and (existing.byte_count != fields["size"] or existing.mime != fields["mime"]):
                     raise ValidationError("Retry the original recording for this lesson.")
                 return Response({**_data(existing), "storage_status": existing.status, "part_size": PART_SIZE})
@@ -171,7 +166,7 @@ class MathVaultView(MathTutorBase):
                 source = owner_asset(self.student, token["source"], kind=Asset.Kind.SOURCE, status=Asset.Status.READY)
         reserve_usage(self.student, "upload")
         asset_id = uuid.uuid4()
-        key = build_key(self.student, grade, topic, asset_id, lesson=fields["kind"] == Asset.Kind.LESSON)
+        key = build_key(self.student, grade, topic, asset_id)
         with aws_storage():
             client = s3()
             upload_id = client.create_multipart_upload(
@@ -230,8 +225,6 @@ class MathVaultFinishView(MathTutorBase):
         asset = get_object_or_404(Asset.objects.select_for_update(), id=asset_id, student=self.student)
         if asset.status == Asset.Status.READY:
             return Response(_data(asset))
-        if asset.status != Asset.Status.PENDING:
-            raise Http404
         if asset.generation_id and asset.generation.activity_id and (
             asset.generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED
         ):
@@ -263,25 +256,6 @@ class MathVaultFinishView(MathTutorBase):
         asset.status, asset.upload_id = Asset.Status.READY, ""
         asset.save(update_fields=("status", "upload_id"))
         return Response(_data(asset))
-
-
-@extend_schema(exclude=True)
-class MathVaultDeleteView(MathTutorBase):
-    @transaction.atomic
-    def delete(self, request, asset_id):
-        self.allow_feature()
-        asset = get_object_or_404(
-            Asset.objects.select_for_update(), pk=asset_id, student=self.student,
-            kind=Asset.Kind.LESSON, status__in=(Asset.Status.READY, Asset.Status.DELETED),
-        )
-        if asset.status == Asset.Status.READY:
-            with aws_storage():
-                s3().delete_object(Bucket=assets_bucket(), Key=asset.key)
-            # Keep the generation/quota and attendance history. A deleted video
-            # must never be served or republished using its old generation.
-            asset.status = Asset.Status.DELETED
-            asset.save(update_fields=("status",))
-        return Response(status=204)
 
 
 @contextmanager

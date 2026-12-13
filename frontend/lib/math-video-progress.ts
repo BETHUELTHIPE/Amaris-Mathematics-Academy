@@ -48,7 +48,7 @@ export function waitWithAbort<T>(operation: Promise<T>, signal: AbortSignal): Pr
 }
 
 export type CorrectionWorkflowStatus =
-  | "not_requested" | "reserved" | "upload_pending" | "expired" | "deleted"
+  | "not_requested" | "reserved" | "upload_pending" | "expired"
   | "queued" | "checking" | "rendering" | "verifying" | "saving" | "ready" | "failed";
 
 export const activityIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

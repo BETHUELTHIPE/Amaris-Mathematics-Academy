@@ -5,7 +5,6 @@ from unittest.mock import Mock, patch
 
 from asgiref.sync import async_to_sync
 from botocore.response import StreamingBody
-from botocore.exceptions import ClientError
 from django.core import signing
 from django.test import override_settings
 from django.urls import reverse
@@ -50,7 +49,6 @@ class VaultTests(APITestCase):
         self.assertEqual(r.status_code, 201)
         asset = MathTutorAsset.objects.get(id=r.data["id"])
         self.assertIn("/grade-12/", asset.key)
-        self.assertFalse(asset.key.startswith("students/math-tutor/v1/lessons/"))
         for value in ["example.test", "Private", "Slope", "+1202"]:
             self.assertNotIn(value, asset.key)
         arg = [asset.pk]
@@ -89,7 +87,6 @@ class VaultTests(APITestCase):
         r = self.client.post(reverse("student-math-vault"), payload, format="json", secure=True)
         self.assertEqual(r.status_code, 201)
         self.assertEqual((r.data["grade"],r.data["topic"],r.data["source_id"]), ("grade-11","Functions",str(source.pk)))
-        self.assertTrue(MathTutorAsset.objects.get(pk=r.data["id"]).key.startswith("students/math-tutor/v1/lessons/"))
         retry = self.client.post(reverse("student-math-vault"), payload, format="json", secure=True)
         self.assertEqual(retry.status_code, 200)
         self.assertEqual(retry.data["id"], r.data["id"])
@@ -129,7 +126,6 @@ class VaultTests(APITestCase):
         old = self.lesson(topic="Number patterns")
         MathTutorAsset.objects.filter(pk=old.pk).update(created_at=datetime(2026, 1, 2, 22, 0, tzinfo=timezone.utc))
         self.lesson(student=self.students[1], topic="Number patterns")
-        self.lesson(topic="Number patterns", status="deleted")
         self.lesson(topic="Number patterns", kind="source", mime="application/pdf")
         for _ in range(42):
             self.lesson(topic="Algebra")
@@ -142,36 +138,12 @@ class VaultTests(APITestCase):
         self.assertEqual(self.client.get(url, {"q": "patterns", "date": "2026-01-02"}, secure=True).data["items"], [])
         self.assertEqual(self.client.get(url, {"date": "2026-02-30"}, secure=True).status_code, 400)
 
-    def test_delete_only_owner_and_never_reuses_quota_or_upload(self):
-        source = self.lesson(kind="source", mime="application/pdf")
-        token = signing.dumps({"student": self.students[0].pk, "grade": "grade-11", "topic": source.topic,
-                               "source": str(source.pk), "narration": ["test"]}, salt=SALT)
-        generation, _, _ = start_generation(self.students[0], uuid.uuid4(), token)
-        video = self.lesson(source=source, generation=generation)
-        url = reverse("student-math-vault-delete", args=[video.pk])
-        self.login(self.students[1])
-        self.assertEqual(self.client.delete(url, secure=True).status_code, 404)
-        self.client.force_authenticate(user=None)
-        self.assertIn(self.client.delete(url, secure=True).status_code, (401, 403))
-        self.login(self.students[0])
-        self.assertEqual(self.client.delete(reverse("student-math-vault-delete", args=[source.pk]), secure=True).status_code, 404)
+    def test_signed_in_owner_cannot_delete_a_generated_lesson(self):
+        video = self.lesson()
+        url = reverse("student-math-vault") + str(video.pk) + "/"
+        self.assertIn(self.client.delete(url, secure=True).status_code, (404, 405))
         self.s3.delete_object.assert_not_called()
-        self.s3.delete_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "DeleteObject")
-        self.assertEqual(self.client.delete(url, secure=True).status_code, 503)
         video.refresh_from_db()
         self.assertEqual(video.status, "ready")
-        self.s3.delete_object.reset_mock(side_effect=True)
-        self.assertEqual(self.client.delete(url, secure=True).status_code, 204)
-        self.assertEqual(self.client.delete(url, secure=True).status_code, 204)
-        self.s3.delete_object.assert_called_once_with(Bucket="private-test", Key=video.key)
-        video.refresh_from_db()
-        source.refresh_from_db()
-        self.assertEqual(video.status, "deleted")
-        self.assertEqual(source.status, "ready")
-        self.assertTrue(generation.__class__.objects.filter(pk=generation.pk).exists())
-        self.assertEqual(self.client.get(reverse("student-math-vault-watch", args=[video.pk]), secure=True).status_code, 404)
-        self.assertEqual(self.client.post(reverse("student-math-vault-finish", args=[video.pk]), secure=True).status_code, 404)
-        request = {"kind": "lesson", "grade": "grade-11", "topic": source.topic, "mime": "video/mp4", "size": 16,
-                   "solution_token": token, "generation_id": str(generation.pk)}
-        self.assertEqual(self.client.post(reverse("student-math-vault"), request, format="json", secure=True).status_code, 400)
-        self.s3.create_multipart_upload.assert_not_called()
+        listed = self.client.get(reverse("student-math-vault"), {"kind": "lesson"}, secure=True).data["items"]
+        self.assertIn(str(video.pk), {item["id"] for item in listed})

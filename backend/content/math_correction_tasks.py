@@ -140,7 +140,7 @@ def _render(row):
         _advance(row, Generation.Stage.SAVING)
         asset_id = uuid.uuid4()
         grade = "grade-" + activity.level if activity.track.startswith("caps") else "tvet"
-        key = build_key(row.student, grade, activity.topic, asset_id, lesson=True)
+        key = build_key(row.student, grade, activity.topic, asset_id)
         size = movie.stat().st_size
         bucket = assets_bucket()
         uploaded = False

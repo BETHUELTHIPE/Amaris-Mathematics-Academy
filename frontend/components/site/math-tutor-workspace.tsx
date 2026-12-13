@@ -495,16 +495,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
           <span aria-hidden="true" className="pointer-events-none absolute right-2 top-2 max-w-[80%] break-words rounded bg-[#0b2247] px-2 py-1 text-xs text-white">Private · {owner.name}</span>
         </div>
       </div>}
-      <MathVideoLibrary revision={libraryRevision} onWatch={setVideo} onDelete={id => {
-        setVideo(current => current?.id === id ? null : current);
-        if (correctionAssetId === id) {
-          setCorrectionAssetId(null);
-          setCorrectionWatch(null);
-          setVideoProgress(null);
-        }
-        // Refresh classroom history so deleted corrections never show Watch.
-        setVideoRevision(current => current + 1);
-      }} />
+      <MathVideoLibrary revision={libraryRevision} onWatch={setVideo} />
       <h3 className="border-t border-[#dce4ef] pt-4 text-lg font-bold text-[#0b2347]">My original uploads</h3>
       {archive.length === 0 && <p className="text-sm text-[#455775]">Your uploaded work will appear here.</p>}
       {grades.map(([code, label]) => {

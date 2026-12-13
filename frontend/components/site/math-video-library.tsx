@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { CalendarDays, Play, Search, Trash2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CalendarDays, Play, Search } from "lucide-react";
 import { grades, type VaultItem } from "@/lib/math-tutor-vault";
 
 const api = "/dashboard/ai-math-tutor/vault";
@@ -27,10 +27,9 @@ function group(items: VaultItem[]) {
   return Array.from(groups.values());
 }
 
-export function MathVideoLibrary({ revision, onWatch, onDelete }: {
+export function MathVideoLibrary({ revision, onWatch }: {
   revision: number;
   onWatch: (item: VaultItem) => void;
-  onDelete: (id: string) => void;
 }) {
   const [draft, setDraft] = useState<Filter>({ topic: "", date: "" });
   const [filter, setFilter] = useState<Filter>({ topic: "", date: "" });
@@ -39,15 +38,6 @@ export function MathVideoLibrary({ revision, onWatch, onDelete }: {
   const [data, setData] = useState<Page | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [notice, setNotice] = useState("");
-  const [confirm, setConfirm] = useState<VaultItem | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState("");
-  const dialog = useRef<HTMLDialogElement>(null);
-  const opener = useRef<HTMLButtonElement | null>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const submittedDelete = useRef(false);
-
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({ kind: "lesson", offset: String(offset) });
@@ -79,45 +69,6 @@ export function MathVideoLibrary({ revision, onWatch, onDelete }: {
     return () => controller.abort();
   }, [filter, offset, reload, revision]);
 
-  useEffect(() => {
-    if (confirm && !dialog.current?.open) dialog.current?.showModal();
-    else if (!confirm && dialog.current?.open) dialog.current.close();
-  }, [confirm]);
-
-  async function remove() {
-    if (!confirm || submittedDelete.current) return;
-    submittedDelete.current = true;
-    const selected = confirm;
-    setDeleting(true);
-    setDeleteError("");
-    let removed = false;
-    try {
-      const response = await fetch(`${api}/${selected.id}`, {
-        method: "DELETE", cache: "no-store", signal: AbortSignal.timeout(45_000),
-      });
-      if (response.status !== 204) throw new Error("Delete not confirmed.");
-      removed = true;
-      setData(previous => previous ? { ...previous, items: previous.items.filter(item => item.id !== selected.id) } : null);
-      onDelete(selected.id);
-      setConfirm(null);
-      setOffset(0);
-      setReload(value => value + 1);
-      setNotice(`Deleted video: ${selected.topic}.`);
-    } catch {
-      setDeleteError("The deletion could not be confirmed. Try again. Your original upload and marks are unchanged.");
-    } finally {
-      submittedDelete.current = false;
-      setDeleting(false);
-      if (removed) requestAnimationFrame(() => input.current?.focus());
-    }
-  }
-
-  function cancel() {
-    if (submittedDelete.current) return;
-    setConfirm(null);
-    requestAnimationFrame(() => opener.current?.focus());
-  }
-
   return <section aria-labelledby="saved-math-videos" className="space-y-4">
     <div>
       <div className="text-xs font-bold uppercase tracking-wider text-[#245aab]">Your private video shelf</div>
@@ -125,9 +76,9 @@ export function MathVideoLibrary({ revision, onWatch, onDelete }: {
       <p className="mt-1 text-sm text-[#455775]">Find a lesson by topic or date. Times are shown in South African time (SAST).</p>
     </div>
     <form role="search" aria-label="Search saved maths videos" className="grid gap-3 rounded-xl border border-[#dce4ef] bg-[#f5f9ff] p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,11rem)_auto] sm:items-end"
-      onSubmit={event => { event.preventDefault(); setFilter({ topic: draft.topic.trim(), date: draft.date }); setOffset(0); setNotice(""); }}>
+      onSubmit={event => { event.preventDefault(); setFilter({ topic: draft.topic.trim(), date: draft.date }); setOffset(0); }}>
       <label className="min-w-0 text-sm font-semibold">Search by topic
-        <input className={field} ref={input} type="search" value={draft.topic} placeholder="e.g. Number patterns" maxLength={100}
+        <input className={field} type="search" value={draft.topic} placeholder="e.g. Number patterns" maxLength={100}
           onChange={event => setDraft(value => ({ ...value, topic: event.target.value }))} />
       </label>
       <label className="min-w-0 text-sm font-semibold">Video date
@@ -135,9 +86,8 @@ export function MathVideoLibrary({ revision, onWatch, onDelete }: {
       </label>
       <button className={button + " bg-[#0b2a5b] text-white"} type="submit"><Search size={16} aria-hidden="true" />Search</button>
       {(filter.topic || filter.date) && <button type="button" className="justify-self-start rounded px-1 text-sm font-semibold text-[#245aab] underline"
-        onClick={() => { const empty = { topic: "", date: "" }; setDraft(empty); setFilter(empty); setOffset(0); setNotice(""); }}>Clear filters</button>}
+        onClick={() => { const empty = { topic: "", date: "" }; setDraft(empty); setFilter(empty); setOffset(0); }}>Clear filters</button>}
     </form>
-    <p role="status" className={notice ? "text-sm font-semibold text-[#246249]" : "sr-only"}>{notice}</p>
     {error && <p role="alert" className="text-sm text-[#812416]">{error} <button type="button" className="underline" onClick={() => setReload(value => value + 1)}>Try again</button></p>}
     <div aria-busy={loading} className="space-y-3">
       {loading ? <p className="text-sm text-[#455775]">Loading your videos…</p>
@@ -153,9 +103,6 @@ export function MathVideoLibrary({ revision, onWatch, onDelete }: {
                     <span> · {grades.find(([code]) => code === item.grade)?.[1] ?? "Maths lesson"}</span></p>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" className={button + " bg-white"} onClick={() => onWatch(item)}><Play size={15} aria-hidden="true" />Watch privately</button>
-                    <button type="button" className={button + " bg-white text-[#8b2828]"} onClick={event => {
-                      opener.current = event.currentTarget; setNotice(""); setDeleteError(""); setConfirm(item);
-                    }}><Trash2 size={15} aria-hidden="true" />Delete video</button>
                   </div>
                 </li>)}
               </ul>
@@ -168,15 +115,5 @@ export function MathVideoLibrary({ revision, onWatch, onDelete }: {
       <button className={button} type="button" disabled={data.next_offset === null}
         onClick={() => { if (data.next_offset !== null) setOffset(data.next_offset); }}>Older videos</button>
     </nav>}
-    <dialog ref={dialog} aria-labelledby="delete-maths-video" className="m-auto w-[min(92vw,28rem)] max-w-full rounded-xl border border-[#dce4ef] bg-white p-5 text-[#0b2347] shadow-xl backdrop:bg-[#0b2347]/60"
-      onCancel={event => { event.preventDefault(); cancel(); }}>
-      <h4 id="delete-maths-video" className="text-lg font-bold">Delete this video?</h4>
-      <p className="mt-2 break-words text-sm"><strong>{confirm?.topic}</strong> will no longer be playable. Your uploaded activity and marks will stay. Deleting does not restore a daily video slot.</p>
-      {deleteError && <p role="alert" className="mt-2 text-sm text-[#812416]">{deleteError}</p>}
-      <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <button type="button" className={button} autoFocus disabled={deleting} onClick={cancel}>Keep video</button>
-        <button type="button" className={button + " bg-[#8b2828] text-white"} disabled={deleting} onClick={remove}>{deleting ? "Deleting…" : "Delete permanently from my library"}</button>
-      </div>
-    </dialog>
   </section>;
 }

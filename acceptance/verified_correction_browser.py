@@ -355,41 +355,13 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     expect(card).to_have_count(1)
     expect(card.get_by_text(when.strftime("%H:%M SAST"), exact=True)).to_be_visible()
     expect(card.get_by_role("heading",level=5)).to_have_count(1)
-    card.get_by_role("button", name="Delete video").click()
-    dialog = page.get_by_role("dialog", name="Delete this video?")
-    expect(dialog).to_be_visible()
-    dialog.get_by_role("button", name="Keep video").click()
-    expect(dialog).not_to_be_visible()
-    assert owner.request.get(watched, headers={"Range":"bytes=0-15"}).status == 206
-    assert peer.request.delete(endpoint, headers={"Origin":base}).status == 404
-    assert visitor.request.delete(endpoint, headers={"Origin":base}, max_redirects=0).status in (401,403)
-    assert owner.request.delete(endpoint, headers={"Origin":"https://other.example.test"}).status == 403
-    photo_id = row["workflow"]["photo_id"]
-    assert owner.request.delete(vault+"/"+photo_id, headers={"Origin":base}).status == 404
-    card.get_by_role("button", name="Delete video").click()
-    with page.expect_response(lambda r:r.url==endpoint and r.request.method=="DELETE") as deleted:
-        dialog.get_by_role("button", name="Delete permanently from my library").click()
-    assert deleted.value.status == 204
-    expect(shelf.get_by_text("Deleted video: "+item["topic"]+".", exact=True)).to_be_visible()
-    expect(video).to_have_count(0)
-    expect(shelf.get_by_text("No videos match this search.")).to_be_visible()
-    assert owner.request.delete(endpoint, headers={"Origin":base}).status == 204
-    assert owner.request.get(watched, headers={"Range":"bytes=0-15"}).status == 404
-    assert owner.request.get(vault+"/"+photo_id+"/watch", headers={"Range":"bytes=0-15"}).status == 206
-    assert owner.request.get(prefix+"/generation").json()["videos_remaining"]==4
-    after, = [entry for entry in owner.request.get(prefix+"/activities").json()["history"] if entry["id"]==activity]
-    assert after["workflow"]["correction_video_status"] == "deleted" and after["workflow"]["correction_video_asset_id"] is None
-    assert after["earned_marks"] == row["earned_marks"]
-    # Verify a fresh authenticated dashboard without reloading the original page;
-    # the caller continues its independent guardian and upload checks there.
-    readback = owner.new_page()
-    try:
-        readback.goto(prefix, wait_until="domcontentloaded")
-        readback_shelf = readback.get_by_role("region", name="Saved videos")
-        expect(readback_shelf.get_by_text("Your finished whiteboard and correction videos will appear here.")).to_be_visible()
-    finally:
-        readback.close()
-    print("PASS private video search by topic/date, SAST time, cancel/owner deletion, playback revoked, upload/marks/quota preserved")
+    expect(card.get_by_role("button", name="Watch privately")).to_be_visible()
+    expect(shelf.get_by_role("button", name="Delete video")).to_have_count(0)
+    assert owner.request.delete(endpoint, headers={"Origin": base}).status in (404, 405)
+    assert owner.request.get(watched, headers={"Range": "bytes=0-15"}).status == 206
+    current = owner.request.get(vault + "?kind=lesson").json()["items"]
+    assert any(entry["id"] == asset_id for entry in current)
+    print("PASS private video search by topic/date, SAST time, student deletion unavailable, and playback preserved")
 
 
 def main():

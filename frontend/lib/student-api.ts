@@ -412,7 +412,7 @@ export async function requestStudentMathTutor(action: "access" | "solve" | "narr
   });
 }
 
-export async function requestStudentMathVault(path: string, method: "GET" | "POST" | "PUT" | "DELETE", options: { body?: Blob; contentType?: string; range?: string; signal?: AbortSignal; token?: string } = {}) {
+export async function requestStudentMathVault(path: string, method: "GET" | "POST" | "PUT", options: { body?: Blob; contentType?: string; range?: string; signal?: AbortSignal; token?: string } = {}) {
   const token = options.token ?? await accessToken();
   return fetchPrivateUpstream(`${cmsBaseUrl()}/student/math-tutor/vault/${path}`, {
     method,

@@ -365,16 +365,13 @@ class MathTutorGenerationView(MathTutorBase):
             from .math_correction_quality import render_available
             if not render_available() or not settings.AMARIS_MATH_TUTOR_API_KEY:
                 raise Unavailable("Verified correction videos are temporarily unavailable.")
-            from .math_tutor_assets import MathTutorAsset, MathTutorGeneration
+            from .math_tutor_assets import MathTutorGeneration
             from .models import StudentRecord
             # Use the same owner lock as quota allocation so concurrent tabs
             # attach to the same activity's job rather than consuming two slots.
             StudentRecord.objects.select_for_update().only("pk").get(pk=self.student.pk)
             active = MathTutorGeneration.objects.filter(student=self.student, activity_id=solution["activity"]).exclude(
                 stage__in=("", MathTutorGeneration.Stage.FAILED),
-            ).exclude(
-                pk__in=MathTutorAsset.objects.filter(student=self.student, status=MathTutorAsset.Status.DELETED)
-                    .exclude(generation_id=None).values("generation_id"),
             ).order_by("-created_at").first()
             if active is not None:
                 return Response({"generation_id": str(active.pk), "mode": "verified_correction",
@@ -383,10 +380,6 @@ class MathTutorGenerationView(MathTutorBase):
         response = {"generation_id": str(record.pk), **status}
         if verified:
             from .math_correction_tasks import queue_verified_correction
-            if not created and MathTutorAsset.objects.filter(
-                student=self.student, generation=record, status=MathTutorAsset.Status.DELETED,
-            ).exists():
-                raise ValidationError("This video was deleted. Start a new lesson instead.")
             response.update(mode="verified_correction", stage=queue_verified_correction(record, self.student, solution))
         return Response(response, status=201 if created else 200)
 

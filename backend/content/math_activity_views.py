@@ -130,9 +130,6 @@ def _ready_lesson(rows):
     result = rows.annotate(
         correction_video_ready=Exists(ready), correction_video_requested=Exists(scope),
         correction_latest_stage=Subquery(latest.values("stage")[:1]),
-        correction_latest_deleted=Subquery(latest.annotate(
-            _deleted=Exists(owned_lesson.filter(status=MathTutorAsset.Status.DELETED)),
-        ).values("_deleted")[:1]),
         correction_latest_expiration=Subquery(latest.values("expires_at")[:1]),
         correction_latest_upload=Subquery(latest.annotate(_upload=Exists(owned_lesson)).values("_upload")[:1]),
         correction_verified_asset_id=Subquery(latest.annotate(
@@ -146,8 +143,6 @@ def _ready_lesson(rows):
 
 
 def _correction_video_status(row, now):
-    if getattr(row, "correction_latest_deleted", False):
-        return "deleted", None
     stage = getattr(row, "correction_latest_stage", None)
     verified_asset = getattr(row, "correction_verified_asset_id", None)
     if stage == "ready":

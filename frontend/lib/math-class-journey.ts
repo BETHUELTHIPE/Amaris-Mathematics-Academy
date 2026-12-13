@@ -70,7 +70,6 @@ export function classJourney(item: JourneyActivity | null, accessibleVideo: bool
       message: held ? "New correction lessons are paused for this mark."
         : videoReady ? "Your narrated lesson is ready in your private library."
         : videoActive ? "The server is working on your correction video. Open your written corrections to check progress."
-        : stage === "deleted" ? "You deleted this video. Your written corrections are still available."
         : stage === "failed" ? "The video did not finish. Your written corrections are still available."
         : stage === "expired" || stage === "reserved" || stage === "upload_pending" || w?.correction_video_requested
           ? "A finished video isn’t confirmed. Reopen your written corrections to check again."
