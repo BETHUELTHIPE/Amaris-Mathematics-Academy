@@ -54,7 +54,7 @@ class SolveInput(serializers.Serializer):
     question = serializers.CharField(max_length=1400, allow_blank=True, required=False)
     reference_subject = serializers.ChoiceField(choices=('mathematics', 'mathematical-literacy'), required=False)
     reference_language = serializers.ChoiceField(choices=('en', 'af'), default='en')
-    reference_curriculum = serializers.ChoiceField(choices=('caps', 'ieb'), default='caps')
+    reference_curriculum = serializers.ChoiceField(choices=('caps', 'ieb', 'ncv'), default='caps')
     page_from = serializers.IntegerField(min_value=1, max_value=2000, required=False)
     page_to = serializers.IntegerField(min_value=1, max_value=2000, required=False)
 
@@ -213,12 +213,19 @@ def _schema():
 def required_references(grade, topic, values):
     from .math_tutor_vault import s3
 
-    if not grade.startswith("grade-") or not values.get("reference_subject"):
-        raise ValidationError("Select a supported curriculum, grade, subject and topic.")
+    if not values.get("reference_subject"):
+        raise ValidationError("Select a supported curriculum, grade or NC(V) level, subject and topic.")
+    curriculum = values.get("reference_curriculum", "caps")
+    if grade.startswith("grade-") and curriculum in ("caps", "ieb"):
+        level = int(grade[6:])
+    elif grade.startswith("ncv-level-") and curriculum == "ncv":
+        level = int(grade.rsplit("-", 1)[1])
+    else:
+        raise ValidationError("The selected level does not match the selected curriculum.")
     try:
-        return required_context(s3(), grade=int(grade[6:]), subject=values["reference_subject"],
+        return required_context(s3(), grade=level, subject=values["reference_subject"],
                                 language=values["reference_language"], topic=topic,
-                                curriculum=values.get("reference_curriculum", "caps"))
+                                curriculum=curriculum)
     except CurriculumUnavailable:
         raise Unavailable("Approved curriculum material is not available for this topic.") from None
 
