@@ -28,7 +28,8 @@ def install_worker(learner_id):
     from django.db import close_old_connections
     from django.utils import timezone
     from uuid import uuid4
-    from content import math_tutor_realtime
+    from content import math_correction_tasks, math_tutor_realtime
+    from content.math_tutor_assets import MathTutorGeneration
     from content.math_correction_notifications import drain_correction_ready_notices
     from content.math_correction_notification_models import MathCorrectionReadyNotice
     from content.math_correction_tasks import render_verified_correction
@@ -55,6 +56,22 @@ def install_worker(learner_id):
 
     math_tutor_realtime.realtime_narration = speech
     pool = ThreadPoolExecutor(max_workers=1)
+    original_render=math_correction_tasks._render
+
+    def diagnosed_render(row):
+        print("FIXTURE_REAL_RENDER_STARTED", row.stage, flush=True)
+        try:
+            return original_render(row)
+        except Exception as exc:
+            response=getattr(exc,"response",{})
+            code=response.get("Error",{}).get("Code","") if isinstance(response,dict) else ""
+            tag=str(exc) if str(exc) in {
+                "storage_did_not_verify","activity_changed","wrong_activity","not_entitled","claim_lost",
+            } else ""
+            print("FIXTURE_REAL_RENDER_FAILURE",type(exc).__name__,code,tag,flush=True)
+            raise
+
+    math_correction_tasks._render=diagnosed_render
 
     def run(pk):
         close_old_connections()
@@ -63,7 +80,10 @@ def install_worker(learner_id):
             while not (root/"resume.checked").is_file() and time.monotonic()<deadline:
                 time.sleep(.2)
             assert (root/"resume.checked").is_file(), "Queued status was not verified before release"
-            render_verified_correction.apply(args=(pk,), throw=True)
+            task_result=render_verified_correction.apply(args=(pk,), throw=False)
+            current=MathTutorGeneration.objects.get(pk=pk)
+            print("FIXTURE_REAL_RENDER_COMPLETED",task_result.state,current.stage,current.render_attempts,flush=True)
+            assert current.stage=="ready","Worker did not make a verified correction ready"
             notices = MathCorrectionReadyNotice.objects.filter(asset__generation_id=pk)
             assert set(notices.values_list("audience",flat=True))=={"student","guardian","admin"}
             asset_id = notices.first().asset_id
@@ -71,6 +91,7 @@ def install_worker(learner_id):
             assert len(mail.outbox)==3 and all(not m.attachments and len(m.to)==1 for m in mail.outbox)
             (root/"notices.checked").touch()
         except Exception as exc:
+            print("FIXTURE_REAL_WORKER_FAILURE",type(exc).__name__,flush=True)
             (root/"worker.failure").write_text(type(exc).__name__)
             raise
         finally:
@@ -107,7 +128,12 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     expect(screen).to_have_attribute("data-video-stage","queued")
     assert not (root/"worker.failure").is_file()
     (root/"resume.checked").touch()
-    expect(screen).to_have_attribute("data-video-stage","ready",timeout=80_000)
+    for _ in range(160):
+        assert not (root/"worker.failure").exists(),"Real fixture worker failed; see server-side diagnostic"
+        if screen.get_attribute("data-video-stage",timeout=3000)=="ready":
+            break
+        page.wait_for_timeout(500)
+    expect(screen).to_have_attribute("data-video-stage","ready",timeout=1_000)
     history = owner.request.get(prefix+"/activities").json()["history"]
     row, = [x for x in history if x["id"]==activity]
     asset_id = row["workflow"]["correction_video_asset_id"]
