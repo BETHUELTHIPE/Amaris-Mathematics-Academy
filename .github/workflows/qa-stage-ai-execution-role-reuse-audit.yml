@@ -1,0 +1,101 @@
+name: Check who shares the staging ECS execution roles before granting access
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-execution-role-reuse-audit.yml]
+permissions: {}
+jobs:
+  staging-combined-preflight:
+    concurrency: {group: amaris-staging-ai-tutor-combined-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read the exact role scope and test relevant IAM decisions without making changes
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          region,acc="eu-north-1","110156539003"
+          def svc(name):return boto3.client(name,region_name=region)
+          def items(client,operation,key,**params):
+              return [item for p in client.get_paginator(operation).paginate(**params) for item in p[key]]
+          assert svc("sts").get_caller_identity()["Account"]==acc
+          ecs,iam=svc("ecs"),svc("iam")
+          c="amaris-ecs-staging"
+          names={"amaris-web-staging-stateless","amaris-staging-singleton-jobs"}
+          get_cache={}
+          def definition(arn):
+              if arn not in get_cache:
+                  get_cache[arn]=ecs.describe_task_definition(taskDefinition=arn)["taskDefinition"]
+              return get_cache[arn]
+          intended=ecs.describe_services(cluster=c,services=sorted(names))["services"]
+          assert {x["serviceName"] for x in intended}==names
+          roles={definition(x["taskDefinition"])["executionRoleArn"] for x in intended}
+          assert all("staging" in arn.lower() and "production" not in arn.lower() for arn in roles)
+          cluster_arns=items(ecs,"list_clusters","clusterArns")
+          matched=[]
+          for arn in cluster_arns:
+              names_of_services=items(ecs,"list_services","serviceArns",cluster=arn)
+              for i in range(0,len(names_of_services),10):
+                  batch=ecs.describe_services(cluster=arn,services=names_of_services[i:i+10])
+                  assert not batch.get("failures")
+                  for s in batch["services"]:
+                      refs={s["taskDefinition"]}|{d["taskDefinition"] for d in s.get("deployments",[]) if d.get("taskDefinition")}
+                      if any(definition(td).get("executionRoleArn") in roles for td in refs):
+                          expected=arn.rsplit("/",1)[-1]==c and s["serviceName"] in names
+                          matched.append((expected,s["runningCount"],s["desiredCount"]))
+              live=items(ecs,"list_tasks","taskArns",cluster=arn,desiredStatus="RUNNING")
+              for i in range(0,len(live),50):
+                  batch=ecs.describe_tasks(cluster=arn,tasks=live[i:i+50])
+                  assert not batch.get("failures")
+                  for t in batch["tasks"]:
+                      if definition(t["taskDefinitionArn"]).get("executionRoleArn") in roles and not (
+                          arn.rsplit("/",1)[-1]==c and t["group"] in {"service:"+n for n in names}):
+                          print("OTHER_RUNNING_TASK_SHARES_ROLE",t["group"].startswith("service:"))
+          print("DISTINCT_INTENDED_EXECUTION_ROLES",len(roles))
+          print("ECS_SERVICES_SHARING_ROLE_OTHER_THAN_WEB_WORKER",sum(not e for e,_,_ in matched))
+          print("ECS_RUNNING_TASKS_ON_OTHER_SERVICES_SHARING_ROLE",sum(n for e,n,_ in matched if not e))
+          runtime=f"arn:aws:ssm:{region}:{acc}:parameter/amaris/staging/app-postgres/rds/runtime"
+          mig=f"arn:aws:ssm:{region}:{acc}:parameter/amaris/staging/app-postgres/rds/migrator"
+          for idx,role in enumerate(sorted(roles),1):
+              params=[{"ContextKeyName":k,"ContextKeyValues":[v],"ContextKeyType":t} for k,v,t in (
+                 ("aws:RequestedRegion",region,"string"),("aws:SecureTransport","true","boolean"),
+                 ("aws:ResourceAccount",acc,"string"),("aws:PrincipalArn",role,"string"))]
+              try:
+                  info=iam.get_role(RoleName=role.rsplit("/",1)[-1])["Role"]
+                  assert info["Arn"]==role
+                  print("EXECUTION_ROLE_METADATA",idx,"has_boundary",bool(info.get("PermissionsBoundary")))
+                  for label,target in (("runtime",runtime),("migrator",mig)):
+                      decision,=iam.simulate_principal_policy(PolicySourceArn=role,ActionNames=["ssm:GetParameters"],
+                         ResourceArns=[target],ContextEntries=params)["EvaluationResults"]
+                      print("PARAMETER_ROLE_ACCESS",idx,label,decision["EvalDecision"],
+                            decision.get("OrganizationsDecisionDetail",{}).get("AllowedByOrganizations","unknown"))
+              except ClientError as exc:
+                  print("ROLE_DETAIL_ACCESS_BLOCKED",idx,exc.response["Error"]["Code"])
+          print("NO_SECRET_VALUES_READ_NO_IAM_OR_ECS_CHANGES")
+          PY
