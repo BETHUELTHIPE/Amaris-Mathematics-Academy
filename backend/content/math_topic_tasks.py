@@ -34,14 +34,14 @@ def claim_topic(pk):
     if not row or row.stage in (Generation.Stage.READY, Generation.Stage.FAILED):
         return None, 0
     now = timezone.now()
+    if row.claimed_at and row.claimed_at + LEASE > now:
+        return None, max(5, int((row.claimed_at + LEASE - now).total_seconds()) + 1)
     if row.expires_at <= now or row.render_attempts >= 2:
         row.stage = Generation.Stage.FAILED
         row.render_claim = None
         row.claimed_at = None
         row.save(update_fields=("stage", "render_claim", "claimed_at"))
         return None, 0
-    if row.claimed_at and row.claimed_at + LEASE > now:
-        return None, max(5, int((row.claimed_at + LEASE - now).total_seconds()) + 1)
     row.stage = Generation.Stage.CHECKING
     row.render_claim = uuid.uuid4()
     row.claimed_at = now
@@ -71,7 +71,8 @@ def sources(row):
 @transaction.atomic
 def publish(row, asset_id, key, digest, size):
     locked = Generation.objects.select_for_update().get(pk=row.pk)
-    if locked.render_claim != row.render_claim or locked.stage != Generation.Stage.SAVING:
+    if (locked.render_claim != row.render_claim or locked.stage != Generation.Stage.SAVING
+            or locked.expires_at <= timezone.now()):
         raise TopicLessonRejected("Generation claim lost")
     # Recheck access and release before exposing any object.
     sources(locked)
