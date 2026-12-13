@@ -255,7 +255,7 @@ jobs:
                           # Prove the existing operator can clean only this disposable versioned key.
                           admin.delete_object(**bucket_args, Key=key, VersionId="null")
                           assert not any(versions(key).values())
-                          command = script
+                          command = __import__("textwrap").dedent(script)
                           for placeholder, value in {"__RUNTIME__": shlex.quote(runtime), "__BUCKET__": repr(bucket),
                                                      "__KEY__": repr(key), "__ACCOUNT__": repr(ACCOUNT), "__CLIP__": repr(CLIP)}.items():
                               command = command.replace(placeholder, value)
@@ -286,6 +286,11 @@ jobs:
                               assert len(actual["Versions"]) == len(actual["DeleteMarkers"]) == 1
                           if outcome == "ROLE_DENIED":
                               assert len(actual["Versions"]) == 1 and not actual["DeleteMarkers"]
+                          if outcome == "PROBE_UNVERIFIED":
+                              err = result.get("StandardErrorContent", "")
+                              categories = [key for key in ("SyntaxError", "IndentationError", "Parameter validation failed",
+                                  "AccessDenied", "NoSuchKey", "AssertionError", "InvalidRequest", "No such container") if key in err]
+                              print("PROBE_DIAGNOSTIC", *index, state, categories)
                           checked[index] = outcome
                           print("LIVE_STAGING_WEB_S3_DELETE", *index, outcome)
                       if len(checked) == len(probes):
