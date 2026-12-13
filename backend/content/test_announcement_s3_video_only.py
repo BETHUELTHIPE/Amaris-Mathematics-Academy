@@ -35,7 +35,8 @@ class AnnouncementAwsVideoTests(SimpleTestCase):
 
     @override_settings(ANNOUNCEMENT_AWS_STORAGE_ENABLED=True, ACADEMY_MEDIA_BUCKET="private-example",
                        ACADEMY_MEDIA_REGION="eu-north-1",
-                       STORAGES={"academy_media": {"BACKEND": "django.core.files.storage.InMemoryStorage"}})
+                       STORAGES={key: {"BACKEND": "django.core.files.storage.InMemoryStorage"}
+                                 for key in ("academy_media", "default", "staticfiles")})
     @patch("content.services.announcement_storage._client")
     @patch("content.services.announcement_storage.default_storage.save")
     def test_aws_is_the_only_video_target(self, legacy_save, aws_client):
