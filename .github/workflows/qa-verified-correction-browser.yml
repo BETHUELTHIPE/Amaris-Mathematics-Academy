@@ -24,6 +24,8 @@ jobs:
     env:
       AMARIS_E2E_LOCAL: '1'
       AMARIS_E2E_CORRECTION_WORKER: '1'
+      AMARIS_E2E_RELEASE: '1'
+      AMARIS_E2E_PROGRESS: '1'
       AMARIS_MATH_VERIFIED_CORRECTION_ENABLED: 'true'
       AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED: 'true'
       AMARIS_MATH_CORRECTION_ADMIN_EMAIL: admin@example.test
@@ -52,6 +54,7 @@ jobs:
       E2E_SYNTHETIC_WORKFLOWS: 'false'
       CSP_REPORT_ONLY: 'true'
     strategy:
+      fail-fast: false
       matrix:
         width: [390, 1440]
     steps:
