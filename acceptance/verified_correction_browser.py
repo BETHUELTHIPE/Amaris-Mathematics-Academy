@@ -380,8 +380,15 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     after, = [entry for entry in owner.request.get(prefix+"/activities").json()["history"] if entry["id"]==activity]
     assert after["workflow"]["correction_video_status"] == "deleted" and after["workflow"]["correction_video_asset_id"] is None
     assert after["earned_marks"] == row["earned_marks"]
-    page.reload(wait_until="domcontentloaded")
-    expect(shelf.get_by_text("Your finished whiteboard and correction videos will appear here.")).to_be_visible()
+    # Verify a fresh authenticated dashboard without reloading the original page;
+    # the caller continues its independent guardian and upload checks there.
+    readback = owner.new_page()
+    try:
+        readback.goto(prefix, wait_until="domcontentloaded")
+        readback_shelf = readback.get_by_role("region", name="Saved videos")
+        expect(readback_shelf.get_by_text("Your finished whiteboard and correction videos will appear here.")).to_be_visible()
+    finally:
+        readback.close()
     print("PASS private video search by topic/date, SAST time, cancel/owner deletion, playback revoked, upload/marks/quota preserved")
 
 
