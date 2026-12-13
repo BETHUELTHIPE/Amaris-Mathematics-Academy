@@ -12,24 +12,25 @@ from .test_math_required_curriculum import evidence_objects, s3_fixture
 
 
 SCOPE = "ieb/grade-12/mathematics/en/number-patterns"
-PREFIX = "curriculum/v1/ieb/grade-12/mathematics/en/topics/number-patterns/"
 
 
-def fixture():
+def fixture(scope=SCOPE, paper_number=1, authority="IEB"):
+    course, topic = scope.rsplit("/", 1)
+    prefix = f"curriculum/v1/{course}/topics/{topic}/"
     pairs = []
     for n in range(1, 11):
         year = 2015 + n
-        row = {"year": year, "sitting": "main", "paper_number": 1, "question_number": "2.1"}
+        row = {"year": year, "sitting": "main", "paper_number": paper_number, "question_number": "2.1"}
         for field, kind in (("question", "exam-paper"), ("memorandum", "memorandum")):
             row[field] = {"id": f"{kind}-{n}", "pair_id": f"pair-{n}", "kind": kind,
-                          "authority": "IEB", "year": year, "title": "Synthetic test fixture only",
+                          "authority": authority, "year": year, "title": "Synthetic test fixture only",
                           "locator": "Question 2.1", "rights": "Synthetic fixture",
-                          "approved_for_ai": True, "object_key": PREFIX + f"{kind}/{year}/fixture.json",
+                          "approved_for_ai": True, "object_key": prefix + f"{kind}/{year}/fixture.json",
                           "excerpt": f"Fixture question {n}" if field == "question" else
                               json.dumps({**row_identity(row), "marks": 1, "answer": n,
                                           "steps": [f"Fixture step {n}"]})}
         pairs.append(row)
-    return {"schema_version": 1, "scope": SCOPE, "pairs": pairs}
+    return {"schema_version": 1, "scope": scope, "pairs": pairs}
 
 
 def row_identity(row):
@@ -38,15 +39,18 @@ def row_identity(row):
 
 class ExamActivityTests(unittest.TestCase):
     def connect(self, data, corrupt=False):
+        scope = data["scope"]
+        course, topic = scope.rsplit("/", 1)
+        prefix = f"curriculum/v1/{course}/topics/{topic}/"
         refs = [row[k] for row in data["pairs"] for k in ("question", "memorandum")]
         objects = evidence_objects(refs)
         if corrupt:
             objects[next(iter(objects))] = b"tampered"
         raw = json.dumps(data).encode()
         client = Mock()
-        s3_fixture(client, PREFIX + "activity-archive.json", raw, objects)
+        s3_fixture(client, prefix + "activity-archive.json", raw, objects)
         env = {"AMARIS_MATH_CURRICULUM_BUCKET": "private-fixture",
-               "AMARIS_MATH_ACTIVITY_ARCHIVE_HASHES": json.dumps({SCOPE: hashlib.sha256(raw).hexdigest()})}
+               "AMARIS_MATH_ACTIVITY_ARCHIVE_HASHES": json.dumps({scope: hashlib.sha256(raw).hexdigest()})}
         return client, env
 
     def test_exact_memo_and_fresh_questions(self):
@@ -64,6 +68,23 @@ class ExamActivityTests(unittest.TestCase):
             first[0]["answer"] += 1
             with self.assertRaises(CurriculumUnavailable):
                 verify_issued(client, activity)
+
+    def test_ncv_levels_two_to_four_for_both_subjects(self):
+        for level in ("2", "3", "4"):
+            for subject in ("mathematics", "mathematical-literacy"):
+                track = "ncv-" + subject
+                topic = "numbers"
+                scope = f"ncv/level-{level}/{subject}/en/{topic}"
+                paper_number = "X" if level == "4" and subject == "mathematical-literacy" else 1
+                client, env = self.connect(fixture(scope, paper_number=paper_number, authority="DHET"))
+                with self.subTest(level=level, subject=subject), patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(options(), {track: {level: [topic]}})
+                    items = issue(client, track, level, topic, uuid.uuid4())
+                    self.assertEqual(len(items), 5)
+                    self.assertTrue(all(item["provenance"]["scope"] == scope for item in items))
+                    activity = SimpleNamespace(track=track, level=level, topic=topic,
+                                               rubric=items, possible_marks=5)
+                    self.assertTrue(verify_issued(client, activity))
 
     def test_wrong_scope_unapproved_memo_and_tampered_bytes_fail_closed(self):
         for problem in ("scope", "pair", "authority", "tampered"):
