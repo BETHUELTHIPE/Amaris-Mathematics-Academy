@@ -1,0 +1,137 @@
+name: Verify startup credential injection and RDS authentication in isolated staging ECS tasks
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-ecs-rds-runtime-canary.yml]
+permissions: {}
+jobs:
+  staging-combined-preflight:
+    concurrency: {group: amaris-staging-ai-tutor-combined-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Run two read-only RDS connection canaries one at a time, no service update
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import base64,hashlib,re,time,urllib.request
+          import boto3
+          region,account="eu-north-1","110156539003"
+          def svc(name):return boto3.client(name,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs=svc("ecs")
+          cluster="amaris-ecs-staging"
+          parameter=f"arn:aws:ssm:{region}:{account}:parameter/amaris/staging/app-postgres/rds/runtime"
+          db,=svc("rds").describe_db_instances(DBInstanceIdentifier="amaris-staging-postgres-secondary")["DBInstances"]
+          endpoint=db["Endpoint"]["Address"]
+          assert re.fullmatch(r"amaris-staging-postgres-secondary\.[a-z0-9-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+          assert not db["PubliclyAccessible"] and db["StorageEncrypted"]
+          with urllib.request.urlopen("https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem",timeout=9) as response:
+              ca=response.read(6000)
+          assert hashlib.sha256(ca).hexdigest()=="8d8dc42958c7b9351846609d552b4b38f3b19c92c9d4816b2f814fd148fe18be"
+          probe=r"""
+          import base64,os,sys,tempfile
+          from urllib.parse import urlsplit
+          import psycopg
+          try:
+              url=urlsplit(os.environ.pop("DATABASE_URL"))
+              assert (url.scheme,url.hostname,url.port,url.path,url.username,url.query,url.fragment)==(
+                  "postgresql",__HOST__,5432,"/amaris_app_staging","amaris_app_staging","","")
+              with tempfile.NamedTemporaryFile() as ca:
+                  ca.write(base64.b64decode(__CA__))
+                  ca.flush()
+                  with psycopg.connect(host=url.hostname,port=url.port,dbname=url.path[1:],user=url.username,password=url.password,
+                           sslmode="verify-full",sslrootcert=ca.name,connect_timeout=5,
+                           options="-c statement_timeout=5000 -c default_transaction_read_only=on") as conn:
+                      result=conn.execute("select current_database(),current_user,has_schema_privilege('public','CREATE'),current_setting('transaction_read_only'),(select ssl from pg_stat_ssl where pid=pg_backend_pid())").fetchone()
+                      assert result==("amaris_app_staging","amaris_app_staging",False,"on",True)
+          except BaseException:
+              sys.exit(41)
+          """.replace("__HOST__",repr(endpoint)).replace("__CA__",repr(base64.b64encode(ca).decode()))
+          for label,name,box,n in (("WEB","amaris-web-staging-stateless","backend",2),("WORKER","amaris-staging-singleton-jobs","celery-worker",1)):
+              service,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+              assert (service["desiredCount"],service["runningCount"],service["pendingCount"])==(n,n,0)
+              doc=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+              assert doc["networkMode"]=="awsvpc" and "staging" in doc["family"] and "production" not in doc["family"]
+              for field in ("taskRoleArn","executionRoleArn"):
+                  assert doc[field].startswith(f"arn:aws:iam::{account}:role/") and "staging" in doc[field].lower() and "prod" not in doc[field].lower()
+              assert doc["executionRoleArn"]!=doc["taskRoleArn"]
+              nets=service["networkConfiguration"]
+              assert nets["awsvpcConfiguration"].get("assignPublicIp","DISABLED")=="DISABLED"
+              net_data=svc("ec2").describe_subnets(SubnetIds=nets["awsvpcConfiguration"]["subnets"])["Subnets"]
+              assert all(x["VpcId"]==db["DBSubnetGroup"]["VpcId"] for x in net_data)
+              live=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+              assert len(live)==n
+              task,=ecs.describe_tasks(cluster=cluster,tasks=[live[0]])["tasks"]
+              assert task["taskDefinitionArn"]==service["taskDefinition"]
+              container,=[t for t in task["containers"] if t["name"]==box]
+              digest=container["imageDigest"]
+              image=container["image"].split("@",1)[0].split(":",1)[0]
+              assert re.fullmatch(rf"{account}\.dkr\.ecr\.{region}\.amazonaws\.com/amaris-[a-z0-9-]*staging[a-z0-9-]*",image)
+              assert re.fullmatch("sha256:[0-9a-f]{64}",digest)
+              td=None
+              tid=None
+              try:
+                  td=ecs.register_task_definition(family="amaris-staging-ai-rds-runtime-canary-"+label.lower(),
+                       taskRoleArn=doc["taskRoleArn"],executionRoleArn=doc["executionRoleArn"],networkMode="awsvpc",
+                       requiresCompatibilities=["EC2"],runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},
+                       containerDefinitions=[{"name":"probe","image":image+"@"+digest,"essential":True,
+                           "cpu":32,"memory":256,"memoryReservation":128,"entryPoint":["python","-c"],"command":[probe],
+                           "secrets":[{"name":"DATABASE_URL","valueFrom":parameter}]}],
+                       tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"ai-rds-runtime-readonly"}])["taskDefinition"]["taskDefinitionArn"]
+                  started=ecs.run_task(cluster=cluster,taskDefinition=td,launchType="EC2",count=1,
+                       networkConfiguration=nets,startedBy="amaris-staging-ai-rds-canary")
+                  if started.get("failures"):
+                      reasons={x.get("reason","") for x in started["failures"]}
+                      safe={"RESOURCE:MEMORY","RESOURCE:CPU","RESOURCE:ENI","ATTRIBUTE","NO ACTIVE INSTANCES"}
+                      print("CANARY_PLACEMENT_BLOCKED",label,sorted(reasons&safe))
+                      raise SystemExit(1)
+                  tid,=[t["taskArn"] for t in started["tasks"]]
+                  for _ in range(36):
+                      result,=ecs.describe_tasks(cluster=cluster,tasks=[tid])["tasks"]
+                      if result.get("lastStatus")=="STOPPED":break
+                      time.sleep(4)
+                  else:raise TimeoutError("Isolated staging probe did not exit")
+                  probe_result,=result["containers"]
+                  if probe_result.get("exitCode")!=0:
+                      reason=" ".join([result.get("stoppedReason",""),probe_result.get("reason","")]).lower()
+                      hint="secret_injection" if "secret" in reason else "image_pull" if "pull" in reason else "runtime_connection_or_assertion"
+                      print("CANARY_NOT_VERIFIED",label,hint,probe_result.get("exitCode"))
+                      raise SystemExit(1)
+                  print("ACTUAL_ECS_RUNTIME_CREDENTIAL_TLS_READ_ONLY_PASS",label)
+              finally:
+                  if tid:
+                      task_check,=ecs.describe_tasks(cluster=cluster,tasks=[tid])["tasks"]
+                      if task_check["lastStatus"]!="STOPPED":
+                          ecs.stop_task(cluster=cluster,task=tid,reason="Bounded staging database canary cleanup")
+                  if td:
+                      ecs.deregister_task_definition(taskDefinition=td)
+                  print("CANARY_EPHEMERAL_TASK_DEFINITION_DEREGISTERED",label,bool(td))
+              after,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+              assert after["taskDefinition"]==service["taskDefinition"]
+          print("NO_DATABASE_WRITES_NO_SECRET_VALUES_LOGGED_NO_RUNNING_SERVICE_CHANGES")
+          PY
