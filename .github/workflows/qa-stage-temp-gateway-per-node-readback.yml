@@ -58,8 +58,10 @@ jobs:
           assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
           maps=web["loadBalancers"]
           assert len(maps)==1
-          groups=(maps[0]["targetGroupArn"],maps[0]["advancedConfiguration"]["alternateTargetGroupArn"])
-          data=alb.describe_target_groups(TargetGroupArns=list(groups))["TargetGroups"]
+          primary=maps[0]["targetGroupArn"]
+          alternate=(maps[0].get("advancedConfiguration") or {}).get("alternateTargetGroupArn")
+          groups=[primary]+([alternate] if alternate else [])
+          data=alb.describe_target_groups(TargetGroupArns=groups)["TargetGroups"]
           live_alb,={a for g in data for a in g["LoadBalancerArns"]}
           lb,=alb.describe_load_balancers(LoadBalancerArns=[live_alb])["LoadBalancers"]
           assert lb["Scheme"]=="internal" and lb["VpcId"]==node["VpcId"]
