@@ -165,10 +165,7 @@ def correction_progress(page, activity_id):
     server["stage"] = "verifying"
     expect(screen).to_have_attribute("data-video-stage","verifying",timeout=12_000)
     page.reload(wait_until="domcontentloaded")
-    open_history(page)
-    row = page.locator("details li").filter(has_text="3/5").last
-    row.get_by_role("button",name="Review corrections").click()
-    page.get_by_role("button",name="Explain where I made mistakes").click()
+    page.get_by_role("region",name="Your recent correction videos").get_by_role("button",name="Track correction video").click()
     expect(screen).to_have_attribute("data-video-stage","verifying",timeout=12_000)
     assert server["requests"] == 1, "opening the same activity must not submit another generation"
     assert page.get_by_role("button",name="Watch this correction video privately").count() == 0

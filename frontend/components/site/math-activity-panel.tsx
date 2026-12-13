@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MathMarkReviewControl, type MarkReview } from "@/components/site/math-mark-review-control";
 import { classJourney, type ActivityWorkflow } from "@/lib/math-class-journey";
+import { correctionActiveStages, serverCorrectionProgress, videoProgressCopy } from "@/lib/math-video-progress";
 import { uploadVaultFile, type VaultItem } from "@/lib/math-tutor-vault";
 
 const path = "/dashboard/ai-math-tutor/activities";
@@ -266,11 +267,12 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
     }, "Preparing your submission…");
   }
 
-  function openCorrections(item: Item) {
+  function openCorrections(item: Item, openVideo = false) {
     return run(async () => {
       const result = await call<Corrections>("/corrections", { activity: item.id });
       setMarked(previous => result.activity?.id === item.id ? result.activity : previous?.id === item.id ? previous : item); setCorrections(result);
       setFeedback("Your feedback is ready below.");
+      if (openVideo && result.solution_token && onExplain) onExplain(result.activity ?? item, result);
       await refresh();
     }, "Opening your corrections…");
   }
@@ -286,6 +288,12 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
   const remainingSeconds = active ? Math.max(0, Math.ceil((Date.parse(active.deadline_at) - clock) / 1000)) : 0;
   const expired = Boolean(active && !remainingSeconds && !active.workflow?.submitted_at);
   const tracked = active ?? marked ?? state?.history[0] ?? null;
+  const openVideos = onExplain ? (state?.history ?? []).flatMap(item => {
+    if (held(item) || item.status !== "final") return [];
+    const status = serverCorrectionProgress(item.workflow);
+    return status && status.stage !== "interrupted" && (status.stage === "ready" || correctionActiveStages.has(status.stage))
+      ? [{ item, status }] : [];
+  }).slice(0, 3) : [];
 
   return <section aria-labelledby="class-activity-title" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 text-[#0b2347] sm:p-6">
     <div>
@@ -367,6 +375,16 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
       </>}
     </div>}
     <ActivityJourney item={tracked} video={Boolean(onExplain)} expired={expired} />
+    {openVideos.length > 0 && <section aria-labelledby="class-correction-videos" className="rounded-xl border border-[#d5e3f5] bg-[#f7faff] p-4">
+      <h3 id="class-correction-videos" className="font-bold">Your recent correction videos</h3>
+      <ul className="mt-2 space-y-2">{openVideos.map(({ item, status }) => <li key={item.id}
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2">
+        <p className="min-w-0 text-sm [overflow-wrap:anywhere]"><strong className="capitalize">{label(item.topic)}</strong>
+          <span className="block text-[#455775]">{videoProgressCopy(status).title}</span></p>
+        <button type="button" disabled={Boolean(busy)} onClick={() => openCorrections(item, true)}
+          className="min-h-11 font-semibold underline">{status.stage === "ready" ? "Open correction video" : "Track correction video"}</button>
+      </li>)}</ul>
+    </section>}
     {state?.progress && <RecentTopicProgress progress={state.progress} />}
     {state && !state.progress && error && <button type="button" className={button} disabled={Boolean(busy)}
       onClick={() => void run(refresh, "Refreshing your topic progress…")}>Refresh topic progress</button>}
