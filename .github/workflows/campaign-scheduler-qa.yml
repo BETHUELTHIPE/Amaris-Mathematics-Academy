@@ -46,7 +46,7 @@ jobs:
           python manage.py test marketing --verbosity 2
 
   aws-staging-preflight:
-    if: github.event_name == 'push'
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && (github.ref_name == 'feat/staging-fortnightly-campaigns-20261213' || (github.head_ref == 'feat/staging-fortnightly-campaigns-20261213' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     environment: {name: staging, deployment: false}
