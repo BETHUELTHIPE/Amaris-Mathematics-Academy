@@ -1,0 +1,117 @@
+name: Assemble the private Admin redesign and monitoring candidate
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-admin-workspace-integrated-candidate.yml]
+permissions: {}
+jobs:
+  build-staging-dashboard:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, ref: 94194f8cc2952cabe932516962b2f176063ee9a1}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Build the tested workspace on the exact native monitoring image
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 94194f8cc2952cabe932516962b2f176063ee9a1
+          reg="110156539003.dkr.ecr.eu-north-1.amazonaws.com"
+          prior="amaris-staging-admin-native-monitoring-full-candidate:4"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          aws ecs describe-task-definition --task-definition "$prior" > "$scratch/base.json"
+          base="$(jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend" and .memory==8192) | .image' "$scratch/base.json")"
+          [[ "$base" == "$reg/amaris-staging-frontend@sha256:851398df14e5c3ed9df9ab0ad711421a54c70312933fc8cef7acb5f18e2acf3d" ]]
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
+          for p in amaris_cms/monitoring_admin.py content/static/content/admin-monitoring-panel.js content/static/content/admin-workspace.css content/templatetags/admin_workspace.py templates/admin/amaris_index.html templates/admin/amaris_monitoring.html templates/admin/amaris_monitoring_console_cards.html; do
+            install -D -m 0644 "backend/$p" "$scratch/overlay/$p"
+          done
+          python - "$scratch/overlay/amaris_cms/monitoring_admin.py" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1])
+          s=p.read_text()
+          before='    value = settings.AIRFLOW_UI_URL\n'
+          assert s.count(before)==1
+          p.write_text(s.replace(before,before+'    if value == "/airflow/":\n        return value\n'))
+          PY
+          cat > "$scratch/patch_settings.py" <<'PY'
+          from pathlib import Path
+          p=Path("/app/amaris_cms/settings.py")
+          s=p.read_text()
+          before='    "navigation_expanded": True,\n'
+          assert s.count(before)==1 and '"custom_css":' not in s
+          p.write_text(s.replace(before,'    "navigation_expanded": False,\n    "custom_css": "content/admin-workspace.css",\n'))
+          PY
+          cat > "$scratch/Dockerfile" <<'DOCKER'
+          ARG BASE
+          FROM ${BASE}
+          LABEL org.opencontainers.image.amaris.admin-source="94194f8cc2952cabe932516962b2f176063ee9a1"
+          COPY --chown=amaris:amaris overlay/ /app/
+          COPY --chown=amaris:amaris patch_settings.py /tmp/patch-admin-settings.py
+          RUN python /tmp/patch-admin-settings.py && DJANGO_DEBUG=true python /app/manage.py collectstatic --noinput && rm /tmp/patch-admin-settings.py
+          DOCKER
+          docker build --network none --build-arg BASE="$base" -t amaris-admin-integrated:sealed "$scratch"
+          docker run --rm --network none --entrypoint /bin/sh -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=true -e AIRFLOW_UI_URL=/airflow/ amaris-admin-integrated:sealed -ec '
+            python /app/manage.py check
+            python /app/manage.py shell -c "from django.conf import settings; from django.contrib.staticfiles.storage import staticfiles_storage as assets; from amaris_cms.monitoring_admin import _airflow_ui_url; assert _airflow_ui_url() == "/airflow/"; assert settings.JAZZMIN_SETTINGS["custom_css"] == "content/admin-workspace.css"; assert assets.stored_name("content/admin-workspace.css") != "content/admin-workspace.css"; assert assets.stored_name("content/admin-monitoring-panel.js") != "content/admin-monitoring-panel.js""
+          '
+          repo=amaris-staging-frontend
+          tag="staging-admin-workspace-integrated-$GITHUB_RUN_ID"
+          docker tag amaris-admin-integrated:sealed "$reg/$repo:$tag"
+          docker push "$reg/$repo:$tag" >/dev/null
+          digest="$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          aws ecr start-image-scan --repository-name "$repo" --image-id imageDigest="$digest" >/dev/null 2>&1 || true
+          scan_passed=0
+          for attempt in $(seq 1 35); do
+            if json="$(aws ecr describe-image-scan-findings --repository-name "$repo" --image-id imageDigest="$digest" 2>/dev/null)"; then
+              if jq -e '.imageScanStatus.status=="COMPLETE"' <<<"$json" >/dev/null; then
+                jq -c '.imageScanFindings.findingSeverityCounts' <<<"$json"
+                jq -e '[(.imageScanFindings.findingSeverityCounts.HIGH // 0),(.imageScanFindings.findingSeverityCounts.CRITICAL // 0)]==[0,0]' <<<"$json" >/dev/null
+                scan_passed=1
+                break
+              fi
+            fi
+            sleep 10
+          done
+          test "$scan_passed" = 1
+          aws ecs register-task-definition --generate-cli-skeleton input > "$scratch/fields.json"
+          jq --arg image "$reg/$repo@$digest" --slurpfile fields "$scratch/fields.json" '
+            .taskDefinition | with_entries(select(.key as $k | $fields[0] | has($k))) |
+            .containerDefinitions |= map(if .name=="backend" then .image=$image else . end)
+          ' "$scratch/base.json" > "$scratch/new.json"
+          jq -e '([.containerDefinitions[]|select(.name=="backend").memory]==[8192]) and ([.containerDefinitions[]|select(.name=="frontend").memory]==[4096]) and all(.containerDefinitions[];.logConfiguration.logDriver=="awslogs")' "$scratch/new.json" >/dev/null
+          arn="$(aws ecs register-task-definition --cli-input-json "file://$scratch/new.json" --tags key=Environment,value=staging key=Purpose,value=no-traffic-yet --query taskDefinition.taskDefinitionArn --output text)"
+          aws ecs describe-task-definition --task-definition "$arn" > "$scratch/readback.json"
+          jq -e --slurpfile prior "$scratch/base.json" --arg image "$reg/$repo@$digest" '
+            .taskDefinition.containerDefinitions as $actual |
+            $prior[0].taskDefinition.containerDefinitions as $previous |
+            ($actual|map(select(.name!="backend")))==($previous|map(select(.name!="backend"))) and
+            ($actual|map(select(.name=="backend")))==($previous|map(select(.name=="backend")|.image=$image))
+          ' "$scratch/readback.json" >/dev/null
+          echo "INTEGRATED_ADMIN_STAGING_CANDIDATE ${arn##*/}"
+          echo "REGISTERED_ONLY_NO_LIVE_ROLLOUT"
