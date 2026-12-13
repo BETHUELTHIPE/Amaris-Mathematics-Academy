@@ -510,7 +510,8 @@ class ActivityCorrectionsView(ActivityBase):
                     locked.completed_at = now
                 locked.save(update_fields=("corrections_at", "completed_at"))
         mistakes = _mistakes(row)
-        grade = "grade-" + row.level if row.track.startswith(("caps-", "ieb-")) else "tvet"
+        grade = ("ncv-level-" + row.level if row.track.startswith("ncv-") else
+                 "grade-" + row.level if row.track.startswith(("caps-", "ieb-")) else "tvet")
         narration = [f"Question {item['number']}. {item['question']} {' '.join(item['steps'])}" for item in mistakes]
         token = signing.dumps({"student": self.student.pk, "narration": narration, "grade": grade, "topic": row.topic,
                                "source": str(row.photo_id), "activity": str(row.pk)}, salt=SALT, compress=True) if narration else None
