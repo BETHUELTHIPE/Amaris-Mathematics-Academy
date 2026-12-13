@@ -48,7 +48,7 @@ jobs:
           ec2,ecs,rds,ssm=(svc(x) for x in ("ec2","ecs","rds","ssm"))
           cluster="amaris-ecs-staging"
           web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
-          assert "/amaris-ecs-staging-" in web["taskDefinition"] and "production" not in web["taskDefinition"]
+          assert re.search(r"task-definition/amaris-(?:ecs-)?staging-",web["taskDefinition"]) and "production" not in web["taskDefinition"]
           assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
           nodes=ec2.describe_instances(Filters=[
             {"Name":"tag:AmarisReplacement","Values":["staging-private-16gib-20261212"]},
@@ -80,7 +80,7 @@ jobs:
               assert role and "stag" in role.lower() and "prod" not in role.lower()
               try:
                   decision=svc("iam").simulate_principal_policy(PolicySourceArn=role,
-                        ActionNames=["s3:GetObject","s3:PutObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],
+                        ActionNames=["s3:GetObject","s3:PutObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts","s3:DeleteObject"],
                         ResourceArns=[key_arn],
                         ContextEntries=[{"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"},
                                         {"ContextKeyName":"s3:x-amz-server-side-encryption","ContextKeyValues":["AES256"],"ContextKeyType":"string"}])
