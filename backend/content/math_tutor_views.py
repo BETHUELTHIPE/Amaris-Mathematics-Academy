@@ -54,6 +54,7 @@ class SolveInput(serializers.Serializer):
     question = serializers.CharField(max_length=1400, allow_blank=True, required=False)
     reference_subject = serializers.ChoiceField(choices=('mathematics', 'mathematical-literacy'), required=False)
     reference_language = serializers.ChoiceField(choices=('en', 'af'), default='en')
+    reference_curriculum = serializers.ChoiceField(choices=('caps', 'ieb'), default='caps')
     page_from = serializers.IntegerField(min_value=1, max_value=2000, required=False)
     page_to = serializers.IntegerField(min_value=1, max_value=2000, required=False)
 
@@ -213,10 +214,11 @@ def required_references(grade, topic, values):
     from .math_tutor_vault import s3
 
     if not grade.startswith("grade-") or not values.get("reference_subject"):
-        raise ValidationError("Select a supported CAPS grade, subject and topic.")
+        raise ValidationError("Select a supported curriculum, grade, subject and topic.")
     try:
         return required_context(s3(), grade=int(grade[6:]), subject=values["reference_subject"],
-                                language=values["reference_language"], topic=topic)
+                                language=values["reference_language"], topic=topic,
+                                curriculum=values.get("reference_curriculum", "caps"))
     except CurriculumUnavailable:
         raise Unavailable("Approved curriculum material is not available for this topic.") from None
 
