@@ -26,9 +26,9 @@ def provider_answer(status="solved"):
         "answer_latex": "x=4", "check": "2(4) + 3 = 11.", "clarification": "Is the coefficient two?",
         "steps": [
             {"title": "Subtract 3", "explanation": "Subtract three from both sides.",
-             "latex": "2x=8", "board": "2x = 8", "narration": "Subtract three from both sides. Two x equals eight."},
+             "source_ids": ["fixture"], "latex": "2x=8", "board": "2x = 8", "narration": "Subtract three from both sides. Two x equals eight."},
             {"title": "Divide by 2", "explanation": "Divide both sides by two.",
-             "latex": "x=4", "board": "x = 4", "narration": "Divide by two. X equals four."},
+             "source_ids": ["fixture"], "latex": "x=4", "board": "x = 4", "narration": "Divide by two. X equals four."},
         ],
     }
     return json.dumps({"status": "completed", "output": [
@@ -79,6 +79,26 @@ class MathTutorTests(APITestCase):
         self.assertEqual(self.client.post(self.solve, {**body, "reference_subject": "mathematics"},
                                          format="json", secure=True).status_code, 503)
         provider.assert_not_called()
+
+    @patch("content.math_tutor_views.reserve_usage")
+    @patch("content.math_tutor_views.provider", return_value=provider_answer())
+    def test_grade_and_topic_are_sufficient_and_step_citations_required(self, provider, quota):
+        self.pay(self.student)
+        self.sign_in(self.student)
+        body = {"grade": "grade-10", "topic": "Algebra", "reference_subject": "mathematics",
+                "reference_curriculum": "ieb"}
+        response = self.client.post(self.solve, body, format="json", secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.curriculum.call_args.kwargs["grade"], 10)
+        self.assertEqual(self.curriculum.call_args.kwargs["curriculum"], "ieb")
+        self.assertIn("Teach the exact server-selected topic", str(provider.call_args.args[1]))
+        self.assertEqual(response.data["steps"][0]["source_ids"], ["fixture"])
+        bad = json.loads(provider_answer())
+        answer = json.loads(bad["output"][0]["content"][0]["text"])
+        answer["steps"][0]["source_ids"] = ["external-unapproved"]
+        bad["output"][0]["content"][0]["text"] = json.dumps(answer)
+        provider.return_value = json.dumps(bad).encode()
+        self.assertEqual(self.client.post(self.solve, body, format="json", secure=True).status_code, 422)
 
     @override_settings(AMARIS_MATH_TUTOR_SPEECH_MODEL="gpt-realtime-2.1-mini")
     @patch("content.math_tutor_views.reserve_usage")
