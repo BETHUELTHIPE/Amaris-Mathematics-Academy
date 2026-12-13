@@ -36,7 +36,7 @@ def plan():
                       "source_key": book["object_key"],
                       "object_key": book["object_key"].replace("curriculum/v1/caps/", "curriculum/v1/ieb/", 1),
                       "alignment": "CAPS-aligned supplementary text; IEB SAG review required",
-                      "approved_for_ai": False} for book in books]
+                      "approved_for_ai": False} for book in books if book["curriculum"] == "caps"]
 
 
 def archive_book(client, bucket, row, tmp):
