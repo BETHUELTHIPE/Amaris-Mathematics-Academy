@@ -235,3 +235,11 @@ class CorrectionQualityAPITests(APITestCase):
         storyboard, digest = canonical_story(Activity.objects.get(pk=self.activity.pk))
         self.assertEqual([scene.number for scene in storyboard], [2])
         self.assertEqual(row.context_digest, digest)
+        self.assertIn(str(video.pk), [item["id"] for item in self.client.get(
+            reverse("student-math-vault"), secure=True).data["items"]])
+        MathActivityReview.objects.create(activity=self.activity, reason="Please review the reported final answer.")
+        self.assertNotIn(str(video.pk), [item["id"] for item in self.client.get(
+            reverse("student-math-vault"), secure=True).data["items"]])
+        private_player = reverse("student-math-vault-watch", args=[video.pk])
+        self.assertEqual(self.client.get(private_player, secure=True).status_code, 404)
+        client.get_object.assert_not_called()
