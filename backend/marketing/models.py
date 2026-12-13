@@ -41,7 +41,7 @@ class CampaignBrief(models.Model):
         null=True, blank=True, help_text="Optional end date for reusing these reviewed facts in staging campaigns."
     )
     allow_staging_schedule = models.BooleanField(
-        default=False, help_text="Allow this brief to be scheduled on AWS ECS staging after review."
+        default=False, db_default=False, help_text="Allow this brief to be scheduled on AWS ECS staging after review."
     )
 
     class Meta:

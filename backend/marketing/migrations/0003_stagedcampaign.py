@@ -15,7 +15,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="campaignbrief", name="allow_staging_schedule",
             field=models.BooleanField(
-                default=False, help_text="Allow this brief to be scheduled on AWS ECS staging after review.",
+                default=False, db_default=False, help_text="Allow this brief to be scheduled on AWS ECS staging after review.",
             ),
         ),
         migrations.CreateModel(
