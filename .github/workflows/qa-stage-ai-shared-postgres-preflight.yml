@@ -1,0 +1,101 @@
+name: Check the existing shared staging PostgreSQL connection
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-shared-postgres-preflight.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      STAGING_ACTIONS_GENERAL_PROVIDER_KEY_PRESENT: ${{ secrets.OPENAI_API_KEY != '' }}
+      STAGING_ACTIONS_AI_KEY_PRESENT: ${{ secrets.AMARIS_MATH_TUTOR_API_KEY != '' }}
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check only the staging project database before any cutover or migration
+        env:
+          STAGING_DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          STAGING_SUPABASE_DB_URL: ${{ secrets.STAGING_SUPABASE_DB_URL }}
+          SUPABASE_STAGE_DATABASE_URL: ${{ secrets.SUPABASE_STAGE_DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python -m pip install --quiet 'psycopg[binary]==3.3.3' boto3==1.44.22
+          python -u - <<'PY'
+          import os,re,boto3
+          import psycopg
+          from botocore.exceptions import ClientError
+          from urllib.parse import urlsplit, unquote
+          ref="atyhhjwwxgzeurnwayay"
+          region="eu-north-1"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]=="110156539003"
+          allowed=("STAGING_DATABASE_URL","STAGING_SUPABASE_DB_URL","SUPABASE_STAGE_DATABASE_URL","DATABASE_URL")
+          seen=set()
+          for name in allowed:
+              dsn=os.getenv(name,"").strip()
+              if not dsn or dsn in seen:continue
+              seen.add(dsn)
+              try:
+                  url=urlsplit(dsn)
+                  host=url.hostname
+                  username=unquote(url.username or "")
+                  port=url.port or 5432
+                  staging=url.scheme in {"postgres","postgresql"} and port==5432 and (
+                      host=="db."+ref+".supabase.co" or
+                      (bool(host and re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com",host)) and
+                         username.endswith("."+ref))
+                  )
+              except (ValueError,TypeError):
+                  staging=False
+              if not staging:
+                  print("STAGING_POSTGRES_SECRET_NOT_FOR_EXPECTED_PROJECT",name,flush=True)
+                  continue
+              try:
+                  with psycopg.connect(dsn,connect_timeout=8,sslmode="verify-full",sslrootcert="system",
+                           options="-c default_transaction_read_only=on -c statement_timeout=5000") as db:
+                      with db.cursor() as cur:
+                          cur.execute("select current_setting('transaction_read_only'), current_setting('server_version_num')::int / 10000")
+                          ro,major=cur.fetchone()
+                          assert ro=="on"
+                          cur.execute("select exists(select 1 from public.django_migrations where app=%s and name=%s)",
+                                      ("content","0034_tutor_zoom_presence"))
+                          assert cur.fetchone()[0]
+                          print("STAGING_POSTGRES_VERIFIED_TLS_READONLY_EXISTING_SCHEMA",name,major,flush=True)
+              except Exception as exc:
+                  print("STAGING_POSTGRES_CONNECT_CHECK_NOT_VERIFIED",name,type(exc).__name__,flush=True)
+          ssm=boto3.client("ssm",region_name=region)
+          try:
+              matches=set()
+              terms=("database","postgres","supabase")
+              for term in terms:
+                  for page in ssm.get_paginator("describe_parameters").paginate(ParameterFilters=[
+                    {"Key":"Name","Option":"Contains","Values":[term]}]):
+                      matches.update(p["Name"] for p in page["Parameters"] if p["Type"]=="SecureString"
+                          and p["Name"].lower().startswith("/amaris/staging/")
+                          and not any(w in p["Name"].lower() for w in ("airflow","assistant","production")))
+              print("STAGING_APPLICATION_DATABASE_PARAMETER_NAME_COUNT",len(matches),flush=True)
+          except ClientError as exc:
+              print("STAGING_APPLICATION_DATABASE_PARAMETER_METADATA_UNVERIFIED",exc.response["Error"]["Code"],flush=True)
+          print("NO_DATABASE_WRITES_NO_SECRET_CONTENT_REPORTED",flush=True)
+          PY
