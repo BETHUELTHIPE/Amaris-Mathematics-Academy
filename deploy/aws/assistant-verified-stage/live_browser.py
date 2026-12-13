@@ -93,9 +93,24 @@ def check_browser(owner, visitor):
                 dialog.get_by_label("Surname").fill("Student")
                 dialog.get_by_label("Are you South African?").select_option("yes")
                 dialog.get_by_label("Province").select_option("Gauteng")
+                print("STAGING_ASSISTANT_ONBOARDING_FIELDS_FILLED", flush=True)
                 dialog.get_by_text("I accept the Terms of Use", exact=False).locator("..").get_by_role("checkbox").check()
                 dialog.get_by_label("I accept the AI disclaimer above.").check()
-                dialog.get_by_role("button", name="Continue to Amaris Assistant").click()
+                print("STAGING_ASSISTANT_ONBOARDING_CONSENT_BOXES_CHECKED", flush=True)
+                with page.expect_response(
+                    lambda res: urlsplit(res.url).path == API and res.request.method == "POST"
+                    and urlsplit(res.url).query == "action=onboarding", timeout=25000,
+                ) as onboarding:
+                    dialog.get_by_role("button", name="Continue to Amaris Assistant").click()
+                res = onboarding.value
+                markers = []
+                if res.status != 200:
+                    body = res.text().lower()[:5000]
+                    markers = [word for word in ("open amaris assistant from the academy website", "csrf", "origin",
+                                                 "forbidden", "verify your email", "temporarily unavailable")
+                               if word in body]
+                print("STAGING_ASSISTANT_ONBOARDING_API_RESULT", res.status, markers, flush=True)
+                assert res.status == 200
                 dialog.get_by_role("button", name="Chat assistant").click()
                 print("STAGING_ASSISTANT_ONBOARDING_SAVED", flush=True)
                 dialog.get_by_role("textbox", name="Ask Amaris Assistant").fill(question)
