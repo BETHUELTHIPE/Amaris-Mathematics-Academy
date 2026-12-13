@@ -11,7 +11,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.core import signing
 from django.db import transaction
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, Subquery
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -116,15 +116,54 @@ def _ready_lesson(rows):
         kind=MathTutorAsset.Kind.LESSON, status=MathTutorAsset.Status.READY,
     )
     scope = MathTutorGeneration.objects.filter(activity_id=OuterRef("pk"), student_id=OuterRef("student_id"))
-    result = rows.annotate(correction_video_ready=Exists(ready), correction_video_requested=Exists(scope))
+    latest = scope.order_by("-created_at", "-pk")
+    owned_lesson = MathTutorAsset.objects.filter(
+        generation_id=OuterRef("pk"), student_id=OuterRef("student_id"), kind=MathTutorAsset.Kind.LESSON,
+    )
+    verified_lesson = owned_lesson.filter(
+        status=MathTutorAsset.Status.READY, generation__stage="ready", generation__verified_at__isnull=False,
+        generation__verification_digest__regex=r"^[0-9a-f]{64}$",
+    )
+    if getattr(settings, "AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False):
+        ready = ready.filter(generation__stage="ready", generation__verified_at__isnull=False,
+                             generation__verification_digest__regex=r"^[0-9a-f]{64}$")
+    result = rows.annotate(
+        correction_video_ready=Exists(ready), correction_video_requested=Exists(scope),
+        correction_latest_stage=Subquery(latest.values("stage")[:1]),
+        correction_latest_expiration=Subquery(latest.values("expires_at")[:1]),
+        correction_latest_upload=Subquery(latest.annotate(_upload=Exists(owned_lesson)).values("_upload")[:1]),
+        correction_verified_asset_id=Subquery(latest.annotate(
+            _asset_id=Subquery(verified_lesson.values("pk")[:1]),
+        ).values("_asset_id")[:1]),
+    )
     if getattr(settings, "AMARIS_MATH_CLASSROOM_WATCH_ENABLED", False):
         result = result.annotate(correction_video_started=Exists(ready.filter(classroom_watch__isnull=False)),
                                  correction_video_watched=Exists(ready.filter(classroom_watch__finished_at__isnull=False)))
     return result
 
 
+def _correction_video_status(row, now):
+    stage = getattr(row, "correction_latest_stage", None)
+    verified_asset = getattr(row, "correction_verified_asset_id", None)
+    if stage == "ready":
+        return ("ready", str(verified_asset)) if verified_asset else ("failed", None)
+    if stage in {"queued", "checking", "rendering", "verifying", "saving", "failed"}:
+        return stage, None
+    expiration = getattr(row, "correction_latest_expiration", None)
+    if expiration is None:
+        return "not_requested", None
+    # A legacy reservation cannot prove that a browser tab is still rendering.
+    if getattr(row, "correction_video_ready", False):
+        return "ready", None
+    if expiration <= now:
+        return "expired", None
+    return ("upload_pending" if getattr(row, "correction_latest_upload", False) else "reserved"), None
+
+
 def _summary(row, *, show_questions=False):
-    status = "expired" if row.status == Activity.Status.OPEN and not _can_continue(row, timezone.now()) else row.status
+    now = timezone.now()
+    status = "expired" if row.status == Activity.Status.OPEN and not _can_continue(row, now) else row.status
+    video_status, video_asset_id = _correction_video_status(row, now)
     item = {"id": str(row.pk), "track": row.track, "level": row.level, "topic": row.topic,
             "status": status, "started_at": row.started_at.isoformat(), "deadline_at": row.deadline_at.isoformat(),
             "earned_marks": row.earned_marks, "possible_marks": row.possible_marks,
@@ -138,6 +177,8 @@ def _summary(row, *, show_questions=False):
                 "photo_id": str(row.submitted_photo_id) if row.submitted_photo_id else None,
                 "correction_video_ready": getattr(row, "correction_video_ready", False),
                 "correction_video_requested": getattr(row, "correction_video_requested", False),
+                "correction_video_status": video_status,
+                "correction_video_asset_id": video_asset_id,
                 "correction_video_started": getattr(row, "correction_video_started", False),
                 "correction_video_watched": getattr(row, "correction_video_watched", False),
             },
@@ -251,6 +292,7 @@ class ActivityView(ActivityBase):
         now, day, reset = _clock()
         rows = Activity.objects.filter(student=self.student).select_related("mark_review")
         return Response({"limit": LIMIT, "remaining": LIMIT - rows.filter(day=day).count(), "reset_at": reset.isoformat(),
+                         "verified_correction_enabled": bool(getattr(settings, "AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)),
                          "options": {track: {level: topics(track, level) for level in levels} for track, levels in tracks().items()},
                          "progress": _recent_progress(rows, day),
                          "history": [_summary(row, show_questions=_can_continue(row, now))

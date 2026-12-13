@@ -28,17 +28,20 @@ def nominations_enabled():
     return getattr(settings, "AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED", False)
 
 
-def guardian_recipient(student_id):
+def guardian_recipient(student_id, *, correction_notice=False):
     """Resolve fresh at dispatch. Never store the address in an Airflow payload or outbox."""
     if not nominations_enabled() or not getattr(settings, "AMARIS_MATH_GUARDIAN_REPORTS_ENABLED", False):
         return None
     student = StudentRecord.objects.filter(pk=student_id, is_active=True).first()
     if student is None or not paid_access(student):
         return None
-    row = _open(student.pk).filter(
+    eligible = _open(student.pk).filter(
         basis__in=Authorization.Basis.values, evidence_ref__isnull=False, expires_at__gt=timezone.now(),
         reviewed_at__isnull=False, reviewed_by__is_active=True, reviewed_by__is_superuser=True,
-    ).exclude(email="").first()
+    ).exclude(email="")
+    if correction_notice:
+        eligible = eligible.filter(correction_notices_allowed=True)
+    row = eligible.first()
     if row is None or row.email.casefold() == student.email.casefold():
         return None
     return GuardianRecipient(row.pk, row.email)
@@ -73,7 +76,7 @@ def revoke_contact(student_id):
 
 
 @transaction.atomic
-def approve_contact(authorization_id, reviewer, basis, evidence_ref, days):
+def approve_contact(authorization_id, reviewer, basis, evidence_ref, days, *, correction_notices_allowed=False):
     if not nominations_enabled():
         raise DjangoValidationError("Guardian nominations are disabled.")
     if not reviewer.is_active or not reviewer.is_superuser:
@@ -93,7 +96,9 @@ def approve_contact(authorization_id, reviewer, basis, evidence_ref, days):
     row.reviewed_by = reviewer
     row.reviewed_at = now
     row.expires_at = now + timedelta(days=days)
-    row.save(update_fields=("basis", "evidence_ref", "reviewed_by", "reviewed_at", "expires_at"))
+    row.correction_notices_allowed = correction_notices_allowed is True
+    row.save(update_fields=("basis", "evidence_ref", "reviewed_by", "reviewed_at", "expires_at",
+                            "correction_notices_allowed"))
     return row
 
 

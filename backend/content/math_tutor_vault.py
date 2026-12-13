@@ -131,6 +131,8 @@ class MathVaultView(MathTutorBase):
             signed = fields.get("solution_token", "")
             token = read_solution_token(self.student, signed)
             generation = require_generation(self.student, fields.get("generation_id"), signed, lock=True)
+            if generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED):
+                raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
             existing = Asset.objects.filter(generation=generation).first()
             if existing:
                 if existing.status == Asset.Status.PENDING and (existing.byte_count != fields["size"] or existing.mime != fields["mime"]):
@@ -200,6 +202,10 @@ class MathVaultFinishView(MathTutorBase):
         asset = get_object_or_404(Asset.objects.select_for_update(), id=asset_id, student=self.student)
         if asset.status == Asset.Status.READY:
             return Response(_data(asset))
+        if asset.generation_id and asset.generation.activity_id and (
+            asset.generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED
+        ):
+            raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
         with aws_storage():
             client = s3()
             try:
