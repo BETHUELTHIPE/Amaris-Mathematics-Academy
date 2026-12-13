@@ -6,6 +6,8 @@ on:
       - 'backend/content/test_math_topic_lesson.py'
       - 'backend/content/test_math_topic_board.py'
       - 'backend/content/math_required_curriculum.py'
+      - 'backend/content/math_exam_activity.py'
+      - 'backend/content/test_math_exam_activity.py'
       - 'backend/content/test_math_required_curriculum.py'
       - '.github/workflows/qa-math-topic-lesson.yml'
 permissions:
@@ -28,4 +30,4 @@ jobs:
         working-directory: backend
         run: |
           python -m py_compile content/math_topic_lesson.py content/math_topic_render.py content/math_topic_board.py
-          python -m unittest content.test_math_topic_lesson content.test_math_required_curriculum content.test_math_topic_board -v
+          python -m unittest content.test_math_topic_lesson content.test_math_required_curriculum content.test_math_topic_board content.test_math_exam_activity -v
