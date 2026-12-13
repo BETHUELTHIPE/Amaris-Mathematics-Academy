@@ -89,4 +89,21 @@ jobs:
           if latest:
               worker_candidate=aws("ecs","describe-task-definition","--task-definition",latest[0])["taskDefinition"]
               print("STAGING_WORKER_LOG_CANDIDATE",latest[0].rsplit("/",1)[-1],[(c["name"],c["logConfiguration"]["logDriver"]) for c in worker_candidate["containerDefinitions"]])
+          web_task=definitions[names[0]]
+          old=aws("ecs","describe-task-definition","--task-definition","amaris-ecs-staging-alb-web:56")["taskDefinition"]
+          current={x["name"]:x for x in web_task["containerDefinitions"]}
+          previous={x["name"]:x for x in old["containerDefinitions"]}
+          assert set(current)==set(previous)=={"backend","frontend","cms"}
+          for name in sorted(current):
+              a,b=current[name],previous[name]
+              changed=sorted(k for k in set(a)|set(b) if a.get(k)!=b.get(k))
+              names=lambda c,k: {e["name"]:e.get("value",e.get("valueFrom")) for e in c.get(k,[])}
+              print("WEB_REVISION_DRIFT",name,changed)
+              for k in ("environment","secrets"):
+                  left,right=names(a,k),names(b,k)
+                  print("WEB_REVISION_DRIFT_NAMES",name,k,sorted(n for n in set(left)|set(right) if left.get(n)!=right.get(n)))
+              if "image" in changed:
+                  print("WEB_REVISION_IMAGE_DIGEST",name,a["image"].partition("@")[2])
+          fields={"taskDefinitionArn","revision","registeredAt","registeredBy","deregisteredAt","status","requiresAttributes","compatibilities","containerDefinitions"}
+          print("WEB_REVISION_TASK_LEVEL_DRIFT",sorted(k for k in set(web_task)|set(old) if k not in fields and web_task.get(k)!=old.get(k)))
           PY
