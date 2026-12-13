@@ -2,7 +2,15 @@ name: Populate private staging curriculum S3
 on:
   push:
     branches: [feat/ai-tutor-15-minute-topic-lessons-20261213]
-    paths: ['.github/workflows/qa-curriculum-s3-ingestion.yml']
+    paths:
+      - '.github/workflows/qa-curriculum-s3-ingestion.yml'
+      - 'docs/curriculum/source-catalog.json'
+      - 'docs/curriculum/verified-downloads-20261212.json'
+      - 'scripts/upload_reviewed_curriculum_s3.py'
+      - 'scripts/download_reviewed_curriculum.py'
+      - 'scripts/resolve_staging_curriculum_bucket.py'
+      - 'scripts/index_curriculum_epubs.py'
+      - 'docs/curriculum/ncv-topic-sequences.json'
 permissions:
   contents: read
 concurrency:
@@ -83,10 +91,21 @@ jobs:
       - name: Upload and verify each approved original
         run: |
           python scripts/upload_reviewed_curriculum_s3.py --report curriculum-upload.json
+      - name: Build non-active candidate text indexes for CC-BY EPUBs
+        run: |
+          python -m pip install -q defusedxml
+          python scripts/index_curriculum_epubs.py --report curriculum-epub-index.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: curriculum-upload-receipt
           path: curriculum-upload.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: curriculum-candidate-index-receipt
+          path: curriculum-epub-index.json
           if-no-files-found: ignore
           retention-days: 7
