@@ -1,0 +1,106 @@
+name: Identify why the staging worker alone cannot save AI Tutor media
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-s3-worker-put-boundary.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Compare worker and web IAM scope for the same exact private S3 key
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,fnmatch,json,re
+          from botocore.exceptions import ClientError
+          region,acct="eu-north-1","110156539003"
+          def svc(name):return boto3.client(name,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==acct
+          ecs,iam,ec2,ssm,s3=(svc(n) for n in ("ecs","iam","ec2","ssm","s3"))
+          names={"WEB":"amaris-web-staging-stateless","WORKER":"amaris-staging-singleton-jobs"}
+          bucket=ssm.get_parameter(Name="/amaris/staging/math-tutor/s3-bucket",WithDecryption=False)["Parameter"]
+          assert bucket["Type"]=="String" and re.fullmatch(r"amaris-staging-homework-[a-z0-9-]+",bucket["Value"])
+          bucket=bucket["Value"]
+          obj=f"arn:aws:s3:::{bucket}/students/math-tutor/v1/qa-never-created/grade-10/access-check/retained-none"
+          sim={}
+          for label,name in names.items():
+              row,=ecs.describe_services(cluster="amaris-ecs-staging",services=[name])["services"]
+              role=ecs.describe_task_definition(taskDefinition=row["taskDefinition"])["taskDefinition"]["taskRoleArn"]
+              rn=role.rsplit("/",1)[-1]
+              assert "stag" in rn.lower() and "prod" not in rn.lower()
+              print("STAGING_TASK_ROLE_KIND",label,"tagged_as_staging",True)
+              role_info=iam.get_role(RoleName=rn)["Role"]
+              assert role_info["Arn"]==role
+              print("IAM_PERMISSION_BOUNDARY_PRESENT",label,bool(role_info.get("PermissionsBoundary")))
+              subnet,=row["networkConfiguration"]["awsvpcConfiguration"]["subnets"][:1]
+              vpc=ec2.describe_subnets(SubnetIds=[subnet])["Subnets"][0]["VpcId"]
+              edges=[e for e in ec2.describe_vpc_endpoints(Filters=[{"Name":"vpc-id","Values":[vpc]},
+                    {"Name":"service-name","Values":["com.amazonaws.eu-north-1.s3"]}])["VpcEndpoints"] if e["State"]=="available"]
+              endpoint,=edges
+              context=[{"ContextKeyName":k,"ContextKeyValues":[v],"ContextKeyType":t} for k,v,t in (
+                   ("aws:RequestedRegion",region,"string"),("aws:SecureTransport","true","boolean"),
+                   ("aws:ResourceAccount",acct,"string"),("s3:ResourceAccount",acct,"string"),
+                   ("aws:PrincipalArn",role,"string"),("aws:PrincipalAccount",acct,"string"),
+                   ("aws:SourceVpc",vpc,"string"),("aws:SourceVpce",endpoint["VpcEndpointId"],"string"),
+                   ("s3:x-amz-server-side-encryption","AES256","string"))]
+              result=iam.simulate_principal_policy(PolicySourceArn=role,ActionNames=["s3:GetObject","s3:PutObject","s3:DeleteObject",
+                   "s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],ResourceArns=[obj],ContextEntries=context)
+              for x in result["EvaluationResults"]:
+                  print("STAGE_OBJECT_POLICY_SIM",label,x["EvalActionName"],x["EvalDecision"],
+                        "organizations",x.get("OrganizationsDecisionDetail",{}).get("AllowedByOrganizations","unknown"),
+                        "sources",sorted({s["SourcePolicyType"] for s in x["MatchedStatements"]}),
+                        "missing_context",x.get("MissingContextValues",[]))
+              policies=[]
+              for p in iam.get_paginator("list_role_policies").paginate(RoleName=rn):
+                  policies.extend(iam.get_role_policy(RoleName=rn,PolicyName=n)["PolicyDocument"] for n in p["PolicyNames"])
+              for p in iam.get_paginator("list_attached_role_policies").paginate(RoleName=rn):
+                  for managed in p["AttachedPolicies"]:
+                      arn=managed["PolicyArn"]
+                      version=iam.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
+                      policies.append(iam.get_policy_version(PolicyArn=arn,VersionId=version)["PolicyVersion"]["Document"])
+              def aslist(val):
+                  return val if isinstance(val,list) else [] if val is None else [val]
+              def matches(st,key,value):
+                  yes=any(fnmatch.fnmatchcase(value.lower(),x.lower()) for x in aslist(st.get(key)))
+                  notyes=bool(st.get("Not"+key)) and not any(fnmatch.fnmatchcase(value.lower(),x.lower()) for x in aslist(st.get("Not"+key)))
+                  return yes or notyes
+              def s3_put_conditions(documents):
+                  summary=[]
+                  for p in documents:
+                      for st in aslist(p["Statement"]):
+                          if matches(st,"Action","s3:PutObject") and matches(st,"Resource",obj):
+                              keys=sorted(k for group in st.get("Condition",{}).values() for k in group)
+                              summary.append((st["Effect"],keys))
+                  return summary
+              print("IDENTITY_PUT_ALLOW_DENY_SCOPE",label,s3_put_conditions(policies))
+              print("ENDPOINT_PUT_ALLOW_DENY_SCOPE",label,s3_put_conditions([json.loads(endpoint["PolicyDocument"])]))
+          bp=json.loads(s3.get_bucket_policy(Bucket=bucket,ExpectedBucketOwner=acct)["Policy"])
+          print("BUCKET_PUT_ALLOW_DENY_SCOPE",s3_put_conditions([bp]))
+          print("NO_POLICY_WRITES_NO_SECRET_VALUES_NO_BUCKET_OBJECT_READ")
+          PY
