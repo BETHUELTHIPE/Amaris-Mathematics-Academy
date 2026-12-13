@@ -373,8 +373,18 @@ jobs:
               spare=wait("16 GiB public gateway connected",240,node)
               assert spare["status"]=="ACTIVE"
               urls_live()
-              with urllib.request.urlopen("https://51.20.206.175/login",timeout=10) as p:
-                  assert p.status==200 and p.geturl()=="https://51.20.206.175/login"
+              def baseline_login_ready():
+                  try:
+                      for ip in ("16.171.164.5", "51.20.206.175"):
+                          login_url=f"https://{ip}/login"
+                          with urllib.request.urlopen(login_url,timeout=15) as response:
+                              assert response.status==200 and response.geturl()==login_url
+                      return True
+                  except OSError as e:
+                      print("BASELINE_HTTPS_LOGIN_RETRY", type(e).__name__)
+                      return False
+              wait("both current HTTPS login routes",90,baseline_login_ready)
+              print("STAGING_BASELINE_BOTH_HTTPS_LOGIN_ROUTES_READY")
               scaled=True
               ecs.update_service(cluster=cluster,service=name,desiredCount=1)
               wait("one original healthy staging replica before blue-green",360,lambda:stable(previous,1))
@@ -417,7 +427,7 @@ jobs:
                       stream=f"web/{box}/{task_id}"
                       record=wait("real ECS application log events",120,lambda:logs.describe_log_streams(logGroupName=group_name,logStreamNamePrefix=stream)["logStreams"])
                       assert len(record)==1 and record[0]["logStreamName"]==stream
-                      assert logs.get_log_events(logGroupName=group_name,logStreamName=stream,limit=1)["events"]
+                      wait("first real application log event",60,lambda:logs.get_log_events(logGroupName=group_name,logStreamName=stream,limit=1)["events"])
               print("TWO_HEALTHY_LIVE_STAGING_REPLICAS_WITH_NATIVE_MONITORING_AND_CLOUDWATCH; NATIVE_BLUE_GREEN_PRESERVED")
               print("SINGLETON_WORKER_AND_AIRFLOW_UNCHANGED")
           except BaseException:
