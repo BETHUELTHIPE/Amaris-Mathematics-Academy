@@ -64,7 +64,7 @@ def _claim(job_id):
     now = timezone.now()
     if row.claimed_at is not None and row.claimed_at + LEASE > now:
         return None, max(5, int((row.claimed_at + LEASE - now).total_seconds()) + 1)
-    if row.render_attempts >= MAX_RENDER_ATTEMPTS:
+    if row.render_attempts >= MAX_RENDER_ATTEMPTS or row.expires_at + timedelta(minutes=15) <= now:
         row.stage = Generation.Stage.FAILED
         row.claimed_at = None
         row.render_claim = None
@@ -86,7 +86,8 @@ def _advance(row, stage):
 
 def _snapshot(row, *, lock=False):
     from .math_tutor_views import paid_access
-    if not settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED or not paid_access(row.student):
+    if (not settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED or not settings.AMARIS_MATH_TUTOR_ENABLED
+            or not settings.AMARIS_MATH_ACTIVITY_ENABLED or not row.student.is_active or not paid_access(row.student)):
         raise CorrectionRejected("not_entitled")
     activities = MathTutorActivity.objects.select_related("photo", "mark_review")
     if lock:
