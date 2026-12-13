@@ -10,7 +10,7 @@ from unittest.mock import patch
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
-from rest_framework.test import APITestCase
+from rest_framework.test import APITransactionTestCase
 
 from .math_topic_lesson import AUDIO_RATE, validate_story
 from .math_topic_tasks import render_topic_lesson
@@ -22,7 +22,7 @@ from . import test_math_topic_lesson as fixture
 
 @override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TOPIC_LESSONS_ENABLED=True,
                    AMARIS_MATH_TUTOR_API_KEY="fixture", AMARIS_MATH_TUTOR_S3_BUCKET="fixture-private-only")
-class TopicIntegrationTests(APITestCase):
+class TopicIntegrationTests(APITransactionTestCase):
     def setUp(self):
         self.owner = self.make_student("topic-owner")
         self.other = self.make_student("topic-other")
@@ -80,8 +80,7 @@ class TopicIntegrationTests(APITestCase):
         client.head_object.side_effect = head
         client.get_object.side_effect = get
         self.sign_in(self.owner)
-        with self.captureOnCommitCallbacks(execute=True):
-            response = self.client.post(self.path, self.fields, format="json", secure=True)
+        response = self.client.post(self.path, self.fields, format="json", secure=True)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["videos_remaining"], 4)
         self.assertEqual(response.data["duration_seconds"], 900)
