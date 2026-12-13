@@ -1,4 +1,4 @@
-name: Scan and publish immutable AI Tutor candidates to staging ECR only
+name: Scan and publish the watch-only AI Tutor build to staging ECR
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
@@ -20,9 +20,9 @@ jobs:
       matrix:
         include:
           - name: backend
-            sha: d60121a72df2c6eca9b0f191ef3c1cdb9446c6ee
+            sha: 1efcae0086eb520fac4c76210ebfb3bf7f9ae635
           - name: frontend
-            sha: e5a7d030a8dcc759168b69b80e21c017d24659b0
+            sha: 1efcae0086eb520fac4c76210ebfb3bf7f9ae635
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
