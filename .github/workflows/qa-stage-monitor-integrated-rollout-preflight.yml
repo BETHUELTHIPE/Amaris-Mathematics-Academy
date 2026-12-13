@@ -138,4 +138,30 @@ jobs:
                   print("STAGING_WEB_TASK_PHASE",item["taskDefinitionArn"].rsplit("/",1)[-1],item["lastStatus"],item.get("healthStatus"),
                         item.get("stopCode"),[x for x in checks if x in reason],
                         [(v["name"],v.get("lastStatus"),v.get("exitCode")) for v in item["containers"]])
+          from concurrent.futures import ThreadPoolExecutor
+          from urllib.request import build_opener, HTTPRedirectHandler
+          from urllib.error import HTTPError
+          import time
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*a,**kw): return None
+          origins=("16.171.164.5","51.20.206.175")
+          paths={
+            "health":"/health/live/","login":"/login","student":"/admin/monitoring/student-workflows/",
+            "tutor":"/admin/monitoring/tutor-workflows/","charts":"/admin/monitoring/airflow-runs/",
+            "chart-panel":"/admin/monitoring/airflow-runs/panel/","airflow-guard":"/admin/monitoring/airflow-access/",
+          }
+          def get(check):
+              site, route, attempt=check
+              start=time.monotonic()
+              try:
+                  with build_opener(NoRedirect()).open("https://"+origins[site]+paths[route],timeout=9) as resp:
+                      status=resp.status
+              except HTTPError as e:
+                  status=e.code
+              except (OSError,ValueError) as e:
+                  status=type(e).__name__
+              return {"origin":site+1,"route":route,"try":attempt,"result":status,"ms":round((time.monotonic()-start)*1000)}
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for result in pool.map(get,[(i,k,j) for j in (1,2,3) for i in range(2) for k in paths]):
+                  print("PUBLIC_STAGING_POST_ROLLBACK_HTTPS",json.dumps(result,sort_keys=True))
           PY
