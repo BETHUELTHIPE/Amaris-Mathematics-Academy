@@ -76,7 +76,23 @@ jobs:
           print("AI_DEFAULT_DATABASE_VENDOR",db.vendor,flush=True)
           print("AI_SEPARATE_ASSISTANT_DB_CONFIGURED",any(a!="default" for a in settings.DATABASES),flush=True)
           if db.vendor!="postgresql":
-              print("AI_DEFAULT_DATABASE_POSTGRESQL_NOT_AVAILABLE_NO_CONNECTION_OPENED",flush=True)
+              print("AI_DEFAULT_DATABASE_POSTGRESQL_NOT_AVAILABLE_NO_DJANGO_CONNECTION_OPENED",flush=True)
+              if db.vendor=="sqlite":
+                  import sqlite3
+                  from pathlib import Path
+                  source=Path(str(db.settings_dict["NAME"]))
+                  if source.is_absolute() and source.is_file():
+                      wal=Path(str(source)+"-wal")
+                      if not wal.is_file() or wal.stat().st_size==0:
+                          with sqlite3.connect(source.as_uri()+"?mode=ro&immutable=1",uri=True) as readonly:
+                              for table,label in (("content_studentrecord","learner"),("content_payment","payment")):
+                                  found=readonly.execute("select exists(select 1 from sqlite_master where name=? and type='table')",[table]).fetchone()[0]
+                                  count=readonly.execute("select count(*) from "+table).fetchone()[0] if found else 0
+                                  print("AI_SQLITE_BASELINE_COUNT",label,bool(found),count,flush=True)
+                      else:
+                          print("AI_SQLITE_BASELINE_COUNT_UNVERIFIED_ACTIVE_WAL",flush=True)
+                  else:
+                      print("AI_SQLITE_BASELINE_NO_ONDISK_FILE",flush=True)
               sys.exit(0)
           with transaction.atomic(using="default"), db.cursor() as cursor:
               cursor.execute("SET TRANSACTION READ ONLY")
