@@ -5,7 +5,7 @@ on:
     paths:
       - '.github/workflows/qa-curriculum-s3-ingestion.yml'
       - 'docs/curriculum/source-catalog.json'
-      - 'docs/curriculum/verified-downloads-20261212.json'
+      - 'docs/curriculum/verified-downloads-20261214.json'
       - 'scripts/upload_reviewed_curriculum_s3.py'
       - 'scripts/download_reviewed_curriculum.py'
       - 'scripts/resolve_staging_curriculum_bucket.py'
