@@ -1,0 +1,173 @@
+name: Verify current staging Announcements MP4 upload and S3 playback end to end
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-announcements-current-mp4-e2e.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-live-public-final
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read, actions: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Upload and play a disposable video on each current staging replica
+        run: |
+          set -eu
+          python -m pip install -q boto3==1.44.22 playwright==1.56.0 requests==2.32.5
+          python -m playwright install chromium
+          python -u - <<'PY'
+          import hashlib,json,os,re,secrets,shlex,time
+          from urllib.parse import urlsplit
+          import boto3,requests
+          from playwright.sync_api import sync_playwright
+          from traceback import extract_tb
+          import sys
+          sys.excepthook=lambda exc,value,trace: print(exc.__name__,[(x.name,x.lineno) for x in extract_tb(trace)],flush=True)
+          
+          fixture="\"\"\"Single disposable admin-upload check for an exact staged candidate.\n\nRun inside the verified ECS backend container only. The caller separately\ncleans the exact S3 object version returned by this program. Do not run this\nagainst production or pass real user credentials.\n\"\"\"\nimport hashlib\nimport hmac\nimport json\nimport os\nimport re\nimport secrets\nimport sys\nfrom pathlib import Path\nfrom urllib.parse import urlsplit\n\nimport requests\n\n\ndef adopt_live_environment():\n    eligible = []\n    for base in Path(\"/proc\").iterdir():\n        if not base.name.isdecimal() or int(base.name) == os.getpid():\n            continue\n        try:\n            args = (base / \"cmdline\").read_bytes().split(b\"\\0\")\n            if any(b\"/gunicorn\" in x or b\"gunicorn: \" in x for x in args[:4]):\n                env = dict(x.split(b\"=\", 1) for x in (base / \"environ\").read_bytes().split(b\"\\0\") if b\"=\" in x)\n                eligible.append((int(base.name), env, base))\n        except (OSError, PermissionError):\n            continue\n    assert eligible, \"active gunicorn process not found\"\n    _, current, process = min(eligible, key=lambda x: x[0])\n    os.environb.clear()\n    os.environb.update(current)\n    os.chdir(os.readlink(process / \"cwd\"))\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"amaris_cms.settings\")\n\n\ndef csrf(session):\n    token = session.cookies.get(\"csrftoken\")\n    assert token and re.fullmatch(r\"[A-Za-z0-9]{32,64}\", token)\n    return token\n\n\ndef call(session, method, path, **kwargs):\n    assert path.startswith(\"/admin/\") or path.startswith(\"/api/v1/\")\n    # The CMS gateway and Django backend share this awsvpc task network.\n    cookies = \"; \".join(f\"{c.name}={c.value}\" for c in session.cookies)\n    kwargs.setdefault(\"headers\", {})\n    kwargs[\"headers\"].update(\n        Host=os.environ[\"QA_STAGING_ORIGIN_IP\"],\n        Cookie=cookies,\n        **{\"X-Forwarded-Proto\": \"https\", \"Referer\": (\"https://\"+os.environ[\"QA_STAGING_ORIGIN_IP\"]) + path},\n    )\n    return session.request(method, \"http://127.0.0.1:8080\" + path, allow_redirects=False, timeout=9, **kwargs)\n\n\ndef main():\n    run = sys.argv[1]\n    assert re.fullmatch(r\"[a-z0-9]{14,24}\", run)\n    origin_ip, role = sys.argv[3:5]\n    assert origin_ip in (\"16.171.164.5\", \"51.20.206.175\")\n    adopt_live_environment()\n    os.environ[\"QA_STAGING_ORIGIN_IP\"]=origin_ip\n    import boto3\n    import django\n    from django.conf import settings\n\n    ref = \"atyhhjwwxgzeurnwayay\"\n    db = settings.DATABASES[\"default\"]\n    host = str(db[\"HOST\"] or \"\")\n    user = str(db[\"USER\"] or \"\")\n    pg = db[\"ENGINE\"] == \"django.db.backends.postgresql\" and (host == f\"db.{ref}.supabase.co\" or (host.endswith(\".pooler.supabase.com\") and user.endswith(\".\" + ref)))\n    local = db[\"ENGINE\"] == \"django.db.backends.sqlite3\" and Path(db[\"NAME\"]).resolve().is_relative_to(Path(\"/app\"))\n    assert pg or local\n    assert settings.ANNOUNCEMENT_AWS_STORAGE_ENABLED\n    assert settings.ACADEMY_MEDIA_BUCKET == \"amaris-mathematics-academy-media-stage-110156539003-eu-north-1\"\n    assert settings.ACADEMY_MEDIA_REGION == \"eu-north-1\"\n    identity = boto3.client(\"sts\", region_name=\"eu-north-1\").get_caller_identity()\n    assert identity[\"Account\"] == \"110156539003\"\n    assert \"staging\" in role.lower() and \":assumed-role/\" + role + \"/\" in identity[\"Arn\"]\n    django.setup()\n    from django.contrib.auth import get_user_model\n    from django.contrib.sessions.models import Session\n    from content.models import Announcement, AnnouncementMedia\n\n    users = get_user_model().objects\n    username = f\"qa-announcement-{run}\"\n    title = f\"QA private announcement upload {run}\"\n\n    from base64 import b64decode\n    from datetime import timedelta\n    from io import BytesIO\n    from PIL import Image\n    from reportlab.pdfgen import canvas\n    from django.utils import timezone\n    marker = \"Written text for staging QA \" + run\n    scope = Announcement.objects.filter(title=title, message=marker)\n    if sys.argv[2] == \"cleanup\":\n        scope.delete()\n        users.filter(username=username,email=username+\"@example.test\").delete()\n        assert not scope.exists()\n        print(\"FIXTURE_DATABASE_CLEAN\",flush=True)\n        return\n    assert sys.argv[2]==\"publish\" and not scope.exists() and not users.filter(username=username).exists()\n    fixtures=[(\"video\",\"QA sample video\",\"sample.mp4\",\"video/mp4\",b64decode(\"AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAQibW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA010cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAKAAAABaAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAIAAABAAAAAALFbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAoAAAAUABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAACcG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAjBzdGJsAAAAwHN0c2QAAAAAAAAAAQAAALBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAKAAWgBIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANmF2Y0MBZAAK/+EAGWdkAAqs2UKN+TARAAADAAEAAAMAFA8SJZYBAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAEDwAAAAAAAAAGHN0dHMAAAAAAAAAAQAAABQAAAQAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAACoY3R0cwAAAAAAAAATAAAAAQAACAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABAAAAAAAgAABAAAAAAcc3RzYwAAAAAAAAABAAAAAQAAABQAAAABAAAAZHN0c3oAAAAAAAAAAAAAABQAAALqAAAAEAAAAA0AAAANAAAADQAAABYAAAAPAAAADQAAAA0AAAAWAAAADwAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABUAAAAPAAAADQAAABRzdGNvAAAAAAAAAAEAAARSAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMwAAAAhmcmVlAAAEF21kYXQAAAKuBgX//6rcRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY0IHIzMTA4IDMxZTE5ZjkgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDIzIC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MSByZWY9MyBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTEzIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS0yIHRocmVhZHM9MyBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MTAgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD00MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAA0ZYiEABH//ufj/Aptrv9xNKBjta1tdyoujXh1cYhTyC6u2OqN+Hdwy1OBQfXYESAAXsGvrwAAAAxBmiRsQR/+tSqAHjAAAAAJQZ5CeId/AGhBAAAACQGeYXRDfwCUgAAAAAkBnmNqQ38AlIEAAAASQZpoSahBaJlMCCP//rUqgB4xAAAAC0GehkURLDv/AGhBAAAACQGepXRDfwCUgQAAAAkBnqdqQ38AlIAAAAASQZqsSahBbJlMCCH//qpVADxgAAAAC0GeykUVLDv/AGhBAAAACQGe6XRDfwCUgAAAAAkBnutqQ38AlIAAAAASQZrwSahBbJlMCH///qmWAOaBAAAAC0GfDkUVLDv/AGhBAAAACQGfLXRDfwCUgQAAAAkBny9qQ38AlIAAAAARQZszSahBbJlMCG///qeEAccAAAALQZ9RRRUsN/8AlIEAAAAJAZ9yakN/AJSA\"))]\n    password=secrets.token_urlsafe(32)\n    actor=users.create_superuser(username,username+\"@example.test\",password)\n    browser=requests.Session()\n    browser.trust_env=False\n    try:\n        login=\"/admin/login/?next=/admin/\"\n        assert call(browser,\"GET\",login).status_code==200\n        signed_in=call(browser,\"POST\",login,data={\"csrfmiddlewaretoken\":csrf(browser),\"username\":username,\"password\":password,\"next\":\"/admin/\"})\n        assert signed_in.status_code in (302,303) and urlsplit(signed_in.headers[\"Location\"]).path==\"/admin/\"\n        editor=\"/admin/content/announcement/add/\"\n        page=call(browser,\"GET\",editor)\n        assert page.status_code==200 and 'name=\"media-TOTAL_FORMS\"' in page.text\n        expires=timezone.localtime()+timedelta(minutes=8)\n        form={\"title\":title,\"message\":marker,\"priority\":\"0\",\"is_published\":\"on\",\n              \"link_label\":\"\",\"link_url\":\"\",\"publish_at_0\":\"\",\"publish_at_1\":\"\",\n              \"expires_at_0\":expires.strftime(\"%Y-%m-%d\"),\"expires_at_1\":expires.strftime(\"%H:%M:%S\"),\n              \"media-TOTAL_FORMS\":\"1\",\"media-INITIAL_FORMS\":\"0\",\"media-MIN_NUM_FORMS\":\"0\",\"media-MAX_NUM_FORMS\":\"1000\",\n              \"_save\":\"Save\", \"csrfmiddlewaretoken\":csrf(browser)}\n        uploads={}\n        for i,(kind,label,name,mime,data) in enumerate(fixtures):\n            form.update({f\"media-{i}-kind\":kind,f\"media-{i}-title\":label,f\"media-{i}-order\":str(i)})\n            uploads[f\"media-{i}-file\"]=(name,data,mime)\n        result=call(browser,\"POST\",editor,data=form,files=uploads)\n        if result.status_code not in (302,303):\n            print(\"ADMIN_UPLOAD_FORM_STATUS\",result.status_code,flush=True)\n        assert result.status_code in (302,303)\n        notice=scope.get(is_published=True)\n        assert notice.expires_at and notice.expires_at>timezone.now()\n        assert notice.media.count()==1\n        storage=boto3.client(\"s3\",region_name=\"eu-north-1\")\n        for kind,label,name,mime,data in fixtures:\n            media=notice.media.get(kind=kind,title=label)\n            key=media.file.name\n            assert re.fullmatch(r\"marketing/announcements/aws-v1/[0-9a-f]{32}\\.mp4\",key)\n            state=storage.head_object(Bucket=settings.ACADEMY_MEDIA_BUCKET,Key=key)\n            assert state.get(\"VersionId\") and state.get(\"ServerSideEncryption\")==\"AES256\" and state[\"ContentLength\"]==len(data)\n            print(\"STAGING_FIXTURE_OBJECT\",json.dumps({\"kind\":kind,\"key\":key,\"version\":state[\"VersionId\"],\n                  \"sha256\":hashlib.sha256(data).hexdigest(),\"pk\":media.pk}),flush=True)\n        print(\"FIXTURE_PUBLISHED_VIA_DJANGO_ADMIN\",flush=True)\n    finally:\n        if key:=browser.cookies.get(settings.SESSION_COOKIE_NAME):\n            Session.objects.filter(session_key=key).delete()\n        actor.delete()\n\n\nif __name__==\"__main__\":\n    try:\n        main()\n    except Exception as error:\n        from traceback import extract_tb\n        print(type(error).__name__,[(x.name,x.lineno) for x in extract_tb(error.__traceback__)],flush=True)\n        sys.exit(1)\n"
+          account="110156539003"
+          region="eu-north-1"
+          cluster="amaris-ecs-staging"
+          service="amaris-web-staging-stateless"
+          bucket=f"amaris-mathematics-academy-media-stage-{account}-{region}"
+          s3host=f"{bucket}.s3.{region}.amazonaws.com"
+          assert boto3.client("sts").get_caller_identity()["Account"]==account
+          ecs,s3,ssm,ec2=(boto3.client(x) for x in ("ecs","s3","ssm","ec2"))
+          assert all(s3.get_public_access_block(Bucket=bucket,ExpectedBucketOwner=account)["PublicAccessBlockConfiguration"].values())
+          assert not s3.get_bucket_policy_status(Bucket=bucket,ExpectedBucketOwner=account)["PolicyStatus"]["IsPublic"]
+          assert s3.get_bucket_versioning(Bucket=bucket,ExpectedBucketOwner=account)["Status"]=="Enabled"
+          web,=ecs.describe_services(cluster=cluster,services=[service])["services"]
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          definition=ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          assert "staging" in definition["family"] and "prod" not in definition["family"]
+          role_arn=definition["taskRoleArn"]
+          assert role_arn.startswith(f"arn:aws:iam::{account}:role/") and "staging" in role_arn.lower() and "prod" not in role_arn.lower()
+          role=role_arn.rsplit("/",1)[-1]
+          ids=sorted(ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"])
+          assert len(ids)==2
+          targets=[]
+          public_origin_ips=set()
+          for row in ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]:
+              assert row["taskDefinitionArn"]==web["taskDefinition"] and row["group"]=="service:"+service and row["lastStatus"]=="RUNNING"
+              node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[row["containerInstanceArn"]])["containerInstances"]
+              host,=[n for r in ec2.describe_instances(InstanceIds=[node["ec2InstanceId"]])["Reservations"] for n in r["Instances"]]
+              ip=host.get("PublicIpAddress")
+              assert ip is None or ip in {"16.171.164.5","51.20.206.175"},"Refuse to use an unapproved external address"
+              if ip: public_origin_ips.add(ip)
+              runtime,=[x["runtimeId"] for x in row["containers"] if x["name"]=="backend" and x["lastStatus"]=="RUNNING"]
+              assert re.fullmatch(r"[0-9a-f]{64}",runtime)
+              targets.append((node["ec2InstanceId"],runtime))
+          assert public_origin_ips == {"51.20.206.175"}
+          public_ip,=public_origin_ips
+          
+          def invoke(mode,run,ip,host,runtime):
+              args=["timeout","--kill-after=3","62","docker","exec","-i",runtime,"python","-c",fixture,run,mode,ip,role]
+              cmd=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=85,
+                  Parameters={"commands":[shlex.join(args)],"executionTimeout":["70"]},
+                  Comment="Amaris disposable staging Announcements MP4 validation")["Command"]["CommandId"]
+              for _ in range(46):
+                  try: result=ssm.get_command_invocation(CommandId=cmd,InstanceId=host)
+                  except ssm.exceptions.InvocationDoesNotExist: time.sleep(2); continue
+                  if result["Status"] not in ("Pending","InProgress","Delayed"):
+                      lines=result["StandardOutputContent"].splitlines()
+                      if result["Status"]!="Success":
+                          print("SCOPED_CANARY_DIAGNOSTIC",mode,result["Status"],[line for line in lines if re.fullmatch(r"(?:[A-Za-z]+Error \[.*\]|ADMIN_UPLOAD_FORM_STATUS [0-9]{3})",line)],flush=True)
+                      return result["Status"],lines
+                  time.sleep(2)
+              ssm.cancel_command(CommandId=cmd,InstanceIds=[host])
+              raise RuntimeError("Fixture did not finish in time")
+          
+          def purge(o):
+              key,version=o["key"],o["version"]
+              assert re.fullmatch(r"marketing/announcements/aws-v1/[0-9a-f]{32}\.mp4",key)
+              result=s3.get_object(Bucket=bucket,Key=key,VersionId=version,ExpectedBucketOwner=account)
+              try:
+                  assert hashlib.sha256(result["Body"].read(200000)).hexdigest()==o["sha256"]
+              finally: result["Body"].close()
+              s3.delete_object(Bucket=bucket,Key=key,VersionId=version,ExpectedBucketOwner=account)
+              remaining=s3.list_object_versions(Bucket=bucket,Prefix=key,ExpectedBucketOwner=account)
+              assert not any(v["VersionId"]==version and v["Key"]==key for v in remaining.get("Versions",()))
+          
+          for idx,(host,runtime) in enumerate(sorted(targets),1):
+              ip=public_ip
+              origin="https://"+ip
+              run=secrets.token_hex(9)
+              title="QA private announcement upload "+run
+              objects=[]
+              try:
+                  status,result=invoke("publish",run,ip,host,runtime)
+                  objects=[json.loads(x.split(" ",1)[1]) for x in result if x.startswith("STAGING_FIXTURE_OBJECT ")]
+                  assert status=="Success" and "FIXTURE_PUBLISHED_VIA_DJANGO_ADMIN" in result
+                  assert len(objects)==1 and objects[0]["kind"]=="video"
+                  o=objects[0]
+                  with sync_playwright() as pw:
+                      browser=pw.chromium.launch()
+                      for width in (390,1440):
+                          ctx=browser.new_context(ignore_https_errors=True,viewport={"width":width,"height":844})
+                          ctx.route("**/*",lambda route: route.continue_() if urlsplit(route.request.url).hostname in {ip,s3host} else route.abort())
+                          page=ctx.new_page()
+                          for _ in range(10):
+                              result=page.goto(origin+"/announcements",wait_until="domcontentloaded")
+                              assert result and result.status==200
+                              try: page.get_by_text(title,exact=True).wait_for(state="visible",timeout=4200); break
+                              except Exception: pass
+                          else: raise RuntimeError("Published fixture not visible in the public Announcements page.")
+                          clip=page.locator('video[aria-label="QA sample video"]')
+                          clip.scroll_into_view_if_needed()
+                          clip.evaluate("v => {v.muted=true; v.play().catch(() => {});}")
+                          page.wait_for_function("v => v.currentTime>0",arg=clip.element_handle(),timeout=12000)
+                          reply=ctx.request.get(origin+f'/api/v1/marketing-media/{o["pk"]}/',max_redirects=0)
+                          assert reply.status==302 and "no-store" in reply.headers["cache-control"]
+                          signed=urlsplit(reply.headers["location"])
+                          assert signed.scheme=="https" and signed.netloc==s3host
+                          data=requests.get(signed.geturl(),timeout=9,allow_redirects=False)
+                          assert data.status_code==200 and hashlib.sha256(data.content).hexdigest()==o["sha256"]
+                          assert requests.get(signed._replace(query="").geturl(),timeout=8).status_code in (401,403)
+                          ranged=requests.get(signed.geturl(),headers={"Range":"bytes=0-63"},timeout=9)
+                          assert ranged.status_code==206 and ranged.content==data.content[:64]
+                          print("CURRENT_STAGING_ANNOUNCEMENT_MP4_IN_PRIVATE_S3_AND_PLAYED",idx,width,flush=True)
+                          ctx.close()
+                      browser.close()
+              finally:
+                  status,lines=invoke("cleanup",run,ip,host,runtime)
+                  assert status=="Success" and "FIXTURE_DATABASE_CLEAN" in lines
+                  for o in objects: purge(o)
+                  if objects:
+                      with sync_playwright() as p:
+                          local=p.request.new_context(ignore_https_errors=True)
+                          for o in objects:
+                              assert local.get(origin+f'/api/v1/marketing-media/{o["pk"]}/',max_redirects=0).status==404
+                      print("CURRENT_STAGING_ANNOUNCEMENT_FIXTURE_CLEANED",idx,flush=True)
+          assert sorted(ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"])==ids
+          print("REAL_STAGE_PRIVATE_S3_E2E_NO_ROLLOUT_OR_PRODUCTION_CHANGES")
+          PY
