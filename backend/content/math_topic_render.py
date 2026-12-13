@@ -17,7 +17,6 @@ def _board(scene, topic, path, step_index):
     draw = ImageDraw.Draw(image)
     header = ImageFont.truetype(FONT, 27)
     title = ImageFont.truetype(FONT, 37)
-    body = ImageFont.truetype(FONT, 36)
     draw.rectangle((0, 0, WIDTH, 100), fill="#102952")
     for y, text in ((13, "AMARIS MATHEMATICS ACADEMY"), (51, topic)):
         if draw.textlength(text, font=header) > WIDTH - 100:
