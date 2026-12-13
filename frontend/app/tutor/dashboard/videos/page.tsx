@@ -11,14 +11,15 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {title: "Lesson videos — Tutor Dashboard", robots: {index: false, follow: false}};
 
 async function VideoContent() {
+  let library: Awaited<ReturnType<typeof getTutorVideoLibrary>>;
   try {
-    const library = await getTutorVideoLibrary();
-    return <TutorLessonVideos library={library} />;
+    library = await getTutorVideoLibrary();
   } catch (error) {
     const denied = error instanceof TutorApiError && [401, 403].includes(error.status);
     return <p role="alert" className="rounded-2xl border bg-white p-5">{denied
       ? "Tutor access requires academy approval." : "Lesson videos are temporarily unavailable. Please try again."}</p>;
   }
+  return <TutorLessonVideos library={library} />;
 }
 
 export default async function TutorVideosPage() {
