@@ -1,4 +1,4 @@
-name: Bind only the Assistant staging database credential to the existing web execution role
+name: Create a staging web execution role scoped to the Assistant staging credential
 on:
   push:
     branches: [ops/prepare-assistant-stage-access-20261213]
@@ -45,7 +45,8 @@ jobs:
           region = "eu-north-1"
           account = "110156539003"
           cluster = "amaris-ecs-staging"
-          role_name = "amaris-staging-web-airflow-dashboard-exec"
+          base_name = "amaris-staging-web-airflow-dashboard-exec"
+          role_name = "amaris-staging-web-assistant-exec"
           assert boto3.client("sts").get_caller_identity()["Account"] == account
           iam, ecs, ssm = (boto3.client(service) for service in ("iam", "ecs", "ssm"))
           listing = ecs.get_paginator("list_services")
@@ -58,13 +59,30 @@ jobs:
           web, = (s for s in service_rows if s["serviceName"] == "amaris-web-staging-stateless")
           before = (web["taskDefinition"], web["desiredCount"], web["runningCount"], web["pendingCount"])
           assert before[1:] == (2, 2, 0)
-          role = iam.get_role(RoleName=role_name)["Role"]
+          old = iam.get_role(RoleName=base_name)["Role"]
+          assert old["Arn"] == f"arn:aws:iam::{account}:role/{base_name}"
+          assert not old.get("PermissionsBoundary")
+          assert not iam.list_attached_role_policies(RoleName=base_name)["AttachedPolicies"]
+          assert ecs.describe_task_definition(taskDefinition=before[0])["taskDefinition"]["executionRoleArn"] == old["Arn"]
+          old_tags = {row["Key"]:row["Value"] for row in old.get("Tags", [])}
+          assert old_tags == {"Project":"amaris","Environment":"staging","Purpose":"airflow-dashboard-web-only"}
+          trust = old["AssumeRolePolicyDocument"]
+          inherited = {name:iam.get_role_policy(RoleName=base_name,PolicyName=name)["PolicyDocument"]
+                       for name in iam.list_role_policies(RoleName=base_name)["PolicyNames"]}
+          tags = {"Project":"amaris","Environment":"staging","Purpose":"assistant-staging-web-only"}
+          try:
+              role = iam.get_role(RoleName=role_name)["Role"]
+              assert role["AssumeRolePolicyDocument"] == trust
+              assert {row["Key"]:row["Value"] for row in role["Tags"]} == tags
+          except iam.exceptions.NoSuchEntityException:
+              role = iam.create_role(RoleName=role_name,AssumeRolePolicyDocument=json.dumps(trust),
+                                     Description="Amaris staging web only: existing permissions and one Assistant SSM parameter",
+                                     Tags=[{"Key":key,"Value":value} for key,value in tags.items()])["Role"]
           assert role["Arn"] == f"arn:aws:iam::{account}:role/{role_name}"
-          tags = {row["Key"]:row["Value"] for row in role.get("Tags", [])}
-          assert tags == {"Project":"amaris","Environment":"staging","Purpose":"airflow-dashboard-web-only"}
-          web_only, = (s["serviceName"] for s in service_rows
-                       if ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"].get("executionRoleArn") == role["Arn"])
-          assert web_only == web["serviceName"]
+          assert not role.get("PermissionsBoundary")
+          assert not iam.list_attached_role_policies(RoleName=role_name)["AttachedPolicies"]
+          assert all(ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"].get("executionRoleArn") != role["Arn"]
+                     for s in service_rows if s["serviceName"] != web["serviceName"])
           param = "/amaris/aws-staging/assistant/database-url"
           target = f"arn:aws:ssm:{region}:{account}:parameter{param}"
           meta, = ssm.describe_parameters(ParameterFilters=[{"Key":"Name","Option":"Equals","Values":[param]}])["Parameters"]
@@ -73,19 +91,27 @@ jobs:
               {"ContextKeyName":"aws:RequestedRegion","ContextKeyValues":[region],"ContextKeyType":"string"},
               {"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"},
           ]
-          def result(action, resource):
-              row, = iam.simulate_principal_policy(PolicySourceArn=role["Arn"],ActionNames=[action],
+          def result(action, resource, principal=None):
+              row, = iam.simulate_principal_policy(PolicySourceArn=principal or role["Arn"],ActionNames=[action],
                                                    ResourceArns=[resource],ContextEntries=context)["EvaluationResults"]
               return row["EvalDecision"]
-          assert result("ssm:GetParameters", target) in ("allowed","implicitDeny")
+          assert result("ssm:GetParameters", target, old["Arn"]) != "allowed"
           sibling = target + "-another-credential"
-          sibling_before = result("ssm:GetParameters", sibling)
-          path_before = result("ssm:GetParametersByPath", target)
+          sibling_before = result("ssm:GetParameters", sibling, old["Arn"])
+          path_before = result("ssm:GetParametersByPath", target, old["Arn"])
           policy_name = "AmarisStagingAssistantHistoryCredential"
           grant = {"Version":"2012-10-17","Statement":[{
               "Effect":"Allow", "Action":"ssm:GetParameters", "Resource":target,
               "Condition":{"Bool":{"aws:SecureTransport":"true"},"StringEquals":{"aws:RequestedRegion":region}}
           }]}
+          assert policy_name not in inherited
+          current_policies = set(iam.list_role_policies(RoleName=role_name)["PolicyNames"])
+          assert current_policies <= {*inherited, policy_name}
+          for name, policy in inherited.items():
+              if name in current_policies:
+                  assert iam.get_role_policy(RoleName=role_name,PolicyName=name)["PolicyDocument"] == policy
+              else:
+                  iam.put_role_policy(RoleName=role_name,PolicyName=name,PolicyDocument=json.dumps(policy))
           added = False
           try:
               try:
