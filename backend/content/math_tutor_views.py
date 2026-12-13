@@ -365,6 +365,17 @@ class MathTutorGenerationView(MathTutorBase):
             from .math_correction_quality import render_available
             if not render_available() or not settings.AMARIS_MATH_TUTOR_API_KEY:
                 raise Unavailable("Verified correction videos are temporarily unavailable.")
+            from .math_tutor_assets import MathTutorGeneration
+            from .models import StudentRecord
+            # Use the same owner lock as quota allocation so concurrent tabs
+            # attach to the same activity's job rather than consuming two slots.
+            StudentRecord.objects.select_for_update().only("pk").get(pk=self.student.pk)
+            active = MathTutorGeneration.objects.filter(student=self.student, activity_id=solution["activity"]).exclude(
+                stage__in=("", MathTutorGeneration.Stage.FAILED),
+            ).order_by("-created_at").first()
+            if active is not None:
+                return Response({"generation_id": str(active.pk), "mode": "verified_correction",
+                                 "stage": active.stage, **quota_status(self.student)})
         record, status, created = start_generation(self.student, fields["attempt"], token, activity_id=solution.get("activity"))
         response = {"generation_id": str(record.pk), **status}
         if verified:
