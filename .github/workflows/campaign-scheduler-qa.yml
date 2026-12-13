@@ -104,3 +104,19 @@ jobs:
           definitions="$(aws ecs list-task-definitions --region "$region" --family-prefix amaris-staging-campaign \
             --query 'length(taskDefinitionArns)' --output text)"
           echo "Registered staging campaign task definitions: $definitions"
+
+      - name: Inspect only the current staging task prerequisites
+        run: |
+          set -euo pipefail
+          TD=$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)
+          aws ecs describe-task-definition --task-definition "$TD" --query 'taskDefinition' --output json | python -c '
+          import json, sys
+          task=json.load(sys.stdin)
+          web, = [c for c in task["containerDefinitions"] if c["name"]=="backend"]
+          print("web family revision", task["family"],task["revision"],"network:",task["networkMode"])
+          print("secret variables available:", sorted(s["name"] for s in web.get("secrets", []) if s["name"] in {"DATABASE_URL","DJANGO_SECRET_KEY","SECRET_KEY"}))
+          print("database URL delivered by secret:", any(s["name"]=="DATABASE_URL" for s in web.get("secrets", [])))
+          print("internet-free staging log routing configured:", bool(web.get("logConfiguration",{}).get("options",{}).get("awslogs-group")))
+          print("role ARNs verified staging-only by name:", all("staging" in task[x].split("/")[-1] for x in ("taskRoleArn","executionRoleArn")))
+          print("backend uses immutable ECR digest:", "@sha256:" in web["image"])
+          '
