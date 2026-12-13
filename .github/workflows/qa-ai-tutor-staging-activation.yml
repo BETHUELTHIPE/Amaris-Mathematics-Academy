@@ -68,7 +68,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {layer: backend, sha: c6d8a2cb6727946658076de848811a924cf01e02, dockerfile: backend/Dockerfile, context: backend, port: 8000, health: /health/live/}
+          - {layer: backend, sha: 3c530e0f11cbc8e4efb3ca034a9943ca0edf328e, dockerfile: backend/Dockerfile, context: backend, port: 8000, health: /health/live/}
           - {layer: frontend, sha: "e4eec57338cda8898fce8e83af9ba1ba10c7bcf8", dockerfile: deploy/aws/frontend.Dockerfile, context: frontend, port: 3000, health: /health/ready/}
     env:
       TARGET_SHA: ${{ matrix.sha }}
