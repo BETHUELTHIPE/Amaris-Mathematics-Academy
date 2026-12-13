@@ -28,7 +28,7 @@ class TopicLessonRejected(ValueError):
 def archive_context(client, curriculum):
     """Read exact approved topic/year pairs from a separate release-pinned S3 index."""
     scope, topic = curriculum["scope"], curriculum["topic"]["id"]
-    if not re.fullmatch(r"(?:caps|ieb)/grade-(?:[789]|1[012])/(?:mathematics|mathematical-literacy)/(?:en|af)", scope) or not SLUG.fullmatch(topic):
+    if not re.fullmatch(r"(?:(?:caps|ieb)/grade-(?:[789]|1[012])|ncv/level-[234])/(?:mathematics|mathematical-literacy)/(?:en|af)", scope) or not SLUG.fullmatch(topic):
         raise CurriculumUnavailable("Invalid approved scope")
     prefix = f"curriculum/v1/{scope}/topics/{topic}/"
     try:
