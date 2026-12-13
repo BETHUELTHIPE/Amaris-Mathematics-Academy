@@ -141,8 +141,14 @@ def probe(row, seconds):
         if check["Status"] in {"Pending", "InProgress", "Delayed"}:
             return None
         if check["Status"] != "Success":
+            stderr = check.get("StandardErrorContent", "")
             error_types = [name for name in ("OperationalError", "ProgrammingError", "AssertionError", "ImportError")
-                           if name in check.get("StandardErrorContent", "")]
+                           if name in stderr]
+            for line in stderr.splitlines():
+                if re.fullmatch(r'\s*File "<stdin>", line [0-9]+, in [a-zA-Z_<>]+', line):
+                    print(line.strip(), flush=True)
+                if re.fullmatch(r"AssertionError: \([0-9]+, '/[a-zA-Z0-9/_.-]+', [0-9]+\)", line):
+                    print(line, flush=True)
             raise RuntimeError(f"Private staging check failed ({check['Status']}, {error_types})")
         assert "PASS_ASSISTANT_TLS_AND_PRIVATE_ROLLBACK_SAFE_HISTORY" in check["StandardOutputContent"].splitlines()
         return True

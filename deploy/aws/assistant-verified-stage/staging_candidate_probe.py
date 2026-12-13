@@ -19,7 +19,7 @@ def check_http(port, path, status):
         )
         response = connection.getresponse()
         assert response.status == status, (port, path, response.status)
-        if path == "/api/assistant/":
+        if path == "/api/assistant":
             assert "no-store" in response.getheader("Cache-Control", "")
         response.read(250000)
     finally:
@@ -94,7 +94,7 @@ def main():
     check_http(8000, "/health/ready/", 200)
     check_http(8080, "/login", 200)
     check_http(3000, "/ai-guide", 200)
-    check_http(3000, "/api/assistant/", 401)
+    check_http(3000, "/api/assistant", 401)
     check_history()
     print("PASS_ASSISTANT_TLS_AND_PRIVATE_ROLLBACK_SAFE_HISTORY")
 
