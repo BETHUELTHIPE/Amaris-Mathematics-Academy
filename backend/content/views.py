@@ -172,7 +172,7 @@ class FAQViewSet(viewsets.ReadOnlyModelViewSet):
         return FAQ.objects.filter(live_filter()).order_by("order")
 
 
-@public_cache(settings.SITE_BOOTSTRAP_CACHE_SECONDS)
+@method_decorator(never_cache, name="dispatch")
 class AnnouncementViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = AnnouncementSerializer
     pagination_class = None

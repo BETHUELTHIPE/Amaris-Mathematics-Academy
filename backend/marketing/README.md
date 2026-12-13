@@ -18,3 +18,38 @@ information collection are added. Campaign dates are advisory.
 A fictional campaign is included as an **optional** fixture
 (`python manage.py loaddata example_marketing_draft` in a fresh local demo database);
 it is not auto-imported at deployment. Run `python manage.py test marketing` for the tests.
+
+## Automatic fortnightly runs (AWS ECS staging only)
+
+- Use one verified campaign brief per date, choose whether it includes video, tick **Allow this
+  brief to be scheduled on AWS ECS staging**, then mark it reviewed. A changed brief needs
+  re-review. The verified Register page is required. SMS is preview only and is never sent.
+- Set `AMARIS_CAMPAIGN_ANCHOR_DATE=2026-12-27` and invoke
+  `python manage.py stage_marketing_campaign` daily via the dedicated **amaris-staging-campaign**
+  ECS task on the existing Stockholm staging cluster. This checks the next slot in a seven-day
+  preparation window and schedules it for 09:00 South African time, 14 days apart. It skips
+  missing briefs; it rejects conflicting approved briefs; it never backfills missed slots.
+- The dedicated task (not the web replicas) needs the verified staging PostgreSQL host and
+  existing private announcements S3 bucket, carried in `AMARIS_CAMPAIGN_STAGING_DB_HOST`
+  and `AMARIS_CAMPAIGN_STAGING_BUCKET`. Set `AMARIS_CAMPAIGN_TARGET=aws-ecs-staging`.
+  The command checks ECS metadata, DB host, and the AWS-only media adapter before writing.
+  Do not use production credentials. The task needs scope-limited S3 PutObject/GetObject.
+- The task image needs stock FFmpeg/FFprobe with libflite, libx264 and AAC, plus DejaVu Sans.
+  Use the verified staging backend image as its base, preserving the AWS announcement adapter.
+  Apply marketing migration 0003 on staging before enabling the schedule. Test a disposable
+  reviewed staging brief, both browser sizes and both replicas, no early access, duplicate
+  invocation, S3 content, and cleanup. Supply existing ECS network and execution/task roles;
+  do not add hosts or wake the general Celery/Airflow email schedules.
+- Video cycles produce a captioned 9:16 MP4 and verify S3 bytes before the database transaction.
+  No-video cycles post text only. S3 writes are content-addressed and conditional. A failed
+  transaction can leave an unreferenced private object; reconcile against media records before
+  removing it. The two-week campaign ledger prevents duplicate posts.
+- Stop future generation by disabling the scheduler. To withdraw a queued staging post,
+  unpublish it in Announcements; the ledger prevents it from being recreated automatically.
+  This does not connect the public site to staging or change any production resources.
+
+For hands-off cycles, set `AMARIS_CAMPAIGN_REUSABLE_BRIEF_ID` to one explicitly approved
+brief with **Reuse until** filled in. When no dated brief exists, the task rotates original
+headlines and video hooks using only that brief's approved facts. A dated approved brief wins.
+The reusable brief must be valid until the new post expires; no campaign is generated after
+its approval period. Existing unpublished media drafts are never modified.

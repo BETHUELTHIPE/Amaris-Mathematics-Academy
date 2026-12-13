@@ -1,0 +1,35 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Opt-in schedule for the dedicated Amaris ECS staging campaign task.
+Parameters:
+  TaskDefinitionArn:
+    Type: String
+    AllowedPattern: 'arn:aws:ecs:eu-north-1:[0-9]{12}:task-definition/amaris-staging-campaign:[1-9][0-9]*'
+  SchedulerRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/amaris-staging-campaign-scheduler'
+  EnableSchedule:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+Conditions:
+  Enable: !Equals [!Ref EnableSchedule, 'true']
+Resources:
+  Schedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: amaris-staging-fortnightly-campaign
+      State: !If [Enable, ENABLED, DISABLED]
+      ScheduleExpression: 'cron(15 8 * * ? *)'
+      ScheduleExpressionTimezone: Africa/Johannesburg
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !Sub 'arn:aws:ecs:eu-north-1:${AWS::AccountId}:cluster/amaris-ecs-staging'
+        RoleArn: !Ref SchedulerRoleArn
+        EcsParameters:
+          LaunchType: EC2
+          TaskDefinitionArn: !Ref TaskDefinitionArn
+          TaskCount: 1
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 1800
+          MaximumRetryAttempts: 2
