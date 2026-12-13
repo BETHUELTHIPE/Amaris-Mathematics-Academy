@@ -5,6 +5,7 @@ import math
 import re
 import struct
 import wave
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -79,8 +80,11 @@ def main():
                 route.fulfill(content_type=mime, body=clip)
 
             def vault(route):
-                path = route.request.url.split("/vault")[1].rstrip("/")
+                path = urlsplit(route.request.url).path.split("/vault")[1].rstrip("/")
                 if not path:
+                    if route.request.method == "GET":
+                        route.fulfill(json={"items": [records[lesson_id]] if uploaded[lesson_id] else [], "next_offset": None})
+                        return
                     data = route.request.post_data_json
                     aid = lesson_id if data["kind"] == "lesson" else source_id
                     if aid == lesson_id:
@@ -104,7 +108,7 @@ def main():
             page.route("**/dashboard/ai-math-tutor/solve", solve)
             page.route("**/dashboard/ai-math-tutor/generation", allocate)
             page.route("**/dashboard/ai-math-tutor/narration", narrate)
-            page.route(re.compile(r"/dashboard/ai-math-tutor/vault(?:/|$)"), vault)
+            page.route(re.compile(r"/dashboard/ai-math-tutor/vault(?:/|\?|$)"), vault)
             response = page.goto("http://127.0.0.1:3000/dashboard/ai-math-tutor", wait_until="domcontentloaded")
             assert response.status == 200
             page.get_by_role("heading", name="What are you working on?").wait_for()
