@@ -21,7 +21,7 @@ from content.services.reconciliation import reconcile_verified_payments
 from content.services.video_requests import video_request_eta, video_request_queue_position
 
 # Celery autodiscovery imports content.tasks; register the finance jobs.
-from . import tutor_finance_tasks  # noqa: F401
+from . import math_correction_notifications, math_correction_tasks, tutor_finance_tasks  # noqa: F401
 from .services.youtube_copy import perform_youtube_copy
 
 
@@ -660,3 +660,10 @@ def deliver_tutor_personnel_forms() -> int:
     from content.services.tutor_personnel import deliver_one
     ids = list(TutorPersonnelRecord.objects.filter(submitted_at__isnull=False, emailed_at__isnull=True, retry_at__lte=timezone.now()).order_by("retry_at").values_list("pk", flat=True)[:5])
     return sum(deliver_one(pk) for pk in ids)
+
+
+@shared_task(ignore_result=True)
+def deliver_math_lesson_notices() -> int:
+    from .math_lesson_watch_notices import send_watch_notices
+
+    return send_watch_notices()

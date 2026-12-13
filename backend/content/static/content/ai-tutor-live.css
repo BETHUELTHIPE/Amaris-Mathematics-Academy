@@ -1,0 +1,20 @@
+.ai-ops{max-width:1180px;margin:0 auto 1rem;color:#0d2643;line-height:1.55}
+.ai-ops [hidden]{display:none!important}
+.ai-ops-back{display:inline-block;margin-bottom:.85rem;text-decoration:underline}
+.ai-ops-hero{background:#122e4d;color:#f7fbff;border-radius:1rem;padding:clamp(1rem,4vw,2.45rem);margin-bottom:1rem}
+.ai-ops-hero h1{color:#fff;margin:.25rem 0 .55rem;font-size:clamp(1.55rem,4vw,2.65rem);line-height:1.18;font-weight:700}
+.ai-ops-tag{font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:#9fe4d0;font-size:.75rem;margin-bottom:.35rem}
+#ai-ops-state{display:inline-block;padding:.2rem .6rem;border-radius:.45rem;background:#e6f4fb;color:#133355;margin:0;font-weight:700}
+.ai-ops-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.ai-ops-card{background:#fff;border:1px solid #d9e6ef;border-radius:.85rem;min-width:0;padding:clamp(.85rem,3vw,1.35rem);box-shadow:0 3px 12px #12355810}
+.ai-ops-card h2{font-size:1.15rem;font-weight:700;margin:0 0 .4rem;color:#112d49}
+.ai-ops-full{grid-column:1/-1}
+.ai-ops-total{font-size:clamp(2rem,7vw,3.5rem);line-height:1.08;font-weight:800;color:#136257;font-variant-numeric:tabular-nums;margin:.6rem 0}
+.ai-ops-roster{list-style:none;padding:0;margin:0;max-height:19rem;overflow:auto}
+.ai-ops-roster li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.1rem .7rem;padding:.35rem 0;border-bottom:1px solid #e1ebf3;overflow-wrap:anywhere}
+.ai-ops-bars{padding:0;list-style:none;display:grid;gap:.55rem;margin:0}
+.ai-ops-bars li{display:grid;grid-template-columns:minmax(9rem,1fr) minmax(4rem,2fr) minmax(3rem,max-content);align-items:center;gap:.55rem .7rem}
+.ai-ops-bars progress{width:100%;height:.8rem;accent-color:#117667;background:#ebf4f5;border-radius:.5rem}
+.ai-ops-bars strong,.ai-ops-age{font-variant-numeric:tabular-nums}
+.ai-ops-update{margin-top:1rem;font-size:.9rem}
+@media(max-width:610px){.ai-ops-grid{grid-template-columns:minmax(0,1fr)}.ai-ops-bars li{grid-template-columns:minmax(0,1fr) minmax(2rem,max-content)}.ai-ops-bars progress{grid-row:2;grid-column:1/-1}.ai-ops-bars strong{grid-row:1;grid-column:2}}
