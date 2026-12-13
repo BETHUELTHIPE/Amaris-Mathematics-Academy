@@ -1,0 +1,76 @@
+name: Build and scan the exact AI Tutor staging candidate without publishing
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-arm64-candidate.yml]
+permissions: {contents: read}
+jobs:
+  package:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    timeout-minutes: 23
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: backend
+            sha: 665765a39d6fe38df4d2230ac109f6d4957b6815
+          - name: frontend
+            sha: e5a7d030a8dcc759168b69b80e21c017d24659b0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Build the pinned source on ARM64
+        env:
+          COMP: ${{ matrix.name }}
+          REV: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REV"
+          if [[ "$COMP" = backend ]]; then
+            docker build --pull -f backend/Dockerfile -t "amaris-ai-$COMP:ci" --label "org.opencontainers.image.revision=$REV" backend
+          else
+            docker build --pull -f deploy/aws/frontend.Dockerfile -t "amaris-ai-$COMP:ci" --label "org.opencontainers.image.revision=$REV" \
+              --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 frontend
+          fi
+          test "$(docker image inspect --format '{{.Architecture}}' "amaris-ai-$COMP:ci")" = arm64
+          docker image inspect --format 'verified image id: {{.Id}}' "amaris-ai-$COMP:ci"
+      - name: Verify the installed correction renderer, RDS trust and safe defaults
+        if: matrix.name == 'backend'
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint /bin/sh amaris-ai-backend:ci -ec '
+            test "$(id -u)" -ne 0
+            ffmpeg -version >/dev/null
+            ffprobe -version >/dev/null
+            test -r /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+            printf "%s  %s\n" 8d8dc42958c7b9351846609d552b4b38f3b19c92c9d4816b2f814fd148fe18be /app/amaris_cms/certs/aws-rds-eu-north-1.pem | sha256sum -c -
+            python manage.py check
+            python -c "import os; os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\",\"amaris_cms.settings\"); import django; django.setup(); from django.conf import settings; from content.math_correction_quality import render_available; assert render_available(); assert not settings.AMARIS_MATH_TUTOR_ENABLED and not settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED and not settings.AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED"
+          '
+      - name: Verify the frontend image boots and serves the student workspace entry
+        if: matrix.name == 'frontend'
+        run: |
+          set -euo pipefail
+          docker run --rm --detach --name amaris-ai-web-ci -p 127.0.0.1:3000:3000 amaris-ai-frontend:ci
+          trap 'docker stop amaris-ai-web-ci >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 5 http://127.0.0.1:3000/ -o "$RUNNER_TEMP/amaris-home.html"; then
+              grep -Fqi 'Amaris' "$RUNNER_TEMP/amaris-home.html"
+              docker inspect --format '{{.Config.User}}' amaris-ai-web-ci | grep -Fx node
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Scan the verified image for fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-ai-${{ matrix.name }}:ci
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
