@@ -32,7 +32,7 @@ type TopicMark = {
   latest_earned: number; latest_possible: number; latest_met_target: boolean;
 };
 type TopicProgress = { days: number; topics: TopicMark[] };
-type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string; progress?: TopicProgress };
+type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string; progress?: TopicProgress; verified_correction_enabled?: boolean };
 type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[] };
 type Corrections = { mistakes: Mistake[]; solution_token: string | null; activity?: Item };
 const held = (item: Item) => item.review?.status === "pending" || item.review?.status === "voided";
@@ -147,7 +147,7 @@ function ActivityJourney({ item, video, expired }: { item: Item | null; video: b
 }
 
 export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
-  onExplain?: (item: Item, result: Corrections) => void;
+  onExplain?: (item: Item, result: Corrections, verifiedCorrectionEnabled: boolean) => void;
   videoRevision?: number;
 }) {
   const [state, setState] = useState<History | null>(null);
@@ -272,7 +272,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
       const result = await call<Corrections>("/corrections", { activity: item.id });
       setMarked(previous => result.activity?.id === item.id ? result.activity : previous?.id === item.id ? previous : item); setCorrections(result);
       setFeedback("Your feedback is ready below.");
-      if (openVideo && result.solution_token && onExplain) onExplain(result.activity ?? item, result);
+      if (openVideo && result.solution_token && onExplain) onExplain(result.activity ?? item, result, state?.verified_correction_enabled === true);
       await refresh();
     }, "Opening your corrections…");
   }
@@ -368,7 +368,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
         <div className="flex flex-wrap items-center gap-3">
           <a className="font-semibold underline" href={path + "/" + marked.id + "/pdf"}>Download your marked PDF</a>
           {corrections.solution_token && onExplain && <button type="button" className={button}
-            onClick={() => onExplain(marked, corrections)}>Explain where I made mistakes</button>}
+            onClick={() => onExplain(marked, corrections, state?.verified_correction_enabled === true)}>Explain where I made mistakes</button>}
           {(!active || expired) && !marked.passed && <button type="button" className={button} disabled={!state?.remaining || Boolean(busy)}
             onClick={() => begin(marked)}>Try different questions on this topic</button>}
         </div>

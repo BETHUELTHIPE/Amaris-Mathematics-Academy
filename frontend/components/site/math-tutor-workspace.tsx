@@ -83,6 +83,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   const [videoRevision, setVideoRevision] = useState(0);
   const [videoProgress, setVideoProgress] = useState<VideoProgressState | null>(null);
   const [correction, setCorrection] = useState<CorrectionContext | null>(null);
+  const [verifiedCorrectionEnabled, setVerifiedCorrectionEnabled] = useState(false);
   const [correctionWatch, setCorrectionWatch] = useState<CorrectionContext | null>(null);
   const [correctionAssetId, setCorrectionAssetId] = useState<string | null>(null);
   const [quota, setQuota] = useState(initialQuota);
@@ -228,7 +229,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
 
   async function makeVideo() {
     if (action.current || correctionWatch || !answer?.steps?.length || !answer.solution_token || videoProgress?.stage === "ready") return;
-    if (answer.corrections && (!correction || !activityIdPattern.test(correction.id))) return;
+    if (answer.corrections && (!verifiedCorrectionEnabled || !correction || !activityIdPattern.test(correction.id))) return;
     const controller = new AbortController();
     action.current = controller;
     setBusy("video"); setError(""); setVideo(null); setVideoProgress({ stage: "requesting" });
@@ -249,7 +250,8 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         setVideoProgress({ stage: "requesting" });
         const response = await fetch("/dashboard/ai-math-tutor/generation", { method: "POST", cache: "no-store", signal: controller.signal,
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ attempt: current.key, solution_token: answer.solution_token }),
+          body: JSON.stringify({ attempt: current.key, solution_token: answer.solution_token,
+            ...(answer.corrections ? { require_verified_correction: true } : {}) }),
         });
         const payload = await response.json() as {
           detail?: string; generation_id?: string; mode?: string; videos_limit?: number; videos_remaining?: number; videos_reset_at?: string;
@@ -394,12 +396,13 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         </fieldset>
       </form>
     </section>
-    {canPractise && <MathActivityPanel videoRevision={videoRevision} onExplain={canNarrate ? (item, result) => {
+    {canPractise && <MathActivityPanel videoRevision={videoRevision} onExplain={canNarrate ? (item, result, verifiedEnabled) => {
       if (action.current) return;
       attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
       const target = { id: item.id, topic: item.topic };
       const previous = serverCorrectionProgress(result.activity?.workflow ?? item.workflow);
       setCorrection(target);
+      setVerifiedCorrectionEnabled(verifiedEnabled);
       setCorrectionAssetId(previous?.assetId ?? null);
       setVideoProgress(previous ? { stage: previous.stage } : null);
       setCorrectionWatch(previous && correctionActiveStages.has(previous.stage === "interrupted" ? "expired" : previous.stage) ? target : null);
@@ -451,7 +454,9 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
           setVideoProgress({ stage: "checking_status" });
           setCorrectionWatch({ ...correction });
         }}>Check video progress</button>}
-        {!["ready", "tracking_paused"].includes(videoProgress?.stage ?? "") && <button className={button} type="button"
+        {answer.corrections && !verifiedCorrectionEnabled && videoProgress?.stage !== "ready" &&
+          <p className="text-sm font-semibold text-[#455775]">New verified correction videos are unavailable right now. Your written corrections are still here.</p>}
+        {(!answer.corrections || verifiedCorrectionEnabled) && !["ready", "tracking_paused"].includes(videoProgress?.stage ?? "") && <button className={button} type="button"
           disabled={Boolean(busy || correctionWatch) || (quota.remaining === 0 && !canRetry)} onClick={makeVideo}>
           {busy === "video" || correctionWatch ? "Creating your video…" : canRetry ? "Retry this lesson"
             : quota.remaining === 0 ? "Daily video limit reached"

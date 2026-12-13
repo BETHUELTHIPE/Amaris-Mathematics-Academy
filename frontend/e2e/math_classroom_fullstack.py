@@ -120,6 +120,7 @@ def correction_progress(page, activity_id):
         res = route.fetch()
         value = res.json()
         if res.ok:
+            value["verified_correction_enabled"] = True
             value["history"] = [status(row) for row in value["history"]]
             value["history"].insert(0, {
                 **value["history"][0], "id": unrelated_id,
@@ -138,6 +139,7 @@ def correction_progress(page, activity_id):
         if route.request.method != "POST":
             route.continue_()
             return
+        assert route.request.post_data_json["require_verified_correction"] is True
         server["requests"] += 1
         server["stage"] = "queued"
         route.fulfill(status=202, json={
