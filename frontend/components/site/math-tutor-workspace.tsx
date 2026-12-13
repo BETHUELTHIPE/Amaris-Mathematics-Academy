@@ -249,23 +249,23 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
             <label className="font-semibold">Grade or level
               <select required value={grade} onChange={event => { setGrade(event.target.value); setSource(null); }} className={input}>
                 <option value="">Choose a grade or level</option>
-                {grades.filter(([value]) => /^grade-(?:[789]|1[012])$/.test(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {grades.filter(([value]) => /^(?:grade-(?:[789]|1[012])|ncv-level-[234])$/.test(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
             <label className="font-semibold">Topic
               <input required maxLength={100} value={topic} onChange={event => { setTopic(event.target.value); setSource(null); }} placeholder="e.g. Quadratic equations" className={input} />
             </label>
           </div>
-          {/^grade-(?:[789]|1[012])$/.test(grade) && <div className="grid gap-3 sm:grid-cols-2">
+          {/^(?:grade-(?:[789]|1[012])|ncv-level-[234])$/.test(grade) && <div className="grid gap-3 sm:grid-cols-2">
             <label className="font-semibold">Curriculum
               <select name="reference_curriculum" required className={input}>
-                <option value="caps">CAPS / DBE</option><option value="ieb">IEB</option>
+                {/^(?:ncv-level-[234])$/.test(grade) ? <option value="ncv">NC(V)</option> : <><option value="caps">CAPS / DBE</option><option value="ieb">IEB</option></>}
               </select>
             </label>
             <label className="font-semibold">Subject (required)
               <select name="reference_subject" required className={input}>
                 <option value="mathematics">Mathematics</option>
-                {["grade-10", "grade-11", "grade-12"].includes(grade) && <option value="mathematical-literacy">Mathematical Literacy</option>}
+                {/^(?:ncv-level-[234]|grade-(?:10|11|12))$/.test(grade) && <option value="mathematical-literacy">Mathematical Literacy</option>}
               </select>
             </label>
             <label className="font-semibold">Reference language
@@ -274,7 +274,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
                 <option value="af">Afrikaans</option>
               </select>
             </label>
-            <p className="text-sm text-[#455775] sm:col-span-2">Choose your grade and topic. The tutor uses only approved curriculum material from private AWS S3. A question or upload is optional.</p>
+            <p className="text-sm text-[#455775] sm:col-span-2">Choose the exact grade or NC(V) level, subject and topic. The tutor uses only approved material from the matching private AWS S3 curriculum. A question or upload is optional.</p>
           </div>}
           {archive.some(item => item.kind === "source") && <label className="block font-semibold">Use work from my private library
             <select value={source?.id ?? ""} className={input} onChange={event => {
@@ -306,7 +306,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
     {canPractise && <MathActivityPanel videoRevision={videoRevision} savedCorrectionActivity={savedCorrectionActivity} onExplain={canNarrate ? (item, result) => {
       if (action.current) return;
       attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
-      setGrade(/^(caps|ieb)-/.test(item.track) ? "grade-" + item.level : "tvet");
+      setGrade(item.track.startsWith("ncv-") ? "ncv-level-" + item.level : /^(caps|ieb)-/.test(item.track) ? "grade-" + item.level : "tvet");
       setTopic(item.topic);
       setAnswer({ status: "solved", corrections: true, correctionActivityId: item.id, question: "Let’s clear up these mistakes",
         answer: "Try a new question on the same topic when you’re ready.", check: "Review the method before starting your next activity.",
