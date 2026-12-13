@@ -107,7 +107,7 @@ def _publish(row, asset_id, key, digest, size):
     if locked.render_claim != row.render_claim or locked.stage != Generation.Stage.SAVING:
         raise CorrectionRejected("claim_lost")
     activity, _ = _snapshot(locked, lock=True)
-    grade = "grade-" + activity.level if activity.track.startswith("caps") else "tvet"
+    grade = "grade-" + activity.level if activity.track.startswith(("caps-", "ieb-")) else "tvet"
     asset = Asset.objects.create(
         id=asset_id, student=locked.student, generation=locked, source=activity.photo,
         kind=Asset.Kind.LESSON, status=Asset.Status.READY, grade=grade, topic=activity.topic,
@@ -139,7 +139,7 @@ def _render(row):
         _snapshot(row)
         _advance(row, Generation.Stage.SAVING)
         asset_id = uuid.uuid4()
-        grade = "grade-" + activity.level if activity.track.startswith("caps") else "tvet"
+        grade = "grade-" + activity.level if activity.track.startswith(("caps-", "ieb-")) else "tvet"
         key = build_key(row.student, grade, activity.topic, asset_id)
         size = movie.stat().st_size
         bucket = assets_bucket()
