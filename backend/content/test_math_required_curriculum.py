@@ -124,7 +124,8 @@ class RequiredCurriculumTests(unittest.TestCase):
             return result
         with self.assertRaises(CurriculumUnavailable):
             retrieve_ieb()
-        refs.append({**refs[0], "id": "ieb-sag", "kind": "assessment-guideline", "authority": "IEB"})
+        refs.append({**refs[0], "id": "ieb-sag", "kind": "assessment-guideline", "authority": "IEB",
+                     "object_key": "curriculum/v1/" + scope + "/policy/ieb-sag.json"})
         self.assertEqual(retrieve_ieb()["scope"], scope)
         refs[-1]["authority"] = "DBE"
         with self.assertRaises(CurriculumUnavailable):
