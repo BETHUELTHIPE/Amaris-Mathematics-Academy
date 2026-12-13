@@ -50,11 +50,14 @@ jobs:
           assert all(block.values())
           assert not svc("s3").get_bucket_policy_status(Bucket=bucket,ExpectedBucketOwner="110156539003")["PolicyStatus"]["IsPublic"]
           version=svc("s3").get_bucket_versioning(Bucket=bucket,ExpectedBucketOwner="110156539003")
-          # Do not leave hidden S3 versions or delete markers during this test.
-          if version.get("Status"):
-              print("S3_VERSIONED_BUCKET_ROUND_TRIP_NEEDS_A_SEPARATE_VERSION_CLEANUP_GATE")
-              raise SystemExit(1)
+          assert version.get("Status")=="Enabled","This probe only supports an enabled versioned staging bucket"
+          admin_s3=svc("s3")
+          def versions(key):
+              data=admin_s3.list_object_versions(Bucket=bucket,Prefix=key,MaxKeys=10,ExpectedBucketOwner="110156539003")
+              assert not data.get("IsTruncated")
+              return [entry["VersionId"] for group in ("Versions","DeleteMarkers") for entry in data.get(group,[]) if entry["Key"]==key]
           calls={}
+          checked_keys=[]
           for label, name, box, count in (("WEB","amaris-web-staging-stateless","backend",2),("WORKER","amaris-staging-singleton-jobs","celery-worker",1)):
               live,=ecs.describe_services(cluster=cluster,services=[name])["services"]
               assert (live["runningCount"],live["desiredCount"],live["pendingCount"])==(count,count,0)
@@ -66,6 +69,8 @@ jobs:
                   assert re.fullmatch(r"[0-9a-f]{64}",runtime)
                   node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
                   key=f"students/math-tutor/v1/qa-never-created/grade-10/access-check/{uuid.uuid4()}"
+                  assert not versions(key),"Refusing to use an existing versioned key"
+                  checked_keys.append(key)
                   script=r"""
           set -eu
           docker exec -i __RUNTIME__ python - <<'S3'
@@ -82,6 +87,7 @@ jobs:
           result="UNVERIFIED"
           stage="INITIAL_ABSENCE"
           created=False
+          version_id=None
           try:
               try:
                   response=s3.get_object(**object_args,Range="bytes=0-0")
@@ -90,17 +96,19 @@ jobs:
               except ClientError as exc:
                   if exc.response["Error"]["Code"]!="NoSuchKey":raise
               stage="CLEANUP_PERMISSION"
-              # Only use the never-before-created key, in a nonversioned staging bucket.
-              s3.delete_object(**object_args)
+              # Test permission on the absent null version, without creating a delete marker.
+              s3.delete_object(**object_args,VersionId="null")
               stage="PUT"
-              s3.put_object(**object_args,Body=payload,ContentLength=len(payload),ContentType="text/plain",
-                            ServerSideEncryption="AES256",CacheControl="private, no-store",
-                            ChecksumSHA256=checksum,IfNoneMatch="*")
+              written=s3.put_object(**object_args,Body=payload,ContentLength=len(payload),ContentType="text/plain",
+                                    ServerSideEncryption="AES256",CacheControl="private, no-store",
+                                    ChecksumSHA256=checksum,IfNoneMatch="*")
               created=True
+              version_id=written.get("VersionId")
+              assert version_id and version_id!="null","Expected an explicit version id in the enabled staging bucket"
               stage="GET"
               obj=s3.get_object(**object_args,ChecksumMode="ENABLED")
               try:
-                  assert obj["ContentLength"]==len(payload) and obj.get("ChecksumSHA256")==checksum
+                  assert obj["ContentLength"]==len(payload) and obj.get("ChecksumSHA256")==checksum and obj.get("VersionId")==version_id
                   assert obj["Body"].read(len(payload)+1)==payload
               finally:
                   obj["Body"].close()
@@ -121,12 +129,12 @@ jobs:
           except BotoCoreError:
               result="CLIENT_OR_CONNECTIVITY_ERROR"
           finally:
-              # A network failure at PUT can mean the write was accepted. This key remains unique to the probe.
-              if created or (stage=="PUT" and result=="CLIENT_OR_CONNECTIVITY_ERROR"):
+              # If the PUT response was lost, the runner's separate exact-key version cleanup handles it.
+              if created and version_id:
                   cleanup_ok=False
                   for _ in range(2):
                       try:
-                          s3.delete_object(**object_args)
+                          s3.delete_object(**object_args,VersionId=version_id)
                           cleanup_ok=True
                           break
                       except (ClientError,BotoCoreError):
@@ -152,13 +160,20 @@ jobs:
                   try: out=ssm.get_command_invocation(CommandId=cmd,InstanceId=iid)
                   except ssm.exceptions.InvocationDoesNotExist:continue
                   if out["Status"] in {"Pending","InProgress","Delayed"}:continue
-                  assert out["Status"]=="Success","Read-only inspection failed"
+                  if out["Status"]!="Success":
+                      done[label]="TASK_PROBE_OR_CLEANUP_FAILED"
+                      print("EXACT_STAGING_TASK",*label,done[label])
+                      continue
                   lines=[l for l in out["StandardOutputContent"].splitlines() if re.fullmatch("S3_TASK_RESULT [A-Z_]+ [A-Z_]+",l)]
                   assert len(lines)==1 and "UNEXPECTED_OBJECT" not in lines[0]
                   done[label]=" ".join(lines[0].split()[1:])
                   print("EXACT_STAGING_TASK",*label,done[label])
               if len(done)==3:break
               time.sleep(2)
-          assert len(done)==3
+          for key in checked_keys:
+              for version_id in versions(key):
+                  admin_s3.delete_object(Bucket=bucket,Key=key,VersionId=version_id,ExpectedBucketOwner="110156539003")
+              assert not versions(key), "A canary version still exists"
+          assert len(done)==3 and not any("FAILED" in outcome for outcome in done.values())
           print("SYNTHETIC_TEST_ONLY_ALL_ATTEMPTED_WRITES_CLEANED_NO_SECRET_VALUES_NO_ECS_CHANGES")
           PY
