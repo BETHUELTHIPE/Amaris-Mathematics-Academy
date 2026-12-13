@@ -84,15 +84,15 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Wait for the exact private HTTPS candidate registration
+      - name: Wait for the exact private integrated Admin registration
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha=045513b0863ec6e0472c546c42b8d35b23d066ad
+          sha=dcb04a714e125ea91416d38ea4d6845f54a54fe5
           for i in $(seq 1 24); do
             result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha")"
-            state="$(jq -r '.workflow_runs[] | select(.path==".github/workflows/ops-stage-all-native-monitor-routes-candidate.yml") | (.status + ":" + (.conclusion // ""))' <<<"$result")"
+            state="$(jq -r '.workflow_runs[] | select(.path==".github/workflows/ops-stage-admin-workspace-integrated-candidate.yml") | (.status + ":" + (.conclusion // ""))' <<<"$result")"
             case "$state" in
               completed:success) exit 0 ;;
               completed:*) exit 1 ;;
@@ -100,7 +100,7 @@ jobs:
             sleep 6
           done
           exit 1
-      - name: Verify the native Airflow sign-in is discoverable from Django Admin on exact revision 4
+      - name: Verify the redesigned Admin and all four native tools on exact private revision 5
         run: |
           set -euo pipefail
           umask 077
