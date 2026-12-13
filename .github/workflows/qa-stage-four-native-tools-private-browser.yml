@@ -89,8 +89,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha=dcb04a714e125ea91416d38ea4d6845f54a54fe5
-          for i in $(seq 1 24); do
+          sha=a6ea4319bfa4dfdc3dfb1359ad96d2be7472ea6f
+          for i in $(seq 1 70); do
             result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha")"
             state="$(jq -r '.workflow_runs[] | select(.path==".github/workflows/ops-stage-admin-workspace-integrated-candidate.yml") | (.status + ":" + (.conclusion // ""))' <<<"$result")"
             case "$state" in
