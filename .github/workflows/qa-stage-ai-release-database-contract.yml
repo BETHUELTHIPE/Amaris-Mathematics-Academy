@@ -1,0 +1,110 @@
+name: Verify the AI Tutor staging database contract without writes
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-release-database-contract.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      STAGING_ACTIONS_GENERAL_PROVIDER_KEY_PRESENT: ${{ secrets.OPENAI_API_KEY != '' }}
+      STAGING_ACTIONS_AI_KEY_PRESENT: ${{ secrets.AMARIS_MATH_TUTOR_API_KEY != '' }}
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify default classroom database, pinned runtime and queue without exposing credentials
+        run: |
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, re, time
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          aws=lambda service:boto3.client(service,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs,ssm=aws("ecs"),aws("ssm")
+          web,worker="amaris-web-staging-stateless","amaris-staging-singleton-jobs"
+          services={row["serviceName"]:row for row in ecs.describe_services(cluster=cluster,services=[web,worker])["services"]}
+          assert set(services)=={web,worker}
+          for service,box,expected in ((web,"backend",2),(worker,"celery-worker",1)):
+              live=services[service]
+              assert (live["desiredCount"],live["runningCount"],live["pendingCount"])==(expected,expected,0)
+              doc=ecs.describe_task_definition(taskDefinition=live["taskDefinition"])["taskDefinition"]
+              bd,=[x for x in doc["containerDefinitions"] if x["name"]==box]
+              env={v["name"] for v in bd.get("environment",[])}
+              secret={v["name"] for v in bd.get("secrets",[])}
+              known={"DATABASE_URL","AMARIS_ASSISTANT_DATABASE_URL","DATABASE_SCHEMA","CELERY_BROKER_URL",
+                     "AMARIS_MATH_TUTOR_API_KEY","AMARIS_MATH_TUTOR_S3_BUCKET"}
+              print("STAGING_AI_RUNTIME_CONTRACT",box,doc["family"],doc["revision"],sorted(known&env),sorted(known&secret))
+              ids=ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"]
+              running=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+              assert len(running)==expected and all(x["taskDefinitionArn"]==live["taskDefinition"] and x["healthStatus"]=="HEALTHY" for x in running)
+              for task in running:
+                  runtime,=[c["runtimeId"] for c in task["containers"] if c["name"]==box]
+                  assert re.fullmatch("[a-f0-9]{64}",runtime)
+                  node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+                  shell=r"""
+          set -eu
+          docker exec -i __RUNTIME__ python - <<'DB'
+          import os, sys
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+          import django
+          django.setup()
+          from django.db import connections,transaction
+          from django.conf import settings
+          db=connections["default"]
+          print("AI_DEFAULT_DATABASE_VENDOR",db.vendor,flush=True)
+          print("AI_SEPARATE_ASSISTANT_DB_CONFIGURED",any(a!="default" for a in settings.DATABASES),flush=True)
+          if db.vendor!="postgresql":
+              print("AI_DEFAULT_DATABASE_POSTGRESQL_NOT_AVAILABLE_NO_CONNECTION_OPENED",flush=True)
+              sys.exit(0)
+          with transaction.atomic(using="default"), db.cursor() as cursor:
+              cursor.execute("SET TRANSACTION READ ONLY")
+              cursor.execute("SELECT current_setting('transaction_read_only'), current_setting('server_version_num')::int / 10000")
+              print("AI_POSTGRESQL_READONLY_SERVER",*cursor.fetchone(),flush=True)
+              cursor.execute("SELECT to_regclass('django_migrations') IS NOT NULL")
+              present,=cursor.fetchone()
+              if present:
+                  cursor.execute("SELECT name FROM django_migrations WHERE app=%s ORDER BY name",["content"])
+                  print("AI_CONTENT_MIGRATION_COUNT",len(names:=[row[0] for row in cursor.fetchall()]),flush=True)
+                  print("AI_CONTENT_MIGRATION_TIP_NAMES",",".join(names[-10:]),flush=True)
+              else:
+                  print("AI_CONTENT_MIGRATION_METADATA_NOT_PRESENT",flush=True)
+          DB
+          """.replace("__RUNTIME__",runtime)
+                  request=ssm.send_command(InstanceIds=[node["ec2InstanceId"]],DocumentName="AWS-RunShellScript",
+                      Parameters={"commands":[shell],"executionTimeout":["35"]},TimeoutSeconds=40,
+                      Comment="Read-only exact staging runtime schema vendor and migration metadata")["Command"]["CommandId"]
+                  for _ in range(20):
+                      try: result=ssm.get_command_invocation(CommandId=request,InstanceId=node["ec2InstanceId"])
+                      except ssm.exceptions.InvocationDoesNotExist:
+                          time.sleep(2); continue
+                      if result["Status"] in ("Pending","InProgress","Delayed"):
+                          time.sleep(2); continue
+                      print("STAGING_AI_SCHEMA_RUNTIME_STATUS",box,result["Status"])
+                      for line in result["StandardOutputContent"].splitlines():
+                          if line.startswith("AI_"): print(line)
+                      assert result["Status"]=="Success"
+                      break
+                  else: raise TimeoutError("Read-only runtime audit did not finish")
+          PY
