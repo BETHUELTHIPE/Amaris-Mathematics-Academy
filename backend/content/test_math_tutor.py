@@ -82,6 +82,24 @@ class MathTutorTests(APITestCase):
 
     @patch("content.math_tutor_views.reserve_usage")
     @patch("content.math_tutor_views.provider", return_value=provider_answer())
+    def test_ncv_levels_two_to_four_use_their_own_curriculum_and_subject(self, provider, _quota):
+        self.pay(self.student)
+        self.sign_in(self.student)
+        body = {"grade": "ncv-level-3", "topic": "Complex Numbers", "reference_subject": "mathematics",
+                "reference_curriculum": "ncv", "reference_language": "en"}
+        response = self.client.post(self.solve, body, format="json", secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.curriculum.call_args.kwargs["grade"], 3)
+        self.assertEqual(self.curriculum.call_args.kwargs["curriculum"], "ncv")
+        self.assertEqual(self.curriculum.call_args.kwargs["subject"], "mathematics")
+        provider.assert_called_once()
+        provider.reset_mock()
+        mismatch = {**body, "reference_curriculum": "caps"}
+        self.assertEqual(self.client.post(self.solve, mismatch, format="json", secure=True).status_code, 400)
+        provider.assert_not_called()
+
+    @patch("content.math_tutor_views.reserve_usage")
+    @patch("content.math_tutor_views.provider", return_value=provider_answer())
     def test_grade_and_topic_are_sufficient_and_step_citations_required(self, provider, quota):
         self.pay(self.student)
         self.sign_in(self.student)
