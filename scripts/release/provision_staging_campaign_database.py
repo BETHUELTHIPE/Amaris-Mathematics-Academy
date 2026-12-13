@@ -10,6 +10,7 @@ from pathlib import Path
 import boto3
 import psycopg
 from botocore.exceptions import ClientError
+from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -71,7 +72,11 @@ def invoke(ssm, host, runtime, action, public="-"):
 
 
 def verify(dsn):
-    with psycopg.connect(dsn, connect_timeout=8, sslmode="verify-full", sslrootcert="system") as db:
+    cert = Path("backend/marketing/certs/supabase-hosted-root-2021.crt").resolve(strict=True)
+    expected = "807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa"
+    if x509.load_pem_x509_certificate(cert.read_bytes()).fingerprint(hashes.SHA256()).hex() != expected:
+        raise RuntimeError("STAGING_DATABASE_CA_PIN_MISMATCH")
+    with psycopg.connect(dsn, connect_timeout=8, sslmode="verify-full", sslrootcert=str(cert)) as db:
         with db.cursor() as cur:
             if not db.pgconn.ssl_in_use:
                 raise RuntimeError("STAGING_DATABASE_CLIENT_TLS_NOT_ACTIVE")
