@@ -3,6 +3,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Mail, MessageSquareText, Phone, Send, Trash2 } from "lucide-react";
+import { StudentSupportReferral } from "./student-support-referral";
 
 type Kind = "complaint" | "suggestion";
 type Outcome = "satisfied" | "unhappy";
@@ -57,7 +58,8 @@ export function StudentSupportChat({ studentName }: { studentName: string | null
     return () => controller.abort();
   }, []);
 
-  const latest = history?.turns.at(-1)?.id;
+  const latestTurn = history?.turns.at(-1);
+  const latest = latestTurn?.id;
   useEffect(() => {
     const pane = messages.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -213,6 +215,11 @@ export function StudentSupportChat({ studentName }: { studentName: string | null
           </article>
         ))}
       </div>
+
+      <StudentSupportReferral
+        key={history?.generation}
+        eligible={Boolean(latestTurn?.closing && (latestTurn.kind === "suggestion" || latestTurn.outcome === "satisfied"))}
+      />
 
       <form onSubmit={send} className="border-t border-[#e0e9f5] px-4 py-4 sm:px-6">
         <div className="flex flex-wrap items-center gap-3">
