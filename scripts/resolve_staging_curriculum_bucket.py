@@ -21,9 +21,9 @@ def parameter(client, name):
         raise
 
 
-def has_curriculum_prefix(s3, bucket):
+def has_curriculum_prefix(s3, bucket, prefix="curriculum/v1/"):
     try:
-        response = s3.list_objects_v2(Bucket=bucket, Prefix="curriculum/v1/", MaxKeys=1,
+        response = s3.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=1,
                                       ExpectedBucketOwner=ACCOUNT)
         return bool(response.get("KeyCount"))
     except ClientError as exc:
@@ -75,21 +75,39 @@ def resolve():
     if student_bucket and has_curriculum_prefix(s3, student_bucket):
         guard(student_bucket)
         return student_bucket, "existing AI Tutor bucket with curriculum/v1 prefix"
-    # Discover a dedicated, explicitly named staging curriculum bucket only.
-    # An ambiguous or unconfirmed destination is a hard failure.
+    # Some installations use a shared private staging media bucket with a
+    # curriculum folder rather than a dedicated curriculum-named bucket.
+    # Inspect only fixed curriculum prefixes, never enumerate student files.
     try:
-        names = [row["Name"] for page in s3.get_paginator("list_buckets").paginate() for row in page["Buckets"]
-                 if "amaris" in row["Name"] and "curriculum" in row["Name"]
-                 and re.search(r"(?:^|[-.])stag(?:e|ing)(?:[-.]|$)", row["Name"])]
+        names = [row["Name"] for page in s3.get_paginator("list_buckets").paginate()
+                 for row in page["Buckets"]
+                 if "amaris" in row["Name"] and
+                 re.search(r"(?:^|[-.])stag(?:e|ing)(?:[-.]|$)", row["Name"])]
+        print(f"Discovery: {len(names)} academy staging-named buckets visible.")
     except ClientError as exc:
         if exc.response["Error"]["Code"] not in ("AccessDenied", "403"):
             raise
+        print("Discovery: bucket listing permission unavailable.")
         names = []
-    candidates = [name for name in names if has_curriculum_prefix(s3, name)]
-    if len(candidates) != 1:
-        raise RuntimeError("No unique existing staging curriculum bucket/prefix confirmed")
-    guard(candidates[0])
-    return candidates[0], "unique existing dedicated staging curriculum prefix"
+    candidates = []
+    dedicated = []
+    for name in names:
+        try:
+            guard(name)
+        except (ClientError, RuntimeError):
+            continue
+        if any(has_curriculum_prefix(s3, name, prefix) for prefix in
+               ("curriculum/v1/", "curriculum/", "knowledge-base/caps/")):
+            candidates.append(name)
+        if "curriculum" in name or "knowledge-base" in name:
+            dedicated.append(name)
+    print(f"Discovery: {len(candidates)} private staging buckets with curriculum folders; "
+          f"{len(dedicated)} explicitly curriculum-named private staging buckets.")
+    if len(candidates) == 1:
+        return candidates[0], "unique private staging bucket with existing curriculum folder"
+    if not candidates and len(dedicated) == 1:
+        return dedicated[0], "unique private staging curriculum-named bucket"
+    raise RuntimeError("No unique existing staging curriculum bucket/prefix confirmed")
 
 
 if __name__ == "__main__":
