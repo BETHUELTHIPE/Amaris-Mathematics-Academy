@@ -3,11 +3,21 @@ from datetime import date
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from .drafts import generate
 from .models import CampaignBrief
+
+
+class HTTPSClient(Client):
+    def get(self, path, *args, **kwargs):
+        kwargs.setdefault("secure", True)
+        return super().get(path, *args, **kwargs)
+
+    def post(self, path, *args, **kwargs):
+        kwargs.setdefault("secure", True)
+        return super().post(path, *args, **kwargs)
 
 
 @override_settings(
@@ -15,6 +25,7 @@ from .models import CampaignBrief
     STORAGES=settings.STORAGES | {"staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}},
 )
 class CampaignWorkflowTests(TestCase):
+    client_class = HTTPSClient
     fixtures = ["example_marketing_draft.json"]
 
     @classmethod
