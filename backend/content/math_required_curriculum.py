@@ -13,7 +13,7 @@ import re
 MAX_MANIFEST = 8 * 1024 * 1024
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,99}\Z")
-KINDS = {"policy", "textbook", "exam-paper", "memorandum"}
+KINDS = {"policy", "assessment-guideline", "textbook", "exam-paper", "memorandum"}
 
 
 class CurriculumUnavailable(Exception):
@@ -40,7 +40,7 @@ def _read_manifest(client, bucket, key, digest):
     return json.loads(raw)
 
 
-def required_context(client, *, grade, subject, language, topic):
+def required_context(client, *, grade, subject, language, topic, curriculum="caps"):
     """Return exact-scope reviewed sources and ordered syllabus metadata.
 
     Manifest hashes are deployment-owned configuration, never request input.
@@ -50,7 +50,9 @@ def required_context(client, *, grade, subject, language, topic):
         raise CurriculumUnavailable("Unsupported curriculum scope")
     if language not in {"en", "af"} or (grade < 10 and subject != "mathematics"):
         raise CurriculumUnavailable("Unsupported curriculum scope")
-    scope = f"caps/grade-{grade}/{subject}/{language}"
+    if curriculum not in {"caps", "ieb"}:
+        raise CurriculumUnavailable("Unsupported curriculum")
+    scope = f"{curriculum}/grade-{grade}/{subject}/{language}"
     try:
         bucket = os.environ["AMARIS_MATH_CURRICULUM_BUCKET"].strip()
         hashes = json.loads(os.environ["AMARIS_MATH_CURRICULUM_MANIFEST_HASHES"])
@@ -88,11 +90,13 @@ def required_context(client, *, grade, subject, language, topic):
         if not isinstance(refs, list) or not 2 <= len(refs) <= 12:
             raise CurriculumUnavailable("No approved references")
         required = {"policy", "textbook"}
+        if curriculum == "ieb" and grade >= 10:
+            required.add("assessment-guideline")
         found, pairs, source_ids, results = set(), {}, set(), []
         for ref in refs:
             kind = ref["kind"]
             key = ref["object_key"]
-            expected = prefix + ("policy/" if kind == "policy" else f"topics/{selected['id']}/{kind}/")
+            expected = prefix + ("policy/" if kind in {"policy", "assessment-guideline"} else f"topics/{selected['id']}/{kind}/")
             if (kind not in KINDS or not isinstance(key, str) or not key.startswith(expected)
                     or any(part in {"", ".", ".."} for part in key.split("/"))
                     or ref["approved_for_ai"] is not True or not HASH.fullmatch(ref["sha256"])
@@ -100,6 +104,8 @@ def required_context(client, *, grade, subject, language, topic):
                     or not all(isinstance(ref[field], str) and 0 < len(ref[field].strip()) <= limit
                                for field, limit in (("title", 240), ("locator", 160), ("rights", 500), ("excerpt", 2200)))):
                 raise CurriculumUnavailable("Unapproved or invalid reference")
+            if curriculum == "ieb" and kind in {"assessment-guideline", "exam-paper", "memorandum"} and ref.get("authority") != "IEB":
+                raise CurriculumUnavailable("IEB-issued evidence required")
             source_ids.add(ref["id"])
             found.add(kind)
             if kind in {"exam-paper", "memorandum"}:
