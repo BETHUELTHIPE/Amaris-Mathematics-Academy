@@ -367,7 +367,7 @@ class MathTutorGenerationView(MathTutorBase):
         token = fields["solution_token"]
         solution = read_solution_token(self.student, token)
         verified = bool(solution.get("activity") and settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)
-        if fields["require_verified_correction"] and not verified:
+        if (fields["require_verified_correction"] or solution.get("activity")) and not verified:
             raise Unavailable("Verified correction videos are temporarily unavailable.")
         if verified:
             from .math_correction_quality import render_available
