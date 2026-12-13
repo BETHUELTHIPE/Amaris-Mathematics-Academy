@@ -1,0 +1,72 @@
+name: Check ECS staging readiness for private marketing drafts
+on:
+  push:
+    branches: [qa/marketing-ecs-preflight-20261213]
+    paths: [.github/workflows/qa-marketing-ecs-preflight.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-marketing-readonly-preflight
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read, actions: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inventory current replicas and rollback settings without changing AWS
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3
+          cluster, service = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          account = boto3.client("sts").get_caller_identity()["Account"]
+          assert account == "110156539003"
+          ecs = boto3.client("ecs")
+          web, = ecs.describe_services(cluster=cluster, services=[service])["services"]
+          assert web["status"] == "ACTIVE" and web["serviceName"] == service
+          assert (web["runningCount"], web["desiredCount"], web["pendingCount"]) == (2,2,0)
+          defn = ecs.describe_task_definition(taskDefinition=web["taskDefinition"],include=["TAGS"])
+          assert "staging" in defn["taskDefinition"]["family"]
+          td = defn["taskDefinition"]
+          rows = ecs.describe_tasks(cluster=cluster, tasks=ecs.list_tasks(cluster=cluster,serviceName=service)["taskArns"])["tasks"]
+          assert len(rows)==2 and all(row["taskDefinitionArn"]==td["taskDefinitionArn"] for row in rows)
+          print("Staging task revision", td["family"], td["revision"])
+          for row in rows:
+              assert row["lastStatus"] == "RUNNING"
+              print("Backend image digest", next(c["imageDigest"] for c in row["containers"] if c["name"] == "backend"))
+          print("Relevant fixed-string source tags", [(j["key"],j["value"]) for j in defn.get("tags",[]) if j["key"].lower() in ("commit","git-sha","source-revision","image-revision")])
+          cfg=web["deploymentConfiguration"]
+          print("Deployment controller", web["deploymentController"]["type"], "strategy", cfg.get("strategy"),
+                "rollback alarm configured", cfg.get("alarms",{}).get("rollback"), "bake minutes", cfg.get("bakeTimeInMinutes"))
+          hosts = ecs.list_container_instances(cluster=cluster,status="ACTIVE")["containerInstanceArns"]
+          for h in ecs.describe_container_instances(cluster=cluster,containerInstances=hosts)["containerInstances"]:
+              print("Active host resource headroom", {r["name"]:r["integerValue"] for r in h["remainingResources"] if r["name"] in ("CPU","MEMORY")}, "agent connected", h["agentConnected"])
+          print("No AWS writes executed")
+          PY
