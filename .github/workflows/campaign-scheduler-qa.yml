@@ -120,3 +120,23 @@ jobs:
           print("role ARNs verified staging-only by name:", all("staging" in task[x].split("/")[-1] for x in ("taskRoleArn","executionRoleArn")))
           print("backend uses immutable ECR digest:", "@sha256:" in web["image"])
           '
+      - name: Locate protected staging settings without retrieving secret values
+        run: |
+          set -euo pipefail
+          TD=$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)
+          aws ecs describe-task-definition --task-definition "$TD" --query 'taskDefinition' --output json | python -c '
+          import json, sys
+          task=json.load(sys.stdin)
+          web, = [c for c in task["containerDefinitions"] if c["name"]=="backend"]
+          print("backend relevant environment variable names:", sorted(x["name"] for x in web.get("environment",[]) if any(y in x["name"] for y in ("DB","DATABASE","SECRET_KEY","SUPABASE"))))
+          print("backend environment file count:", len(web.get("environmentFiles",[])))
+          print("backend secret variable names:", sorted(x["name"] for x in web.get("secrets",[])))
+          print("task volume names:", [x["name"] for x in task.get("volumes",[])])
+          '
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless \
+            --query 'services[0].networkConfiguration.awsvpcConfiguration.{public:assignPublicIp,subnets:length(subnets),groups:length(securityGroups)}' --output json
+          if aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/amaris/staging/ --output json >"$RUNNER_TEMP/staging-parameter-index" 2>/dev/null; then
+            python -c 'import json,sys; data=json.load(open(sys.argv[1])); print("Staging encrypted DB or signing references:",[(s["Name"],s["Type"]) for s in data["Parameters"] if s["Type"]=="SecureString" and any(x in s["Name"].lower() for x in ("postgres","database","supabase","django","secret-key"))])' "$RUNNER_TEMP/staging-parameter-index"
+          else
+            echo 'Staging Parameter Store names are not listable by this identity.'
+          fi
