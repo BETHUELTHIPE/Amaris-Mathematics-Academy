@@ -82,64 +82,15 @@ jobs:
                         [(x["name"],x["lastStatus"],x.get("healthStatus"),
                           [m for m in ("pull","authentication","not found","timed out","failed","status","permission","create","cannot","missing","unable")
                            if m in (x.get("reason") or "").lower()]) for x in t["containers"]])
-          import time
-          from datetime import datetime,timezone,timedelta
-          ssm = boto3.client("ssm")
-          instances=ecs.list_container_instances(cluster=c)["containerInstanceArns"]
-          active=ecs.describe_container_instances(cluster=c,containerInstances=instances)["containerInstances"]
-          hosts=[x["ec2InstanceId"] for x in active if x["status"]=="ACTIVE" and x["agentConnected"]]
-          diag=r"""
-          python3 - <<'HOST'
-          import json,subprocess,re
-          names=subprocess.run(["docker","ps","-aq","--filter","label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web",
-                                  "--filter","label=com.amazonaws.ecs.task-definition-version=57"],capture_output=True,text=True,check=True).stdout.split()
-          for name in names[:10]:
-              config=json.loads(subprocess.check_output(["docker","inspect",name],text=True))[0]
-              state=config["State"]
-              labels=config["Config"]["Labels"]
-              role=labels.get("com.amazonaws.ecs.container-name","unknown")
-              arn=labels.get("com.amazonaws.ecs.task-arn","")
-              if role=="backend" and re.fullmatch(r"arn:aws:ecs:eu-north-1:[0-9]{12}:task/amaris-ecs-staging/[a-f0-9]{32}",arn):
-                  print("ASSISTANT_CANDIDATE_TASK_ARN",arn)
-              if role=="backend" and state["Running"] and config["Config"]["Image"].endswith("@sha256:2bbed1000f119455446b079ca219b701cd80453308c8f05c9e82e86906f491c2"):
-                  print("ASSISTANT_DATABASE_BINDING_PRESENT",any(k.startswith("AMARIS_ASSISTANT_DATABASE_URL=") for k in config["Config"]["Env"]))
-              result=subprocess.run(["docker","logs","--tail","90",name],capture_output=True,text=True)
-              log=(result.stdout+result.stderr+str(state.get("Health",{}))+str(state.get("Error",""))).lower()
-              safe={term for term in ("operationalerror","ssl","certificate","accessdenied","permission denied","importerror",
-                     "modulenotfounderror","gunicorn","health/ready","http 500","http 503","error","fatal",
-                     "unhealthy","connection refused","could not","exec format","worker failed to boot","systemcheckerror",
-                     "bad request","unrecognized","out of memory","not found","duplicate","disallowedhost")
-                    if term in log}
-              print("CANDIDATE_CONTAINER_STATE",role,state.get("Status"),state.get("ExitCode"),state.get("OOMKilled"),
-                    state.get("Health",{}).get("Status"),[
-                       (x.get("ExitCode"), str(x.get("Output",""))[:0]) for x in state.get("Health",{}).get("Log",[])
-                    ], sorted(safe))
-          print("STOPPED_ASSISTANT_CANDIDATE_CONTAINERS_FOUND",len(names))
-          HOST
-          """
-          if hosts:
-              run=ssm.send_command(InstanceIds=hosts,DocumentName="AWS-RunShellScript",TimeoutSeconds=36,
-                   Comment="Read stopped staging Assistant candidate status without changing services",
-                   Parameters={"commands":[diag],"executionTimeout":["20"]})["Command"]["CommandId"]
-              for host in hosts:
-                  for _ in range(12):
-                      try:
-                          result=ssm.get_command_invocation(CommandId=run,InstanceId=host)
-                      except ssm.exceptions.InvocationDoesNotExist:
-                          time.sleep(2)
-                          continue
-                      if result["Status"] not in {"InProgress","Pending","Delayed"}:
-                          print("HOST_DIAGNOSTIC_STATE",result["Status"])
-                          for line in result.get("StandardOutputContent","").splitlines():
-                              if line.startswith(("CANDIDATE_CONTAINER_STATE ","STOPPED_ASSISTANT_CANDIDATE_CONTAINERS_FOUND ")):
-                                  print(line)
-                          break
-                      time.sleep(2)
-          cw=boto3.client("cloudwatch")
-          for s in rows:
-              if s["serviceName"]!=names[0]:continue
-              for alarm in s["deploymentConfiguration"].get("alarms",{}).get("alarmNames",[]):
-                  changes=cw.describe_alarm_history(AlarmName=alarm,HistoryItemType="StateUpdate",
-                        StartDate=datetime.now(timezone.utc)-timedelta(minutes=30),MaxRecords=10)["AlarmHistoryItems"]
-                  print("ROLLBACK_ALARM_RECENT_STATES",[(x["Timestamp"],x["HistorySummary"].split()[-1]) for x in changes])
+          from datetime import datetime, timezone, timedelta
+          ssm=boto3.client("ssm")
+          newer=datetime(2026,12,13,5,52,45,tzinfo=timezone.utc)
+          calls=[cmd for page in ssm.get_paginator("list_commands").paginate(
+              Filters=[{"key":"InvokedAfter","value":newer.isoformat()}]) for cmd in page["Commands"]
+              if cmd.get("Comment")=="Validate staging Assistant TLS and rollback-safe synthetic chat before enabling traffic"]
+          for command in calls[:7]:
+              for result in ssm.list_command_invocations(CommandId=command["CommandId"])["CommandInvocations"]:
+                  state=ssm.get_command_invocation(CommandId=command["CommandId"],InstanceId=result["InstanceId"])
+                  print("RETRIED_STAGING_GATE", state["Status"],
+                        "PASS_ASSISTANT_TLS_AND_PRIVATE_ROLLBACK_SAFE_HISTORY" in state.get("StandardOutputContent",""))
           PY
