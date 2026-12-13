@@ -2,6 +2,7 @@ const base = "/dashboard/ai-math-tutor/vault";
 
 export const grades = [
   ...[7, 8, 9, 10, 11, 12].map(n => [`grade-${n}`, `Grade ${n}`]),
+  ...[2, 3, 4].map(n => [`ncv-level-${n}`, `NC(V) Level ${n}`]),
   ["tvet", "TVET"], ["university", "University"], ["other", "Other level"],
 ];
 
