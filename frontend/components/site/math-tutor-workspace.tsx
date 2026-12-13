@@ -6,6 +6,9 @@ import { MathActivityPanel } from "@/components/site/math-activity-panel";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
+import { MathVideoProgress } from "@/components/site/math-video-progress";
+import { activityIdPattern, correctionActiveStages, ownedActivityProgress, serverCorrectionProgress,
+  waitWithAbort, videoWaitLimitMs, type VideoProgressState } from "@/lib/math-video-progress";
 import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/math-tutor-vault";
 
 type Reference = { edition: string; title: string; url: string; license_url: string; section: string };
@@ -55,6 +58,7 @@ function problemError(status: number, payload: Record<string, unknown>) {
 
 type Quota = { limit: number; remaining: number; resetAt: string | null };
 type Attempt = { key: string; generationId?: string; recording?: { blob: Blob; extension: string } };
+type CorrectionContext = { id: string; topic: string };
 
 export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, saved, initialOffset, owner }: {
   canPractise?: boolean;
@@ -75,8 +79,12 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   const [source, setSource] = useState<VaultItem | null>(null);
   const [grade, setGrade] = useState("");
   const [topic, setTopic] = useState("");
-  const [video, setVideo] = useState<VaultItem | null>(null);
+  const [video, setVideo] = useState<Pick<VaultItem, "id" | "topic"> | null>(null);
   const [videoRevision, setVideoRevision] = useState(0);
+  const [videoProgress, setVideoProgress] = useState<VideoProgressState | null>(null);
+  const [correction, setCorrection] = useState<CorrectionContext | null>(null);
+  const [correctionWatch, setCorrectionWatch] = useState<CorrectionContext | null>(null);
+  const [correctionAssetId, setCorrectionAssetId] = useState<string | null>(null);
   const [quota, setQuota] = useState(initialQuota);
   const [canRetry, setCanRetry] = useState(false);
   const attempt = useRef<Attempt | null>(null);
@@ -88,8 +96,10 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         const response = await fetch("/dashboard/ai-math-tutor/generation", { cache: "no-store" });
         if (!response.ok) return;
         const data = await response.json() as { videos_limit: number; videos_remaining: number; videos_reset_at: string };
-        attempt.current = null;
-        setCanRetry(false);
+        if (!action.current) {
+          attempt.current = null;
+          setCanRetry(false);
+        }
         setQuota({ limit: data.videos_limit, remaining: data.videos_remaining, resetAt: data.videos_reset_at });
       } catch { /* The server will still enforce the cap and a refresh can retry. */ }
     };
@@ -105,6 +115,68 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   useEffect(() => { workspace.current?.setAttribute("data-ready", "true"); }, []);
   useEffect(() => () => action.current?.abort(), []);
 
+  useEffect(() => {
+    if (!correctionWatch) return;
+    const { id } = correctionWatch;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let unreliable = 0;
+    // Poll only while the owner is viewing this activity. Leaving the page
+    // closes this watcher, not the separate server-side render.
+    const deadline = Date.now() + 4 * 60_000;
+    const pause = () => {
+      if (controller.signal.aborted) return;
+      setVideoProgress({ stage: "tracking_paused" });
+      setCorrectionWatch(null);
+    };
+    const poll = async () => {
+      if (controller.signal.aborted) return;
+      if (Date.now() >= deadline) { pause(); return; }
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+        const response = await fetch("/dashboard/ai-math-tutor/activities", { cache: "no-store", signal });
+        if ([401, 403, 404].includes(response.status)) { pause(); return; }
+        if (!response.ok) throw new Error("Progress temporarily unavailable");
+        const progress = ownedActivityProgress(await response.json(), id);
+        if (controller.signal.aborted) return;
+        if (!progress || (progress.stage === "ready" && !progress.assetId)) throw new Error("No confirmed video status");
+        unreliable = 0;
+        setVideoProgress({ stage: progress.stage });
+        if (progress.stage === "ready") {
+          setCorrectionAssetId(progress.assetId);
+          // Keep previously paged files; only add the exact newly verified
+          // asset if it is present on the first private vault page.
+          try {
+            const library = await fetch("/dashboard/ai-math-tutor/vault", { cache: "no-store",
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) });
+            if (library.ok && !controller.signal.aborted) {
+              const data = await library.json() as { items?: VaultItem[] };
+              const item = Array.isArray(data.items) ? data.items.find(entry => entry.kind === "lesson" && entry.id === progress.assetId) : null;
+              if (item && !controller.signal.aborted) setArchive(old => [item, ...old.filter(entry => entry.id !== item.id)]);
+            }
+          } catch { /* The authorized exact asset can still be watched. */ }
+        }
+        if (["ready", "failed", "interrupted"].includes(progress.stage)) {
+          if (!controller.signal.aborted) {
+            setVideoRevision(current => current + 1);
+            setCorrectionWatch(null);
+          }
+          return;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        unreliable++;
+        if (unreliable >= 3) { pause(); return; }
+      }
+      timer = window.setTimeout(() => void poll(), 4_000);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [correctionWatch]);
+
   async function solve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (action.current) return;
@@ -118,7 +190,8 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
     const controller = new AbortController();
     action.current = controller;
     attempt.current = null; setCanRetry(false);
-    setBusy("solve"); setAnswer(null); setVideo(null); setError("");
+    setBusy("solve"); setAnswer(null); setVideo(null); setVideoProgress(null); setError("");
+    setCorrection(null); setCorrectionWatch(null); setCorrectionAssetId(null);
     try {
       let asset = source;
       if (selectedFile && !asset) {
@@ -154,29 +227,32 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   }
 
   async function makeVideo() {
-    if (action.current || !answer?.steps || !answer.solution_token) return;
+    if (action.current || correctionWatch || !answer?.steps?.length || !answer.solution_token || videoProgress?.stage === "ready") return;
+    if (answer.corrections && (!correction || !activityIdPattern.test(correction.id))) return;
     const controller = new AbortController();
     action.current = controller;
-    setBusy("video"); setError(""); setVideo(null);
+    setBusy("video"); setError(""); setVideo(null); setVideoProgress({ stage: "requesting" });
+    const limit = window.setTimeout(() => controller.abort(new DOMException("Video deadline exceeded", "TimeoutError")),
+      answer.corrections ? 25_000 : videoWaitLimitMs(answer.steps.length));
     let audio: AudioContext | undefined;
     try {
       let current = attempt.current ?? { key: crypto.randomUUID() };
-      if (!current.recording) {
+      if (!answer.corrections && !current.recording) {
         if (!supportedWhiteboardFormat()) throw new Error("This browser can’t make a lesson video. Try a current Chrome or Edge browser.");
         // Start audio while the browser still recognizes the user's click.
         audio = new AudioContext();
-        await audio.resume();
+        await waitWithAbort(audio.resume(), controller.signal);
       }
       attempt.current = current;
       setCanRetry(true);
       if (!current.generationId) {
-        setNotice("Checking today’s lesson allowance…");
+        setVideoProgress({ stage: "requesting" });
         const response = await fetch("/dashboard/ai-math-tutor/generation", { method: "POST", cache: "no-store", signal: controller.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ attempt: current.key, solution_token: answer.solution_token }),
         });
         const payload = await response.json() as {
-          detail?: string; generation_id?: string; videos_limit?: number; videos_remaining?: number; videos_reset_at?: string;
+          detail?: string; generation_id?: string; mode?: string; videos_limit?: number; videos_remaining?: number; videos_reset_at?: string;
         };
         if (!response.ok || !payload.generation_id) {
           if (response.status === 429 || response.status === 403) {
@@ -186,31 +262,56 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
           if (response.status === 429) setQuota(old => ({ ...old, remaining: 0 }));
           throw new Error(payload.detail || "Could not start this lesson. Try again.");
         }
-        if (answer.corrections) setVideoRevision(value => value + 1);
-        current = { ...current, generationId: payload.generation_id };
-        attempt.current = current;
         setQuota({ limit: payload.videos_limit ?? quota.limit,
           remaining: payload.videos_remaining ?? quota.remaining, resetAt: payload.videos_reset_at ?? quota.resetAt });
+        if (answer.corrections) {
+          if (payload.mode !== "verified_correction" || !activityIdPattern.test(payload.generation_id) || !correction) {
+            // Do not fall back to client-generated videos for assessed work.
+            attempt.current = null;
+            setCanRetry(false);
+            throw new Error("Verified correction videos are not available right now. Your written corrections are still available.");
+          }
+          attempt.current = null;
+          setCanRetry(false);
+          setCorrectionAssetId(null);
+          setVideoProgress({ stage: "checking_status" });
+          setCorrectionWatch({ ...correction });
+          setVideoRevision(value => value + 1);
+          return;
+        }
+        current = { ...current, generationId: payload.generation_id };
+        attempt.current = current;
       }
+      if (answer.corrections) throw new Error("Reopen the written corrections before checking this video.");
       const generationId = current.generationId;
       if (!generationId) throw new Error("Missing lesson attempt. Please try again.");
       const result = current.recording ?? await createWhiteboardVideo(
-        answer.steps, answer.solution_token, generationId, setNotice, controller.signal, audio,
+        answer.steps, answer.solution_token, generationId, () => undefined, controller.signal, audio, setVideoProgress,
       );
       attempt.current = { ...current, recording: result };
+      setVideoProgress({ stage: "uploading", bytes: 0, total: result.blob.size });
       const item = await uploadVaultFile(result.blob, { kind: "lesson", grade, topic: topic.trim(),
         mime: result.extension === "mp4" ? "video/mp4" : "video/webm", solution_token: answer.solution_token,
         generation_id: generationId },
-        controller.signal, setNotice);
+        controller.signal, () => undefined,
+        (phase, bytes, total) => setVideoProgress(phase === "publishing" ? { stage: "finalizing" } : { stage: "uploading", bytes, total }));
+      setVideoProgress({ stage: "ready" });
       attempt.current = null;
       setCanRetry(false);
       setArchive(old => [item, ...old.filter(entry => entry.id !== item.id)]);
       setVideo(item);
-      if (answer.corrections) setVideoRevision(current => current + 1);
+      // Class correction assets are opened only from authenticated server status.
     } catch (caught) {
-      if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "The lesson video is unavailable.");
+      const timedOut = controller.signal.aborted && controller.signal.reason?.name === "TimeoutError";
+      if (!controller.signal.aborted || timedOut) {
+        setVideoProgress({ stage: "failed" });
+        setError(timedOut
+          ? "This lesson took too long to finish. Try again or check My Maths Library first."
+          : caught instanceof Error ? caught.message : "The lesson video is unavailable.");
+      }
     } finally {
-      if (audio && audio.state !== "closed") await audio.close().catch(() => undefined);
+      window.clearTimeout(limit);
+      if (audio && audio.state !== "closed") void audio.close().catch(() => undefined);
       action.current = null; setBusy(null); setNotice("");
     }
   }
@@ -296,6 +397,12 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
     {canPractise && <MathActivityPanel videoRevision={videoRevision} onExplain={canNarrate ? (item, result) => {
       if (action.current) return;
       attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
+      const target = { id: item.id, topic: item.topic };
+      const previous = serverCorrectionProgress(result.activity?.workflow ?? item.workflow);
+      setCorrection(target);
+      setCorrectionAssetId(previous?.assetId ?? null);
+      setVideoProgress(previous ? { stage: previous.stage } : null);
+      setCorrectionWatch(previous && correctionActiveStages.has(previous.stage === "interrupted" ? "expired" : previous.stage) ? target : null);
       setGrade(item.track.startsWith("caps") ? "grade-" + item.level : "tvet");
       setTopic(item.topic);
       setAnswer({ status: "solved", corrections: true, question: "Let’s clear up these mistakes",
@@ -332,13 +439,26 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       {canNarrate && answer.solution_token && <section aria-labelledby="math-video-title" className="mt-6 border-t border-[#dce4ef] pt-5">
         <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">03 · Whiteboard lesson</p>
         <h3 id="math-video-title" className="mt-2 text-xl font-bold">Watch these same steps explained</h3>
-        <p className="my-3 text-sm text-[#455775]">The voice is AI-generated. Your written steps above are the lesson transcript. The video is saved to your private library and is available for signed-in playback only.</p>
+        <p className="my-3 text-sm text-[#455775]">{answer.corrections
+          ? "This lesson is based on your marked class activity. You can leave this page while it is prepared. Only you can watch it from your signed-in account."
+          : "The voice is AI-generated. Your written steps above are the lesson transcript. Keep this tab open while the video is recorded and saved to your private library."}</p>
         <p className="mb-3 text-sm font-semibold text-[#0b2347]" aria-live="polite">
           {quota.remaining} of {quota.limit} new video lessons left today. Resets at midnight South African time.
         </p>
-        <button className={button} type="button" disabled={Boolean(busy) || (quota.remaining === 0 && !canRetry)} onClick={makeVideo}>
-          {canRetry ? "Retry this lesson" : quota.remaining === 0 ? "Daily video limit reached" : "Create and save narrated lesson"}
-        </button>
+        {videoProgress?.stage === "ready" && correction && correctionAssetId && <button className={button} type="button"
+          onClick={() => setVideo({ id: correctionAssetId, topic: correction.topic })}>Watch this correction video privately</button>}
+        {videoProgress?.stage === "tracking_paused" && correction && <button className={button} type="button" onClick={() => {
+          setVideoProgress({ stage: "checking_status" });
+          setCorrectionWatch({ ...correction });
+        }}>Check video progress</button>}
+        {!["ready", "tracking_paused"].includes(videoProgress?.stage ?? "") && <button className={button} type="button"
+          disabled={Boolean(busy || correctionWatch) || (quota.remaining === 0 && !canRetry)} onClick={makeVideo}>
+          {busy === "video" || correctionWatch ? "Creating your video…" : canRetry ? "Retry this lesson"
+            : quota.remaining === 0 ? "Daily video limit reached"
+            : videoProgress?.stage === "interrupted" || (answer.corrections && videoProgress?.stage === "failed")
+              ? "Start another video (uses a lesson)" : "Create and save narrated lesson"}
+        </button>}
+        {videoProgress && <MathVideoProgress value={videoProgress} />}
       </section>}
     </section>}
     <section aria-labelledby="private-math-library" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6">

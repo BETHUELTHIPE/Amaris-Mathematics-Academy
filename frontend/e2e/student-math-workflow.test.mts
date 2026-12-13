@@ -55,7 +55,10 @@ test("opened feedback completes on-time work even when the optional video is not
 test("request, available video, partial watch and finished watch are different evidence", () => {
   const request = { ...pending, correction_video_requested: true };
   const final = { status: "final", corrections_at: timestamp, earned_marks: 3 } as const;
-  assert.equal(classJourney(item(request, final), true)[5].state, "current");
+  assert.equal(classJourney(item(request, final), true)[5].state, "optional");
+  assert.match(classJourney(item(request, final), true)[5].message, /isn’t confirmed/);
+  const queued = { ...request, correction_video_status: "queued" as const };
+  assert.equal(classJourney(item(queued, final), true)[5].state, "current");
   assert.equal(classJourney(item(request, final), true)[7].state, "optional");
   const ready = { ...request, correction_video_ready: true };
   assert.equal(classJourney(item(ready, final), true)[7].state, "current");

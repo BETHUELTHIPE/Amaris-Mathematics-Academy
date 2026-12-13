@@ -33,7 +33,7 @@ type TopicMark = {
 type TopicProgress = { days: number; topics: TopicMark[] };
 type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string; progress?: TopicProgress };
 type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[] };
-type Corrections = { mistakes: Mistake[]; solution_token: string | null };
+type Corrections = { mistakes: Mistake[]; solution_token: string | null; activity?: Item };
 const held = (item: Item) => item.review?.status === "pending" || item.review?.status === "voided";
 
 async function call<T>(suffix = "", body?: Record<string, string>): Promise<T> {
@@ -269,7 +269,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
   function openCorrections(item: Item) {
     return run(async () => {
       const result = await call<Corrections>("/corrections", { activity: item.id });
-      setMarked(previous => previous?.id === item.id ? previous : item); setCorrections(result);
+      setMarked(previous => result.activity?.id === item.id ? result.activity : previous?.id === item.id ? previous : item); setCorrections(result);
       setFeedback("Your feedback is ready below.");
       await refresh();
     }, "Opening your corrections…");
