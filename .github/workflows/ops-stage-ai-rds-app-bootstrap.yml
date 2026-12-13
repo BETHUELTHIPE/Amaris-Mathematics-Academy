@@ -1,0 +1,353 @@
+name: Set up the approved empty AI Tutor staging database
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-ai-rds-app-bootstrap.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-app-rds-bootstrap
+  cancel-in-progress: false
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    concurrency: {group: amaris-airflow-staging-metadata, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Install signed AWS Session Manager tooling in the disposable runner
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/amaris-app-db"
+          mkdir -p "$work/gpg"
+          cd "$work"
+          export GNUPGHOME="$work/gpg"
+          cat > signer.asc <<'KEY'
+          -----BEGIN PGP PUBLIC KEY BLOCK-----
+          
+          mFIEZ5ERQxMIKoZIzj0DAQcCAwQjuZy+IjFoYg57sLTGhF3aZLBaGpzB+gY6j7Ix
+          P7NqbpXyjVj8a+dy79gSd64OEaMxUb7vw/jug+CfRXwVGRMNtIBBV1MgU1NNIFNl
+          c3Npb24gTWFuYWdlciA8c2Vzc2lvbi1tYW5hZ2VyLXBsdWdpbi1zaWduZXJAYW1h
+          em9uLmNvbT4gKEFXUyBTeXN0ZW1zIE1hbmFnZXIgU2Vzc2lvbiBNYW5hZ2VyIFBs
+          dWdpbiBMaW51eCBTaWduZXIgS2V5KYkBAAQQEwgAqAUCZ5ERQ4EcQVdTIFNTTSBT
+          ZXNzaW9uIE1hbmFnZXIgPHNlc3Npb24tbWFuYWdlci1wbHVnaW4tc2lnbmVyQGFt
+          YXpvbi5jb20+IChBV1MgU3lzdGVtcyBNYW5hZ2VyIFNlc3Npb24gTWFuYWdlciBQ
+          bHVnaW4gTGludXggU2lnbmVyIEtleSkWIQR5WWNxJM4JOtUB1HosTUr/b2dX7gIe
+          AwIbAwIVCAAKCRAsTUr/b2dX7rO1AQCa1kig3lQ78W/QHGU76uHx3XAyv0tfpE9U
+          oQBCIwFLSgEA3PDHt3lZ+s6m9JLGJsy+Cp5ZFzpiF6RgluR/2gA861M=
+          =2DQm
+          -----END PGP PUBLIC KEY BLOCK-----
+          KEY
+          gpg --batch --import signer.asc
+          fingerprint="$(gpg --batch --with-colons --fingerprint 2C4D4AFF6F6757EE | awk -F: '$1=="fpr" {print $10;exit}')"
+          test "$fingerprint" = '7959637124CE093AD501D47A2C4D4AFF6F6757EE'
+          base='https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb'
+          curl -fsS --connect-timeout 8 --max-time 30 "$base" -o plugin.deb
+          curl -fsS --connect-timeout 8 --max-time 15 "$base.sig" -o plugin.sig
+          gpg --batch --verify plugin.sig plugin.deb
+          sudo dpkg -i plugin.deb
+          python -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install --quiet 'boto3==1.44.22' 'psycopg[binary]==3.3.4'
+          curl -fsS --connect-timeout 8 --max-time 20 https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem -o "$work/rds.pem"
+      - name: Provision the dedicated empty staging application PostgreSQL database
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/amaris-app-db"
+          cd "$work"
+          "$work/venv/bin/python" -u - <<'PY'
+          """Bootstrap only the empty Amaris staging application DB. No ECS or SG modifications."""
+          import contextlib
+          import hashlib
+          import json
+          import os
+          import re
+          import secrets
+          import shlex
+          import signal
+          import subprocess
+          import tempfile
+          import time
+          from urllib.parse import urlsplit
+          
+          import boto3
+          import psycopg
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          from psycopg import sql
+          
+          REGION = "eu-north-1"
+          ACCOUNT = "110156539003"
+          DB_ID = "amaris-staging-postgres-secondary"
+          DB = "amaris_app_staging"
+          RUNNER_ROLE = "amaris_app_staging"
+          OWNER = "amaris_app_staging_migrator"
+          STEM = "/amaris/staging/app-postgres/rds/"
+          CLUSTER = "amaris-ecs-staging"
+          
+          RELAY = r"""
+          import ctypes, os, select, signal, socket, sys
+          pid, port, target = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+          signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+          with socket.socket() as server:
+              server.bind(("127.0.0.1", port))
+              server.listen(2)
+              with os.fdopen(os.open(f"/proc/{pid}/ns/net", os.O_RDONLY)) as netns:
+                  while True:
+                      client, _ = server.accept()
+                      if os.fork():
+                          client.close()
+                          continue
+                      try:
+                          server.close()
+                          if ctypes.CDLL(None, use_errno=True).setns(netns.fileno(), 0) != 0:
+                              raise OSError("network namespace not available")
+                          with client, socket.create_connection((target, 5432), timeout=7) as upstream:
+                              client.settimeout(8)
+                              upstream.settimeout(8)
+                              while True:
+                                  readers, _, _ = select.select((client, upstream), (), (), 40)
+                                  if not readers:
+                                      break
+                                  stop=False
+                                  for src in readers:
+                                      data=src.recv(65536)
+                                      if not data:
+                                          stop=True
+                                          break
+                                      (upstream if src is client else client).sendall(data)
+                                  if stop:
+                                      break
+                      except OSError:
+                          pass
+                      finally:
+                          os._exit(0)
+          """
+          
+          gate = "AWS staging identity"
+          
+          def service(name):
+              return boto3.client(name, region_name=REGION, config=Config(
+                  connect_timeout=5, read_timeout=12, retries={"max_attempts": 1}
+              ))
+          
+          def only(rows):
+              row, = rows
+              return row
+          
+          def poll_command(ssm, instance, command, marker):
+              result = ssm.send_command(InstanceIds=[instance], DocumentName="AWS-RunShellScript", TimeoutSeconds=40,
+                                        Parameters={"commands":[command],"executionTimeout":["25"]},
+                                        Comment="Amaris approved staging application database private local tunnel")
+              cid = result["Command"]["CommandId"]
+              for _ in range(18):
+                  try:
+                      answer = ssm.get_command_invocation(CommandId=cid, InstanceId=instance)
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(1)
+                      continue
+                  if answer["Status"] in {"Pending", "InProgress", "Delayed"}:
+                      time.sleep(1)
+                      continue
+                  assert answer["Status"] == "Success" and marker in answer.get("StandardOutputContent", ""), "Private relay operation failed"
+                  return
+              raise TimeoutError("Private relay operation timed out")
+          
+          def setup(root, as_role, smm, endpoint):
+              # Only catalog entries for the two approved roles and the dedicated database are inspected.
+              found = root.execute("select rolname,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls from pg_roles where rolname=any(%s)",([RUNNER_ROLE,OWNER],)).fetchall()
+              owner_row = root.execute("select pg_get_userbyid(datdba) from pg_database where datname=%s",(DB,)).fetchone()
+              secrets_by_role={}
+              paths={RUNNER_ROLE:STEM+"runtime", OWNER:STEM+"migrator"}
+              for role,name in paths.items():
+                  try:
+                      v=smm.get_parameter(Name=name,WithDecryption=True)["Parameter"]
+                      assert v["Type"]=="SecureString"
+                      parsed=urlsplit(v["Value"])
+                      assert (parsed.scheme,parsed.username,parsed.hostname,parsed.port,parsed.path,parsed.query,parsed.fragment)==(
+                          "postgresql",role,endpoint,5432,"/"+DB,"","")
+                      assert re.fullmatch(r"[A-Za-z0-9_-]{40,80}",parsed.password or "")
+                      secrets_by_role[role]=parsed.password
+                  except smm.exceptions.ParameterNotFound:
+                      pass
+          
+              if not found and owner_row is None and not secrets_by_role:
+                  # Store both fresh credentials before any SQL changes. Never overwrite or rotate.
+                  for role,name in paths.items():
+                      password=secrets.token_urlsafe(39)
+                      smm.put_parameter(Name=name,Value=f"postgresql://{role}:{password}@{endpoint}:5432/{DB}",
+                                        Type="SecureString",Tier="Standard",Overwrite=False,
+                                        Description="Amaris isolated staging application database credential")
+                      secrets_by_role[role]=password
+                  assert set(secrets_by_role)=={RUNNER_ROLE,OWNER}
+                  with root.transaction():
+                      for role in (RUNNER_ROLE, OWNER):
+                          # Only the SCRAM verifier, not the password, is passed through SQL.
+                          verifier=root.pgconn.encrypt_password(secrets_by_role[role].encode(),role.encode(),b"scram-sha-256").decode()
+                          assert verifier.startswith("SCRAM-SHA-256$")
+                          root.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}")
+                                       .format(sql.Identifier(role),sql.Literal(verifier)))
+                  admin=root.info.user
+                  before=root.execute("select pg_has_role(current_user,%s,'SET')",(OWNER,)).fetchone()[0]
+                  try:
+                      if not before:
+                          root.execute(sql.SQL("GRANT {} TO {} WITH SET TRUE").format(sql.Identifier(OWNER),sql.Identifier(admin)))
+                      # Prevent any default PUBLIC access window before ACL bootstrap.
+                      root.execute(sql.SQL("CREATE DATABASE {} OWNER {} ALLOW_CONNECTIONS false").format(sql.Identifier(DB),sql.Identifier(OWNER)))
+                      root.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(OWNER)))
+                      try:
+                          with root.transaction():
+                              root.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(DB)))
+                              root.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(DB),sql.Identifier(RUNNER_ROLE)))
+                              root.execute(sql.SQL("ALTER DATABASE {} WITH ALLOW_CONNECTIONS true").format(sql.Identifier(DB)))
+                      finally:
+                          root.execute("RESET ROLE")
+                  finally:
+                      if not before:
+                          root.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(OWNER),sql.Identifier(admin)))
+                  with as_role(OWNER,secrets_by_role[OWNER]) as migrate:
+                      migrate.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+                      migrate.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(RUNNER_ROLE)))
+                      migrate.execute(sql.SQL("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO {}")
+                                      .format(sql.Identifier(RUNNER_ROLE)))
+                      migrate.execute(sql.SQL("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO {}")
+                                      .format(sql.Identifier(RUNNER_ROLE)))
+                  print("DEDICATED_EMPTY_DATABASE_AND_TWO_RESTRICTED_ROLES_CREATED")
+              else:
+                  assert owner_row==(OWNER,), "Unexpected pre-existing database ownership"
+                  assert set(secrets_by_role)=={RUNNER_ROLE,OWNER} and len(found)==2, "Existing incomplete setup; do not reset credentials"
+                  assert all(row[1] and not any(row[2:]) for row in found), "Existing roles do not match restrictions"
+                  print("EXISTING_DEDICATED_DATABASE_AND_ROLES_FOUND_VERIFY_ONLY")
+              with as_role(RUNNER_ROLE,secrets_by_role[RUNNER_ROLE]) as app:
+                  row=app.execute("select current_database(),current_user,has_schema_privilege('public','USAGE'),has_schema_privilege('public','CREATE'),(select ssl from pg_stat_ssl where pid=pg_backend_pid())").fetchone()
+                  assert row==(DB,RUNNER_ROLE,True,False,True), "Runtime role is not correctly restricted"
+                  assert not app.execute("select exists(select 1 from pg_tables where schemaname='public')").fetchone()[0], "Database is not empty"
+              with as_role(OWNER,secrets_by_role[OWNER]) as migrate:
+                  row=migrate.execute("select current_database(),current_user,has_schema_privilege('public','CREATE'),(select ssl from pg_stat_ssl where pid=pg_backend_pid())").fetchone()
+                  assert row==(DB,OWNER,True,True)
+                  check="amaris_bootstrap_qa_"+secrets.token_hex(6)
+                  with migrate.transaction(force_rollback=True):
+                      migrate.execute(sql.SQL("CREATE TABLE public.{} (id bigint GENERATED ALWAYS AS IDENTITY)").format(sql.Identifier(check)))
+                      assert migrate.execute("select has_table_privilege(%s,%s,'SELECT') and has_table_privilege(%s,%s,'INSERT') and not has_table_privilege(%s,%s,'TRUNCATE')",
+                                           (RUNNER_ROLE,"public."+check,RUNNER_ROLE,"public."+check,RUNNER_ROLE,"public."+check)).fetchone()[0]
+                  assert migrate.execute("select to_regclass(%s) is null",("public."+check,)).fetchone()[0]
+              print("RDS_APP_SSL_AUTHENTICATED_RUNTIME_AND_MIGRATOR_VERIFIED_EMPTY")
+          
+          def main():
+              global gate
+              assert service("sts").get_caller_identity()["Account"]==ACCOUNT
+              ecs,ec2,ssm,sm,rds=(service(n) for n in ("ecs","ec2","ssm","secretsmanager","rds"))
+              db=only(rds.describe_db_instances(DBInstanceIdentifier=DB_ID)["DBInstances"])
+              assert not db["PubliclyAccessible"] and db["StorageEncrypted"] and db["BackupRetentionPeriod"]>=7
+              assert db["Engine"]=="postgres" and db["DBInstanceStatus"]=="available" and db["Endpoint"]["Port"]==5432
+              endpoint=db["Endpoint"]["Address"]
+              assert re.fullmatch(re.escape(DB_ID)+r"\.[a-z0-9-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+              ca=os.path.abspath("rds.pem")
+              with open(ca,"rb") as f:
+                  assert hashlib.sha256(f.read()).hexdigest()=="8d8dc42958c7b9351846609d552b4b38f3b19c92c9d4816b2f814fd148fe18be"
+              master=db["MasterUserSecret"]
+              assert master["SecretStatus"]=="active" and master["SecretArn"].startswith(f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:rds!")
+              gate="verified staging worker only"
+              worker="amaris-staging-singleton-jobs"
+              task_arn=only(ecs.list_tasks(cluster=CLUSTER,serviceName=worker,desiredStatus="RUNNING")["taskArns"])
+              task=only(ecs.describe_tasks(cluster=CLUSTER,tasks=[task_arn])["tasks"])
+              assert task["group"]=="service:"+worker and task["lastStatus"]=="RUNNING"
+              runtime=only([c["runtimeId"] for c in task["containers"] if c["name"]=="celery-worker" and c["lastStatus"]=="RUNNING"])
+              assert re.fullmatch(r"[a-f0-9]{64}",runtime)
+              eni=only([d["value"] for a in task["attachments"] if a.get("type")=="ElasticNetworkInterface" for d in a["details"] if d["name"]=="networkInterfaceId"])
+              net=only(ec2.describe_network_interfaces(NetworkInterfaceIds=[eni])["NetworkInterfaces"])
+              assert net["VpcId"]==db["DBSubnetGroup"]["VpcId"]
+              node=only(ecs.describe_container_instances(cluster=CLUSTER,containerInstances=[task["containerInstanceArn"]])["containerInstances"])
+              assert node["agentConnected"]
+              inst=node["ec2InstanceId"]
+              relay_port=secrets.randbelow(10000)+42000
+              local_port=15442
+              unit="amaris-staging-app-db-qa-"+secrets.token_hex(5)
+              relay_command="\n".join((
+                 "set -eu", "pid=$(docker inspect --format '{{.State.Pid}}' "+shlex.quote(runtime)+")", 'test "$pid" -gt 1',
+                 "systemd-run --quiet --collect --property=RuntimeMaxSec=190 --property=KillMode=control-group --unit="+unit+
+                 " /usr/bin/python3 -c "+shlex.quote(RELAY)+' "$pid" '+str(relay_port)+" "+shlex.quote(endpoint),
+                 "echo PRIVATE_LOCAL_RELAY_CREATED",
+              ))
+              proc=None
+              try:
+                  gate="time-limited loopback relay"
+                  poll_command(ssm,inst,relay_command,"PRIVATE_LOCAL_RELAY_CREATED")
+                  with tempfile.TemporaryFile() as log:
+                      gate="staging SSM port forward"
+                      args={"portNumber":[str(relay_port)],"localPortNumber":[str(local_port)]}
+                      proc=subprocess.Popen(["aws","ssm","start-session","--target",inst,"--document-name","AWS-StartPortForwardingSession",
+                                             "--parameters",json.dumps(args),"--region",REGION],
+                                            stdout=log,stderr=log,start_new_session=True)
+                      for _ in range(15):
+                          if proc.poll() is not None:raise PermissionError("SSM forwarding stopped")
+                          log.seek(0)
+                          if b"Waiting for connections" in log.read():break
+                          time.sleep(1)
+                      else:raise TimeoutError("Private forwarding did not start")
+                      gate="PostgreSQL TLS identity verification"
+                      cmd=["openssl","s_client","-starttls","postgres","-connect",f"127.0.0.1:{local_port}","-servername",endpoint,
+                           "-verify_hostname",endpoint,"-verify_return_error","-CAfile",ca,"-brief"]
+                      for _ in range(3):
+                          try:
+                              tls=subprocess.run(cmd,input=b"",capture_output=True,timeout=10,check=False)
+                              if b"Verification: OK" in tls.stdout+tls.stderr:break
+                          except subprocess.TimeoutExpired:pass
+                          time.sleep(1)
+                      else:raise RuntimeError("RDS TLS identity not verified")
+                      print("PRIVATE_RDS_TLS_HOSTNAME_VERIFIED")
+                      gate="AWS-managed RDS administrator access for bootstrap only"
+                      admin=json.loads(sm.get_secret_value(SecretId=master["SecretArn"])["SecretString"])
+                      assert admin["username"]==db["MasterUsername"]
+                      conf=dict(host=endpoint,hostaddr="127.0.0.1",port=local_port,sslmode="verify-full",sslrootcert=ca,connect_timeout=6,
+                                options="-c statement_timeout=15000 -c lock_timeout=4000")
+                      with psycopg.connect(**conf,dbname="postgres",user=admin["username"],password=admin["password"],autocommit=True) as root:
+                          gate="dedicated staging database and roles"
+                          assert root.execute("select pg_try_advisory_lock(62103341030)").fetchone()[0]
+                          setup(root,lambda role,password: psycopg.connect(**conf,dbname=DB,user=role,password=password),ssm,endpoint)
+              finally:
+                  if proc and proc.poll() is None:
+                      os.killpg(proc.pid,signal.SIGTERM)
+                      with contextlib.suppress(subprocess.TimeoutExpired):
+                          proc.wait(timeout=5)
+                  cmd=f"sudo systemctl stop {unit}.service >/dev/null 2>&1 || true; ! systemctl is-active --quiet {unit}.service; echo PRIVATE_LOCAL_RELAY_STOPPED"
+                  poll_command(ssm,inst,"set -eu\n"+cmd,"PRIVATE_LOCAL_RELAY_STOPPED")
+                  print("PRIVATE_LOCAL_RELAY_STOPPED_NO_NETWORK_RULE_CHANGES")
+          
+          if __name__=="__main__":
+              def cancelled(*_):
+                  raise InterruptedError("Cancelled")
+              signal.signal(signal.SIGTERM,cancelled)
+              signal.signal(signal.SIGINT,cancelled)
+              try:
+                  main()
+              except Exception as exc:
+                  code=exc.response["Error"]["Code"] if isinstance(exc,ClientError) else getattr(exc,"sqlstate",None)
+                  print("FAILED_GATE",gate,type(exc).__name__,code or "")
+                  raise SystemExit(1) from None
+          PY
