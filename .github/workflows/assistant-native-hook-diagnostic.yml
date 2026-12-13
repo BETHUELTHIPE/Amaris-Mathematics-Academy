@@ -1,0 +1,63 @@
+name: Locate the staging Assistant native gate assertion
+on:
+  push:
+    branches: [qa/assistant-native-hook-diagnostic-20261213]
+    paths: [.github/workflows/assistant-native-hook-diagnostic.yml]
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/assistant-native-hook-diagnostic-20261213'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read only the failed staging Assistant hook's sanitized assertion details
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          from datetime import datetime,timezone,timedelta
+          import re
+          import boto3
+          assert boto3.client("sts").get_caller_identity()["Account"]=="110156539003"
+          ssm=boto3.client("ssm")
+          start=datetime.now(timezone.utc)-timedelta(minutes=30)
+          rows=[x for page in ssm.get_paginator("list_commands").paginate(
+              Filters=[{"key":"InvokedAfter","value":start.isoformat()}]) for x in page["Commands"]]
+          selected=[x for x in rows if x["DocumentName"]=="AWS-RunShellScript"
+                    and x.get("Comment")=="Validate staging Assistant TLS and rollback-safe synthetic chat before enabling traffic"]
+          for cmd in selected[:5]:
+              for result in ssm.list_command_invocations(CommandId=cmd["CommandId"])["CommandInvocations"]:
+                  call=ssm.get_command_invocation(CommandId=cmd["CommandId"],InstanceId=result["InstanceId"])
+                  print("ASSISTANT_HOOK_RESULT",call["Status"],call.get("ResponseCode"))
+                  err=call.get("StandardErrorContent","")
+                  for line in err.splitlines():
+                      if re.fullmatch(r'\s*File "<stdin>", line [0-9]+, in [a-zA-Z_<>]+',line): print(line.strip())
+                      if re.fullmatch(r"AssertionError: \([0-9]+, '/[a-zA-Z0-9/_.-]+', [0-9]+\)",line): print(line)
+                      if re.fullmatch(r"AssertionError: [0-9]{3}",line):print(line)
+          assert selected
+          PY
