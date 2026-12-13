@@ -18,7 +18,7 @@ def fixture():
                 "locator": "page 1", "rights": "Synthetic fixture", "approved_for_ai": True,
                 "sha256": "a" * 64, "excerpt": "Synthetic source text.",
                 "object_key": PREFIX + ("policy/" if kind == "policy" else
-                                         "topics/algebra/" + kind + "/") + ident + ".pdf"}
+                                         "topics/algebra/" + kind + "/") + ident + ".json"}
         if pair:
             item["pair_id"] = pair
         return item
@@ -30,17 +30,38 @@ def fixture():
                                        ref("memorandum", "memo-one", "pair-one")]}]}
 
 
+def evidence_objects(refs):
+    objects = {}
+    for ref in refs:
+        raw = json.dumps({"schema_version": 1, **{k: v for k, v in ref.items()
+                         if k not in ("sha256", "object_key")}}, sort_keys=True).encode()
+        ref["sha256"] = hashlib.sha256(raw).hexdigest()
+        objects[ref["object_key"]] = raw
+    return objects
+
+
+def s3_fixture(client, key, raw, objects):
+    def get_object(**kwargs):
+        value = raw if kwargs["Key"] == key else objects[kwargs["Key"]]
+        return {"Body": io.BytesIO(value), "ContentLength": len(value)}
+    client.get_object.side_effect = get_object
+
+
 class RequiredCurriculumTests(unittest.TestCase):
-    def retrieve(self, data, *, digest=None, topic="Algebra", grade=10):
+    def retrieve(self, data, *, digest=None, topic="Algebra", grade=10, corrupt_evidence=False):
+        objects = evidence_objects(data["topics"][0]["references"])
+        if corrupt_evidence:
+            objects[next(iter(objects))] = b"tampered"
         raw = json.dumps(data).encode()
         client = Mock()
-        client.get_object.return_value = {"Body": io.BytesIO(raw), "ContentLength": len(raw)}
+        s3_fixture(client, PREFIX + "manifest.json", raw, objects)
         env = {"AMARIS_MATH_CURRICULUM_BUCKET": "private-fixture",
                "AMARIS_MATH_CURRICULUM_MANIFEST_HASHES":
                    json.dumps({SCOPE: digest or hashlib.sha256(raw).hexdigest()})}
         with patch.dict(os.environ, env):
             result = required_context(client, grade=grade, subject="mathematics", language="en", topic=topic)
-        client.get_object.assert_called_once_with(Bucket="private-fixture", Key=PREFIX + "manifest.json")
+        self.assertEqual(client.get_object.call_args_list[0].kwargs, {"Bucket": "private-fixture", "Key": PREFIX + "manifest.json"})
+        self.assertEqual(client.get_object.call_count, 1 + len(objects))
         return result
 
     def test_exact_topic_and_source_types(self):
@@ -90,15 +111,16 @@ class RequiredCurriculumTests(unittest.TestCase):
             if ref["kind"] in ("exam-paper", "memorandum"):
                 ref["authority"] = "IEB"
         def retrieve_ieb():
+            objects = evidence_objects(refs)
             raw = json.dumps(data).encode()
             client = Mock()
-            client.get_object.return_value = {"Body": io.BytesIO(raw), "ContentLength": len(raw)}
+            s3_fixture(client, "curriculum/v1/" + scope + "/manifest.json", raw, objects)
             env = {"AMARIS_MATH_CURRICULUM_BUCKET": "private-fixture",
                    "AMARIS_MATH_CURRICULUM_MANIFEST_HASHES": json.dumps({scope: hashlib.sha256(raw).hexdigest()})}
             with patch.dict(os.environ, env):
                 result = required_context(client, curriculum="ieb", grade=10, subject="mathematics",
                                           language="en", topic="Algebra")
-            client.get_object.assert_called_once_with(Bucket="private-fixture", Key="curriculum/v1/" + scope + "/manifest.json")
+            self.assertEqual(client.get_object.call_args_list[0].kwargs["Key"], "curriculum/v1/" + scope + "/manifest.json")
             return result
         with self.assertRaises(CurriculumUnavailable):
             retrieve_ieb()
@@ -115,3 +137,8 @@ class RequiredCurriculumTests(unittest.TestCase):
             with self.assertRaises(CurriculumUnavailable):
                 required_context(client, curriculum="ieb", grade=10, subject="mathematics", language="en", topic="algebra")
         client.get_object.assert_not_called()
+
+
+    def test_manifest_cannot_substitute_for_actual_s3_excerpt(self):
+        with self.assertRaises(CurriculumUnavailable):
+            self.retrieve(fixture(), corrupt_evidence=True)
