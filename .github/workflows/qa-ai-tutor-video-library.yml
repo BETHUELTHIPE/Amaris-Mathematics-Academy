@@ -23,7 +23,8 @@ jobs:
     env:
       AMARIS_E2E_LOCAL: '1'
       AMARIS_E2E_CORRECTION_WORKER: '1'
-      AMARIS_E2E_RELEASE: '1'
+      # This gate exercises the private video journey; guardian/PDF release tests run separately.
+      AMARIS_E2E_RELEASE: '0'
       AMARIS_E2E_PROGRESS: '1'
       AMARIS_MATH_VERIFIED_CORRECTION_ENABLED: 'true'
       AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED: 'true'
