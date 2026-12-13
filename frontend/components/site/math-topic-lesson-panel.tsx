@@ -52,8 +52,9 @@ export function MathTopicLessonPanel() {
     try {
       const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...fields, attempt: attempt.current.id }), cache: "no-store" });
-      const data = await response.json();
+      const data = await response.json() as Partial<Job> & { detail?: unknown };
       if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Check your grade, subject and approved topic.");
+      if (typeof data.generation_id !== "string" || typeof data.stage !== "string" || typeof data.topic !== "string") throw new Error("Invalid lesson response.");
       const job = data as Job;
       setJobs(previous => [job, ...previous.filter(item => item.generation_id !== job.generation_id)]);
       attempt.current = null;
