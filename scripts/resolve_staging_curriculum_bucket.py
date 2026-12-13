@@ -8,13 +8,19 @@ from botocore.exceptions import ClientError
 from upload_reviewed_curriculum_s3 import ACCOUNT, REGION, guard
 
 PARAMETERS = ("/amaris/staging/math-tutor/curriculum-bucket",
+              "/amaris/staging/ai-tutor/curriculum-bucket",
+              "/amaris/staging/curriculum/bucket",
               "/amaris/aws-staging/source/AMARIS_MATH_CURRICULUM_BUCKET")
 STUDENT_PARAM = "/amaris/staging/math-tutor/s3-bucket"
 
 
 def parameter(client, name):
     try:
-        return client.get_parameter(Name=name, WithDecryption=False)["Parameter"]["Value"].strip()
+        # These exact parameter names hold bucket identifiers, not credentials.
+        value = client.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"].strip()
+        if value and not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", value):
+            raise RuntimeError("Bucket parameter did not contain a valid bucket name")
+        return value
     except ClientError as exc:
         if exc.response["Error"]["Code"] in ("ParameterNotFound", "AccessDenied", "AccessDeniedException"):
             return ""
@@ -28,6 +34,7 @@ def has_curriculum_prefix(s3, bucket, prefix="curriculum/v1/"):
         return bool(response.get("KeyCount"))
     except ClientError as exc:
         if exc.response["Error"]["Code"] in ("AccessDenied", "NoSuchBucket", "403"):
+            print(f"Folder probe unavailable: {exc.response['Error']['Code']}")
             return False
         raise
 
@@ -91,15 +98,41 @@ def resolve():
         names = []
     candidates = []
     dedicated = []
-    for name in names:
+    fixed_prefixes = ("curriculum/v1/", "curriculum/", "Curriculum/", "CAPS/", "caps/",
+                      "knowledge-base/", "knowledge_base/", "ai-tutor/curriculum/",
+                      "ai-tutor/textbooks/", "math-tutor/curriculum/", "textbooks/", "Textbooks/",
+                      "ai_tutor/curriculum/", "AI Tutor/", "AI-Tutor/")
+    for index, name in enumerate(sorted(names), 1):
+        # Public CI logs must not reveal previously private bucket names or keys.
+        role = ("curriculum" if "curriculum" in name or "knowledge-base" in name else
+                "media" if "media" in name else "other")
         try:
             guard(name)
-        except (ClientError, RuntimeError):
+        except ClientError as exc:
+            print(f"Candidate {index} ({role}): bucket privacy/region check unavailable: {exc.response['Error']['Code']}")
             continue
-        if any(has_curriculum_prefix(s3, name, prefix) for prefix in
-               ("curriculum/v1/", "curriculum/", "knowledge-base/caps/")):
+        except RuntimeError as exc:
+            print(f"Candidate {index} ({role}): {exc}")
+            continue
+        matched = any(has_curriculum_prefix(s3, name, prefix) for prefix in fixed_prefixes)
+        if not matched:
+            # S3 folder names are case sensitive. Inspect common top-level
+            # prefixes only and compare normalized labels; do not log any names.
+            try:
+                page = s3.list_objects_v2(Bucket=name, Delimiter="/", MaxKeys=100,
+                                          ExpectedBucketOwner=ACCOUNT)
+                normalized = {re.sub(r"[^a-z0-9]", "", row["Prefix"].lower())
+                              for row in page.get("CommonPrefixes", [])}
+                matched = bool(normalized & {"curriculum", "caps", "knowledgebase", "textbooks",
+                                             "mathematicstextbooks", "aitutorcurriculum"})
+                if page.get("IsTruncated") and not matched:
+                    print(f"Candidate {index}: top-level folder listing truncated")
+            except ClientError as exc:
+                print(f"Candidate {index}: prefix listing unavailable: {exc.response['Error']['Code']}")
+        print(f"Candidate {index} ({role}): private bucket verified, curriculum folder {'found' if matched else 'not found'}")
+        if matched:
             candidates.append(name)
-        if "curriculum" in name or "knowledge-base" in name:
+        if role == "curriculum":
             dedicated.append(name)
     print(f"Discovery: {len(candidates)} private staging buckets with curriculum folders; "
           f"{len(dedicated)} explicitly curriculum-named private staging buckets.")
