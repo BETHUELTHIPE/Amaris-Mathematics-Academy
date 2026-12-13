@@ -235,7 +235,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0, savedCorrectio
           if (uploaded.current?.file === file && uploaded.current.activity === active.id) asset = uploaded.current;
           else {
             asset = await uploadVaultFile(file, {
-              grade: active.track .match(/^(caps|ieb)-/) !== null ? "grade-" + active.level : "tvet",
+              grade: active.track.startsWith("ncv-") ? "ncv-level-" + active.level : /^(caps|ieb)-/.test(active.track) ? "grade-" + active.level : "tvet",
               topic: active.topic, kind: "source", mime: file.type,
             }, controller.signal, setBusy);
             uploaded.current = { file, id: asset.id, activity: active.id };
