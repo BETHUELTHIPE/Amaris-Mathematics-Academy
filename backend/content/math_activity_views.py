@@ -205,7 +205,8 @@ def _mistakes(row):
 
 
 def _key(row, extension):
-    grade = "grade-" + row.level if row.track.startswith(("caps-", "ieb-")) else "tvet"
+    grade = ("ncv-level-" + row.level if row.track.startswith("ncv-") else
+             "grade-" + row.level if row.track.startswith(("caps-", "ieb-")) else "tvet")
     return build_key(row.student, grade, row.topic, row.pk) + extension
 
 
