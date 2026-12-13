@@ -99,7 +99,7 @@ def correction_progress(page, activity_id):
     generation_id = "d1ee6dbf-e23e-485c-b751-c13f83c87158"
     asset_id = "9c8ac6ea-cbd3-4fa2-8938-b575a8ebf05f"
     unrelated_id = "13c39059-b64c-41f5-b4cc-a31e7378ac43"
-    server = {"stage": "queued", "requests": 0}
+    server = {"stage": "not_requested", "requests": 0, "enabled": False}
     browser_render_requests = []
     page.on("request", lambda r: browser_render_requests.append(r.method)
         if r.url == PATH+"/narration" or (r.url.startswith(PATH+"/vault") and r.method in ("POST","PUT")) else None)
@@ -110,7 +110,7 @@ def correction_progress(page, activity_id):
             workflow["correction_video_status"] = server["stage"]
             workflow["correction_video_asset_id"] = asset_id if server["stage"] == "ready" else None
             workflow["correction_video_ready"] = server["stage"] == "ready"
-            workflow["correction_video_requested"] = True
+            workflow["correction_video_requested"] = server["stage"] != "not_requested"
         return row
 
     def history(route):
@@ -120,7 +120,7 @@ def correction_progress(page, activity_id):
         res = route.fetch()
         value = res.json()
         if res.ok:
-            value["verified_correction_enabled"] = True
+            value["verified_correction_enabled"] = server["enabled"]
             value["history"] = [status(row) for row in value["history"]]
             value["history"].insert(0, {
                 **value["history"][0], "id": unrelated_id,
@@ -151,6 +151,20 @@ def correction_progress(page, activity_id):
     page.route(PATH+"/activities", history)
     page.route(PATH+"/activities/corrections", corrections)
 
+    def open_for_creation():
+        page.reload(wait_until="domcontentloaded")
+        open_history(page)
+        row = page.locator("details li").filter(has_text="3/5").last
+        row.get_by_role("button",name="Review corrections").click()
+        page.get_by_role("button",name="Explain where I made mistakes").click()
+
+    open_for_creation()
+    expect(page.get_by_text("New verified correction videos are unavailable right now.",exact=False)).to_be_visible()
+    assert page.get_by_role("button",name="Create and save narrated lesson").count() == 0
+    assert server["requests"] == 0, "the old backend must not consume a legacy entitlement"
+
+    server["enabled"] = True
+    open_for_creation()
     page.get_by_role("button",name="Create and save narrated lesson").click()
     screen = page.locator("[data-video-stage]")
     expect(screen).to_have_attribute("data-video-stage","queued")
@@ -186,6 +200,7 @@ def correction_progress(page, activity_id):
     expect(page.locator("video")).to_have_attribute("src",f"/dashboard/ai-math-tutor/vault/{asset_id}/watch")
     assert server["requests"] == 2 and not browser_render_requests
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    page.unroute_all(behavior="wait")
 
 
 def main():
