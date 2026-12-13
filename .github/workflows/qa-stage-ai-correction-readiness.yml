@@ -69,4 +69,35 @@ jobs:
                           print("STAGING_BUCKET_PUBLIC_BLOCK_UNVERIFIED",e.response["Error"]["Code"])
           print("DEDICATED_STAGING_ACTIONS_KEY_EXISTS",os.getenv("STAGING_ACTIONS_AI_KEY_PRESENT")=="true")
           print("NO_PROVIDER_CALLS_NO_SECRETS_READ_NO_RUNTIME_MUTATION")
+          import time,re
+          ssm=aws("ssm")
+          for name,container in zip(names,("backend","celery-worker")):
+              if svc[name]["runningCount"]!=svc[name]["desiredCount"]:continue
+              for task in ecs.describe_tasks(cluster=cluster,tasks=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"])["tasks"]:
+                  if task["lastStatus"]!="RUNNING" or task["taskDefinitionArn"]!=svc[name]["taskDefinition"]:continue
+                  runtime,=[c["runtimeId"] for c in task["containers"] if c["name"]==container]
+                  assert re.fullmatch("[a-f0-9]{64}",runtime)
+                  ci,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+                  command=f'''docker exec {runtime} sh -ec '
+                  for f in math_tutor_views math_activity_views math_correction_quality math_correction_notifications; do
+                    if [ -f "/app/content/$f.py" ]; then echo "CLASSROOM_FILE_PRESENT $f"; else echo "CLASSROOM_FILE_MISSING $f"; fi
+                  done
+                  if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+                    echo CLASSROOM_MEDIA_TOOLS_READY
+                  else
+                    echo CLASSROOM_MEDIA_TOOLS_MISSING
+                  fi' '''
+                  command_id=ssm.send_command(InstanceIds=[ci["ec2InstanceId"]],DocumentName="AWS-RunShellScript",
+                      Parameters={"commands":[command],"executionTimeout":["40"]},TimeoutSeconds=45,
+                      Comment="Read-only AI Tutor module and media tool presence")["Command"]["CommandId"]
+                  for _ in range(20):
+                      try:result=ssm.get_command_invocation(CommandId=command_id,InstanceId=ci["ec2InstanceId"])
+                      except ssm.exceptions.InvocationDoesNotExist:
+                          time.sleep(2);continue
+                      if result["Status"] in ("Pending","InProgress","Delayed"):
+                          time.sleep(2);continue
+                      print("CLASSROOM_EXEC_CHECK",container,result["Status"])
+                      for line in result["StandardOutputContent"].splitlines():
+                          if line.startswith("CLASSROOM_"):print(line)
+                      break
           PY
