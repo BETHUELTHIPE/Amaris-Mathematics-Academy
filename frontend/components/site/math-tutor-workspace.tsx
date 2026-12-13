@@ -88,6 +88,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   const [correctionAssetId, setCorrectionAssetId] = useState<string | null>(null);
   const [quota, setQuota] = useState(initialQuota);
   const [canRetry, setCanRetry] = useState(false);
+  const uploadInput = useRef<HTMLInputElement>(null);
   const attempt = useRef<Attempt | null>(null);
   const action = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -186,7 +187,8 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
     const selectedFile = selected instanceof File && selected.size > 0 ? selected : null;
     const question = String(form.get("question") || "").trim();
     const referenceSubject = String(form.get("reference_subject") || "");
-    if (!grade || !topic.trim()) { setError("Choose the grade and enter a topic."); return; }
+    const activityTopic = source?.topic ?? topic.trim().replace(/\s+/g, " ");
+    if (!grade || !activityTopic) { setError("Choose the grade and enter the topic for this work."); return; }
     if (!selectedFile && !source && !question) { setError("Type a question or choose your work first."); return; }
     const controller = new AbortController();
     action.current = controller;
@@ -201,14 +203,17 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
           : /\.png$/i.test(selectedFile.name) ? "image/png" : "image/webp");
         const limit = mime === "application/pdf" ? 60 : 8;
         if (selectedFile.size > limit * 1024 * 1024) throw new Error(`This file exceeds ${limit} MB.`);
-        asset = await uploadVaultFile(selectedFile, { kind: "source", grade, topic: topic.trim(), mime }, controller.signal, setNotice);
+        asset = await uploadVaultFile(selectedFile, { kind: "source", grade, topic: activityTopic, mime }, controller.signal, setNotice);
+        if (uploadInput.current) uploadInput.current.value = "";
+        setFile(null);
+        setTopic(asset.topic);
         setSource(asset);
         setArchive(old => [asset!, ...old.filter(item => item.id !== asset!.id)]);
       }
       setNotice("Reading your question and checking the solution…");
       const response = await fetch("/dashboard/ai-math-tutor/solve", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, grade, topic: topic.trim(), ...(asset ? { asset: asset.id } : {}),
+        body: JSON.stringify({ question, grade, topic: activityTopic, ...(asset ? { asset: asset.id } : {}),
           ...(referenceSubject ? { reference_subject: referenceSubject, reference_language: String(form.get("reference_language") || "en") } : {}),
           ...(form.get("page_from") ? { page_from: Number(form.get("page_from")) } : {}),
           ...(form.get("page_to") ? { page_to: Number(form.get("page_to")) } : {}),
@@ -344,13 +349,10 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         <fieldset disabled={Boolean(busy)} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="font-semibold">Grade or level
-              <select required value={grade} onChange={event => { setGrade(event.target.value); setSource(null); }} className={input}>
+              <select required value={grade} disabled={Boolean(source)} onChange={event => setGrade(event.target.value)} className={input}>
                 <option value="">Choose a grade or level</option>
                 {grades.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
-            </label>
-            <label className="font-semibold">Topic
-              <input required maxLength={100} value={topic} onChange={event => { setTopic(event.target.value); setSource(null); }} placeholder="e.g. Quadratic equations" className={input} />
             </label>
           </div>
           {["grade-10", "grade-11", "grade-12"].includes(grade) && <div className="grid gap-3 sm:grid-cols-2">
@@ -372,8 +374,11 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
           {archive.some(item => item.kind === "source") && <label className="block font-semibold">Use work from my private library
             <select value={source?.id ?? ""} className={input} onChange={event => {
               const item = archive.find(entry => entry.id === event.target.value && entry.kind === "source");
+              if (uploadInput.current) uploadInput.current.value = "";
+              setFile(null);
               setSource(item ?? null);
               if (item) { setGrade(item.grade); setTopic(item.topic); }
+              else setTopic("");
             }}>
               <option value="">Choose saved work or upload below</option>
               {archive.filter(item => item.kind === "source").map(item =>
@@ -384,9 +389,23 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
             <textarea name="question" maxLength={1400} rows={4} className={input} placeholder="Example: On page 12, explain where I went wrong in question 4." />
           </label>
           <label className="block font-semibold">Upload handwritten work, a photo or a PDF
-            <input name="file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,application/pdf,image/jpeg,image/png,image/webp" onChange={event => { setFile(event.target.files?.[0] ?? null); setSource(null); }} className={input} aria-describedby="math-file-help" />
+            <input ref={uploadInput} name="file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,application/pdf,image/jpeg,image/png,image/webp" onChange={event => {
+              const next = event.target.files?.[0] ?? null;
+              if (!next) { setFile(null); return; }
+              setFile(next);
+              setSource(null);
+              if (source || file) setTopic("");
+            }} className={input} aria-describedby="math-file-help" />
           </label>
           <p id="math-file-help" className="text-sm text-[#455775]">JPEG, PNG or WebP up to 8 MB; textbook, exam paper or worksheet PDF up to 60 MB. Choose up to six pages at a time. Your original is stored privately in S3; only the selected pages go to the AI.</p>
+          <div>
+            <label className="block font-semibold" htmlFor="math-upload-topic">Topic</label>
+            <input id="math-upload-topic" required readOnly={Boolean(source)} maxLength={100} value={topic}
+              onChange={event => setTopic(event.target.value)} placeholder="e.g. Number patterns" className={input} aria-describedby="math-upload-topic-help" />
+            <p id="math-upload-topic-help" className="mt-1 text-sm text-[#455775]">{source
+              ? "This is the topic saved with the selected work. Choose a new file to enter a different topic."
+              : file ? "Enter the maths topic covered in this file." : "Enter the maths topic in the work you’re about to upload, or in your typed question."}</p>
+          </div>
           {pdf && <div className="grid gap-3 sm:grid-cols-2">
             <label className="font-semibold">First page<input type="number" name="page_from" min={1} max={2000} placeholder="1" className={input} /></label>
             <label className="font-semibold">Last page<input type="number" name="page_to" min={1} max={2000} placeholder="Up to six pages" className={input} /></label>

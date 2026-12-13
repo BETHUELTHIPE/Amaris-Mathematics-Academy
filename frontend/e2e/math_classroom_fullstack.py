@@ -78,20 +78,35 @@ def release_extra(page, audit, peer, visitor):
     original.save()
     solver = page.get_by_role("region", name="What are you working on?")
     solver.get_by_label("Grade or level").select_option("grade-10")
-    solver.get_by_label("Topic",exact=True).fill("linear equations")
     page.get_by_label("Upload handwritten work, a photo or a PDF").set_input_files(
         {"name":"synthetic-release-worksheet.pdf","mimeType":"application/pdf","buffer":buffer.getvalue()})
+    topic = solver.get_by_label("Topic",exact=True)
+    expect(topic).to_have_value("")
+    expect(solver.get_by_text("Enter the maths topic covered in this file.")).to_be_visible()
+    assert topic.evaluate("element => !element.checkValidity()")
+    topic.fill("  Linear   equations  ")
     page.get_by_label("First page").fill("2")
     page.get_by_label("Last page").fill("2")
     with page.expect_response(lambda r: r.url==PATH+"/solve" and r.request.method=="POST") as solved:
         page.get_by_role("button",name="Solve step by step").click()
     assert solved.value.status == 200, (solved.value.status,solved.value.text()[:200])
+    assert solved.value.request.post_data_json["topic"] == "Linear equations"
     assert solved.value.json()["pages"] == [2,2,3]
     expect(page.get_by_role("heading",name="Solve 3x + 2 = 17")).to_be_visible()
     private = audit.request.get(PATH+"/vault")
-    assert private.status == 200 and sum(item["mime"]=="application/pdf" for item in private.json()["items"]) == 1
+    assert private.status == 200
+    pdfs = [item for item in private.json()["items"] if item["mime"]=="application/pdf"]
+    assert len(pdfs) == 1 and pdfs[0]["topic"] == "Linear equations"
     assert peer.request.get(PATH+"/vault").json()["items"] == []
-    print("PASS browser PDF upload stays private, only one page reaches model fixture, two-step solution returns")
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_label("Use work from my private library").select_option(pdfs[0]["id"])
+    expect(topic).to_have_value("Linear equations")
+    expect(topic).not_to_be_editable()
+    page.get_by_label("Upload handwritten work, a photo or a PDF").set_input_files(
+        {"name":"replacement-worksheet.pdf","mimeType":"application/pdf","buffer":buffer.getvalue()})
+    expect(topic).to_have_value("")
+    expect(topic).to_be_editable()
+    print("PASS student-entered topic required, saved with private PDF, restored after reload, and cleared for different work; only selected page reached model fixture")
 
 
 def correction_progress(page, activity_id):
