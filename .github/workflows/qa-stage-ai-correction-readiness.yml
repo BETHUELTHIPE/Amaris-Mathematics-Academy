@@ -80,33 +80,7 @@ jobs:
                   ci,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
                   command=f'''set -eu
                   image=$(docker inspect --format '{{{{ .Image }}}}' {runtime})
-                  for name in org.opencontainers.image.revision org.opencontainers.image.amaris.admin-source; do
-                    value=$(docker image inspect --format "{{{{index .Config.Labels \\"$name\\"}}}}" "$image" 2>/dev/null || true)
-                    if printf '%s' "$value" | grep -Eq '^[a-f0-9]{{40}}
-                  for f in math_tutor_views math_activity_views math_correction_quality math_correction_notifications; do
-                    if [ -f "/app/content/$f.py" ]; then echo "CLASSROOM_FILE_PRESENT $f"; else echo "CLASSROOM_FILE_MISSING $f"; fi
-                  done
-                  if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
-                    echo CLASSROOM_MEDIA_TOOLS_READY
-                  else
-                    echo CLASSROOM_MEDIA_TOOLS_MISSING
-                  fi' '''
-                  command_id=ssm.send_command(InstanceIds=[ci["ec2InstanceId"]],DocumentName="AWS-RunShellScript",
-                      Parameters={"commands":[command],"executionTimeout":["40"]},TimeoutSeconds=45,
-                      Comment="Read-only AI Tutor module and media tool presence")["Command"]["CommandId"]
-                  for _ in range(20):
-                      try:result=ssm.get_command_invocation(CommandId=command_id,InstanceId=ci["ec2InstanceId"])
-                      except ssm.exceptions.InvocationDoesNotExist:
-                          time.sleep(2);continue
-                      if result["Status"] in ("Pending","InProgress","Delayed"):
-                          time.sleep(2);continue
-                      print("CLASSROOM_EXEC_CHECK",container,result["Status"])
-                      for line in result["StandardOutputContent"].splitlines():
-                          if line.startswith("CLASSROOM_"):print(line)
-                      break
-          PY
-; then echo "CLASSROOM_SOURCE_LABEL $name $value"; fi
-                  done
+                  docker image inspect --format '{{{{json .Config.Labels}}}}' "$image" | python3 -c 'import json,re,sys; d=json.load(sys.stdin) or {{}}; [print("CLASSROOM_SOURCE_LABEL",k,d[k]) for k in ("org.opencontainers.image.revision","org.opencontainers.image.amaris.admin-source") if re.fullmatch("[a-f0-9]{{40}}",d.get(k,""))]'
                   docker exec {runtime} sh -ec '
                   for f in math_tutor_views math_activity_views math_correction_quality math_correction_notifications; do
                     if [ -f "/app/content/$f.py" ]; then echo "CLASSROOM_FILE_PRESENT $f"; else echo "CLASSROOM_FILE_MISSING $f"; fi
