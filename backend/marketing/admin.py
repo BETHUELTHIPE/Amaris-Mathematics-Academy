@@ -30,6 +30,8 @@ class CampaignBriefAdmin(admin.ModelAdmin):
                     "grade",
                     "video_cycle",
                     "short_sms_pitch",
+                    "allow_staging_schedule",
+                    "reuse_until",
                 ),
                 "description": "Private review only. Fill in verified facts. "
                 "Save and continue editing to preview drafts.",
@@ -46,7 +48,7 @@ class CampaignBriefAdmin(admin.ModelAdmin):
                     "reviewed_at",
                     "updated_at",
                 ),
-                "description": "Nothing is sent, published, uploaded or scheduled. Review the drafts before using the "
+                "description": "This screen does not send or publish. Review the drafts before using the "
                 "Mark selected briefs reviewed action in the campaign list.",
             },
         ),
@@ -93,7 +95,7 @@ class CampaignBriefAdmin(admin.ModelAdmin):
             *draft.issues,
             "SMS opt-out included. No personal information requested outside the Register page.",
             "Storyboard shows no people; obtain written consent before showing anyone identifiable.",
-            f"Next brief: {draft.next_brief_date or '[PLACEHOLDER]'} (unscheduled).",
+            f"Next brief: {draft.next_brief_date or '[PLACEHOLDER]'} (planning only).",
         ]
         return format_html("<ul>{}</ul>", format_html_join("", "<li>{}</li>", ((line,) for line in details)))
 
@@ -145,6 +147,6 @@ class CampaignBriefAdmin(admin.ModelAdmin):
                 brief.save(update_fields=["reviewed_at"])
                 count += 1
         if count:
-            self.message_user(request, f"{count} draft(s) marked reviewed. Nothing was sent or published.")
+            self.message_user(request, f"{count} draft(s) marked reviewed. Nothing was sent or published by this action.")
         if skipped:
             self.message_user(request, f"{skipped} draft(s) still need details or edits.", messages.WARNING)

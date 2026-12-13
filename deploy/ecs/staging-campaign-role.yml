@@ -1,0 +1,43 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Dedicated scheduler role for the approved staging campaign task only.
+Parameters:
+  ExecutionRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::110156539003:role/[A-Za-z0-9/_+=,.@-]*staging[A-Za-z0-9/_+=,.@-]*'
+  TaskRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::110156539003:role/[A-Za-z0-9/_+=,.@-]*staging[A-Za-z0-9/_+=,.@-]*'
+Resources:
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: amaris-staging-campaign-scheduler
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+              ArnEquals:
+                aws:SourceArn: !Sub 'arn:aws:scheduler:eu-north-1:${AWS::AccountId}:schedule-group/amaris-staging-campaign'
+      Policies:
+        - PolicyName: only-campaign-task-in-staging
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub 'arn:aws:ecs:eu-north-1:${AWS::AccountId}:task-definition/amaris-staging-campaign:*'
+                Condition:
+                  ArnEquals:
+                    ecs:cluster: !Sub 'arn:aws:ecs:eu-north-1:${AWS::AccountId}:cluster/amaris-ecs-staging'
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!Ref ExecutionRoleArn, !Ref TaskRoleArn]
+                Condition:
+                  StringEquals: {iam:PassedToService: ecs-tasks.amazonaws.com}
+Outputs:
+  SchedulerRoleArn:
+    Value: !GetAtt SchedulerRole.Arn

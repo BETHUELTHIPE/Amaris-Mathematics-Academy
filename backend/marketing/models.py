@@ -37,6 +37,12 @@ class CampaignBrief(models.Model):
     video_cycle = models.CharField(max_length=3, choices=Video.choices, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     reviewed_at = models.DateTimeField(null=True, blank=True, editable=False)
+    reuse_until = models.DateField(
+        null=True, blank=True, help_text="Optional end date for reusing these reviewed facts in staging campaigns."
+    )
+    allow_staging_schedule = models.BooleanField(
+        default=False, db_default=False, help_text="Allow this brief to be scheduled on AWS ECS staging after review."
+    )
 
     class Meta:
         ordering = ("-campaign_date", "-pk")
@@ -45,3 +51,16 @@ class CampaignBrief(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class StagedCampaign(models.Model):
+    """An immutable record of each fortnightly campaign slot."""
+
+    slot = models.DateField(unique=True)
+    brief = models.ForeignKey(CampaignBrief, on_delete=models.PROTECT)
+    announcement = models.OneToOneField("content.Announcement", on_delete=models.PROTECT)
+    copy_digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()

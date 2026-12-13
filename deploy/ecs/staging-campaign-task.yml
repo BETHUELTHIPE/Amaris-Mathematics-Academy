@@ -1,0 +1,68 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Dedicated private Amaris campaign ECS task and tightly scoped scheduler role.
+Parameters:
+  ImageUri:
+    Type: String
+    AllowedPattern: '110156539003\.dkr\.ecr\.eu-north-1\.amazonaws\.com/[a-z0-9/_-]+@sha256:[0-9a-f]{64}'
+  ExecutionRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::110156539003:role/[A-Za-z0-9/_+=,.@-]*staging[A-Za-z0-9/_+=,.@-]*'
+  TaskRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::110156539003:role/[A-Za-z0-9/_+=,.@-]*staging[A-Za-z0-9/_+=,.@-]*'
+  DatabaseSecretArn:
+    Type: String
+    AllowedPattern: 'arn:aws:(ssm|secretsmanager):eu-north-1:110156539003:(parameter|secret:)[A-Za-z0-9/_+=,.@-]*staging[A-Za-z0-9/_+=,.@-]*'
+  ExistingStagingLogGroup:
+    Type: String
+    AllowedPattern: '/[A-Za-z0-9/_-]*staging[A-Za-z0-9/_-]*'
+  ReusableBriefId:
+    Type: String
+    Default: ''
+    AllowedPattern: '([1-9][0-9]{0,17})?'
+Conditions:
+  HasReusableBrief: !Not [!Equals [!Ref ReusableBriefId, '']]
+Resources:
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: amaris-staging-campaign
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [EC2]
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref ExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: campaign
+          Image: !Ref ImageUri
+          Essential: true
+          Cpu: 512
+          MemoryReservation: 384
+          Memory: 768
+          Environment:
+            - {Name: DJANGO_DEBUG, Value: 'false'}
+            - {Name: DATABASE_SSL_REQUIRED, Value: 'true'}
+            - {Name: AMARIS_CAMPAIGN_TARGET, Value: aws-ecs-staging}
+            - {Name: AMARIS_CAMPAIGN_ANCHOR_DATE, Value: '2026-12-27'}
+            - {Name: AMARIS_CAMPAIGN_STAGING_DB_PROJECT, Value: atyhhjwwxgzeurnwayay}
+            - {Name: ACADEMY_MEDIA_BUCKET, Value: amaris-mathematics-academy-media-stage-110156539003-eu-north-1}
+            - {Name: AMARIS_CAMPAIGN_STAGING_BUCKET, Value: amaris-mathematics-academy-media-stage-110156539003-eu-north-1}
+            - {Name: ACADEMY_MEDIA_REGION, Value: eu-north-1}
+            - {Name: AMARIS_ANNOUNCEMENT_AWS_STORAGE_ENABLED, Value: 'true'}
+            - !If
+              - HasReusableBrief
+              - {Name: AMARIS_CAMPAIGN_REUSABLE_BRIEF_ID, Value: !Ref ReusableBriefId}
+              - !Ref AWS::NoValue
+          Secrets:
+            - {Name: DATABASE_URL, ValueFrom: !Ref DatabaseSecretArn}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ExistingStagingLogGroup
+              awslogs-region: eu-north-1
+              awslogs-stream-prefix: campaign
+Outputs:
+  TaskDefinitionArn:
+    Value: !Ref Task
