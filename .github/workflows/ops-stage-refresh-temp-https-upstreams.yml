@@ -1,0 +1,150 @@
+name: Repair the verified stale upstream on the temporary staging HTTPS gateway
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-refresh-temp-https-upstreams.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+      - name: Replace exactly one stale ALB address and roll back the Nginx config on failure
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3, time, ipaddress
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          aws=lambda name:boto3.client(name,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ec2, ecs, alb, ssm = [aws(n) for n in ("ec2","ecs","elbv2","ssm")]
+          eip,=ec2.describe_addresses(PublicIps=["51.20.206.175"])["Addresses"]
+          node,=[i for r in ec2.describe_instances(InstanceIds=[eip["InstanceId"]])["Reservations"] for i in r["Instances"]]
+          assert node["State"]["Name"]=="running" and node["InstanceType"]=="t4g.xlarge"
+          assert any(t["Key"]=="AmarisReplacement" and t["Value"]=="staging-public-16gib-20261212" for t in node["Tags"])
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:59")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          maps=web["loadBalancers"]
+          assert len(maps)==1
+          primary=maps[0]["targetGroupArn"]
+          alternate=(maps[0].get("advancedConfiguration") or {}).get("alternateTargetGroupArn")
+          groups=[primary]+([alternate] if alternate else [])
+          data=alb.describe_target_groups(TargetGroupArns=groups)["TargetGroups"]
+          live_alb,={a for g in data for a in g["LoadBalancerArns"]}
+          lb,=alb.describe_load_balancers(LoadBalancerArns=[live_alb])["LoadBalancers"]
+          print("GATEWAY_LIVE_ALB_SCOPE",lb.get("Scheme"),lb.get("VpcId")==node["VpcId"],all(g.get("VpcId")==lb.get("VpcId") for g in data),len(lb.get("AvailabilityZones",[])),bool(alternate))
+          assert lb["VpcId"]==node["VpcId"] and all(g["VpcId"]==lb["VpcId"] for g in data)
+          ips=sorted({str(ipaddress.IPv4Address(i["PrivateIpAddress"])) for page in ec2.get_paginator("describe_network_interfaces").paginate(Filters=[
+            {"Name":"description","Values":["ELB "+live_alb.split("loadbalancer/",1)[1]]},
+            {"Name":"vpc-id","Values":[node["VpcId"]]}]) for i in page["NetworkInterfaces"] if i["Status"]=="in-use"})
+          assert len(ips) in range(2,7) and all(ipaddress.IPv4Address(a).is_private for a in ips), "Expected current staging ALB private interfaces"
+          code=r"""
+          set -eu
+          systemctl is-active nginx >/dev/null
+          nginx -t >/dev/null 2>&1
+          python3 - <<'REPAIR'
+          import os, pathlib, re, shutil, tempfile, subprocess
+          live=set("__VERIFIED_ONLY__".split())
+          assert len(live)==2
+          path=pathlib.Path("/etc/nginx/nginx.conf")
+          assert path.is_file() and not path.is_symlink()
+          old=path.read_text()
+          match=re.search(r"upstream\s+amaris_stage_private_alb\s*\{([^}]+)\}",old,re.S)
+          assert match is not None
+          current=set(re.findall(r"\bserver\s+(\d+\.\d+\.\d+\.\d+):80\b",match[1]))
+          stale,missing=current-live,live-current
+          assert len(current)==2 and len(stale)==len(missing)==1
+          bad,=stale
+          fixed,=missing
+          def smoke(pathpart,expected,private=None):
+              args=["curl","-fsS","--max-time","4","--output","/dev/null","--write-out","%{http_code}","-H","Host: 51.20.206.175"]
+              if private:
+                  args+=["-H","X-Forwarded-Proto: https"]
+                  url="http://"+private+pathpart
+              else:
+                  args+=["--resolve","51.20.206.175:443:127.0.0.1"]
+                  url="https://51.20.206.175"+pathpart
+              p=subprocess.run(args+[url],capture_output=True,text=True)
+              assert (p.returncode,p.stdout)==(0,str(expected)),(pathpart,p.returncode,p.stdout)
+          for upstream in sorted(live):
+              smoke("/health/live/",200,upstream)
+              smoke("/admin/monitoring/student-workflows/",302,upstream)
+          stanza=match[1]
+          assert stanza.count(bad+":80")==1 and fixed+":80" not in stanza
+          changed=old[:match.start(1)]+stanza.replace(bad+":80",fixed+":80",1)+old[match.end(1):]
+          assert changed.count(bad+":80")==old.count(bad+":80")-1
+          with tempfile.TemporaryDirectory(prefix="amaris-stage-edge-",dir=path.parent) as tmp:
+              backup=pathlib.Path(tmp)/"original"
+              candidate=pathlib.Path(tmp)/"candidate"
+              shutil.copy2(path,backup)
+              shutil.copy2(path,candidate)
+              candidate.write_text(changed)
+              subprocess.run(["nginx","-t","-c",str(candidate)],check=True,capture_output=True)
+              os.replace(candidate,path)
+              try:
+                  subprocess.run(["systemctl","reload","nginx"],check=True,capture_output=True)
+                  for _ in range(7):
+                      smoke("/health/live/",200)
+                      smoke("/login",200)
+                      smoke("/admin/monitoring/student-workflows/",302)
+                  print("STAGING_EDGE_TWO_CURRENT_ALB_UPSTREAMS_LOCAL_TLS_21_CHECKS_PASS",flush=True)
+              except BaseException:
+                  os.replace(backup,path)
+                  subprocess.run(["nginx","-t"],check=True,capture_output=True)
+                  subprocess.run(["systemctl","reload","nginx"],check=True,capture_output=True)
+                  print("STAGING_EDGE_PREVIOUS_CONFIG_RESTORED",flush=True)
+                  raise
+          REPAIR
+          """.replace("__VERIFIED_ONLY__"," ".join(ips))
+          request=ssm.send_command(InstanceIds=[node["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=165,
+              Parameters={"commands":[code],"executionTimeout":["150"]},Comment="One proven stale staging upstream; revert configuration if TLS check fails")["Command"]["CommandId"]
+          for _ in range(60):
+              try: result=ssm.get_command_invocation(CommandId=request,InstanceId=node["InstanceId"])
+              except ssm.exceptions.InvocationDoesNotExist:
+                  time.sleep(3)
+                  continue
+              if result["Status"] in ("Pending","InProgress","Delayed"):
+                  time.sleep(3)
+                  continue
+              for line in result["StandardOutputContent"].splitlines():
+                  if line.startswith("STAGING_EDGE_"): print(line)
+              if result["Status"]!="Success":
+                  print("STAGING_EDGE_SAFE_FAILURE",result["Status"],[v for v in ("AssertionError","CalledProcessError","TimeoutExpired","PermissionError","SyntaxError") if v in result.get("StandardErrorContent","")])
+                  raise RuntimeError("Staging edge verification did not pass")
+              assert "LOCAL_TLS_21_CHECKS_PASS" in result["StandardOutputContent"]
+              print("STAGING_ECS_SERVICE_AND_AUTHORIZATION_UNCHANGED")
+              break
+          else: raise TimeoutError("Staging edge checked reload")
+          PY
