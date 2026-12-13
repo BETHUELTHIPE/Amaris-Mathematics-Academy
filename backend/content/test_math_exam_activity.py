@@ -75,7 +75,7 @@ class ExamActivityTests(unittest.TestCase):
                 track = "ncv-" + subject
                 topic = "numbers"
                 scope = f"ncv/level-{level}/{subject}/en/{topic}"
-                paper_number = "X" if level == "4" and subject == "mathematical-literacy" else 1
+                paper_number = ("X" if subject == "mathematical-literacy" else "Y") if level in ("3", "4") else 1
                 client, env = self.connect(fixture(scope, paper_number=paper_number, authority="DHET"))
                 with self.subTest(level=level, subject=subject), patch.dict(os.environ, env, clear=True):
                     self.assertEqual(options(), {track: {level: [topic]}})
