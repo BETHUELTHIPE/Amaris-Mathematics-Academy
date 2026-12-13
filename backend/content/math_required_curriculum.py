@@ -40,13 +40,34 @@ def _read_manifest(client, bucket, key, digest):
     return json.loads(raw)
 
 
+def verify_excerpt(client, bucket, ref):
+    """The manifest is an index, not sufficient evidence by itself.
+
+    A separate immutable reviewed JSON object must contain the same excerpt
+    and attribution. The digest pins its exact bytes, not just its filename.
+    """
+    key = ref["object_key"]
+    if not key.endswith(".json"):
+        raise CurriculumUnavailable("Reviewed evidence object required")
+    evidence = _read_manifest(client, bucket, key, ref["sha256"])
+    if not isinstance(evidence, dict) or evidence.get("schema_version") != 1:
+        raise CurriculumUnavailable("Invalid reviewed evidence")
+    for field in ("id", "kind", "title", "locator", "rights", "excerpt", "approved_for_ai"):
+        if evidence.get(field) != ref[field]:
+            raise CurriculumUnavailable("Evidence differs from approved index")
+    for field in ("authority", "year", "pair_id"):
+        if evidence.get(field) != ref.get(field):
+            raise CurriculumUnavailable("Evidence attribution mismatch")
+    return evidence["excerpt"]
+
+
 def required_context(client, *, grade, subject, language, topic, curriculum="caps"):
     """Return exact-scope reviewed sources and ordered syllabus metadata.
 
     Manifest hashes are deployment-owned configuration, never request input.
     No default subject, grade, language, fuzzy topic match or generic AI fallback.
     """
-    if grade not in range(7, 13) or subject not in {"mathematics", "mathematical-literacy"}:
+    if type(grade) is not int or grade not in range(7, 13) or subject not in {"mathematics", "mathematical-literacy"}:
         raise CurriculumUnavailable("Unsupported curriculum scope")
     if language not in {"en", "af"} or (grade < 10 and subject != "mathematics"):
         raise CurriculumUnavailable("Unsupported curriculum scope")
@@ -106,6 +127,7 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
                 raise CurriculumUnavailable("Unapproved or invalid reference")
             if curriculum == "ieb" and kind in {"assessment-guideline", "exam-paper", "memorandum"} and ref.get("authority") != "IEB":
                 raise CurriculumUnavailable("IEB-issued evidence required")
+            verify_excerpt(client, bucket, ref)
             source_ids.add(ref["id"])
             found.add(kind)
             if kind in {"exam-paper", "memorandum"}:
