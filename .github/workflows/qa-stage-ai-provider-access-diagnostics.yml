@@ -1,0 +1,88 @@
+name: Diagnose live staging AI API access without generating anything
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-provider-access-diagnostics.yml]
+permissions: {}
+jobs:
+  staging-key-context:
+    concurrency: {group: amaris-staging-ai-tutor-key-policy-source, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Verify allowed Realtime session handshake and report only safe provider status
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22 websocket-client==1.9.0
+          python -u - <<'PY'
+          import json,re,ssl
+          import boto3,websocket
+          from botocore.exceptions import ClientError
+          region,account="eu-north-1","110156539003"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          sm=boto3.client("secretsmanager",region_name=region)
+          name="amaris/staging/math-tutor/openai-api-key"
+          d=sm.describe_secret(SecretId=name)
+          assert d["Name"]==name and not d.get("DeletedDate")
+          assert re.fullmatch(re.escape(f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-")+r"[A-Za-z0-9]{6}",d["ARN"])
+          key=sm.get_secret_value(SecretId=d["ARN"],VersionStage="AWSCURRENT")["SecretString"].strip()
+          assert re.fullmatch(r"sk-[A-Za-z0-9_-]{20,280}",key)
+          safe_codes={"model_not_found","invalid_api_key","insufficient_quota","rate_limit_exceeded","invalid_request_error",
+                      "invalid_value","unknown_parameter","permission_denied","unsupported_value","invalid_request"}
+          def safe(err):
+              x=err.get("code") or err.get("type")
+              return x if x in safe_codes else "unclassified"
+          for model in ("gpt-realtime-2.1-mini","gpt-realtime-mini"):
+              conn=None
+              try:
+                  conn=websocket.create_connection(f"wss://api.openai.com/v1/realtime?model={model}",
+                     header=["Authorization: Bearer "+key],suppress_origin=True,timeout=7,redirect_limit=0,
+                     sslopt={"cert_reqs":ssl.CERT_REQUIRED,"check_hostname":True})
+                  conn.send(json.dumps({"type":"session.update","session":{"type":"realtime","output_modalities":["audio"],
+                    "audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"coral"}}}}))
+                  for _ in range(4):
+                      data=json.loads(conn.recv())
+                      if data.get("type")=="error":
+                          print("REALTIME_SESSION_REJECTED",model,safe(data.get("error",{})))
+                          break
+                      if data.get("type")=="session.updated":
+                          print("REALTIME_SESSION_ACCEPTED_NO_GENERATION",model)
+                          break
+                  else:print("REALTIME_SESSION_NO_CONFIRMATION",model)
+              except websocket.WebSocketBadStatusException as e:
+                  body=getattr(e,"resp_body",None)
+                  try:code=safe(json.loads(body).get("error",{}))
+                  except (AttributeError,TypeError,ValueError):code="unclassified"
+                  print("REALTIME_HANDSHAKE_DENIED",model,e.status_code,code)
+              except Exception as e:
+                  print("REALTIME_SESSION_UNVERIFIED",model,type(e).__name__)
+              finally:
+                  if conn:
+                      try:conn.close(timeout=1)
+                      except (OSError,websocket.WebSocketException):pass
+          print("NO_GENERATION_NO_STUDENT_DATA_NO_POLICY_OR_SERVICE_CHANGE")
+          PY
