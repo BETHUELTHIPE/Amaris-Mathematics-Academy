@@ -7,7 +7,7 @@ from random import Random
 
 from .math_required_curriculum import CurriculumUnavailable, HASH, SLUG, _read_manifest, verify_excerpt
 
-SCOPE = re.compile(r"(?:(caps|ieb)/grade-([789]|1[012])|(ncv)/level-([234]))/(mathematics|mathematical-literacy)/en/([a-z0-9][a-z0-9-]{0,31})\\Z")
+SCOPE = re.compile(r"(?:(caps|ieb)/grade-([789]|1[012])|(ncv)/level-([234]))/(mathematics|mathematical-literacy)/en/([a-z0-9][a-z0-9-]{0,31})\Z")
 TRACKS = tuple(f"{curr}-{subject}" for curr in ("caps", "ieb", "ncv")
                for subject in ("mathematics", "mathematical-literacy"))
 
@@ -84,7 +84,8 @@ def load_pairs(client, track, level, topic):
                         or any(part in ("", ".", "..") for part in ref["object_key"].split("/"))
                         or not all(isinstance(ref[k], str) and 0 < len(ref[k].strip()) <= limit
                                    for k, limit in (("title", 240), ("locator", 160), ("rights", 500), ("excerpt", 2200)))
-                        or (track.startswith("ieb-") and ref.get("authority") != "IEB")):
+                        or (track.startswith("ieb-") and ref.get("authority") != "IEB")
+                        or (track.startswith("ncv-") and ref.get("authority") != "DHET")):
                     raise ValueError("Invalid exam evidence")
                 seen.add(ref["id"])
                 verify_excerpt(client, bucket, ref)
