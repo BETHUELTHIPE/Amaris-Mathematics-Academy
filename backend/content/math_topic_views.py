@@ -25,6 +25,7 @@ class TopicInput(serializers.Serializer):
     grade = serializers.IntegerField(min_value=7, max_value=12)
     subject = serializers.ChoiceField(choices=("mathematics", "mathematical-literacy"))
     language = serializers.ChoiceField(choices=("en", "af"), default="en")
+    curriculum = serializers.ChoiceField(choices=("caps", "ieb"), default="caps")
     topic = serializers.CharField(max_length=100)
 
 
@@ -32,7 +33,8 @@ def topic_sources(fields):
     try:
         client = s3()
         curriculum = required_context(client, grade=fields["grade"], subject=fields["subject"],
-                                      language=fields["language"], topic=fields["topic"])
+                                      language=fields["language"], topic=fields["topic"],
+                                      curriculum=fields.get("curriculum", "caps"))
         return curriculum, archive_context(client, curriculum)
     except CurriculumUnavailable:
         raise Unavailable("Complete approved curriculum and examination archive unavailable.") from None
@@ -63,7 +65,7 @@ class TopicLessonView(MathTutorBase):
         fields = form.validated_data
         # Canonical request uses the approved topic, not free-text identity.
         curriculum, archive = topic_sources(fields)
-        metadata = {"grade": fields["grade"], "subject": fields["subject"], "language": fields["language"],
+        metadata = {"curriculum": fields["curriculum"], "grade": fields["grade"], "subject": fields["subject"], "language": fields["language"],
                     "topic": curriculum["topic"]["id"], "curriculum_hash": curriculum["release_sha256"],
                     "archive_hash": archive["release_sha256"]}
         token = "topic-v1:" + json.dumps(metadata, sort_keys=True)
