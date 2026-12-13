@@ -50,13 +50,27 @@ def create_user(admin, label):
 
 def sign_in(page, origin, user):
     _, email, password = user
+    statuses = []
+    host = urlsplit(origin).netloc
+    page.on("response", lambda res: statuses.append((res.request.method, urlsplit(res.url).path, res.status))
+            if urlsplit(res.url).netloc == host and urlsplit(res.url).path.rstrip("/") in
+            {"/login", "/dashboard", "/ai-guide", "/verify-email", "/api/assistant"} else None)
     page.goto(origin + "/login?next=" + quote(GUIDE, safe=""), wait_until="domcontentloaded")
     page.locator('input[name="email"]').first.fill(email)
     page.locator('input[name="password"]').fill(password)
     page.get_by_role("button", name="Log in securely").click()
-    page.wait_for_url(lambda url: urlsplit(url).path == "/ai-guide" and urlsplit(url).netloc == urlsplit(origin).netloc)
+    try:
+        page.wait_for_url(lambda url: urlsplit(url).path == "/ai-guide" and urlsplit(url).netloc == host,
+                          wait_until="domcontentloaded", timeout=28000)
+    except BrowserError:
+        route = urlsplit(page.url).path
+        print("STAGING_ASSISTANT_SIGN_IN_REDIRECT_FAILED", route if route in
+              {"/login", "/dashboard", "/ai-guide", "/verify-email", "/errors/429"} else "other",
+              statuses[-8:], flush=True)
+        raise
     assert any(c["secure"] and c["name"].startswith("sb-") and "auth-token" in c["name"]
                for c in page.context.cookies(origin))
+    print("STAGING_ASSISTANT_SIGN_IN_AND_RETURN_ROUTE_OK", flush=True)
 
 
 def check_browser(owner, visitor):
@@ -66,12 +80,14 @@ def check_browser(owner, visitor):
         try:
             with browser.new_context(viewport={"width": 390, "height": 844}) as ctx:
                 page = ctx.new_page()
-                page.goto(ORIGINS[0] + GUIDE)
+                page.goto(ORIGINS[0] + GUIDE, wait_until="domcontentloaded")
                 expect(page.get_by_role("heading", name="Sign in to Amaris Assistant")).to_be_visible()
                 assert ctx.request.get(ORIGINS[0] + API).status == 401
+                print("STAGING_ASSISTANT_ANONYMOUS_GATE_OK", flush=True)
                 sign_in(page, ORIGINS[0], owner)
                 dialog = page.get_by_role("dialog", name="Amaris Assistant")
                 expect(dialog.get_by_role("heading", name="Set up your private chat")).to_be_visible()
+                print("STAGING_ASSISTANT_ONBOARDING_OPENED", flush=True)
                 expect(dialog.get_by_label("Verified email")).to_have_value(owner[1])
                 dialog.get_by_label("First name").fill("Staging")
                 dialog.get_by_label("Surname").fill("Student")
@@ -81,6 +97,7 @@ def check_browser(owner, visitor):
                 dialog.get_by_label("I accept the AI disclaimer above.").check()
                 dialog.get_by_role("button", name="Continue to Amaris Assistant").click()
                 dialog.get_by_role("button", name="Chat assistant").click()
+                print("STAGING_ASSISTANT_ONBOARDING_SAVED", flush=True)
                 dialog.get_by_role("textbox", name="Ask Amaris Assistant").fill(question)
                 with page.expect_response(
                     lambda res: urlsplit(res.url).path == API
@@ -144,6 +161,13 @@ def main():
     try:
         for label in ("owner", "visitor"):
             users.append(create_user(admin, label))
+        print("STAGING_ASSISTANT_SYNTHETIC_USERS_CREATED", flush=True)
+        key = os.environ.get("QA_PUBLIC_KEY")
+        if key:
+            for _, email, password in users:
+                query(AUTH + "/token?grant_type=password", "POST", {"apikey": key}, {200},
+                      {"email": email, "password": password})
+            print("STAGING_ASSISTANT_AUTH_PROVIDER_ACCEPTED_BOTH_TEST_USERS", flush=True)
         check_browser(*users)
     finally:
         cleanup(users, admin, operator)

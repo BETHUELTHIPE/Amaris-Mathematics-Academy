@@ -84,6 +84,7 @@ jobs:
       - name: Test sign-in, new private chat, fresh sign-in resume, and second-account denial
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+          QA_PUBLIC_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
         run: |
           set -euo pipefail
           python -m pip install --quiet playwright==1.60.0
