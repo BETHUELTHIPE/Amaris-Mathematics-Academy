@@ -119,8 +119,11 @@ def main():
         previous = None
     if previous:
         assert previous["Type"] == "SecureString" and f"//{ROLE}" in previous["Value"] and "atyhhjwwxgzeurnwayay" in previous["Value"]
-        verify(previous["Value"])
-        ssm.add_tags_to_resource(ResourceType="Parameter", ResourceId=PARAM, Tags=[{"Key":"CampaignDatabaseVerified","Value":"true"}])
+        tags = ssm.list_tags_for_resource(ResourceType="Parameter", ResourceId=PARAM).get("TagList",[])
+        if any(t["Key"]=="CampaignDatabaseVerified" and t["Value"]=="true" for t in tags):
+            verify(previous["Value"])
+        else:
+            activate_and_verify(ssm, host, runtime, previous["Value"])
         return
     key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
     public = base64.b64encode(key.public_key().public_bytes(
@@ -133,6 +136,10 @@ def main():
     assert ssm.put_parameter(Name=PARAM, Value=dsn, Type="SecureString", Overwrite=False,
                              Description="Approved Amaris ECS staging campaign-only PostgreSQL login")["Version"] == 1
     print("CAMPAIGN_STAGING_DATABASE_SECRET_STORED_ENCRYPTED", flush=True)
+    activate_and_verify(ssm, host, runtime, dsn)
+
+
+def activate_and_verify(ssm, host, runtime, dsn):
     try:
         assert "CAMPAIGN_STAGING_LOGIN_ENABLED" in invoke(ssm, host, runtime, "enable")
         verify(dsn)
@@ -140,6 +147,7 @@ def main():
     except BaseException:
         invoke(ssm, host, runtime, "disable")
         raise
+
 
 
 if __name__ == "__main__":
@@ -150,6 +158,10 @@ if __name__ == "__main__":
         raise SystemExit(1) from None
     except BaseException as err:
         message = str(err) if isinstance(err, RuntimeError) and re.fullmatch(r"STAGING_DATABASE_[A-Za-z0-9_ ]+", str(err)) else ""
+        if isinstance(err, psycopg.OperationalError):
+            safe = str(err).lower()
+            markers = ("timeout", "no route", "password authentication failed", "not permitted to log in", "tenant or user not found", "could not translate host", "ssl", "network is unreachable", "connection refused", "server closed")
+            message = " ".join(m for m in markers if m in safe)
         frames = " ".join(f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(err.__traceback__) if Path(frame.filename).name == Path(__file__).name)
         print("STAGING_CAMPAIGN_DB_BLOCKER", type(err).__name__, getattr(err, "sqlstate", "") or "", frames, message, flush=True)
         raise SystemExit(1) from None

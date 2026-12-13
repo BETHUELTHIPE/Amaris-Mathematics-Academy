@@ -74,8 +74,9 @@ def run():
             raise RuntimeError("ExistingRoleOwnershipNotVerified")
         identifier = sql.Identifier(ROLE)
         if action == "enable":
-            assert prior is not None and not prior[1]
-            cur.execute(sql.SQL("ALTER ROLE {} LOGIN").format(identifier))
+            assert prior is not None
+            if not prior[1]:
+                cur.execute(sql.SQL("ALTER ROLE {} LOGIN").format(identifier))
             print("CAMPAIGN_STAGING_LOGIN_ENABLED", flush=True)
             return
         if action == "disable":
