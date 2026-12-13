@@ -1,4 +1,4 @@
-name: Verify the complete AI Tutor workflow on staging-derived source
+name: Verify the AI Tutor browser with separate Celery worker and SMTP mailbox
 on:
   push:
     branches: [qa/ai-tutor-stage-api-20261213]
@@ -32,7 +32,14 @@ jobs:
       AMARIS_MATH_CLASSROOM_ORIGIN: https://academy.example.test
       AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED: 'true'
       AMARIS_MATH_GUARDIAN_REPORTS_ENABLED: 'true'
-      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      AMARIS_E2E_REAL_BROKER_SMTP: '1'
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/11
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/12
+      EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+      EMAIL_HOST: 127.0.0.1
+      EMAIL_PORT: '8025'
+      EMAIL_USE_TLS: 'false'
+      EMAIL_USE_SSL: 'false'
       AMARIS_MATH_CLASSROOM_WATCH_ENABLED: 'true'
       DJANGO_DEBUG: 'true'
       ENVIRONMENT: development
@@ -75,7 +82,7 @@ jobs:
       - name: Install app, emulator and browser test dependencies; no secrets passed
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
-          python -m pip install -r api/backend/requirements.txt -r web/frontend/e2e/requirements.txt 'moto[server]==5.1.22'
+          python -m pip install -r api/backend/requirements.txt -r web/frontend/e2e/requirements.txt 'moto[server]==5.1.22' 'aiosmtpd==1.4.6'
           python -m playwright install --with-deps chromium
           cd web/frontend
           npm ci --include=dev
@@ -99,8 +106,10 @@ jobs:
           s=s.replace('  } catch (caught) {', '  } catch (caught) {\n    console.log("QA activities error", caught instanceof Error ? caught.message : typeof caught);')
           p.write_text(s)
           PY
+          python -u api/acceptance/verified_correction_browser.py --mailbox >/tmp/amaris-classroom-smtp.log 2>&1 & smtp=$!
+          python -u api/acceptance/verified_correction_browser.py --celery-worker >/tmp/amaris-classroom-worker.log 2>&1 & worker=$!
           (cd web/frontend && exec npm run dev:ci) >/tmp/amaris-classroom-web.log 2>&1 & web=$!
-          trap 'rc=$?; if [ "$rc" != 0 ]; then tail -100 /tmp/amaris-classroom-api.log; tail -100 /tmp/amaris-classroom-web.log; fi; kill "$api" "$web" 2>/dev/null || true' EXIT
+          trap 'rc=$?; if [ "$rc" != 0 ]; then tail -100 /tmp/amaris-classroom-api.log; tail -100 /tmp/amaris-classroom-web.log; tail -120 /tmp/amaris-classroom-worker.log; tail -50 /tmp/amaris-classroom-smtp.log; fi; kill "$api" "$web" "$worker" "$smtp" 2>/dev/null || true' EXIT
           for p in 3001 3000; do
             for n in {1..50}; do
               if curl -sS --max-time 4 "http://127.0.0.1:$p/" >/dev/null 2>&1; then break; fi
@@ -108,5 +117,14 @@ jobs:
               sleep 2
             done
           done
+          for n in {1..30}; do
+            if grep -Fq "ai-classroom-fixture@localhost ready" /tmp/amaris-classroom-worker.log &&
+               grep -Fq LOOPBACK_SMTP_READY /tmp/amaris-classroom-smtp.log; then break; fi
+            if [ "$n" = 30 ]; then exit 1; fi
+            sleep 1
+          done
           export AMARIS_E2E_VIEWPORT="${{ matrix.width }}"
           python -u web/frontend/e2e/math_classroom_fullstack.py
+          grep -E "Task content\.math_correction_tasks\.render_verified_correction\[.*\] received" /tmp/amaris-classroom-worker.log
+          grep -E "Task content\.math_correction_notifications\.deliver_correction_ready_notices\[.*\] succeeded" /tmp/amaris-classroom-worker.log
+          test "$(grep -c LOOPBACK_SMTP_ACCEPTED /tmp/amaris-classroom-smtp.log)" = 3

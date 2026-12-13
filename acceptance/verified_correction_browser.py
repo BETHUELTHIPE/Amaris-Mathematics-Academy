@@ -1,4 +1,4 @@
-"""Install loopback-only test hooks; no external provider, SMTP, or AWS is used."""
+"""Install loopback-only test hooks; no external provider, mail recipient, or AWS service is used."""
 import os
 import sys
 from pathlib import Path
@@ -9,7 +9,20 @@ def _guard():
     assert os.environ["DATABASE_URL"] == "postgresql://amaris:isolated-only@127.0.0.1:5432/amaris"
     assert os.environ["AMARIS_MATH_TUTOR_API_KEY"] == "no-provider-synthetic-fixture"
     assert os.environ["AMARIS_MATH_TUTOR_S3_BUCKET"] == "classroom-fixture-only"
-    assert os.environ["EMAIL_BACKEND"] == "django.core.mail.backends.locmem.EmailBackend"
+    if real_broker():
+        assert os.environ["CELERY_BROKER_URL"] == "redis://127.0.0.1:6379/11"
+        assert os.environ["CELERY_RESULT_BACKEND"] == "redis://127.0.0.1:6379/12"
+        assert os.environ["EMAIL_BACKEND"] == "django.core.mail.backends.smtp.EmailBackend"
+        assert os.environ["EMAIL_HOST"] == "127.0.0.1" and os.environ["EMAIL_PORT"] == "8025"
+        assert os.environ["EMAIL_USE_TLS"] == "false" and os.environ["EMAIL_USE_SSL"] == "false"
+        assert not any(os.environ.get(k) for k in ("OPENAI_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN",
+                                                   "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD", "GMAIL_APP_PASSWORD"))
+    else:
+        assert os.environ["EMAIL_BACKEND"] == "django.core.mail.backends.locmem.EmailBackend"
+
+
+def real_broker():
+    return os.environ.get("AMARIS_E2E_REAL_BROKER_SMTP") == "1"
 
 
 def fixture_root():
@@ -50,59 +63,12 @@ def install_worker(learner_id):
             reviewed_by=reviewer, reviewed_at=now, expires_at=now+timedelta(days=2), evidence_ref=uuid4())
         break
 
-    def speech(**kwargs):
-        expected = kwargs["text"]
-        assert kwargs["transcript_validator"](expected)
-        assert not kwargs["transcript_validator"](expected+" An unrelated answer is ninety nine.")
-        return fixture_audio()
+    if real_broker():
+        # Django must publish to Redis itself. A separate worker consumes both real queues.
+        return
 
-    math_tutor_realtime.realtime_narration = speech
     pool = ThreadPoolExecutor(max_workers=1)
-    original_render=math_correction_tasks._render
-    original_storage=math_tutor_vault.s3
-
-    class CheckedLoopbackStorage:
-        """Moto omits persisted SHA256 from HeadObject. Compute it from stored bytes."""
-        def __init__(self, client):
-            assert client.meta.endpoint_url == "http://127.0.0.1:3004"
-            self.client=client
-
-        def __getattr__(self, key):
-            return getattr(self.client,key)
-
-        def head_object(self, **kwargs):
-            result=self.client.head_object(**kwargs)
-            if kwargs.get("ChecksumMode")=="ENABLED":
-                response=self.client.get_object(Bucket=kwargs["Bucket"], Key=kwargs["Key"])
-                try:
-                    image=response["Body"].read(32*1024*1024+1)
-                finally:
-                    response["Body"].close()
-                assert len(image)<=32*1024*1024 and len(image)==result["ContentLength"]
-                actual=base64.b64encode(sha256(image).digest()).decode()
-                if result.get("ChecksumSHA256") is not None:
-                    assert result["ChecksumSHA256"]==actual
-                else:
-                    result["ChecksumSHA256"]=actual
-                print("FIXTURE_STORED_MP4_CHECKSUM_COMPUTED_FROM_BYTES",flush=True)
-            return result
-
-    math_tutor_vault.s3=lambda:CheckedLoopbackStorage(original_storage())
-
-    def diagnosed_render(row):
-        print("FIXTURE_REAL_RENDER_STARTED", row.stage, flush=True)
-        try:
-            return original_render(row)
-        except Exception as exc:
-            response=getattr(exc,"response",{})
-            code=response.get("Error",{}).get("Code","") if isinstance(response,dict) else ""
-            tag=str(exc) if str(exc) in {
-                "storage_did_not_verify","activity_changed","wrong_activity","not_entitled","claim_lost",
-            } else ""
-            print("FIXTURE_REAL_RENDER_FAILURE",type(exc).__name__,code,tag,flush=True)
-            raise
-
-    math_correction_tasks._render=diagnosed_render
+    install_fixture_adapters()
 
     def run(pk):
         close_old_connections()
@@ -132,9 +98,177 @@ def install_worker(learner_id):
         return pool.submit(run,args[0])
 
     render_verified_correction.apply_async = schedule
-    # The fixture drains the real persisted batch above, never its broker or SMTP.
     from content import math_correction_notifications as notices
     notices._submit=lambda *a,**k: None
+
+
+def install_fixture_adapters():
+    import base64
+    from hashlib import sha256
+    from content import math_correction_tasks, math_tutor_realtime, math_tutor_vault
+    from content.test_math_correction_quality import fixture_audio
+
+    def speech(**kwargs):
+        expected = kwargs["text"]
+        assert kwargs["transcript_validator"](expected)
+        assert not kwargs["transcript_validator"](expected+" An unrelated answer is ninety nine.")
+        return fixture_audio()
+
+    math_tutor_realtime.realtime_narration = speech
+    original_render=math_correction_tasks._render
+    original_storage=math_tutor_vault.s3
+
+    class CheckedLoopbackStorage:
+        """Moto omits persisted SHA256 from HeadObject. Compute it from stored bytes."""
+        def __init__(self, client):
+            assert client.meta.endpoint_url == "http://127.0.0.1:3004"
+            self.client=client
+
+        def __getattr__(self, key):
+            return getattr(self.client,key)
+
+        def head_object(self, **kwargs):
+            result=self.client.head_object(**kwargs)
+            if kwargs.get("ChecksumMode")=="ENABLED":
+                response=self.client.get_object(Bucket=kwargs["Bucket"], Key=kwargs["Key"])
+                try:
+                    image=response["Body"].read(32*1024*1024+1)
+                finally:
+                    response["Body"].close()
+                assert len(image)<=32*1024*1024 and len(image)==result["ContentLength"]
+                actual=base64.b64encode(sha256(image).digest()).decode()
+                if result.get("ChecksumSHA256") is not None:
+                    assert result["ChecksumSHA256"]==actual
+                else:
+                    result["ChecksumSHA256"]=actual
+                print("FIXTURE_STORED_MP4_CHECKSUM_COMPUTED_FROM_BYTES",flush=True)
+            return result
+
+    if real_broker():
+        import boto3
+        from botocore.config import Config
+        def original_storage():
+            return boto3.client("s3", endpoint_url="http://127.0.0.1:3004", region_name="us-east-1",
+                                aws_access_key_id="fixture", aws_secret_access_key="fixture",
+                                config=Config(s3={"addressing_style":"path"}, proxies={}))
+    math_tutor_vault.s3=lambda:CheckedLoopbackStorage(original_storage())
+
+    def diagnosed_render(row):
+        print("FIXTURE_REAL_RENDER_STARTED", row.stage, flush=True)
+        try:
+            return original_render(row)
+        except Exception as exc:
+            response=getattr(exc,"response",{})
+            code=response.get("Error",{}).get("Code","") if isinstance(response,dict) else ""
+            tag=str(exc) if str(exc) in {
+                "storage_did_not_verify","activity_changed","wrong_activity","not_entitled","claim_lost",
+            } else ""
+            print("FIXTURE_REAL_RENDER_FAILURE",type(exc).__name__,code,tag,flush=True)
+            raise
+
+    math_correction_tasks._render=diagnosed_render
+
+
+def run_celery():
+    import time
+    import django
+    _guard()
+    assert real_broker()
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+    django.setup()
+    from amaris_cms.celery import app
+    from content import math_correction_tasks, math_correction_notifications
+    install_fixture_adapters()
+    old_claim=math_correction_tasks._claim
+
+    def gated_claim(pk):
+        deadline=time.monotonic()+90
+        while not (fixture_root()/"resume.checked").exists() and time.monotonic()<deadline:
+            time.sleep(.10)
+        assert (fixture_root()/"resume.checked").exists(), "Browser did not confirm queued state after reload"
+        return old_claim(pk)
+
+    math_correction_tasks._claim=gated_claim
+    assert not app.conf.task_always_eager
+    assert render_task_name() in app.tasks
+    assert math_correction_notifications.deliver_correction_ready_notices.name in app.tasks
+    app.worker_main(["worker","--pool=solo","--concurrency=1","--queues=default,notifications",
+                     "--loglevel=INFO","--without-gossip","--without-mingle","--without-heartbeat",
+                     "--hostname=ai-classroom-fixture@localhost"])
+
+
+def render_task_name():
+    return "content.math_correction_tasks.render_verified_correction"
+
+
+def run_mailbox():
+    import asyncio
+    from email import policy
+    from email.parser import BytesParser
+    from aiosmtpd.controller import Controller
+
+    _guard()
+    assert real_broker()
+    folder=fixture_root()/"mail"
+    folder.mkdir(parents=True,exist_ok=True)
+    recipients={
+        "classroom-owner@example.test": "Your Amaris correction video is ready",
+        "guardian@example.test": "An Amaris learning update is ready",
+        "admin@example.test": "An Amaris AI Tutor correction video is ready",
+    }
+
+    class Mailbox:
+        async def handle_RCPT(self, server, session, envelope, address, options):
+            if address not in recipients or envelope.rcpt_tos:
+                return "550 Only one synthetic recipient is allowed"
+            envelope.rcpt_tos.append(address)
+            return "250 Synthetic mailbox accepted"
+
+        async def handle_DATA(self, server, session, envelope):
+            if len(envelope.rcpt_tos)!=1:
+                return "550 A single synthetic recipient is required"
+            rcpt=envelope.rcpt_tos[0]
+            msg=BytesParser(policy=policy.default).parsebytes(envelope.original_content)
+            html=msg.get_body(preferencelist=("html",))
+            text=msg.get_body(preferencelist=("plain",))
+            if (str(msg.get("To"))!=rcpt or str(msg.get("Subject"))!=recipients[rcpt] or
+                not msg.get("Message-ID") or html is None or text is None or list(msg.iter_attachments()) or
+                "Amaris Mathematics Academy" not in html.get_content() or
+                "Address:" not in html.get_content() or "<img" not in html.get_content()):
+                return "550 Missing or invalid Amaris letterhead or addressing"
+            if "/vault/" in html.get_content():
+                return "550 Do not disclose private video or marks"
+            with (folder/rcpt).open("a",encoding="utf-8") as receipt:
+                receipt.write(str(msg["Message-ID"])+"\n")
+            print("LOOPBACK_SMTP_ACCEPTED",rcpt,flush=True)
+            return "250 Synthetic mailbox stored message"
+
+    controller=Controller(Mailbox(),hostname="127.0.0.1",port=8025,ready_timeout=6)
+    controller.start()
+    print("LOOPBACK_SMTP_READY",flush=True)
+    try:
+        asyncio.run(asyncio.sleep(1200))
+    finally:
+        controller.stop()
+
+
+def assert_smtp_for_asset(asset_id):
+    import django
+    if not real_broker():
+        return (fixture_root()/"notices.checked").is_file()
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+    django.setup()
+    from content.math_correction_notification_models import MathCorrectionReadyNotice as Notice
+    rows=list(Notice.objects.filter(asset_id=asset_id))
+    if len(rows)!=3 or not all(r.state==Notice.State.SENT for r in rows):
+        return False
+    addresses={"student":"classroom-owner@example.test","guardian":"guardian@example.test","admin":"admin@example.test"}
+    assert set(addresses)=={r.audience for r in rows}
+    for row in rows:
+        path=fixture_root()/"mail"/addresses[row.audience]
+        assert path.read_text().splitlines()==[f"<{row.pk}@academy.example.test>"]
+    print("PASS real Celery notification job and three letterhead messages in isolated SMTP mailboxes")
+    return True
 
 
 def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
@@ -185,10 +319,11 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     assert owner.request.get(prefix+"/generation").json()["videos_remaining"]==4
     assert not no_browser_render
     for _ in range(20):
-        if (root/"notices.checked").is_file():
+        if assert_smtp_for_asset(asset_id):
             break
         page.wait_for_timeout(250)
-    assert (root/"notices.checked").is_file(), "The three synthetic readiness notices did not pass"
+    else:
+        raise AssertionError("The three synthetic readiness notices did not pass")
     print("PASS actual Django history, trusted FFmpeg renderer, browser resume, private MP4 and three synthetic notices")
 
 
@@ -213,4 +348,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--mailbox"]:
+        run_mailbox()
+    elif sys.argv[1:] == ["--celery-worker"]:
+        run_celery()
+    else:
+        main()
