@@ -7,16 +7,18 @@ import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
 import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/math-tutor-vault";
 
-type Reference = { edition: string; title: string; url: string; license_url: string; section: string };
+type Reference = { id?: string; edition?: string; title: string; url?: string; license_url?: string; section?: string; locator?: string; rights?: string; kind?: string };
 
 function publisherSources(values: Reference[] | undefined) {
   if (!Array.isArray(values)) return [];
   const seen = new Set<string>();
-  return values.slice(0, 3).filter(item => {
-    if (!item || typeof item.title !== "string" || typeof item.url !== "string"
-      || !/^https:\/\/www\.siyavula\.com\/downloads\/books\/[a-z-]+\/[A-Za-z0-9_-]+_CC-BY\.epub(?:\?download=1)?$/.test(item.url)
-      || seen.has(item.url)) return false;
-    seen.add(item.url);
+  return values.slice(0, 12).filter(item => {
+    if (!item || typeof item.title !== "string") return false;
+    const approved = typeof item.id === "string" && typeof item.locator === "string" && typeof item.rights === "string";
+    const legacy = typeof item.url === "string" && /^https:\/\/www\.siyavula\.com\/downloads\/books\/[a-z-]+\/[A-Za-z0-9_-]+_CC-BY\.epub(?:\?download=1)?$/.test(item.url);
+    const identity = approved ? item.id : legacy ? item.url : undefined;
+    if (!identity || seen.has(identity)) return false;
+    seen.add(identity);
     return true;
   });
 }
@@ -246,19 +248,18 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
             <label className="font-semibold">Grade or level
               <select required value={grade} onChange={event => { setGrade(event.target.value); setSource(null); }} className={input}>
                 <option value="">Choose a grade or level</option>
-                {grades.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {grades.filter(([value]) => /^grade-(?:[789]|1[012])$/.test(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
             <label className="font-semibold">Topic
               <input required maxLength={100} value={topic} onChange={event => { setTopic(event.target.value); setSource(null); }} placeholder="e.g. Quadratic equations" className={input} />
             </label>
           </div>
-          {["grade-10", "grade-11", "grade-12"].includes(grade) && <div className="grid gap-3 sm:grid-cols-2">
-            <label className="font-semibold">CAPS textbook references <span className="font-normal">(optional)</span>
-              <select name="reference_subject" className={input}>
-                <option value="">No textbook references</option>
+          {/^grade-(?:[789]|1[012])$/.test(grade) && <div className="grid gap-3 sm:grid-cols-2">
+            <label className="font-semibold">CAPS subject (required)
+              <select name="reference_subject" required className={input}>
                 <option value="mathematics">Mathematics</option>
-                {grade === "grade-10" && <option value="mathematical-literacy">Mathematical Literacy</option>}
+                {["grade-10", "grade-11", "grade-12"].includes(grade) && <option value="mathematical-literacy">Mathematical Literacy</option>}
               </select>
             </label>
             <label className="font-semibold">Reference language
@@ -267,7 +268,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
                 <option value="af">Afrikaans</option>
               </select>
             </label>
-            <p className="text-sm text-[#455775] sm:col-span-2">The tutor looks for related topics in verified books when available.</p>
+            <p className="text-sm text-[#455775] sm:col-span-2">The tutor requires approved curriculum references before answering.</p>
           </div>}
           {archive.some(item => item.kind === "source") && <label className="block font-semibold">Use work from my private library
             <select value={source?.id ?? ""} className={input} onChange={event => {
@@ -326,10 +327,10 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       </div>
       {references.length > 0 && <aside className="mt-4 rounded-xl border border-[#dbe4f2] p-4 text-sm" aria-label="Related textbook references">
         <p className="font-bold">Related textbook references</p>
-        <ul className="mt-2 space-y-1">{references.map(source => <li key={source.url}>
-          <a className="text-[#245aab] underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+        <ul className="mt-2 space-y-1">{references.map(source => <li key={source.id ?? source.url}>
+          {source.id ? <>{source.title} · {source.locator}<span className="block text-xs">{source.rights}</span></> : <a className="text-[#245aab] underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>}
         </li>)}</ul>
-        <p className="mt-2 text-[#455775]">Source editions by Siyavula, <a className="underline" href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noreferrer">CC BY 3.0</a>.</p>
+        <p className="mt-2 text-[#455775]">Approved academic material retrieved for this answer. Check the source and its stated usage rights.</p>
       </aside>}
       <p className="mt-3 text-sm text-[#455775]">AI can misread handwriting or make mathematical mistakes. Compare the question and check each step.</p>
       {canNarrate && answer.solution_token && <section aria-labelledby="math-video-title" className="mt-6 border-t border-[#dce4ef] pt-5">
