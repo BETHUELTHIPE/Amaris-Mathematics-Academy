@@ -12,6 +12,7 @@ from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from django.conf import settings
+from django.db import transaction
 from django.core import signing
 from django.core.cache import caches
 from django.http import HttpResponse
@@ -344,6 +345,7 @@ class GenerationInput(serializers.Serializer):
 class MathTutorGenerationView(MathTutorBase):
     parser_classes = (JSONParser,)
 
+    @transaction.atomic
     def post(self, request):
         self.allow_feature()
         from .math_tutor_vault import assets_bucket
@@ -355,8 +357,17 @@ class MathTutorGenerationView(MathTutorBase):
         fields = serializer.validated_data
         token = fields["solution_token"]
         solution = read_solution_token(self.student, token)
+        verified = bool(solution.get("activity") and settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)
+        if verified:
+            from .math_correction_quality import render_available
+            if not render_available() or not settings.AMARIS_MATH_TUTOR_API_KEY:
+                raise Unavailable("Verified correction videos are temporarily unavailable.")
         record, status, created = start_generation(self.student, fields["attempt"], token, activity_id=solution.get("activity"))
-        return Response({"generation_id": str(record.pk), **status}, status=201 if created else 200)
+        response = {"generation_id": str(record.pk), **status}
+        if verified:
+            from .math_correction_tasks import queue_verified_correction
+            response.update(mode="verified_correction", stage=queue_verified_correction(record, self.student, solution))
+        return Response(response, status=201 if created else 200)
 
 
 @extend_schema(exclude=True)
@@ -371,6 +382,8 @@ class MathTutorNarrationView(MathTutorBase):
         form.is_valid(raise_exception=True)
         fields = form.validated_data
         generation = require_generation(self.student, fields["generation_id"], fields["solution_token"])
+        if generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED):
+            raise PermissionDenied("Verified correction narration is created on the server.")
         from .math_tutor_assets import MathTutorAsset
         if MathTutorAsset.objects.filter(generation=generation, status=MathTutorAsset.Status.READY).exists():
             raise PermissionDenied("This lesson is already saved. Open it from your library.")
