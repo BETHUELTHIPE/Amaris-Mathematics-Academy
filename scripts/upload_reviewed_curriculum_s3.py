@@ -31,9 +31,15 @@ def scope(entry):
     grade = entry["grade"]
     subject = entry["subject"].replace("_", "-")
     language = entry["language"]
+    if (subject not in ("mathematics", "mathematical-literacy") or language not in ("en", "af")):
+        raise ValueError("Unsupported archive scope")
+    if entry["curriculum"] == "ncv":
+        level = entry.get("level")
+        if type(level) is not int or level not in (2, 3, 4) or type(grade) is not int or grade not in (10, 11, 12):
+            raise ValueError("Unsupported NC(V) archive scope")
+        return f"curriculum/v1/ncv/level-{level}/{subject}/{language}"
     if (entry["curriculum"] != "caps" or type(grade) is not int or grade not in range(7, 13)
-            or subject not in ("mathematics", "mathematical-literacy")
-            or language not in ("en", "af") or (grade < 10 and subject != "mathematics")):
+            or (grade < 10 and subject != "mathematics")):
         raise ValueError("Unsupported archive scope")
     return f"curriculum/v1/caps/grade-{grade}/{subject}/{language}"
 
