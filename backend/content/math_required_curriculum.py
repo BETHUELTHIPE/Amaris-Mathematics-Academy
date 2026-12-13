@@ -67,13 +67,18 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
     Manifest hashes are deployment-owned configuration, never request input.
     No default subject, grade, language, fuzzy topic match or generic AI fallback.
     """
-    if type(grade) is not int or grade not in range(7, 13) or subject not in {"mathematics", "mathematical-literacy"}:
+    if subject not in {"mathematics", "mathematical-literacy"} or language not in {"en", "af"}:
         raise CurriculumUnavailable("Unsupported curriculum scope")
-    if language not in {"en", "af"} or (grade < 10 and subject != "mathematics"):
-        raise CurriculumUnavailable("Unsupported curriculum scope")
-    if curriculum not in {"caps", "ieb"}:
+    if curriculum == "ncv":
+        if type(grade) is not int or grade not in (2, 3, 4):
+            raise CurriculumUnavailable("Unsupported NC(V) level")
+        scope = f"ncv/level-{grade}/{subject}/{language}"
+    elif curriculum in {"caps", "ieb"}:
+        if type(grade) is not int or grade not in range(7, 13) or (grade < 10 and subject != "mathematics"):
+            raise CurriculumUnavailable("Unsupported curriculum scope")
+        scope = f"{curriculum}/grade-{grade}/{subject}/{language}"
+    else:
         raise CurriculumUnavailable("Unsupported curriculum")
-    scope = f"{curriculum}/grade-{grade}/{subject}/{language}"
     try:
         bucket = os.environ["AMARIS_MATH_CURRICULUM_BUCKET"].strip()
         hashes = json.loads(os.environ["AMARIS_MATH_CURRICULUM_MANIFEST_HASHES"])
@@ -92,9 +97,20 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
         names, ids, selected = set(), set(), None
         previous = (0, 0)
         for position, row in enumerate(topics, start=1):
-            order = (row["term"], row["week"])
-            if (row["sequence"] != position or type(order[0]) is not int or type(order[1]) is not int
-                    or not 1 <= order[0] <= 4 or not 1 <= order[1] <= 13 or order < previous
+            if curriculum == "ncv":
+                term, week = row.get("term"), row.get("week")
+                order = (row["sequence"], 0)
+                scheduled = (term is None and week is None) or (
+                    type(term) is int and type(week) is int and 1 <= term <= 4 and 1 <= week <= 13
+                )
+                valid_order = type(row["sequence"]) is int and order > previous
+            else:
+                term, week = row["term"], row["week"]
+                order = (term, week)
+                scheduled = (type(term) is int and type(week) is int
+                             and 1 <= term <= 4 and 1 <= week <= 13)
+                valid_order = order >= previous
+            if (row["sequence"] != position or not scheduled or not valid_order
                     or not SLUG.fullmatch(row["id"]) or row["id"] in ids):
                 raise CurriculumUnavailable("Invalid curriculum sequence")
             previous = order
@@ -144,7 +160,9 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
             raise CurriculumUnavailable("Required curriculum sources are incomplete")
         return {
             "scope": scope, "academic_year": data["academic_year"], "release_sha256": digest,
-            "topic": {field: selected[field] for field in ("id", "title", "term", "week", "sequence")},
+            "topic": {field: selected[field] for field in
+                      (("id", "title", "sequence") if curriculum == "ncv" else
+                       ("id", "title", "term", "week", "sequence"))},
             "references": results,
         }
     except CurriculumUnavailable:
