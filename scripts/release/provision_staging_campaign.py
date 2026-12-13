@@ -67,7 +67,7 @@ def database_reference(secrets):
         parameter = "/amaris/staging/campaign/database-url"
         tags = aws("ssm", "list-tags-for-resource", "--resource-type", "Parameter",
                    "--resource-id", parameter, missing=True)
-        if any(t["Key"] == "CampaignDatabaseVerified" and t["Value"] == "true"
+        if any(t["Key"] == "CampaignDatabaseVerified" and t["Value"] == "rls-v1"
                for t in (tags or {}).get("TagList", [])):
             ref = f"arn:aws:ssm:eu-north-1:{ACCOUNT}:parameter{parameter}"
     if not ref:

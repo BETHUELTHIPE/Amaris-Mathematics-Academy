@@ -75,6 +75,20 @@ def run():
         identifier = sql.Identifier(ROLE)
         if action == "enable":
             assert prior is not None
+            # The ledger is internal, even where the provider pre-grants public-schema API tables.
+            cur.execute("ALTER TABLE public.marketing_stagedcampaign ENABLE ROW LEVEL SECURITY")
+            cur.execute("REVOKE ALL ON TABLE public.marketing_stagedcampaign FROM PUBLIC")
+            for api_role in ("anon", "authenticated"):
+                cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", [api_role])
+                if cur.fetchone():
+                    cur.execute(sql.SQL("REVOKE ALL ON TABLE public.marketing_stagedcampaign FROM {}")
+                                .format(sql.Identifier(api_role)))
+            cur.execute("DROP POLICY IF EXISTS campaign_staging_select ON public.marketing_stagedcampaign")
+            cur.execute("DROP POLICY IF EXISTS campaign_staging_insert ON public.marketing_stagedcampaign")
+            cur.execute(sql.SQL("CREATE POLICY campaign_staging_select ON public.marketing_stagedcampaign "
+                                "FOR SELECT TO {} USING (true)").format(identifier))
+            cur.execute(sql.SQL("CREATE POLICY campaign_staging_insert ON public.marketing_stagedcampaign "
+                                "FOR INSERT TO {} WITH CHECK (true)").format(identifier))
             if not prior[1]:
                 cur.execute(sql.SQL("ALTER ROLE {} LOGIN").format(identifier))
             print("CAMPAIGN_STAGING_LOGIN_ENABLED", flush=True)

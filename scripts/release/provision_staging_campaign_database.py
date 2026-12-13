@@ -82,6 +82,13 @@ def verify(dsn):
             cur.fetchone()
             cur.execute("SELECT count(*) FROM public.marketing_stagedcampaign")
             cur.fetchone()
+            cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid='public.marketing_stagedcampaign'::regclass")
+            if cur.fetchone() != (True,):
+                raise RuntimeError("STAGING_DATABASE_CAMPAIGN_LEDGER_RLS_DISABLED")
+            cur.execute("SELECT count(*) FROM pg_roles WHERE rolname IN ('anon','authenticated') AND "
+                        "has_table_privilege(oid,'public.marketing_stagedcampaign','SELECT,INSERT,UPDATE,DELETE')")
+            if cur.fetchone() != (0,):
+                raise RuntimeError("STAGING_DATABASE_CAMPAIGN_LEDGER_API_ACCESS")
             cur.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
                         "WHERE n.nspname IN ('public','auth','storage') AND c.relkind IN ('r','p','v','m','f') "
                         "AND NOT (n.nspname='public' AND c.relname=ANY(%s)) "
@@ -123,7 +130,7 @@ def main():
     if previous:
         assert previous["Type"] == "SecureString" and f"//{ROLE}" in previous["Value"] and "atyhhjwwxgzeurnwayay" in previous["Value"]
         tags = ssm.list_tags_for_resource(ResourceType="Parameter", ResourceId=PARAM).get("TagList",[])
-        if any(t["Key"]=="CampaignDatabaseVerified" and t["Value"]=="true" for t in tags):
+        if any(t["Key"]=="CampaignDatabaseVerified" and t["Value"]=="rls-v1" for t in tags):
             verify(previous["Value"])
         else:
             activate_and_verify(ssm, host, runtime, previous["Value"])
@@ -146,7 +153,7 @@ def activate_and_verify(ssm, host, runtime, dsn):
     try:
         assert "CAMPAIGN_STAGING_LOGIN_ENABLED" in invoke(ssm, host, runtime, "enable")
         verify(dsn)
-        ssm.add_tags_to_resource(ResourceType="Parameter", ResourceId=PARAM, Tags=[{"Key":"CampaignDatabaseVerified","Value":"true"}])
+        ssm.add_tags_to_resource(ResourceType="Parameter", ResourceId=PARAM, Tags=[{"Key":"CampaignDatabaseVerified","Value":"rls-v1"}])
     except BaseException:
         invoke(ssm, host, runtime, "disable")
         raise
