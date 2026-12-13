@@ -16,7 +16,7 @@ class CampaignBriefAdmin(admin.ModelAdmin):
     readonly_fields = ("checklist", "announcement", "sms_message", "video_storyboard", "reviewed_at", "updated_at")
     fieldsets = (
         (
-            "1. Campaign brief",
+            "Campaign brief",
             {
                 "fields": (
                     "title",
@@ -36,7 +36,7 @@ class CampaignBriefAdmin(admin.ModelAdmin):
             },
         ),
         (
-            "2. Drafts and review",
+            "Drafts and review",
             {
                 "fields": (
                     "checklist",
