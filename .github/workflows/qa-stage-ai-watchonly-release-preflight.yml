@@ -1,0 +1,177 @@
+name: Check ECS staging watch-only release prerequisites without changing services
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-watchonly-release-preflight.yml]
+permissions: {}
+jobs:
+  staging-combined-preflight:
+    concurrency: {group: amaris-staging-ai-tutor-combined-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Compare a bounded acceptance reservation with current staging capacity; place no tasks
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3
+          region="eu-north-1"
+          client=lambda n:boto3.client(n,region_name=region)
+          assert client("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs,ec2=client("ecs"),client("ec2")
+          cluster="amaris-ecs-staging"
+          active=[i for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE")
+                    for i in p["containerInstanceArns"]]
+          assert active
+          instances=ecs.describe_container_instances(cluster=cluster,containerInstances=active)["containerInstances"]
+          svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert (svc["desiredCount"],svc["runningCount"],svc["pendingCount"])==(2,2,0)
+          definition=ecs.describe_task_definition(taskDefinition=svc["taskDefinition"])["taskDefinition"]
+          backend,=[c for c in definition["containerDefinitions"] if c["name"]=="backend"]
+          settings={v["name"]:v["value"] for v in backend.get("environment",[])}
+          references={v["name"] for v in backend.get("secrets",[])}
+          flags=["AMARIS_MATH_TUTOR_ENABLED","AMARIS_MATH_ACTIVITY_ENABLED","AMARIS_MATH_VERIFIED_CORRECTION_ENABLED","AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED"]
+          assert not (set(flags) & references)
+          assert all(settings.get(f,"").lower() not in ("1","true","on","yes") for f in flags)
+          print("TWO_STAGING_WEB_REPLICAS_HEALTHY_AI_TUTOR_FLAGS_OFF",definition["revision"])
+          vpc_config=svc["networkConfiguration"]["awsvpcConfiguration"]
+          assert vpc_config.get("assignPublicIp","DISABLED")=="DISABLED"
+          assert len(vpc_config.get("securityGroups",[]))>0
+          qualified=0
+          bounded=0
+          for idx,n in enumerate(instances,1):
+              if not n["agentConnected"]:continue
+              raw=ec2.describe_instances(InstanceIds=[n["ec2InstanceId"]])["Reservations"]
+              host,=[v for group in raw for v in group["Instances"]]
+              tags={e["Key"]:e["Value"] for e in host.get("Tags",[])}
+              is_approved=tags.get("AmarisReplacement","").startswith("staging-") and host["InstanceType"]=="t4g.xlarge"
+              attrs={e["name"]:e.get("value") for e in n.get("attributes",[])}
+              rem={e["name"]:e.get("integerValue") for e in n.get("remainingResources",[])}
+              allowed=is_approved and attrs.get("ecs.cpu-architecture")=="arm64" and host["SubnetId"] in vpc_config["subnets"]
+              # Do not consume all spare reservations: keep 512 MiB and 128 ECS CPU units free.
+              ok=bool(allowed and (rem.get("MEMORY") or 0)>=2816 and (rem.get("CPU") or 0)>=896)
+              print("STAGING_RESERVED_RESOURCE_HEADROOM",idx,rem.get("MEMORY"),rem.get("CPU"),
+                    "approved_arm64_subnet",bool(allowed),"acceptance_fits",ok)
+              qualified+=ok
+              small = bool(allowed and (rem.get("MEMORY") or 0)>=768 and (rem.get("CPU") or 0)>=384)
+              bounded+=small
+          print("STAGING_CAPACITY_CANDIDATE_HOST_COUNT",qualified)
+          print("STAGING_CAPACITY_ONE_BOUNDED_ARM64_TASK_HOST_COUNT",bounded)
+          print("NO_RESERVATIONS_APPLIED_NO_EXISTING_TASKS_PAUSED_NO_EXTRA_HOSTS")
+          PY
+  staging-key-context:
+    concurrency: {group: amaris-staging-ai-tutor-key-policy-source, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Verify allowed Realtime session handshake and report only safe provider status
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22 websocket-client==1.9.0
+          python -u - <<'PY'
+          import json,re,ssl
+          import boto3,websocket
+          from botocore.exceptions import ClientError
+          region,account="eu-north-1","110156539003"
+          assert boto3.client("sts",region_name=region).get_caller_identity()["Account"]==account
+          sm=boto3.client("secretsmanager",region_name=region)
+          name="amaris/staging/math-tutor/openai-api-key"
+          d=sm.describe_secret(SecretId=name)
+          assert d["Name"]==name and not d.get("DeletedDate")
+          assert re.fullmatch(re.escape(f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-")+r"[A-Za-z0-9]{6}",d["ARN"])
+          key=sm.get_secret_value(SecretId=d["ARN"],VersionStage="AWSCURRENT")["SecretString"].strip()
+          assert re.fullmatch(r"sk-[A-Za-z0-9_-]{20,280}",key)
+          safe_codes={"model_not_found","invalid_api_key","insufficient_quota","rate_limit_exceeded","invalid_request_error",
+                      "invalid_value","unknown_parameter","permission_denied","unsupported_value","invalid_request"}
+          def safe(err):
+              x=err.get("code") or err.get("type")
+              code=x if isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",x) else "unclassified"
+              parameter=err.get("param")
+              p=parameter if isinstance(parameter,str) and re.fullmatch(r"(?:session|model|audio|type|voice)(?:[.][A-Za-z0-9_-]+){0,7}",parameter) else "not_reported"
+              msg=str(err.get("message","")).lower()
+              reason=next((tag for tag,fragments in (
+                  ("project_or_key_permission",("not have access","not authorized","permissions","organization does not")),
+                  ("model_unavailable",("model does not exist","model not found","not available","model is not")),
+                  ("unsupported_session_field",("unknown parameter","unsupported","unrecognized")),
+                  ("request_shape",("invalid","must be","missing required")),
+                  ("quota",("quota","balance","rate limit")),
+              ) if any(f in msg for f in fragments)), "unclassified")
+              return f"{code} {p} {reason}"
+          for model in ("gpt-realtime-2.1-mini",):
+              conn=None
+              try:
+                  conn=websocket.create_connection(f"wss://api.openai.com/v1/realtime?model={model}",
+                     header=["Authorization: Bearer "+key],suppress_origin=True,timeout=7,redirect_limit=0,
+                     sslopt={"cert_reqs":ssl.CERT_REQUIRED,"check_hostname":True})
+                  conn.send(json.dumps({"type":"session.update","session":{"type":"realtime","output_modalities":["audio"],
+                    "audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"coral"}}}}))
+                  for _ in range(4):
+                      data=json.loads(conn.recv())
+                      if data.get("type")=="error":
+                          print("REALTIME_SESSION_REJECTED",model,safe(data.get("error",{})))
+                          break
+                      if data.get("type")=="session.updated":
+                          print("REALTIME_SESSION_ACCEPTED_NO_GENERATION",model)
+                          break
+                  else:print("REALTIME_SESSION_NO_CONFIRMATION",model)
+              except websocket.WebSocketBadStatusException as e:
+                  body=getattr(e,"resp_body",None)
+                  try:code=safe(json.loads(body).get("error",{}))
+                  except (AttributeError,TypeError,ValueError):code="unclassified"
+                  print("REALTIME_HANDSHAKE_DENIED",model,e.status_code,code)
+              except Exception as e:
+                  print("REALTIME_SESSION_UNVERIFIED",model,type(e).__name__)
+              finally:
+                  if conn:
+                      try:conn.close(timeout=1)
+                      except (OSError,websocket.WebSocketException):pass
+          print("NO_GENERATION_NO_STUDENT_DATA_NO_POLICY_OR_SERVICE_CHANGE")
+          PY
