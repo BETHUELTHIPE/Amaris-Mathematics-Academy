@@ -50,6 +50,7 @@ class VaultTests(APITestCase):
         self.assertEqual(r.status_code, 201)
         asset = MathTutorAsset.objects.get(id=r.data["id"])
         self.assertIn("/grade-12/", asset.key)
+        self.assertFalse(asset.key.startswith("students/math-tutor/v1/lessons/"))
         for value in ["example.test", "Private", "Slope", "+1202"]:
             self.assertNotIn(value, asset.key)
         arg = [asset.pk]
@@ -88,6 +89,7 @@ class VaultTests(APITestCase):
         r = self.client.post(reverse("student-math-vault"), payload, format="json", secure=True)
         self.assertEqual(r.status_code, 201)
         self.assertEqual((r.data["grade"],r.data["topic"],r.data["source_id"]), ("grade-11","Functions",str(source.pk)))
+        self.assertTrue(MathTutorAsset.objects.get(pk=r.data["id"]).key.startswith("students/math-tutor/v1/lessons/"))
         retry = self.client.post(reverse("student-math-vault"), payload, format="json", secure=True)
         self.assertEqual(retry.status_code, 200)
         self.assertEqual(retry.data["id"], r.data["id"])

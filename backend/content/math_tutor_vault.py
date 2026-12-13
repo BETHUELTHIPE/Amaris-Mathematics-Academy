@@ -30,6 +30,8 @@ MIB = 1024 * 1024
 PART_SIZE = 5 * MIB
 SOURCE = {"application/pdf": 60 * MIB, "image/jpeg": 8 * MIB, "image/png": 8 * MIB, "image/webp": 8 * MIB}
 VIDEO = {"video/webm": 180 * MIB, "video/mp4": 180 * MIB}
+ASSET_PREFIX = "students/math-tutor/v1/"
+LESSON_PREFIX = ASSET_PREFIX + "lessons/"
 GRADES = [(f"grade-{n}", f"Grade {n}") for n in range(7, 13)] + [
     ("tvet", "TVET"), ("university", "University"), ("other", "Other level"),
 ]
@@ -59,10 +61,11 @@ def owner_asset(student, asset_id, **filters):
     return get_object_or_404(Asset, id=asset_id, student=student, **filters)
 
 
-def build_key(student, grade, topic, asset_id):
+def build_key(student, grade, topic, asset_id, *, lesson=False):
     # Topic labels can contain accidental PII. Keep even user-entered labels out of object keys.
     topic_id = hashlib.sha256(topic.casefold().encode()).hexdigest()[:24]
-    return f"students/math-tutor/v1/{student.supabase_user_id}/{grade}/{topic_id}/{asset_id}"
+    prefix = LESSON_PREFIX if lesson else ASSET_PREFIX
+    return f"{prefix}{student.supabase_user_id}/{grade}/{topic_id}/{asset_id}"
 
 
 def _valid_type(mime, sample):
@@ -168,7 +171,7 @@ class MathVaultView(MathTutorBase):
                 source = owner_asset(self.student, token["source"], kind=Asset.Kind.SOURCE, status=Asset.Status.READY)
         reserve_usage(self.student, "upload")
         asset_id = uuid.uuid4()
-        key = build_key(self.student, grade, topic, asset_id)
+        key = build_key(self.student, grade, topic, asset_id, lesson=fields["kind"] == Asset.Kind.LESSON)
         with aws_storage():
             client = s3()
             upload_id = client.create_multipart_upload(

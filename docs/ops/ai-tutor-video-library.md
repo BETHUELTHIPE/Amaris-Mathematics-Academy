@@ -5,6 +5,11 @@ original uploads remain separate. Calendar filtering and display use
 Africa/Johannesburg. Both freeform whiteboard and verified correction video
 assets follow the same owner-only delete contract.
 
+New videos use the dedicated `students/math-tutor/v1/lessons/` prefix;
+student uploads keep their existing layout. Older video keys are still read
+without rewriting or moving them; the new staging IAM grant cannot delete them.
+Any future legacy move must be separately reviewed and must preserve originals.
+
 Deletion needs a signed-in verified paid student and a same-origin request.
 Django fixes the S3 key from the owner-scoped row, removes the current object,
 then marks that row deleted. Retrying a confirmed delete does not repeat the

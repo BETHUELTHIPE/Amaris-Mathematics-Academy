@@ -240,6 +240,7 @@ class CorrectionQualityAPITests(APITestCase):
         self.assertEqual(video.student_id, self.owner.pk)
         self.assertEqual(video.status, Asset.Status.READY)
         self.assertNotIn(self.owner.email, video.key)
+        self.assertTrue(video.key.startswith("students/math-tutor/v1/lessons/"))
         self.assertEqual(bytes(saved["bytes"])[4:8], b"ftyp")
         client.put_object.assert_called_once()
         storyboard, digest = canonical_story(Activity.objects.get(pk=self.activity.pk))

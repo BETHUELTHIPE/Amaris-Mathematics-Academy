@@ -92,7 +92,7 @@ jobs:
           set -euo pipefail
           python api/backend/manage.py migrate --noinput
           python api/backend/manage.py makemigrations content --check --dry-run
-          python api/backend/manage.py test content.test_math_tutor_vault content.test_math_tutor_quota content.test_math_correction_progress --noinput
+          python api/backend/manage.py test content.test_math_tutor_vault content.test_math_tutor_quota content.test_math_correction_progress content.test_math_correction_quality --noinput
           export PYTHONPATH="$PWD/api/backend:$PWD/api/acceptance"
           python api/acceptance/verified_correction_browser.py web
           python -m py_compile web/frontend/e2e/math_classroom_fullstack*.py
