@@ -1,5 +1,6 @@
 """Install loopback-only test hooks; no external provider, mail recipient, or AWS service is used."""
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -362,6 +363,46 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     current = owner.request.get(vault + "?kind=lesson").json()["items"]
     assert any(entry["id"] == asset_id for entry in current)
     print("PASS private video search by topic/date, SAST time, student deletion unavailable, and playback preserved")
+
+    controls = page.get_by_role("region", name="Lesson playback controls")
+    clock = controls.get_by_role("progressbar", name="Video playback progress")
+    expect(clock).to_be_visible()
+    assert float(clock.get_attribute("max")) > 1
+    expect(clock).to_have_attribute("aria-valuetext", re.compile(r"0:00 of [0-9]+:[0-9]{2}"))
+    meter_selector = 'progress[aria-label="Video playback progress"]'
+    video.evaluate("media => { media.currentTime = media.duration * 0.65; }")
+    page.wait_for_function("""selector => {
+        const meter = document.querySelector(selector);
+        return meter.value > 0.5 * meter.max;
+    }""", arg=meter_selector)
+    controls.get_by_role("button", name="Replay from start").click()
+    expect(controls.get_by_text("Replays this visit: 1", exact=True)).to_be_visible()
+    page.wait_for_function("""selector => {
+        const meter = document.querySelector(selector);
+        return meter.value < 0.3 * meter.max;
+    }""", arg=meter_selector)
+    video.evaluate("media => media.pause()")
+
+    repeat = controls.get_by_role("checkbox", name="Repeat automatically")
+    expect(repeat).not_to_be_checked()
+    repeat.check()
+    video.evaluate("""async media => {
+        media.currentTime = media.duration - 0.25;
+        await media.play();
+    }""")
+    expect(controls.get_by_text("Replays this visit: 2", exact=True)).to_be_visible(timeout=15_000)
+    repeat.uncheck()
+    video.evaluate("""async media => {
+        media.currentTime = media.duration - 0.25;
+        await media.play();
+    }""")
+    page.wait_for_function("document.querySelector('video').ended")
+    expect(controls.get_by_text("Replays this visit: 2", exact=True)).to_be_visible()
+    assert owner.request.get(prefix+"/generation").json()["videos_remaining"] == 4
+    assert "nodownload" in video.get_attribute("controlslist")
+    assert page.get_by_role("link", name="Download lesson", exact=True).count() == 0
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    print("PASS actual media duration, seek progress, replay, optional repeat, stable quota and watch-only controls")
 
 
 def main():
