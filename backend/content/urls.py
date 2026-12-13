@@ -1,6 +1,8 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .assistant_views import AmarisAssistantOnboardingView, AmarisAssistantView
+from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .library_views import (
     LibraryDownloadView,
     LibraryListView,
@@ -36,10 +38,14 @@ from .tutor_application_views import (
     TutorApplicationView,
 )
 from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
-from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
-from .zoom_attendance_views import ZoomAttendanceWebhook
-from .tutor_personnel_views import TutorPersonnelListView, TutorContractAcceptView, TutorPersonnelDownloadView
-from .tutor_views import TutorAcademicBookingView, TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+from .tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
+from .tutor_views import (
+    TutorAcademicBookingView,
+    TutorDashboardView,
+    TutorEarningsView,
+    TutorSlotCreateView,
+    TutorSlotUpdateView,
+)
 from .video_request_views import (
     VideoRequestCheckoutView,
     VideoRequestInvoiceDownloadView,
@@ -49,7 +55,6 @@ from .video_request_views import (
     VideoRequestVideoDownloadView,
 )
 from .views import (
-    AmarisAssistantView,
     AnnouncementViewSet,
     ContactEnquiryViewSet,
     CourseCategoryViewSet,
@@ -63,6 +68,7 @@ from .views import (
     TestimonialViewSet,
     public_marketing_media,
 )
+from .zoom_attendance_views import ZoomAttendanceWebhook
 
 router = DefaultRouter()
 router.register("navigation", NavigationViewSet, basename="navigation")
@@ -78,7 +84,11 @@ router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 urlpatterns = [
     path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
     path("tutor/personnel/<uuid:record_id>/accept/", TutorContractAcceptView.as_view(), name="tutor-personnel-accept"),
-    path("tutor/personnel/<uuid:record_id>/download/", TutorPersonnelDownloadView.as_view(), name="tutor-personnel-download"),
+    path(
+        "tutor/personnel/<uuid:record_id>/download/",
+        TutorPersonnelDownloadView.as_view(),
+        name="tutor-personnel-download",
+    ),
     path("student/library/", LibraryListView.as_view(), name="student-library"),
     path(
         "student/library/<uuid:resource_id>/download/", LibraryDownloadView.as_view(), name="student-library-download"
@@ -101,10 +111,15 @@ urlpatterns = [
         TutorApplicationDocumentView.as_view(),
         name="tutor-application-document",
     ),
+    path("assistant/onboarding/", AmarisAssistantOnboardingView.as_view(), name="amaris-assistant-onboarding"),
     path("assistant/", AmarisAssistantView.as_view(), name="amaris-assistant"),
     path("live-classes/slots/", LiveClassSlotView.as_view(), name="live-class-slots"),
     path("tutor/dashboard/", TutorDashboardView.as_view(), name="tutor-dashboard"),
-    path("student/live-classes/bookings/<str:reference>/homework/", StudentHomeworkView.as_view(), name="student-homework"),
+    path(
+        "student/live-classes/bookings/<str:reference>/homework/",
+        StudentHomeworkView.as_view(),
+        name="student-homework",
+    ),
     path("tutor/bookings/<str:reference>/homework/", TutorHomeworkDownloadView.as_view(), name="tutor-homework"),
     path("webhooks/zoom/attendance/", ZoomAttendanceWebhook.as_view(), name="zoom-attendance-webhook"),
     path("tutor/bookings/<str:reference>/academic/", TutorAcademicBookingView.as_view(), name="tutor-academic-booking"),

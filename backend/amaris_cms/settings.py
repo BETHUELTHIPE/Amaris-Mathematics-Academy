@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import secrets
@@ -7,6 +8,7 @@ import dj_database_url
 from dotenv import load_dotenv
 
 from amaris_cms.database_policy import assert_supabase_database
+from assistant_history.database import RUNTIME_ALIAS, build_connection
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -42,6 +44,7 @@ ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1")
 CSRF_TRUSTED_ORIGINS = env_list("DJANGO_CSRF_TRUSTED_ORIGINS")
 
 INSTALLED_APPS = [
+    "assistant_history",
     "jazzmin",
     "amaris_cms.admin_config.AmarisAdminConfig",
     "django.contrib.auth",
@@ -103,6 +106,17 @@ DATABASES = {
         ssl_require=env_bool("DATABASE_SSL_REQUIRED", False),
     )
 }
+
+# Assistant records never use the default database (including SQLite staging).
+DATABASE_ROUTERS = ["assistant_history.database.AssistantDatabaseRouter"]
+_assistant_url = os.getenv("AMARIS_ASSISTANT_DATABASE_URL", "").strip()
+if _assistant_url:
+    try:
+        DATABASES[RUNTIME_ALIAS] = build_connection(_assistant_url)
+    except ValueError:
+        # Keep the existing site available; Assistant returns 503 without an alias.
+        logging.getLogger(__name__).warning("Assistant PostgreSQL settings were rejected; chat history disabled.")
+del _assistant_url
 
 SUPABASE_DATABASE_REQUIRED = env_bool("SUPABASE_DATABASE_REQUIRED", not DEBUG)
 SUPABASE_PROJECT_REF = os.getenv("SUPABASE_PROJECT_REF", "").strip()
