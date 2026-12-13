@@ -1,0 +1,118 @@
+Diagnose the temporary staging HTTPS gateway without changing it
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-temp-gateway-per-node-readback.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+
+
+
+
+      - name: Test each configured upstream and exact private ALB address
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -I -u - <<'PY'
+          import boto3, time, ipaddress
+          region,account,cluster="eu-north-1","110156539003","amaris-ecs-staging"
+          aws=lambda name:boto3.client(name,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ec2, ecs, alb, ssm = [aws(n) for n in ("ec2","ecs","elbv2","ssm")]
+          eip,=ec2.describe_addresses(PublicIps=["51.20.206.175"])["Addresses"]
+          node,=[i for r in ec2.describe_instances(InstanceIds=[eip["InstanceId"]])["Reservations"] for i in r["Instances"]]
+          assert node["State"]["Name"]=="running" and node["InstanceType"]=="t4g.xlarge"
+          assert any(t["Key"]=="AmarisReplacement" and t["Value"]=="staging-public-16gib-20261212" for t in node["Tags"])
+          web,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:59")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          maps=web["loadBalancers"]
+          assert len(maps)==1
+          groups=(maps[0]["targetGroupArn"],maps[0]["advancedConfiguration"]["alternateTargetGroupArn"])
+          data=alb.describe_target_groups(TargetGroupArns=list(groups))["TargetGroups"]
+          live_alb,={a for g in data for a in g["LoadBalancerArns"]}
+          lb,=alb.describe_load_balancers(LoadBalancerArns=[live_alb])["LoadBalancers"]
+          assert lb["Scheme"]=="internal" and lb["VpcId"]==node["VpcId"]
+          ips=sorted({str(ipaddress.IPv4Address(i["PrivateIpAddress"])) for page in ec2.get_paginator("describe_network_interfaces").paginate(Filters=[
+            {"Name":"description","Values":["ELB "+live_alb.split("loadbalancer/",1)[1]]},
+            {"Name":"vpc-id","Values":[node["VpcId"]]}]) for i in page["NetworkInterfaces"] if i["Status"]=="in-use"})
+          assert len(ips) in range(2,7) and all(ipaddress.IPv4Address(a).is_private for a in ips)
+          code=r"""
+          set -eu
+          systemctl is-active nginx >/dev/null
+          nginx -t >/dev/null 2>&1
+          python3 - <<'TEST'
+          import pathlib, re, subprocess, concurrent.futures
+          actual=set("__VERIFIED_ONLY__".split())
+          c=pathlib.Path("/etc/nginx/nginx.conf").read_text()
+          m=re.search(r"upstream\s+amaris_stage_private_alb\s*\{([^}]+)\}",c,re.S)
+          assert m is not None
+          configured=set(re.findall(r"\bserver\s+(\d+\.\d+\.\d+\.\d+):80\b",m[1]))
+          assert configured and len(configured)<=6
+          print("GATEWAY_CONFIGURED_ALB_NODE_COUNTS",len(actual),len(configured),len(configured-actual),len(actual-configured))
+          def probe(job):
+              index,ip,kind=job
+              hosts={"health":"/health/live/","role":"/admin/monitoring/student-workflows/"}
+              args=["curl","-sS","--max-time","5","--output","/dev/null","--write-out","%{http_code} %{time_connect} %{time_starttransfer}","-H","Host: 51.20.206.175","-H","X-Forwarded-Proto: https"]
+              if kind=="local-edge":
+                  args+=["--resolve","51.20.206.175:443:127.0.0.1"]
+                  root="https://51.20.206.175"
+              else:
+                  root="http://"+ip
+              for name,path in hosts.items():
+                  for run in (1,2):
+                      p=subprocess.run(args+[root+path],capture_output=True,text=True)
+                      print("GATEWAY_SAFE_NODE_PROBE",index,kind,name,run,p.returncode,p.stdout.strip(),flush=True)
+          nodes=[(i+1,ip,"current" if ip in actual else "stale") for i,ip in enumerate(sorted(actual|configured))]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+              list(ex.map(probe,nodes+[(0,None,"local-edge")]))
+          TEST
+          """.replace("__VERIFIED_ONLY__"," ".join(ips))
+          request=ssm.send_command(InstanceIds=[node["InstanceId"]],DocumentName="AWS-RunShellScript",TimeoutSeconds=90,
+              Parameters={"commands":[code],"executionTimeout":["70"]},Comment="Read-only staged edge and current ALB node diagnostics")["Command"]["CommandId"]
+          for _ in range(34):
+              try: result=ssm.get_command_invocation(CommandId=request,InstanceId=node["InstanceId"])
+              except ssm.exceptions.InvocationDoesNotExist:
+                  time.sleep(3)
+                  continue
+              if result["Status"] in ("Pending","InProgress","Delayed"):
+                  time.sleep(3)
+                  continue
+              for line in result["StandardOutputContent"].splitlines():
+                  if line.startswith(("GATEWAY_CONFIGURED_ALB_NODE_COUNTS","GATEWAY_SAFE_NODE_PROBE")):
+                      print(line)
+              assert result["Status"]=="Success","Gateway read-only probe did not complete"
+              print("NO_GATEWAY_OR_ECS_MUTATION")
+              break
+          else: raise TimeoutError("Staging gateway read-only diagnostics")
+          PY
