@@ -35,9 +35,10 @@ export function CorrectionLessonPlayer({ asset, onStage }: { asset: string; onSt
   const [canTrack, setCanTrack] = useState(false);
   const [clock, setClock] = useState<PlaybackClock>({ elapsed: 0, duration: null });
   const [hasMetadata, setHasMetadata] = useState(false);
+  const [playing, setPlaying] = useState(false);
   const [repeat, setRepeat] = useState(false);
   const [replays, setReplays] = useState(0);
-  const [replayMessage, setReplayMessage] = useState("");
+  const [playbackMessage, setPlaybackMessage] = useState("");
   const player = useRef<HTMLVideoElement>(null);
   const restarting = useRef(false);
   const saved = useRef<Progress>({ prefix_ms: 0, finished: false });
@@ -119,17 +120,38 @@ export function CorrectionLessonPlayer({ asset, onStage }: { asset: string; onSt
     if (!media || media.readyState < 1 || restarting.current) return;
     restarting.current = true;
     if (!fromEnded) record(true);
-    setReplayMessage("");
+    setPlaybackMessage("");
     try {
       media.currentTime = 0;
       updateClock();
       await media.play();
       if (mounted.current) setReplays(count => count + 1);
-    } catch {
-      if (mounted.current) setReplayMessage("Replay couldn’t start automatically. Use the video’s Play button to continue.");
+    } catch (error) {
+      if (mounted.current && !(error instanceof DOMException && error.name === "AbortError")) {
+        setPlaybackMessage("Replay couldn’t start automatically. Use the video’s Play button to continue.");
+      }
     } finally {
       restarting.current = false;
     }
+  }
+
+  function togglePlayback() {
+    const media = player.current;
+    if (!media) return;
+    setPlaybackMessage("");
+    if (!media.paused && !media.ended) {
+      media.pause();
+      return;
+    }
+    if (media.ended) {
+      void replay(true);
+      return;
+    }
+    void media.play().catch(error => {
+      if (mounted.current && !(error instanceof DOMException && error.name === "AbortError")) {
+        setPlaybackMessage("The video couldn’t start. Please try again.");
+      }
+    });
   }
 
   const elapsed = formatTime(clock.elapsed);
@@ -140,8 +162,11 @@ export function CorrectionLessonPlayer({ asset, onStage }: { asset: string; onSt
       onContextMenu={event => event.preventDefault()} src={vaultWatchUrl(asset)}
       onLoadedMetadata={() => { setHasMetadata(true); updateClock(); }}
       onDurationChange={() => updateClock()} onSeeked={() => updateClock()}
-      onTimeUpdate={() => { updateClock(); record(); }} onPause={() => record(true)}
+      onTimeUpdate={() => { updateClock(); record(); }}
+      onPlay={() => setPlaying(true)}
+      onPause={() => { setPlaying(false); updateClock(); record(true); }}
       onEnded={() => {
+        setPlaying(false);
         updateClock(true);
         // Do not set video.loop: native looping suppresses the ended event
         // needed for the existing continuous-watch completion check.
@@ -159,6 +184,10 @@ export function CorrectionLessonPlayer({ asset, onStage }: { asset: string; onSt
           className="block h-2 w-full accent-[#245aab]" max={clock.duration} value={clock.elapsed} />
       )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <button type="button" onClick={togglePlayback}
+          className="min-h-11 rounded-lg bg-[#0b2a5b] px-3 font-bold text-white hover:bg-[#1a457e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0b2a5b]">
+          {playing ? "Stop video" : "Start video"}
+        </button>
         <button type="button" disabled={!hasMetadata} onClick={() => void replay()}
           className="min-h-11 rounded-lg border border-[#aebed4] bg-white px-3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-60">
           Replay from start
@@ -169,7 +198,7 @@ export function CorrectionLessonPlayer({ asset, onStage }: { asset: string; onSt
         </label>
         <span className="tabular-nums text-[#455775]">Replays this visit: {replays}</span>
       </div>
-      {replayMessage && <p role="status">{replayMessage}</p>}
+      {playbackMessage && <p role="status">{playbackMessage}</p>}
     </section>
     {canTrack && <div aria-live="polite" className="mt-2 rounded-lg bg-[#f2f6fb] p-2 text-sm text-[#0b2347]">
       {status.finished ? "Thanks for watching and learning with Amaris!" : status.prefix_ms > 0 ? <>

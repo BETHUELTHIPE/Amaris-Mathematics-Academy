@@ -373,6 +373,20 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     expect(clock).to_be_visible()
     assert float(clock.get_attribute("max")) > 1
     expect(clock).to_have_attribute("aria-valuetext", re.compile(r"0:00 of [0-9]+:[0-9]{2}"))
+    controls.get_by_role("button", name="Start video").click()
+    stop = controls.get_by_role("button", name="Stop video")
+    expect(stop).to_be_visible()
+    page.wait_for_function("document.querySelector('video').currentTime >= 0.25")
+    stop.click()
+    expect(controls.get_by_role("button", name="Start video")).to_be_visible()
+    position = video.evaluate("media => { if (!media.paused) throw Error('not paused'); return media.currentTime; }")
+    assert position >= 0.25
+    controls.get_by_role("button", name="Start video").click()
+    expect(stop).to_be_visible()
+    page.wait_for_function("previous => document.querySelector('video').currentTime > previous + 0.1", arg=position)
+    stop.click()
+    expect(controls.get_by_text("Replays this visit: 0", exact=True)).to_be_visible()
+    print("PASS Start and Stop control actual private playback, retain position and resume without replay")
     meter_selector = 'progress[aria-label="Video playback progress"]'
     video.evaluate("media => { media.currentTime = media.duration * 0.65; }")
     page.wait_for_function("""selector => {

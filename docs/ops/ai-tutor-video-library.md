@@ -6,7 +6,8 @@ Africa/Johannesburg. Both freeform whiteboard and verified correction videos
 can be found and watched by the owner.
 
 The private player shows elapsed time, the clip's reported length, and a
-playback progress bar. Students can replay from the beginning or opt into
+playback progress bar. Start resumes from the current position; Stop pauses
+without resetting it. Students can replay from the beginning or opt into
 automatic repeat. The replay counter is local to the current visit; replays
 do not create a new video, use a generation slot, or alter saved completion.
 
