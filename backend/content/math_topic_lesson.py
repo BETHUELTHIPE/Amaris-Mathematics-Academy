@@ -164,7 +164,7 @@ def generate_story(curriculum, archive):
             "Keep the solution and the question consistent across consecutive scenes."),
         "input": [{"role": "user", "content": [{"type": "input_text", "text": json.dumps(evidence, ensure_ascii=False)}]}],
         "text": {"format": {"type": "json_schema", "name": "topic_lesson_story", "strict": True, "schema": schema}},
-    }, maximum=300000, accept="application/json")
+    }, maximum=300000, accept="application/json", timeout=180)
     try:
         result = json.loads(raw)
         if result["status"] != "completed":
