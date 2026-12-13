@@ -65,7 +65,7 @@ jobs:
         width: [390, 1440]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with: {path: web, persist-credentials: false, ref: ${{ github.sha }}}
+        with: {path: web, persist-credentials: false, ref: "${{ github.sha }}"}
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {path: api, persist-credentials: false, ref: d60121a72df2c6eca9b0f191ef3c1cdb9446c6ee}
       - uses: actions/setup-node@v4
