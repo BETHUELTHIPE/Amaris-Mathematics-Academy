@@ -34,17 +34,20 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Build the tested workspace on the exact native monitoring image
+      - name: Build the redesign on current Assistant-enabled staging without reverting it
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 94194f8cc2952cabe932516962b2f176063ee9a1
           reg="110156539003.dkr.ecr.eu-north-1.amazonaws.com"
-          prior="amaris-staging-admin-native-monitoring-full-candidate:4"
+          prior="amaris-staging-admin-native-monitoring-full-candidate:5"
           scratch="$(mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
           aws ecs describe-task-definition --task-definition "$prior" > "$scratch/base.json"
-          base="$(jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend" and .memory==8192) | .image' "$scratch/base.json")"
-          [[ "$base" == "$reg/amaris-staging-frontend@sha256:851398df14e5c3ed9df9ab0ad711421a54c70312933fc8cef7acb5f18e2acf3d" ]]
+          task="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[?desiredCount==`2` && runningCount==`2` && pendingCount==`0`].taskDefinition|[0]' --output text)"
+          [[ "$task" == */amaris-ecs-staging-alb-web:59 ]]
+          aws ecs describe-task-definition --task-definition "$task" > "$scratch/live.json"
+          base="$(jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend" and .memory==8192) | .image' "$scratch/live.json")"
+          [[ "$base" == "$reg/"*"@sha256:2bbed1000f119455446b079ca219b701cd80453308c8f05c9e82e86906f491c2" ]]
           aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
           for p in amaris_cms/monitoring_admin.py content/static/content/admin-monitoring-panel.js content/static/content/admin-workspace.css content/templatetags/admin_workspace.py templates/admin/amaris_index.html templates/admin/amaris_monitoring.html templates/admin/amaris_monitoring_console_cards.html; do
             install -D -m 0644 "backend/$p" "$scratch/overlay/$p"
@@ -107,19 +110,30 @@ jobs:
           done
           test "$scan_passed" = 1
           aws ecs register-task-definition --generate-cli-skeleton input > "$scratch/fields.json"
-          jq --arg image "$reg/$repo@$digest" --slurpfile fields "$scratch/fields.json" '
+          jq --arg img "$reg/$repo@$digest" --slurpfile live "$scratch/live.json" --slurpfile fields "$scratch/fields.json" '
+            $live[0].taskDefinition as $L |
+            ($L.containerDefinitions | map(select(.name=="backend")) | .[0]) as $B |
+            ($L.containerDefinitions | map(select(.name=="frontend")) | .[0]) as $F |
             .taskDefinition | with_entries(select(.key as $k | $fields[0] | has($k))) |
-            .containerDefinitions |= map(if .name=="backend" then .image=$image else . end)
+            .executionRoleArn=$L.executionRoleArn |
+            .containerDefinitions |= map(
+              if .name=="backend" then .image=$img | .secrets=$B.secrets
+              elif .name=="frontend" then .image=$F.image
+              else . end)
           ' "$scratch/base.json" > "$scratch/new.json"
-          jq -e '([.containerDefinitions[]|select(.name=="backend").memory]==[8192]) and ([.containerDefinitions[]|select(.name=="frontend").memory]==[4096]) and all(.containerDefinitions[];.logConfiguration.logDriver=="awslogs")' "$scratch/new.json" >/dev/null
+          jq -e '
+            ([.containerDefinitions[]|select(.name=="backend").memory]==[8192]) and
+            ([.containerDefinitions[]|select(.name=="frontend").memory]==[4096]) and
+            ([.containerDefinitions[]|select(.name=="backend").secrets[]|select(.name=="AMARIS_ASSISTANT_DATABASE_URL")]|length==1) and
+            ([.containerDefinitions[]|select(.name=="frontend").image|endswith("@sha256:a290f913d7a6e10533085cf0ee27cae1d03c851d2398518fb0b313198fde62f6")]==[true]) and
+            all(.containerDefinitions[];.logConfiguration.logDriver=="awslogs")
+          ' "$scratch/new.json" >/dev/null
           arn="$(aws ecs register-task-definition --cli-input-json "file://$scratch/new.json" --tags key=Environment,value=staging key=Purpose,value=no-traffic-yet --query taskDefinition.taskDefinitionArn --output text)"
           aws ecs describe-task-definition --task-definition "$arn" > "$scratch/readback.json"
-          jq -e --slurpfile prior "$scratch/base.json" --arg image "$reg/$repo@$digest" '
-            def normalize: map(if has("environment") then .environment |= sort_by(.name) else . end | if has("secrets") then .secrets |= sort_by(.name) else . end);
-            (.taskDefinition.containerDefinitions|normalize) as $actual |
-            ($prior[0].taskDefinition.containerDefinitions|normalize) as $previous |
-            ($actual|map(select(.name!="backend")))==($previous|map(select(.name!="backend"))) and
-            ($actual|map(select(.name=="backend")))==($previous|map(select(.name=="backend")|.image=$image))
+          jq -e --slurpfile wanted "$scratch/new.json" --slurpfile fields "$scratch/fields.json" '
+            def normalize: with_entries(select(.key as $k | $fields[0] | has($k))) |
+              .containerDefinitions |= map(if has("environment") then .environment |= sort_by(.name) else . end | if has("secrets") then .secrets |= sort_by(.name) else . end);
+            (.taskDefinition|normalize)==($wanted[0]|normalize)
           ' "$scratch/readback.json" >/dev/null
           echo "INTEGRATED_ADMIN_STAGING_CANDIDATE ${arn##*/}"
           echo "REGISTERED_ONLY_NO_LIVE_ROLLOUT"
