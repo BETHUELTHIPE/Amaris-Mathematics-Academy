@@ -114,7 +114,7 @@ class CorrectionQualityAPITests(APITestCase):
         self.client.force_authenticate(SupabaseStudentPrincipal(student, str(student.supabase_user_id), student.email))
 
     def request_generation(self):
-        body = {"attempt": self.attempt, "solution_token": self.token}
+        body = {"attempt": self.attempt, "solution_token": self.token, "require_verified_correction": True}
         return self.client.post(reverse("student-math-tutor-generation"), body, format="json", secure=True)
 
     @patch("content.math_correction_tasks.render_verified_correction.apply_async")
@@ -146,6 +146,11 @@ class CorrectionQualityAPITests(APITestCase):
             result = self.request_generation()
         self.assertEqual(result.status_code, 503)
         queue.assert_not_called()
+        self.assertEqual(Generation.objects.count(), 0)
+
+    @override_settings(AMARIS_MATH_VERIFIED_CORRECTION_ENABLED=False)
+    def test_required_verification_never_falls_back_or_spends_slot(self):
+        self.assertEqual(self.request_generation().status_code, 503)
         self.assertEqual(Generation.objects.count(), 0)
 
     @patch("content.math_correction_quality.render_available", return_value=True)
