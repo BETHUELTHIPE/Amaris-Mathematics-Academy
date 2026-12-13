@@ -1,130 +1,68 @@
-import { NextResponse, type NextRequest } from "next/server";
-
+import { env } from "cloudflare:workers";
+import { NextResponse } from "next/server";
+import { getVerifiedStudentAccessToken } from "@/lib/auth";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
+import { boundedBody } from "@/lib/library-http";
 
-type AssistantResponse = {
-  answer?: string;
-  detail?: string;
-};
+export const dynamic = "force-dynamic";
 
-function cmsBaseUrl(): string {
-  const configured = (process.env.CMS_API_URL || "").trim();
-  if (configured) {
-    try {
-      return normalizeCmsApiBaseUrl(configured);
-    } catch {
-      return "";
+const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+const unavailable = "Amaris Assistant is temporarily unavailable. Please try again.";
+
+function json(payload: unknown, status = 200) {
+  return NextResponse.json(payload, { status, headers });
+}
+
+async function proxy(request: Request, onboarding = false) {
+  const url = new URL(request.url);
+  const write = request.method === "POST";
+  if (write && request.headers.get("origin") !== url.origin) {
+    return json({ detail: "Open Amaris Assistant from the academy website." }, 403);
+  }
+  try {
+    const token = await getVerifiedStudentAccessToken();
+    if (!token) return json({ detail: "Sign in with a verified email to use Amaris Assistant." }, 401);
+
+    const worker = env as unknown as { CMS_API_URL?: string };
+    const base = worker.CMS_API_URL || process.env.CMS_API_URL;
+    if (!base) return json({ detail: unavailable }, 503);
+
+    let body: string | undefined;
+    if (write) {
+      if (!request.headers.get("content-type")?.startsWith("application/json")) {
+        return json({ detail: "Enter valid assistant details." }, 400);
+      }
+      try {
+        const input: unknown = JSON.parse(await (await boundedBody(request, 12_000)).text());
+        if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error();
+        body = JSON.stringify(input);
+      } catch {
+        return json({ detail: "Enter valid assistant details (up to 12 KB)." }, 400);
+      }
     }
-  }
+    const destination = new URL(`${normalizeCmsApiBaseUrl(base)}/assistant/${onboarding ? "onboarding/" : ""}`);
+    const before = !write && url.searchParams.get("before");
+    if (before) destination.searchParams.set("before", before);
 
-  // Never guess a backend: unconfigured environments get no assistant API.
-  return "";
-}
-
-/** Only answers already established by published site routes and booking rules. */
-function publishedAnswer(message: string): string | null {
-  const question = message.toLocaleLowerCase("en");
-  const registration = /\b(register|registration|sign\s*up|signup)\b/.test(question);
-  const lessons = /\b(lesson|lessons|classes|class|session|sessions|duration)\b/.test(question)
-    || question.includes("how long");
-  const courses = /\b(course|courses|curriculum|enrol|enroll|enrolment|enrollment)\b/.test(question);
-  // Public facts cannot verify a specific student's payment, order or course access.
-  if (/\b(my payment|my order|my invoice|my course access|my course status|my account status|payment status|order status)\b/.test(question)) {
-    return null;
-  }
-  if (!registration && !lessons && !courses) return null;
-
-  const answer: string[] = [];
-  if (registration) {
-    answer.push(
-      "To register, visit /register and choose Google registration or the email registration form. " +
-      "After email registration, verify your email using the code or secure link at /verify-email, then sign in at /login.",
-    );
-  }
-  if (lessons) {
-    answer.push(
-      "Live Zoom classes can last 1 to 24 whole hours and cost R250 per hour. " +
-      "Choose an available tutor and time at /book-online-live-class. " +
-      "Recorded course lesson counts and total guided hours vary; see /courses for details.",
-    );
-  }
-  if (courses) {
-    answer.push(
-      "To choose a course, visit /courses and select your curriculum and academic level. " +
-      "Open a course to review its lessons, guided hours and price. " +
-      "After registering and verifying your account, select Continue to enrol for secure PayFast checkout. " +
-      "Once payment is verified, your purchased course appears in /dashboard.",
-    );
-  }
-  return answer.join("\n\n");
-}
-
-function publishedResponse(answer: string) {
-  return NextResponse.json({ answer }, { status: 200, headers: { "Cache-Control": "no-store" } });
-}
-
-export async function POST(request: NextRequest) {
-  let message = "";
-  try {
-    const body = (await request.json()) as { message?: unknown };
-    message = typeof body.message === "string" ? body.message.trim() : "";
-  } catch {
-    return NextResponse.json({ detail: "Enter a valid question." }, { status: 400 });
-  }
-
-  if (!message) {
-    return NextResponse.json({ detail: "Enter a question for Amaris Assistant." }, { status: 400 });
-  }
-  if (message.length > 1200) {
-    return NextResponse.json({ detail: "Keep your question under 1,200 characters." }, { status: 400 });
-  }
-
-  const baseUrl = cmsBaseUrl();
-  const fallback = publishedAnswer(message);
-  if (!baseUrl) {
-    return fallback ? publishedResponse(fallback) : NextResponse.json(
-      { detail: "Amaris Assistant is temporarily unavailable." },
-      { status: 503, headers: { "Cache-Control": "no-store" } },
-    );
-  }
-
-  try {
-    const response = await fetch(baseUrl + "/assistant/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ message }),
+    const response = await fetch(destination, {
+      method: request.method,
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json" },
+      body,
       cache: "no-store",
+      redirect: "manual",
       signal: AbortSignal.timeout(20_000),
     });
-
-    const payload = (await response.json().catch(() => ({}))) as AssistantResponse;
-    if (!response.ok) {
-      // Preserve rate limits and validation errors; never bypass 429 throttling.
-      if (response.status >= 500 && fallback) return publishedResponse(fallback);
-      const status = response.status === 429 ? 429 : response.status >= 500 ? 503 : 400;
-      return NextResponse.json(
-        { detail: payload.detail || "Amaris Assistant is temporarily unavailable." },
-        { status, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
-    if (!payload.answer?.trim()) {
-      if (fallback) return publishedResponse(fallback);
-      return NextResponse.json(
-        { detail: "Amaris Assistant is temporarily unavailable." },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
-    return NextResponse.json(
-      { answer: payload.answer.trim() },
-      { status: 200, headers: { "Cache-Control": "no-store" } },
-    );
+    if (![200, 400, 401, 403, 409, 429].includes(response.status)) return json({ detail: unavailable }, 503);
+    return json(await response.json(), response.status);
   } catch {
-    if (fallback) return publishedResponse(fallback);
-    return NextResponse.json(
-      { detail: "Amaris Assistant is temporarily unavailable." },
-      { status: 503, headers: { "Cache-Control": "no-store" } },
-    );
+    return json({ detail: unavailable }, 503);
   }
+}
+
+export function GET(request: Request) {
+  return proxy(request);
+}
+
+export function POST(request: Request) {
+  return proxy(request, new URL(request.url).searchParams.get("action") === "onboarding");
 }

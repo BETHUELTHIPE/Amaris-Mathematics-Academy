@@ -11,7 +11,8 @@ export const metadata: Metadata = {
   description: "Listen to a simple explanation of Amaris Mathematics Academy. Learn how to register, book online tutoring and use the student website.",
 };
 
-export default function AiGuidePage() {
+export default async function AiGuidePage({ searchParams }: { searchParams: Promise<{ assistant?: string }> }) {
+  const { assistant } = await searchParams;
   return (
     <main className="min-h-screen bg-[#f5f7fb] text-[#07152d]">
       <Header />
@@ -32,7 +33,7 @@ export default function AiGuidePage() {
         <div className="mt-8 grid gap-5 md:grid-cols-2">
           <article className="rounded-3xl border border-[#dce4ef] bg-white p-7">
             <h2 className="text-2xl font-semibold">Want to ask a question?</h2>
-            <p className="mt-3 text-sm leading-7 text-[#526781]">Choose the <strong>Amaris Assistant</strong> button in the bottom corner. Select Chat to type, or Voice to speak and hear a reply where your browser supports it. Live AI answers depend on the assistant service being available.</p>
+            <p className="mt-3 text-sm leading-7 text-[#526781]">Choose the <strong>Amaris Assistant</strong> button in the bottom corner. Sign in and complete the assistant profile first. Then select Chat to type, or Voice to speak and hear a reply where your browser supports it. Your saved chat follows your account. Live AI answers depend on the assistant service being available.</p>
             <p className="mt-3 text-xs leading-6 text-[#60708a]">Please do not share passwords, payment card details or verification codes.</p>
           </article>
           <article className="rounded-3xl border border-[#dce4ef] bg-white p-7">
@@ -46,7 +47,7 @@ export default function AiGuidePage() {
           </article>
         </div>
       </section>
-      <AmarisAssistantLauncher />
+      <AmarisAssistantLauncher autoOpen={assistant === "open"} />
       <Footer />
     </main>
   );

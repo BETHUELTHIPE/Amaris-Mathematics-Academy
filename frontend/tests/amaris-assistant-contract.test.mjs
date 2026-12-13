@@ -52,22 +52,20 @@ test("assistant proxy keeps OpenAI credentials off the browser", () => {
   assert.match(route, /cache:\s*"no-store"/);
 });
 
-test("course-selection fallback covers catalogue and private-status safety", () => {
-  assert.match(route, /const courses =/);
-  assert.match(route, /To choose a course, visit \/courses/);
-  assert.match(route, /Continue to enrol/);
-  assert.match(route, /purchased course appears in \/dashboard/);
-  assert.match(route, /my course access/);
-  assert.match(route, /payment status/);
+test("assistant history and messages share the verified, server-only account gate", () => {
+  assert.match(route, /getVerifiedStudentAccessToken/);
+  assert.match(route, /Authorization: .*Bearer/);
+  assert.match(route, /private, no-store/);
+  assert.match(route, /request.headers.get\("origin"\) !== url.origin/);
+  assert.match(route, /redirect: "manual"/);
+  assert.doesNotMatch(route, /publishedAnswer/);
 });
 
-test("known registration and lesson facts remain available during provider outages", () => {
-  assert.match(route, /function publishedAnswer/);
-  assert.match(route, /\/register/);
-  assert.match(route, /R250 per hour/);
-  assert.match(route, /\/book-online-live-class/);
-  assert.match(route, /normalizeCmsApiBaseUrl/);
-  assert.match(route, /response\.status >= 500 && fallback/);
-  assert.match(route, /response\.status === 429/);
-  assert.doesNotMatch(route, /OPENAI_API_KEY/);
+test("both modes require onboarding and the server supplies saved turns", () => {
+  assert.match(component, /profile && !profile.ready/);
+  assert.match(component, /!profile\?\.ready/);
+  assert.match(component, /chatMessages\(data.turns\)/);
+  assert.match(component, /request_id: request.current.key/);
+  assert.match(component, /Load older messages/);
+  assert.doesNotMatch(component, /localStorage|sessionStorage/);
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -9,6 +10,15 @@ import {
 } from "react";
 import { ArrowLeft, Bot, MessageCircle, Mic, Send, Sparkles, Volume2, X } from "lucide-react";
 import { rankedEnglishVoices, selectEnglishVoice } from "@/lib/speech-voices";
+
+import { AssistantOnboarding, type AssistantState, type AssistantTurn } from "./assistant-onboarding";
+
+function chatMessages(turns: AssistantTurn[]): ChatMessage[] {
+  return turns.flatMap((turn) => [
+    { id: `${turn.id}-q`, role: "user", text: turn.question },
+    { id: `${turn.id}-a`, role: "assistant", text: turn.answer },
+  ]);
+}
 
 type ChatMessage = {
   id: string;
@@ -63,6 +73,16 @@ function getSpeechRecognition(): SpeechRecognitionConstructor | null {
 
 export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean } = {}) {
   const [open, setOpen] = useState(initialOpen);
+  const [profile, setProfile] = useState<AssistantState | null>(null);
+  const [access, setAccess] = useState<"loading" | "signed-out" | "error" | "loaded">("loading");
+  const [reload, setReload] = useState(0);
+  const [older, setOlder] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [chatError, setChatError] = useState("");
+  const request = useRef<{ message: string; key: string } | null>(null);
+  const life = useRef<AbortController | null>(null);
+  const sending = useRef(false);
+  const keepScroll = useRef(false);
   const [mode, setMode] = useState<AssistantMode | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([welcome]);
   const [draft, setDraft] = useState("");
@@ -90,8 +110,106 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
   }, []);
 
   useEffect(() => {
-    if (open) endRef.current?.scrollIntoView({ block: "nearest" });
-  }, [messages, open, busy]);
+    if (!open) return;
+    const controller = new AbortController();
+    life.current = controller;
+    async function load() {
+      try {
+        const response = await fetch("/api/assistant/", { cache: "no-store", signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (response.status === 401) {
+          setAccess("signed-out");
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const data = await response.json() as AssistantState;
+        if (controller.signal.aborted) return;
+        setProfile(data);
+        setMessages([welcome, ...chatMessages(data.turns)]);
+        setOlder(data.older);
+        if (data.ready && data.turns.length) setMode("chat");
+        setAccess("loaded");
+      } catch {
+        if (!controller.signal.aborted) setAccess("error");
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [open, reload]);
+
+  useEffect(() => {
+    if (keepScroll.current) {
+      keepScroll.current = false;
+    } else if (open) {
+      endRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [messages, open, busy, mode]);
+
+  function refresh() {
+    setAccess("loading");
+    setMode(null);
+    setProfile(null);
+    setMessages([welcome]);
+    setReload((value) => value + 1);
+  }
+
+  const close = useCallback(() => {
+    life.current?.abort();
+    window.speechSynthesis?.cancel();
+    const recognition = recognitionRef.current;
+    if (recognition) {
+      recognition.onresult = null;
+      recognition.stop();
+    }
+    sending.current = false;
+    request.current = null;
+    setBusy(false);
+    setListening(false);
+    setLoadingOlder(false);
+    setAccess("loading");
+    setProfile(null);
+    setMode(null);
+    setMessages([welcome]);
+    setOlder(null);
+    setDraft("");
+    setChatError("");
+    setOpen(false);
+  }, []);
+
+  useEffect(() => {
+    // Clear private content before browser history can restore this page.
+    window.addEventListener("pagehide", close);
+    return () => window.removeEventListener("pagehide", close);
+  }, [close]);
+
+  async function loadOlder() {
+    if (!older || loadingOlder) return;
+    const signal = life.current?.signal;
+    setLoadingOlder(true);
+    setChatError("");
+    try {
+      const response = await fetch(`/api/assistant/?before=${encodeURIComponent(older)}`, { cache: "no-store", signal });
+      if (signal?.aborted) return;
+      if (response.status === 401 || response.status === 403) {
+        refresh();
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const data = await response.json() as AssistantState;
+      if (signal?.aborted) return;
+      if (!data.ready || profile?.email !== data.email) {
+        refresh();
+        return;
+      }
+      keepScroll.current = true;
+      setMessages((current) => [welcome, ...chatMessages(data.turns), ...current.slice(1)]);
+      setOlder(data.older);
+    } catch {
+      if (!signal?.aborted) setChatError("Could not load older messages. Please try again.");
+    } finally {
+      if (!signal?.aborted) setLoadingOlder(false);
+    }
+  }
 
   function speak(text: string) {
     if (mode !== "voice" || typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -119,46 +237,52 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
 
   async function sendMessage(messageOverride?: string) {
     const message = (messageOverride ?? draft).trim();
-    if (!message || busy) return;
+    if (!profile?.ready || !message || message.length > 1200 || sending.current) return;
+    const signal = life.current?.signal;
+    if (!signal || signal.aborted) return;
 
-    setMessages((current) => [
-      ...current,
-      { id: crypto.randomUUID(), role: "user", text: message },
-    ]);
-    setDraft("");
+    if (request.current?.message !== message) request.current = { message, key: crypto.randomUUID() };
+    sending.current = true;
     setBusy(true);
+    setChatError("");
     setVoiceError("");
-
-    let reply = "Amaris Assistant is temporarily unavailable. Please try again shortly.";
-
     try {
       const response = await fetch("/api/assistant/", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ message, request_id: request.current.key }),
+        signal,
       });
-      const payload = (await response.json().catch(() => ({}))) as {
-        answer?: string;
-        detail?: string;
-      };
-      reply =
-        response.ok && payload.answer
-          ? payload.answer
-          : payload.detail || reply;
+      if (signal.aborted) return;
+      if (response.status === 401 || response.status === 403) {
+        setDraft("");
+        request.current = null;
+        refresh();
+        return;
+      }
+      const payload = await response.json() as { turn?: AssistantTurn; detail?: string };
+      if (signal.aborted) return;
+      if (!response.ok || !payload.turn) {
+        setChatError(payload.detail || "Could not save your message. Please try again.");
+        return;
+      }
+      const turn = payload.turn;
+      setMessages((current) => current.some((item) => item.id === `${turn.id}-q`) ? current : [...current, ...chatMessages([turn])]);
+      setDraft("");
+      request.current = null;
+      speak(turn.answer);
     } catch {
-      // Use the safe fallback response below.
+      if (!signal.aborted) setChatError("Could not confirm your message was saved. Try sending it again.");
     } finally {
-      setMessages((current) => [
-        ...current,
-        { id: crypto.randomUUID(), role: "assistant", text: reply },
-      ]);
-      setBusy(false);
-      speak(reply);
+      if (life.current?.signal === signal) {
+        sending.current = false;
+        setBusy(false);
+      }
     }
   }
 
   function startVoiceQuestion() {
-    if (busy || listening) return;
+    if (!profile?.ready || busy || listening) return;
 
     const SpeechRecognition = getSpeechRecognition();
     if (!SpeechRecognition) {
@@ -239,13 +363,14 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 sm:bottom-7 sm:right-7">
+    <div className="fixed bottom-3 right-3 z-50 sm:bottom-7 sm:right-7">
       {open ? (
         <section
           id="amaris-assistant-panel"
           role="dialog"
           aria-label="Amaris Assistant"
-          className="mb-3 flex h-[min(640px,78vh)] w-[min(390px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[1.75rem] border border-[#dce4ef] bg-white shadow-[0_28px_90px_rgba(7,21,45,.22)]"
+          onKeyDown={(event) => { if (event.key === "Escape") close(); }}
+          className="mb-3 flex h-[min(670px,78dvh)] w-[min(390px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[1.75rem] border border-[#dce4ef] bg-white shadow-[0_28px_90px_rgba(7,21,45,.22)]"
         >
           <header className="flex items-center justify-between bg-[#07152d] px-5 py-4 text-white">
             <div className="flex items-center gap-3">
@@ -259,7 +384,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
             </div>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={close}
               className="grid size-9 place-items-center rounded-full text-white/75 transition hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffcc66]"
               aria-label="Close Amaris Assistant"
             >
@@ -267,8 +392,24 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
             </button>
           </header>
 
-          {mode === null ? (
-            <div className="flex flex-1 flex-col justify-center bg-[#f5f7fb] p-5">
+          {access === "loading" ? (
+            <p role="status" className="p-5 text-sm text-[#526781]">Opening your private chat…</p>
+          ) : access === "signed-out" ? (
+            <div className="space-y-4 overflow-y-auto bg-[#f5f7fb] p-5 text-[#0a1b36]">
+              <h2 className="text-lg font-bold">Sign in to Amaris Assistant</h2>
+              <p className="text-sm">Use a verified Amaris account so only you can reopen your saved conversations.</p>
+              <a href="/login?next=%2Fai-guide%3Fassistant%3Dopen" className="block rounded-xl bg-[#0b2a5b] px-4 py-3 text-center font-semibold text-white">Sign in</a>
+              <a href="/register" className="block text-center text-sm font-semibold text-[#1f5bbd] underline">Create an Amaris account</a>
+            </div>
+          ) : access === "error" ? (
+            <div className="space-y-4 p-5">
+              <p role="alert" className="text-sm">Could not open your private chat.</p>
+              <button type="button" onClick={refresh} className="min-h-11 rounded-xl bg-[#0b2a5b] px-4 text-white">Try again</button>
+            </div>
+          ) : profile && !profile.ready ? (
+            <AssistantOnboarding profile={profile} onDone={refresh} />
+          ) : mode === null ? (
+            <div className="min-h-0 flex-1 overflow-y-auto bg-[#f5f7fb] p-5">
               <div className="mx-auto max-w-sm text-center">
                 <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-[#edf3ff] text-[#1f5bbd]">
                   <Sparkles className="size-6" aria-hidden="true" />
@@ -336,6 +477,9 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                 aria-live="polite"
                 aria-relevant="additions"
               >
+                {older && <button type="button" onClick={() => void loadOlder()} disabled={loadingOlder} className="mx-auto block min-h-11 text-sm font-semibold text-[#1f5bbd]">
+                  {loadingOlder ? "Loading…" : "Load older messages"}
+                </button>}
                 {messages.map((message) => (
                   <div
                     key={message.id}
@@ -344,8 +488,8 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                     <div
                       className={
                         message.role === "user"
-                          ? "max-w-[85%] rounded-2xl rounded-br-md bg-[#0b2a5b] px-4 py-3 text-sm leading-6 text-white"
-                          : "max-w-[88%] rounded-2xl rounded-bl-md border border-[#dce4ef] bg-white px-4 py-3 text-sm leading-6 text-[#0a1b36]"
+                          ? "max-w-[85%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-[#0b2a5b] px-4 py-3 text-sm leading-6 text-white"
+                          : "max-w-[88%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-[#dce4ef] bg-white px-4 py-3 text-sm leading-6 text-[#0a1b36]"
                       }
                     >
                       {message.text}
@@ -362,6 +506,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                 <div ref={endRef} />
               </div>
 
+              {chatError && <p role="alert" className="shrink-0 px-4 py-2 text-xs text-[#9c2b20]">{chatError}</p>}
               {mode === "chat" ? (
                 <form onSubmit={onSubmit} className="border-t border-[#dce4ef] bg-white p-4">
                   <label htmlFor="amaris-assistant-question" className="sr-only">
