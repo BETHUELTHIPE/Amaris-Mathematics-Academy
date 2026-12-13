@@ -56,6 +56,7 @@ jobs:
               history, = ecs.describe_service_revisions(serviceRevisionArns=[summary["arn"]])["serviceRevisions"]
               text = (d.get("statusReason") or "").lower()
               categories = [name for name in ("circuit breaker","rollback","health","cloudwatch","timeout","hook","scaling","unable to place","insufficient","stopped","requested") if name in text]
+              print("NATIVE_SIGNAL_STATUS",d.get("deploymentCircuitBreaker",{}).get("status"),d.get("deploymentCircuitBreaker",{}).get("failureCount"),d.get("alarms",{}).get("status"))
               print("ROLLOUT_TARGET",history["taskDefinition"].split("/")[-1], categories,
                     {key:summary.get(key) for key in ("requestedTaskCount","pendingTaskCount","runningTaskCount")})
               print("ROLLOUT",d["status"],d.get("lifecycleStage"),d["targetServiceRevision"].get("runningTaskCount"),
@@ -64,7 +65,7 @@ jobs:
 
           for event in rows[0].get("events",[])[:11]:
               msg = event["message"].lower()
-              categories=[name for name in ("unable to place","insufficient memory","insufficient cpu","insufficient eni","not enough","deployment","stopped","started","rollback","failed","placement","port","cloudwatch") if name in msg]
+              categories=[name for name in ("unable to place","insufficient memory","insufficient cpu","insufficient eni","not enough","deployment","stopped","started","rollback","failed","placement","port","cloudwatch","unhealthy","health check","health checks","failed container","capacity provider","failed to start","target-group","deregister","resourceinitializationerror","accessdenied") if name in msg]
               print("LATEST_SCHEDULER_EVENT",event["createdAt"],categories)
           for state in ("RUNNING","STOPPED"):
               refs=ecs.list_tasks(cluster=c,serviceName=names[0],desiredStatus=state,maxResults=15)["taskArns"]
@@ -107,7 +108,7 @@ jobs:
           HOST
           """
           if hosts:
-              run=ssm.send_command(InstanceIds=hosts,DocumentName="AWS-RunShellScript",TimeoutSeconds=25,
+              run=ssm.send_command(InstanceIds=hosts,DocumentName="AWS-RunShellScript",TimeoutSeconds=36,
                    Comment="Read stopped staging Assistant candidate status without changing services",
                    Parameters={"commands":[diag],"executionTimeout":["20"]})["Command"]["CommandId"]
               for host in hosts:
