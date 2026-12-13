@@ -44,6 +44,7 @@ ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1")
 CSRF_TRUSTED_ORIGINS = env_list("DJANGO_CSRF_TRUSTED_ORIGINS")
 
 INSTALLED_APPS = [
+    "student_support",
     "assistant_history",
     "jazzmin",
     "amaris_cms.admin_config.AmarisAdminConfig",
@@ -406,6 +407,7 @@ REST_FRAMEWORK = {
         "user": "1000/hour",
         "enquiries": "5/hour",
         "assistant": "30/hour",
+        "student_support": "30/hour",
         "video_requests": "20/hour",
     },
 }

@@ -1,6 +1,8 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from student_support.views import StudentSupportView
+
 from .assistant_views import AmarisAssistantOnboardingView, AmarisAssistantView
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .library_views import (
@@ -168,6 +170,7 @@ urlpatterns = [
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),
+    path("student/support/", StudentSupportView.as_view(), name="student-support"),
     path(
         "student/orders/<str:reference>/invoice/",
         StudentCourseInvoiceDownloadView.as_view(),
