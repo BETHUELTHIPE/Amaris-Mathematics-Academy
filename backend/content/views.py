@@ -9,8 +9,6 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
-from .services.announcement_storage import readable
-
 from .models import (
     FAQ,
     Announcement,
@@ -41,6 +39,7 @@ from .serializers import (
     SiteSettingsSerializer,
     TestimonialSerializer,
 )
+from .services.announcement_storage import readable
 
 
 def public_cache(seconds: int):
