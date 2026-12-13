@@ -140,6 +140,40 @@ class RequiredCurriculumTests(unittest.TestCase):
         client.get_object.assert_not_called()
 
 
+    def test_ncv_levels_two_to_four_have_independent_subject_scopes_and_no_fake_term_schedule(self):
+        for level in (2, 3, 4):
+            for subject in ("mathematics", "mathematical-literacy"):
+                scope = f"ncv/level-{level}/{subject}/en"
+                prefix = "curriculum/v1/" + scope + "/"
+                def ref(kind, ident, object_key):
+                    return {"id": ident, "kind": kind, "title": "Synthetic " + kind,
+                            "locator": "official topic sequence", "rights": "Synthetic test fixture",
+                            "approved_for_ai": True, "sha256": "a" * 64,
+                            "excerpt": "Synthetic approved NC(V) scope fixture.", "object_key": object_key}
+                topic = {"id": "numbers", "title": "Numbers", "sequence": 1, "term": None, "week": None,
+                         "aliases": ["Number concepts"], "references": [
+                             ref("policy", "ncv-policy", prefix + "policy/topic-sequence.json"),
+                             ref("textbook", "ncv-book", prefix + "topics/numbers/textbook/section.json"),
+                         ]}
+                data = {"schema_version": 1, "scope": scope, "academic_year": 2026, "topics": [topic]}
+                objects = evidence_objects(topic["references"])
+                raw = json.dumps(data).encode()
+                client = Mock()
+                s3_fixture(client, prefix + "manifest.json", raw, objects)
+                env = {"AMARIS_MATH_CURRICULUM_BUCKET": "private-fixture",
+                       "AMARIS_MATH_CURRICULUM_MANIFEST_HASHES": json.dumps({scope: hashlib.sha256(raw).hexdigest()})}
+                with self.subTest(level=level, subject=subject), patch.dict(os.environ, env, clear=True):
+                    result = required_context(client, grade=level, subject=subject, language="en",
+                                              topic="Number concepts", curriculum="ncv")
+                    self.assertEqual(result["scope"], scope)
+                    self.assertEqual(result["topic"], {"id": "numbers", "title": "Numbers", "sequence": 1})
+                    self.assertEqual({row["kind"] for row in result["references"]}, {"policy", "textbook"})
+        for invalid_level in (1, 5, 10):
+            with self.subTest(invalid_level=invalid_level), patch.dict(os.environ, {}, clear=True):
+                with self.assertRaises(CurriculumUnavailable):
+                    required_context(Mock(), grade=invalid_level, subject="mathematics",
+                                     language="en", topic="Numbers", curriculum="ncv")
+
     def test_manifest_cannot_substitute_for_actual_s3_excerpt(self):
         with self.assertRaises(CurriculumUnavailable):
             self.retrieve(fixture(), corrupt_evidence=True)
