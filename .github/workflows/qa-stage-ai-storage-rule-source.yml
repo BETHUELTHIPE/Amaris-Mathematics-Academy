@@ -1,0 +1,104 @@
+name: Identify the exact staging RDS and S3 access boundaries
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-storage-rule-source.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect rule metadata for staging roles and network paths
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, ipaddress, re
+          from botocore.exceptions import ClientError
+          def svc(name): return boto3.client(name, region_name="eu-north-1")
+          cluster="amaris-ecs-staging"
+          assert svc("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs, ec2, rds, ssm, iam=(svc(x) for x in ("ecs","ec2","rds","ssm","iam"))
+          db,=rds.describe_db_instances(DBInstanceIdentifier="amaris-staging-postgres-secondary")["DBInstances"]
+          assert db["Engine"]=="postgres" and not db["PubliclyAccessible"]
+          vpc=db["DBSubnetGroup"]["VpcId"]
+          groups=[p["VpcSecurityGroupId"] for p in db["VpcSecurityGroups"] if p["Status"]=="active"]
+          rules=[rule for g in ec2.describe_security_groups(GroupIds=groups)["SecurityGroups"] for rule in g["IpPermissions"]
+                 if rule.get("IpProtocol")=="-1" or rule.get("IpProtocol")=="tcp" and rule.get("FromPort",0)<=5432<=rule.get("ToPort",0)]
+          param=ssm.get_parameter(Name="/amaris/staging/math-tutor/s3-bucket",WithDecryption=False)["Parameter"]
+          assert param["Type"]=="String" and re.fullmatch(r"amaris-staging-homework-[a-z0-9-]+",param["Value"])
+          bucket=param["Value"]
+          endpoints=[e["VpcEndpointId"] for e in ec2.describe_vpc_endpoints(Filters=[
+              {"Name":"vpc-id","Values":[vpc]},{"Name":"service-name","Values":["com.amazonaws.eu-north-1.s3"]},
+          ])["VpcEndpoints"] if e.get("State")=="available"]
+          print("STAGING_VPC_S3_ENDPOINT_COUNT",len(endpoints))
+          secrets=svc("secretsmanager")
+          app_secret="amaris/staging/app-postgres/rds"
+          try:
+              print("DEDICATED_RDS_APPLICATION_SECRET_METADATA_PRESENT",secrets.describe_secret(SecretId=app_secret)["Name"]==app_secret)
+          except ClientError as exc:
+              print("DEDICATED_RDS_APPLICATION_SECRET_METADATA",exc.response["Error"]["Code"])
+          for label,name in (("WEB","amaris-web-staging-stateless"),("WORKER","amaris-staging-singleton-jobs")):
+              service,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+              assert re.search(r"task-definition/amaris-(?:ecs-)?staging-",service["taskDefinition"])
+              taskrole=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]["taskRoleArn"]
+              assert "stag" in taskrole.lower() and "prod" not in taskrole.lower()
+              config=service.get("networkConfiguration",{}).get("awsvpcConfiguration",{})
+              enis=[]
+              ids=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+              for t in ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]:
+                  enis.extend(d["value"] for a in t["attachments"] if a.get("type")=="ElasticNetworkInterface"
+                              for d in a["details"] if d.get("name")=="networkInterfaceId")
+              for nic in ec2.describe_network_interfaces(NetworkInterfaceIds=enis)["NetworkInterfaces"] if enis else []:
+                  assert nic["VpcId"]==vpc
+                  src_groups={g["GroupId"] for g in nic["Groups"]}
+                  ips=[ipaddress.ip_address(nic["PrivateIpAddress"])]
+                  matches=sum(any(g["GroupId"] in src_groups for g in r.get("UserIdGroupPairs",[]))
+                           or any(ip in ipaddress.ip_network(n["CidrIp"]) for n in r.get("IpRanges",[]) for ip in ips)
+                           for r in rules)
+                  print("STAGING_TASK_RDS_INGRESS",label,"matched_rules",matches)
+              if not enis:print("STAGING_TASK_RDS_INGRESS",label,"network_mode",bool(config))
+              get,put="s3:GetObject","s3:PutObject"
+              for mode in ("transport_only","with_vpc_and_endpoint"):
+                  context=[{"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"},
+                           {"ContextKeyName":"s3:x-amz-server-side-encryption","ContextKeyValues":["AES256"],"ContextKeyType":"string"}]
+                  if mode=="with_vpc_and_endpoint":
+                      if not endpoints:continue
+                      context.extend({"ContextKeyName":k,"ContextKeyValues":[v],"ContextKeyType":"string"}
+                                     for k,v in (("aws:SourceVpce",endpoints[0]),("aws:SourceVpc",vpc)))
+                  try:
+                      out=iam.simulate_principal_policy(PolicySourceArn=taskrole,ActionNames=[get,put],
+                          ResourceArns=[f"arn:aws:s3:::{bucket}/students/math-tutor/v1/qa-inert/grade-10/topic/asset"],
+                          ContextEntries=context)
+                      for rd in out["EvaluationResults"]:
+                          print("STAGING_S3_RULE",label,mode,rd["EvalActionName"],rd["EvalDecision"],
+                              "organizations",rd.get("OrganizationsDecisionDetail",{}).get("AllowedByOrganizations","unknown"),
+                              "boundary",rd.get("PermissionsBoundaryDecisionDetail",{}).get("AllowedByPermissionsBoundary","unknown"),
+                              "source_types",sorted({s["SourcePolicyType"] for s in rd["MatchedStatements"]}),
+                              "missing_context",rd.get("MissingContextValues",[]))
+                  except ClientError as exc: print("STAGING_S3_SIMULATOR_ERROR",label,exc.response["Error"]["Code"])
+          PY
