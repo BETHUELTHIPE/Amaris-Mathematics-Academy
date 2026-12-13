@@ -51,9 +51,21 @@ jobs:
                     [s[k] for k in ("desiredCount","runningCount","pendingCount")])
           tracks=ecs.list_service_deployments(cluster=c,service=names[0],maxResults=2)["serviceDeployments"]
           for d in ecs.describe_service_deployments(serviceDeploymentArns=[item["serviceDeploymentArn"] for item in tracks])["serviceDeployments"]:
+
+              summary = d["targetServiceRevision"]
+              history, = ecs.describe_service_revisions(serviceRevisionArns=[summary["arn"]])["serviceRevisions"]
+              text = (d.get("statusReason") or "").lower()
+              categories = [name for name in ("circuit breaker","rollback","health","cloudwatch","timeout","hook","scaling","unable to place","insufficient","stopped","requested") if name in text]
+              print("ROLLOUT_TARGET",history["taskDefinition"].split("/")[-1], categories,
+                    {key:summary.get(key) for key in ("requestedTaskCount","pendingTaskCount","runningTaskCount")})
               print("ROLLOUT",d["status"],d.get("lifecycleStage"),d["targetServiceRevision"].get("runningTaskCount"),
                     [(h.get("targetType"),h.get("status"),h.get("lifecycleStage")) for h in d.get("lifecycleHookDetails",[])],
                     "started",d.get("startedAt"))
+
+          for event in rows[0].get("events",[])[:11]:
+              msg = event["message"].lower()
+              categories=[name for name in ("unable to place","insufficient memory","insufficient cpu","insufficient eni","not enough","deployment","stopped","started","rollback","failed","placement","port","cloudwatch") if name in msg]
+              print("LATEST_SCHEDULER_EVENT",event["createdAt"],categories)
           for state in ("RUNNING","STOPPED"):
               refs=ecs.list_tasks(cluster=c,serviceName=names[0],desiredStatus=state,maxResults=15)["taskArns"]
               if not refs: continue
