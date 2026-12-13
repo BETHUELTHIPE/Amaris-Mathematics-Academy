@@ -134,7 +134,7 @@ class MathVaultView(MathTutorBase):
             signed = fields.get("solution_token", "")
             token = read_solution_token(self.student, signed)
             generation = require_generation(self.student, fields.get("generation_id"), signed, lock=True)
-            if generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED):
+            if generation.topic_request or (generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)):
                 raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
             existing = Asset.objects.filter(generation=generation).first()
             if existing:
@@ -205,9 +205,9 @@ class MathVaultFinishView(MathTutorBase):
         asset = get_object_or_404(Asset.objects.select_for_update(), id=asset_id, student=self.student)
         if asset.status == Asset.Status.READY:
             return Response(_data(asset))
-        if asset.generation_id and asset.generation.activity_id and (
+        if asset.generation_id and (asset.generation.topic_request or (asset.generation.activity_id and (
             asset.generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED
-        ):
+        ))):
             raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
         with aws_storage():
             client = s3()
@@ -285,7 +285,11 @@ class MathVaultPlaybackView(MathTutorBase):
         self.allow_feature()
         asset = owner_asset(self.student, asset_id, status=Asset.Status.READY)
         document = asset.kind == Asset.Kind.SOURCE
-        if not document and asset.generation_id and asset.generation.stage == "ready":
+        if not document and asset.generation_id and asset.generation.topic_request:
+            if (not settings.AMARIS_MATH_TOPIC_LESSONS_ENABLED or asset.generation.stage != "ready"
+                    or not asset.generation.verified_at or asset.generation.student_id != self.student.pk):
+                raise Http404
+        elif not document and asset.generation_id and asset.generation.stage == "ready":
             from .math_activity_models import MathTutorActivity
             from .math_activity_review import MathActivityReview
             approved = MathTutorActivity.objects.filter(
