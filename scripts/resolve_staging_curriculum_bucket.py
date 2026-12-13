@@ -140,6 +140,14 @@ def resolve():
         return candidates[0], "unique private staging bucket with existing curriculum folder"
     if not candidates and len(dedicated) == 1:
         return dedicated[0], "unique private staging curriculum-named bucket"
+    # The academy already uses this exact private staging educational-media
+    # bucket (see aws-staging-course-media.yml and the real-S3 announcement QA).
+    # Explicit fallback for the requested archive, only when no competing
+    # curriculum destination exists. No bucket creation or policy mutation.
+    fallback = "amaris-mathematics-academy-media-stage-110156539003-eu-north-1"
+    if not candidates and not dedicated and fallback in names:
+        guard(fallback)
+        return fallback, "existing verified staging educational-media bucket, isolated curriculum/v1 prefix"
     raise RuntimeError("No unique existing staging curriculum bucket/prefix confirmed")
 
 
