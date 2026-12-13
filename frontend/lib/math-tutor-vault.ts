@@ -27,6 +27,7 @@ function error(response: Response) {
 export async function uploadVaultFile(
   file: Blob, metadata: { kind: VaultItem["kind"]; grade: string; topic: string; mime: string; solution_token?: string; generation_id?: string },
   signal: AbortSignal, onProgress: (text: string) => void,
+  onPhase?: (phase: "uploading" | "publishing", bytes: number, total: number) => void,
 ): Promise<VaultItem> {
   const start = await fetch(base, { method: "POST", headers: { "Content-Type": "application/json" },
     signal, body: JSON.stringify({ ...metadata, size: file.size }), cache: "no-store" });
@@ -48,8 +49,11 @@ export async function uploadVaultFile(
       }
     }
     if (!response?.ok) throw response ? error(response) : new Error("Upload connection interrupted.");
-    onProgress(`Saving to private S3 storage: ${Math.round(100 * Math.min(file.size, offset + content.size) / file.size)}%`);
+    const accepted = Math.min(file.size, offset + content.size);
+    onPhase?.("uploading", accepted, file.size);
+    onProgress(`Saving to private S3 storage: ${Math.round(100 * accepted / file.size)}%`);
   }
+  onPhase?.("publishing", file.size, file.size);
   const finished = await fetch(`${base}/${result.id}/finish`, { method: "POST", signal, cache: "no-store" });
   if (!finished.ok) throw error(finished);
   return await finished.json() as VaultItem;

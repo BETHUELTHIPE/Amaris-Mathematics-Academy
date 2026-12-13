@@ -1,3 +1,4 @@
+import { waitWithAbort, type VideoProgressState } from "@/lib/math-video-progress";
 import { isMathNarrationMime } from "@/lib/math-narration-content";
 
 export type WhiteboardStep = { title: string; explanation: string; board: string; narration: string };
@@ -58,6 +59,7 @@ export function supportedWhiteboardFormat() {
 
 export async function createWhiteboardVideo(
   steps: WhiteboardStep[], token: string, generationId: string, onProgress: Progress, signal: AbortSignal, preparedAudio?: AudioContext,
+  onPhase?: (state: VideoProgressState) => void,
 ): Promise<{ blob: Blob; extension: string }> {
   const canvas = document.createElement("canvas");
   canvas.width = 1280;
@@ -74,9 +76,10 @@ export async function createWhiteboardVideo(
   signal.addEventListener("abort", cancel, { once: true });
   try {
     signal.throwIfAborted();
-    await audio.resume();
+    await waitWithAbort(audio.resume(), signal);
     for (let index = 0; index < steps.length; index++) {
       onProgress(`Preparing narration for step ${index + 1} of ${steps.length}…`);
+      onPhase?.({ stage: "narration", step: index + 1, total: steps.length });
       const response = await fetch("/dashboard/ai-math-tutor/narration", {
         method: "POST", cache: "no-store", signal,
         headers: { "Content-Type": "application/json" },
@@ -86,7 +89,7 @@ export async function createWhiteboardVideo(
         if (response.status === 429) throw new Error("The narration limit has been reached. Try again later.");
         throw new Error("Narration is unavailable for this lesson. Your written solution is still here.");
       }
-      const buffer = await audio.decodeAudioData(await response.arrayBuffer());
+      const buffer = await waitWithAbort(audio.decodeAudioData(await response.arrayBuffer()), signal);
       if (buffer.duration <= 0 || buffer.duration > 60) throw new Error("The narration was too long to record.");
       buffers.push(buffer);
     }
@@ -110,6 +113,7 @@ export async function createWhiteboardVideo(
     for (let index = 0; index < steps.length; index++) {
       playback.signal.throwIfAborted();
       onProgress(`Recording step ${index + 1} of ${steps.length}. Keep this tab open.`);
+      onPhase?.({ stage: "recording", step: index + 1, total: steps.length });
       draw(canvas, steps[index], index, steps.length);
       // Redraw once per step and request a capture frame periodically so the
       // static whiteboard remains present throughout that step's narration.
@@ -136,7 +140,7 @@ export async function createWhiteboardVideo(
       }
     }
     capture.stop();
-    const blob = await finished;
+    const blob = await waitWithAbort(finished, signal);
     if (!blob.size) throw new Error("No video was recorded. Please try again.");
     return { blob, extension: mime.startsWith("video/mp4") ? "mp4" : "webm" };
   } finally {
@@ -144,6 +148,6 @@ export async function createWhiteboardVideo(
     if (recorder && recorder.state !== "inactive") recorder.stop();
     combined?.getTracks().forEach(track => track.stop());
     video?.getTracks().forEach(track => track.stop());
-    await audio.close();
+    if (audio.state !== "closed") void audio.close().catch(() => undefined);
   }
 }

@@ -1,3 +1,5 @@
+import type { CorrectionWorkflowStatus } from "./math-video-progress";
+
 export type ActivityWorkflow = {
   writing_at: string | null;
   submitted_at: string | null;
@@ -6,6 +8,8 @@ export type ActivityWorkflow = {
   completed_at: string | null;
   correction_video_ready: boolean;
   correction_video_requested?: boolean;
+  correction_video_status?: CorrectionWorkflowStatus;
+  correction_video_asset_id?: string | null;
   correction_video_started?: boolean;
   correction_video_watched?: boolean;
 };
@@ -35,6 +39,9 @@ export function classJourney(item: JourneyActivity | null, accessibleVideo: bool
   const perfect = marked && item?.earned_marks === item?.possible_marks;
   const complete = Boolean(w?.completed_at) && !held;
   const onTime = submitted && w?.submitted_on_time === true;
+  const stage = w?.correction_video_status;
+  const videoReady = Boolean(w?.correction_video_ready && (!stage || stage === "ready"));
+  const videoActive = stage === "queued" || stage === "checking" || stage === "rendering" || stage === "verifying" || stage === "saving";
   return [
     { title: "Get your activity",
       state: item ? "done" : "current",
@@ -59,9 +66,14 @@ export function classJourney(item: JourneyActivity | null, accessibleVideo: bool
       message: held ? "Corrections are unavailable for this mark." : reviewed ? "You opened your feedback."
         : "See the correct answers and the steps to get there." },
     { title: "Create a correction video",
-      state: held ? "paused" : w?.correction_video_ready ? "done" : w?.correction_video_requested ? "current" : "optional",
-      message: held ? "New correction lessons are paused for this mark." : w?.correction_video_ready
-        ? "Your narrated lesson is ready in your private library." : w?.correction_video_requested ? "You requested a lesson. It will appear here once saved." : perfect ? "No mistakes to turn into a lesson."
+      state: held ? "paused" : videoReady ? "done" : videoActive ? "current" : "optional",
+      message: held ? "New correction lessons are paused for this mark."
+        : videoReady ? "Your narrated lesson is ready in your private library."
+        : videoActive ? "The server is working on your correction video. Open your written corrections to check progress."
+        : stage === "failed" ? "The video did not finish. Your written corrections are still available."
+        : stage === "expired" || stage === "reserved" || stage === "upload_pending" || w?.correction_video_requested
+          ? "A finished video isn’t confirmed. Reopen your written corrections to check again."
+        : perfect ? "No mistakes to turn into a lesson."
         : !accessibleVideo ? "Video is not available right now." : "Optional: request a narrated whiteboard lesson after reviewing mistakes." },
     { title: "Celebrate your work",
       state: held ? "paused" : complete ? "done" : onTime ? "current" : "waiting",
@@ -69,11 +81,11 @@ export function classJourney(item: JourneyActivity | null, accessibleVideo: bool
         : onTime ? "Well done on submitting on time! Open your feedback to finish this activity."
         : "An on-time submission and opened feedback complete this activity." },
     { title: "Watch your correction video",
-      state: held ? "paused" : w?.correction_video_watched ? "done" : w?.correction_video_ready ? "current" : "optional",
+      state: held ? "paused" : w?.correction_video_watched ? "done" : videoReady ? "current" : "optional",
       message: held ? "This mark is being reviewed." : w?.correction_video_watched
         ? "Thanks for watching and learning with Amaris! Try a fresh question when you’re ready."
         : w?.correction_video_started ? "Your progress is saved. Pick up where you left off."
-        : w?.correction_video_ready ? "Your lesson is ready. Watch it in your private library."
+        : videoReady ? "Your lesson is ready. Watch it in your private library."
         : "This step is optional. It opens if you request a correction video." },
   ];
 }
