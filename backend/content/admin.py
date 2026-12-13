@@ -1169,3 +1169,4 @@ class TutorZoomPresenceAdmin(admin.ModelAdmin):
 
 
 from . import math_activity_review_admin  # noqa: E402,F401
+from . import math_correction_notification_admin  # noqa: E402,F401

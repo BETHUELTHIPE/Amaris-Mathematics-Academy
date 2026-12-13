@@ -31,8 +31,26 @@ class MathTutorAsset(models.Model):
 
 
 class MathTutorGeneration(models.Model):
+    class Stage(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        CHECKING = "checking", "Checking marked work"
+        RENDERING = "rendering", "Creating correction"
+        VERIFYING = "verifying", "Verifying correction"
+        SAVING = "saving", "Saving privately"
+        READY = "ready", "Verified and ready"
+        FAILED = "failed", "Correction unavailable"
+
+    stage = models.CharField(max_length=12, choices=Stage.choices, blank=True, default="")
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    render_claim = models.UUIDField(null=True, blank=True)
+    render_attempts = models.PositiveSmallIntegerField(default=0)
+    context_digest = models.CharField(max_length=64, blank=True, default="")
+    verification_digest = models.CharField(max_length=64, blank=True, default="")
+    verified_at = models.DateTimeField(null=True, blank=True)
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     student = models.ForeignKey("content.StudentRecord", on_delete=models.PROTECT, related_name="math_lesson_generations")
+    activity = models.ForeignKey("content.MathTutorActivity", null=True, blank=True, on_delete=models.PROTECT)
     day = models.DateField()
     slot = models.PositiveSmallIntegerField()
     attempt = models.UUIDField()
@@ -45,4 +63,9 @@ class MathTutorGeneration(models.Model):
             models.UniqueConstraint(fields=("student", "day", "slot"), name="math_lesson_student_day_slot"),
             models.UniqueConstraint(fields=("student", "attempt"), name="math_lesson_student_attempt"),
             models.CheckConstraint(condition=models.Q(slot__gte=1, slot__lte=5), name="math_lesson_slot_1_to_5"),
+            models.CheckConstraint(
+                condition=(models.Q(stage="ready", verified_at__isnull=False, verification_digest__regex=r"^[a-f0-9]{64}$")
+                           | (~models.Q(stage="ready") & models.Q(verified_at__isnull=True, verification_digest=""))),
+                name="math_correction_verified_ready",
+            ),
         ]

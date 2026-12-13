@@ -470,6 +470,9 @@ if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
 CELERY_BEAT_SCHEDULE = {
+    **({"send-classroom-watch-notices": {"task": "content.tasks.deliver_math_lesson_notices",
+                                            "schedule": 300.0, "options": {"queue": "notifications"}}}
+       if os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true" else {}),
     "deliver-tutor-personnel-forms": {
         "task": "content.tasks.deliver_tutor_personnel_forms",
         "schedule": 60.0,
@@ -679,11 +682,18 @@ MONITORING_PROMETHEUS_URL = os.getenv("MONITORING_PROMETHEUS_URL", "").rstrip("/
 MONITORING_FLOWER_URL = os.getenv("MONITORING_FLOWER_URL", "").rstrip("/")
 MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
 # Private AI tutoring is deliberately opt-in and separately credentialed.
+AMARIS_MATH_TUTOR_PRESENCE_ENABLED = os.getenv("AMARIS_MATH_TUTOR_PRESENCE_ENABLED", "").lower() == "true"
+AMARIS_MATH_CLASSROOM_WATCH_ENABLED = os.getenv("AMARIS_MATH_CLASSROOM_WATCH_ENABLED", "").lower() == "true"
+AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED = os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true"
+AMARIS_MATH_CLASSROOM_ORIGIN = os.getenv("AMARIS_MATH_CLASSROOM_ORIGIN", "")
+AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED = env_bool("AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED", False)
+AMARIS_MATH_CORRECTION_ADMIN_EMAIL = os.getenv("AMARIS_MATH_CORRECTION_ADMIN_EMAIL", "").strip()
 AMARIS_MATH_TUTOR_ENABLED = os.getenv("AMARIS_MATH_TUTOR_ENABLED", "").lower() == "true"
 AMARIS_MATH_REFERENCE_DB = os.getenv("AMARIS_MATH_REFERENCE_DB", "").strip()
 AMARIS_MATH_TUTOR_API_KEY = os.getenv("AMARIS_MATH_TUTOR_API_KEY", "")
 AMARIS_MATH_TUTOR_MODEL = os.getenv("AMARIS_MATH_TUTOR_MODEL", "gpt-5-mini")
 AMARIS_MATH_TUTOR_SPEECH_MODEL = os.getenv("AMARIS_MATH_TUTOR_SPEECH_MODEL", "")
+AMARIS_MATH_VERIFIED_CORRECTION_ENABLED = env_bool("AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)
 AMARIS_MATH_TUTOR_VOICE = os.getenv("AMARIS_MATH_TUTOR_VOICE", "marin")
 
 CACHES["math_tutor_quota"] = {

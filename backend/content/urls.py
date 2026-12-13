@@ -16,6 +16,7 @@ from .live_class_views import (
 )
 from .payfast_views import PayFastITNView
 from .paystack_views import paystack_webhook
+from .math_tutor_presence import MathTutorPresenceView
 from .rum import collect_web_vitals
 from .student_views import (
     AcceptancePaymentCompleteView,
@@ -75,8 +76,12 @@ router.register("faqs", FAQViewSet, basename="faqs")
 router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
-from .math_activity_views import ActivityCorrectionsView, ActivityMarkView, ActivityPdfView, ActivityReviewView, ActivityView
+from .math_activity_views import (
+    ActivityCorrectionsView, ActivityMarkView, ActivityPdfView, ActivityReviewView,
+    ActivitySubmissionView, ActivityView, ActivityWritingView,
+)
 from .math_tutor_guardians import GuardianContactView
+from .math_lesson_watch import MathLessonWatchView
 from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
 from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
 
@@ -128,14 +133,18 @@ urlpatterns = [
         AcceptancePaymentCompleteView.as_view(),
         name="student-acceptance-payment-complete",
     ),
+    path("student/math-tutor/presence/", MathTutorPresenceView.as_view(), name="student-math-tutor-presence"),
     path("student/math-tutor/guardian/", GuardianContactView.as_view(), name="student-math-guardian"),
     path("student/math-tutor/", MathTutorView.as_view(), name="student-math-tutor"),
     path("student/math-tutor/vault/", MathVaultView.as_view(), name="student-math-vault"),
     path("student/math-tutor/vault/<uuid:asset_id>/parts/<int:part>/", MathVaultPartView.as_view(), name="student-math-vault-part"),
     path("student/math-tutor/vault/<uuid:asset_id>/finish/", MathVaultFinishView.as_view(), name="student-math-vault-finish"),
+    path("student/math-tutor/vault/<uuid:asset_id>/progress/", MathLessonWatchView.as_view(), name="student-math-lesson-progress"),
     path("student/math-tutor/vault/<uuid:asset_id>/watch/", MathVaultPlaybackView.as_view(), name="student-math-vault-watch"),
     path("student/math-tutor/activities/", ActivityView.as_view(), name="student-math-activities"),
     path("student/math-tutor/activities/review/", ActivityReviewView.as_view(), name="student-math-activity-review"),
+    path("student/math-tutor/activities/writing/", ActivityWritingView.as_view(), name="student-math-activity-writing"),
+    path("student/math-tutor/activities/submission/", ActivitySubmissionView.as_view(), name="student-math-activity-submission"),
     path("student/math-tutor/activities/mark/", ActivityMarkView.as_view(), name="student-math-activity-mark"),
     path("student/math-tutor/activities/corrections/", ActivityCorrectionsView.as_view(), name="student-math-activity-corrections"),
     path("student/math-tutor/activities/<uuid:pk>/pdf/", ActivityPdfView.as_view(), name="student-math-activity-pdf"),

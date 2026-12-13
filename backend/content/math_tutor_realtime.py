@@ -34,7 +34,7 @@ def _wav(pcm):
     return out.getvalue()
 
 
-def realtime_narration(*, key, voice, text):
+def realtime_narration(*, key, voice, text, transcript_validator=None):
     if not key or voice not in VOICE_NAMES or not isinstance(text, str) or not 1 <= len(text.strip()) <= 390:
         raise RealtimeNarrationUnavailable()
     start = time.monotonic()
@@ -42,6 +42,9 @@ def realtime_narration(*, key, voice, text):
     pcm = bytearray()
     request_sent = False
     response_id = None
+    audio_part = None
+    transcript_part = None
+    transcript = None
     try:
         conn = websocket.create_connection(
             f"wss://api.openai.com/v1/realtime?model={REALTIME_SPEECH_MODEL}",
@@ -84,12 +87,29 @@ def realtime_narration(*, key, voice, text):
             elif event_type == "response.output_audio.delta":
                 if not response_id or event["response_id"] != response_id:
                     raise RealtimeNarrationUnavailable()
+                if transcript_validator is not None:
+                    part = (event["item_id"], event["output_index"], event["content_index"])
+                    if audio_part is not None and part != audio_part:
+                        raise RealtimeNarrationUnavailable()
+                    audio_part = part
                 pcm.extend(base64.b64decode(event["delta"], validate=True))
                 if len(pcm) > MAX_PCM_BYTES:
+                    raise RealtimeNarrationUnavailable()
+            elif event_type == "response.output_audio_transcript.done" and transcript_validator is not None:
+                if not response_id or event["response_id"] != response_id or transcript is not None:
+                    raise RealtimeNarrationUnavailable()
+                transcript = event["transcript"]
+                transcript_part = (event["item_id"], event["output_index"], event["content_index"])
+                if not isinstance(transcript, str) or not 1 <= len(transcript.strip()) <= 2000:
                     raise RealtimeNarrationUnavailable()
             elif event_type == "response.done":
                 response = event["response"]
                 if not response_id or response["id"] != response_id or response["status"] != "completed":
+                    raise RealtimeNarrationUnavailable()
+                if transcript_validator is not None and (
+                    transcript is None or audio_part is None or audio_part != transcript_part
+                    or not transcript_validator(transcript)
+                ):
                     raise RealtimeNarrationUnavailable()
                 return _wav(pcm)
         raise RealtimeNarrationUnavailable()

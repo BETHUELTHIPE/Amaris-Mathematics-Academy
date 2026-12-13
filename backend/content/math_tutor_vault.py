@@ -110,8 +110,11 @@ class MathVaultView(MathTutorBase):
             raise ValidationError("Invalid library page.")
         offset = int(raw)
         size = 40
-        rows = list(Asset.objects.filter(student=self.student, status=Asset.Status.READY)
-                    .order_by("-created_at", "-pk")[offset:offset + size + 1])
+        from .math_activity_review import MathActivityReview
+        rows = list(Asset.objects.filter(student=self.student, status=Asset.Status.READY).exclude(
+            generation__stage="ready",
+            generation__activity__mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED),
+        ).order_by("-created_at", "-pk")[offset:offset + size + 1])
         return Response({"items": [_data(row) for row in rows[:size]],
                          "next_offset": offset + size if len(rows) > size else None})
 
@@ -131,6 +134,8 @@ class MathVaultView(MathTutorBase):
             signed = fields.get("solution_token", "")
             token = read_solution_token(self.student, signed)
             generation = require_generation(self.student, fields.get("generation_id"), signed, lock=True)
+            if generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED):
+                raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
             existing = Asset.objects.filter(generation=generation).first()
             if existing:
                 if existing.status == Asset.Status.PENDING and (existing.byte_count != fields["size"] or existing.mime != fields["mime"]):
@@ -200,6 +205,10 @@ class MathVaultFinishView(MathTutorBase):
         asset = get_object_or_404(Asset.objects.select_for_update(), id=asset_id, student=self.student)
         if asset.status == Asset.Status.READY:
             return Response(_data(asset))
+        if asset.generation_id and asset.generation.activity_id and (
+            asset.generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED
+        ):
+            raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
         with aws_storage():
             client = s3()
             try:
@@ -276,6 +285,15 @@ class MathVaultPlaybackView(MathTutorBase):
         self.allow_feature()
         asset = owner_asset(self.student, asset_id, status=Asset.Status.READY)
         document = asset.kind == Asset.Kind.SOURCE
+        if not document and asset.generation_id and asset.generation.stage == "ready":
+            from .math_activity_models import MathTutorActivity
+            from .math_activity_review import MathActivityReview
+            approved = MathTutorActivity.objects.filter(
+                pk=asset.generation.activity_id, student=self.student, photo_id=asset.source_id,
+                submitted_photo_id=asset.source_id, status=MathTutorActivity.Status.FINAL,
+            ).exclude(mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED)).exists()
+            if not approved:
+                raise Http404
         try:
             requested = parse_range(request.headers.get("Range"), asset.byte_count)
         except ValueError:

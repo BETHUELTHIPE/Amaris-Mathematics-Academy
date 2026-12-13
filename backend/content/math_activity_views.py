@@ -11,6 +11,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.core import signing
 from django.db import transaction
+from django.db.models import Exists, OuterRef, Subquery
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -26,6 +27,7 @@ from rest_framework.response import Response
 from .math_activity_bank import grade_items, make_items, passes, topics, tracks
 from .math_activity_models import MathTutorActivity as Activity
 from .math_activity_review import MathActivityReview, mark_on_hold
+from .math_tutor_assets import MathTutorAsset, MathTutorGeneration
 from .math_tutor_quota import _clock
 from .math_tutor_vault import assets_bucket, aws_storage, build_key, private_source, s3
 from .math_tutor_views import MathTutorBase, SALT, Unavailable, prepare_document, provider, reserve_usage
@@ -34,11 +36,12 @@ from .models import StudentRecord
 LIMIT = 5
 MINUTES = 12
 PROGRESS_DAYS = 30
+MARK_RETRY_WINDOW = timedelta(days=1)
 
 
 class Unreadable(APIException):
     status_code = 422
-    default_detail = "I couldn’t read all five final answers clearly. Please take a brighter photo with the question numbers and final answers visible. No mark was recorded."
+    default_detail = "Your photo is saved, but I couldn’t read all five answers clearly. No mark was recorded. You can retry the saved photo or start a new activity after this timer ends."
 
 
 class StartInput(serializers.Serializer):
@@ -101,18 +104,94 @@ def _read_photo(items, image):
         raise Unreadable() from None
 
 
+def _can_continue(row, now):
+    return row.status == Activity.Status.OPEN and (
+        now < row.deadline_at or (row.submitted_at is not None and now < row.submitted_at + MARK_RETRY_WINDOW)
+    )
+
+
+def _ready_lesson(rows):
+    ready = MathTutorAsset.objects.filter(
+        generation__activity_id=OuterRef("pk"), student_id=OuterRef("student_id"),
+        kind=MathTutorAsset.Kind.LESSON, status=MathTutorAsset.Status.READY,
+    )
+    scope = MathTutorGeneration.objects.filter(activity_id=OuterRef("pk"), student_id=OuterRef("student_id"))
+    latest = scope.order_by("-created_at", "-pk")
+    owned_lesson = MathTutorAsset.objects.filter(
+        generation_id=OuterRef("pk"), student_id=OuterRef("student_id"), kind=MathTutorAsset.Kind.LESSON,
+    )
+    verified_lesson = owned_lesson.filter(
+        status=MathTutorAsset.Status.READY, generation__stage="ready", generation__verified_at__isnull=False,
+        generation__verification_digest__regex=r"^[0-9a-f]{64}$",
+    )
+    if getattr(settings, "AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False):
+        ready = ready.filter(generation__stage="ready", generation__verified_at__isnull=False,
+                             generation__verification_digest__regex=r"^[0-9a-f]{64}$")
+    result = rows.annotate(
+        correction_video_ready=Exists(ready), correction_video_requested=Exists(scope),
+        correction_latest_stage=Subquery(latest.values("stage")[:1]),
+        correction_latest_expiration=Subquery(latest.values("expires_at")[:1]),
+        correction_latest_upload=Subquery(latest.annotate(_upload=Exists(owned_lesson)).values("_upload")[:1]),
+        correction_verified_asset_id=Subquery(latest.annotate(
+            _asset_id=Subquery(verified_lesson.values("pk")[:1]),
+        ).values("_asset_id")[:1]),
+    )
+    if getattr(settings, "AMARIS_MATH_CLASSROOM_WATCH_ENABLED", False):
+        result = result.annotate(correction_video_started=Exists(ready.filter(classroom_watch__isnull=False)),
+                                 correction_video_watched=Exists(ready.filter(classroom_watch__finished_at__isnull=False)))
+    return result
+
+
+def _correction_video_status(row, now):
+    stage = getattr(row, "correction_latest_stage", None)
+    verified_asset = getattr(row, "correction_verified_asset_id", None)
+    if stage == "ready":
+        return ("ready", str(verified_asset)) if verified_asset else ("failed", None)
+    if stage in {"queued", "checking", "rendering", "verifying", "saving", "failed"}:
+        return stage, None
+    expiration = getattr(row, "correction_latest_expiration", None)
+    if expiration is None:
+        return "not_requested", None
+    # A legacy reservation cannot prove that a browser tab is still rendering.
+    if getattr(row, "correction_video_ready", False):
+        return "ready", None
+    if expiration <= now:
+        return "expired", None
+    return ("upload_pending" if getattr(row, "correction_latest_upload", False) else "reserved"), None
+
+
 def _summary(row, *, show_questions=False):
-    status = "expired" if row.status == Activity.Status.OPEN and row.deadline_at <= timezone.now() else row.status
+    now = timezone.now()
+    status = "expired" if row.status == Activity.Status.OPEN and not _can_continue(row, now) else row.status
+    video_status, video_asset_id = _correction_video_status(row, now)
     item = {"id": str(row.pk), "track": row.track, "level": row.level, "topic": row.topic,
             "status": status, "started_at": row.started_at.isoformat(), "deadline_at": row.deadline_at.isoformat(),
             "earned_marks": row.earned_marks, "possible_marks": row.possible_marks,
             "marked_at": row.marked_at and row.marked_at.isoformat(),
+            "corrections_at": row.corrections_at and row.corrections_at.isoformat(),
+            "workflow": {
+                "writing_at": row.writing_at and row.writing_at.isoformat(),
+                "submitted_at": row.submitted_at and row.submitted_at.isoformat(),
+                "completed_at": row.completed_at and row.completed_at.isoformat(),
+                "submitted_on_time": row.started_at <= row.submitted_at <= row.deadline_at if row.submitted_at else None,
+                "photo_id": str(row.submitted_photo_id) if row.submitted_photo_id else None,
+                "correction_video_ready": getattr(row, "correction_video_ready", False),
+                "correction_video_requested": getattr(row, "correction_video_requested", False),
+                "correction_video_status": video_status,
+                "correction_video_asset_id": video_asset_id,
+                "correction_video_started": getattr(row, "correction_video_started", False),
+                "correction_video_watched": getattr(row, "correction_video_watched", False),
+            },
             "passed": None if row.marked_at is None else passes(row.earned_marks, row.possible_marks)}
     review = getattr(row, "mark_review", None)
     if review is not None:
         item["review"] = {"status": review.status, "staff_note": review.staff_note}
         if mark_on_hold(row):
             item["passed"] = None
+            item["workflow"]["correction_video_ready"] = False
+            item["workflow"]["correction_video_asset_id"] = None
+            if video_status != "not_requested":
+                item["workflow"]["correction_video_status"] = "failed"
     if show_questions:
         item["questions"] = [{"number": item["number"], "question": item["question"]} for item in row.rubric]
     return item
@@ -182,7 +261,9 @@ class ActivityBase(MathTutorBase):
             raise Unavailable("Class activities are not enabled.")
 
     def lookup(self, activity):
-        return get_object_or_404(Activity.objects.select_related("student", "mark_review").filter(student=self.student), pk=activity)
+        return get_object_or_404(
+            _ready_lesson(Activity.objects.select_related("student", "mark_review").filter(student=self.student)), pk=activity,
+        )
 
 
 def _recent_progress(rows, day):
@@ -215,10 +296,11 @@ class ActivityView(ActivityBase):
         now, day, reset = _clock()
         rows = Activity.objects.filter(student=self.student).select_related("mark_review")
         return Response({"limit": LIMIT, "remaining": LIMIT - rows.filter(day=day).count(), "reset_at": reset.isoformat(),
+                         "verified_correction_enabled": bool(getattr(settings, "AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)),
                          "options": {track: {level: topics(track, level) for level in levels} for track, levels in tracks().items()},
                          "progress": _recent_progress(rows, day),
-                         "history": [_summary(row, show_questions=row.status == "open" and row.deadline_at > now)
-                                     for row in rows.order_by("-started_at")[:50]]})
+                         "history": [_summary(row, show_questions=_can_continue(row, now))
+                                     for row in _ready_lesson(rows).order_by("-started_at")[:50]]})
 
     @transaction.atomic
     def post(self, request):
@@ -232,11 +314,11 @@ class ActivityView(ActivityBase):
         StudentRecord.objects.select_for_update().only("pk").get(pk=self.student.pk)
         now, day, reset = _clock()
         rows = Activity.objects.filter(student=self.student)
-        same = rows.filter(attempt=values["attempt"]).first()
+        same = _ready_lesson(rows.select_related("mark_review")).filter(attempt=values["attempt"]).first()
         if same is not None:
             if (same.track, same.level, same.topic) != (track, level, topic):
                 raise ValidationError("This request belongs to an existing activity.")
-            return Response(_summary(same, show_questions=same.status == Activity.Status.OPEN and same.deadline_at > now))
+            return Response(_summary(same, show_questions=_can_continue(same, now)))
         if rows.filter(status=Activity.Status.OPEN, deadline_at__gt=now).exists():
             raise ValidationError("Finish your current activity before starting another one.")
         slots = set(rows.filter(day=day).values_list("slot", flat=True))
@@ -259,27 +341,97 @@ class ActivityView(ActivityBase):
         return Response(_summary(row, show_questions=True), status=201)
 
 
+def _validate_photo(row, photo, uploaded):
+    if not photo.mime.startswith("image/") or photo.created_at < row.started_at:
+        raise ValidationError("Use a new photo of this activity, not an older upload or a PDF.")
+    image, pages = prepare_document(uploaded)
+    if pages or image.get("type") != "input_image":
+        raise ValidationError("Please choose one readable photo.")
+    return image
+
+
+@transaction.atomic
+def _save_submission(student, activity_id, photo_id, received_at):
+    row = get_object_or_404(Activity.objects.select_for_update(), pk=activity_id, student=student)
+    if row.submitted_photo_id:
+        if row.submitted_photo_id != photo_id:
+            raise ValidationError("An original photo is already saved for this activity.")
+        return row
+    if row.status != Activity.Status.OPEN or received_at > row.deadline_at:
+        raise ValidationError("Time is up. No photo was submitted for marking.")
+    # Serialize photo reuse across worksheets, in addition to the unique DB constraint.
+    photo = get_object_or_404(MathTutorAsset.objects.select_for_update(), pk=photo_id, student=student,
+                              kind=MathTutorAsset.Kind.SOURCE, status=MathTutorAsset.Status.READY)
+    if Activity.objects.exclude(pk=row.pk).filter(submitted_photo_id=photo_id).exists() \
+            or Activity.objects.exclude(pk=row.pk).filter(photo_id=photo_id).exists():
+        raise ValidationError("This photo has already been used for another activity.")
+    row.submitted_photo = photo
+    row.submitted_at = received_at
+    row.save(update_fields=("submitted_photo", "submitted_at"))
+    return row
+
+
+@extend_schema(exclude=True)
+class ActivityWritingView(ActivityBase):
+    @transaction.atomic
+    def post(self, request):
+        self.allow_feature()
+        form = ActivityInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        row = get_object_or_404(Activity.objects.select_for_update(), pk=form.validated_data["activity"], student=self.student)
+        now = timezone.now()
+        if row.writing_at is None:
+            if row.status != Activity.Status.OPEN or row.submitted_at or now >= row.deadline_at:
+                raise ValidationError("Writing can only be acknowledged before a photo has been submitted and time is up.")
+            row.writing_at = now
+            row.save(update_fields=("writing_at",))
+        return Response(_summary(row, show_questions=_can_continue(row, now)))
+
+
+@extend_schema(exclude=True)
+class ActivitySubmissionView(ActivityBase):
+    def post(self, request):
+        self.allow_feature()
+        form = MarkInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        received_at = timezone.now()
+        row = self.lookup(form.validated_data["activity"])
+        photo_id = form.validated_data["photo"]
+        if row.submitted_photo_id:
+            if row.submitted_photo_id != photo_id:
+                raise ValidationError("An original photo is already saved for this activity.")
+            return Response(_summary(row, show_questions=_can_continue(row, received_at)))
+        if received_at > row.deadline_at or row.status != Activity.Status.OPEN:
+            raise ValidationError("Time is up. No photo was submitted for marking.")
+        with private_source(self.student, photo_id) as (photo, uploaded):
+            _validate_photo(row, photo, uploaded)
+        row = _save_submission(self.student, row.pk, photo_id, received_at)
+        return Response(_summary(row, show_questions=_can_continue(row, received_at)))
+
+
 @extend_schema(exclude=True)
 class ActivityMarkView(ActivityBase):
     def post(self, request):
         self.allow_feature()
         form = MarkInput(data=request.data)
         form.is_valid(raise_exception=True)
+        received_at = timezone.now()
         row = self.lookup(form.validated_data["activity"])
         photo_id = form.validated_data["photo"]
         if row.status == Activity.Status.FINAL:
             if photo_id != row.photo_id:
                 raise ValidationError("This activity has already been marked.")
             return Response(_summary(row))
-        received_at = timezone.now()
-        if received_at >= row.deadline_at:
+        if row.submitted_photo_id and row.submitted_photo_id != photo_id:
+            raise ValidationError("An original photo is already saved for this activity.")
+        if not _can_continue(row, received_at) and not (not row.submitted_at and received_at == row.deadline_at):
             raise ValidationError("Time is up. This activity was not marked. You may try another if you have attempts left.")
         with private_source(self.student, photo_id) as (photo, uploaded):
-            if not photo.mime.startswith("image/") or photo.created_at < row.started_at:
-                raise ValidationError("Use a new photo of this activity, not an older upload or a PDF.")
-            image, pages = prepare_document(uploaded)
-            if pages or image.get("type") != "input_image":
-                raise ValidationError("Please choose one readable photo.")
+            image = _validate_photo(row, photo, uploaded)
+        # Commit first; an unavailable or uncertain OCR read must not undo receipt.
+        row = _save_submission(self.student, row.pk, photo_id, received_at)
+        if row.status == Activity.Status.FINAL:
+            return Response(_summary(row))
         reserve_usage(self.student, "activity")
         readings = _read_photo(row.rubric, image)
         clean_image = base64.b64decode(image["image_url"].split(",", 1)[1], validate=True)
@@ -289,8 +441,8 @@ class ActivityMarkView(ActivityBase):
                 if photo_id != row.photo_id:
                     raise ValidationError("This activity has already been marked.")
                 return Response(_summary(row))
-            if Activity.objects.filter(photo=photo).exists():
-                raise ValidationError("This photo has already been used for another activity.")
+            if row.submitted_photo_id != photo_id:
+                raise ValidationError("This photo is not the recorded submission.")
             row.earned_marks = grade_items(row.rubric, readings)
             row.status, row.marked_at, row.photo, row.readings = Activity.Status.FINAL, timezone.now(), photo, readings
             _store_result(row, clean_image)
@@ -328,13 +480,25 @@ class ActivityCorrectionsView(ActivityBase):
             raise ValidationError("Finish the activity before opening corrections.")
         if mark_on_hold(row):
             raise ValidationError("New corrections are unavailable for a mark under review or withdrawn.")
-        Activity.objects.filter(pk=row.pk, corrections_at__isnull=True).update(corrections_at=timezone.now())
+        now = timezone.now()
+        with transaction.atomic():
+            locked = get_object_or_404(Activity.objects.select_for_update(), pk=row.pk, student=self.student)
+            if mark_on_hold(locked):
+                raise ValidationError("New corrections are unavailable for a mark under review or withdrawn.")
+            if locked.corrections_at is None:
+                locked.corrections_at = now
+                if locked.submitted_at is not None:
+                    locked.completed_at = now
+                locked.save(update_fields=("corrections_at", "completed_at"))
         mistakes = _mistakes(row)
         grade = "grade-" + row.level if row.track.startswith("caps") else "tvet"
         narration = [f"Question {item['number']}. {item['question']} {' '.join(item['steps'])}" for item in mistakes]
         token = signing.dumps({"student": self.student.pk, "narration": narration, "grade": grade, "topic": row.topic,
                                "source": str(row.photo_id), "activity": str(row.pk)}, salt=SALT, compress=True) if narration else None
-        return Response({"mistakes": mistakes, "solution_token": token})
+        return Response({
+            "mistakes": mistakes, "solution_token": token,
+            "activity": _summary(self.lookup(row.pk)),
+        })
 
 
 @extend_schema(exclude=True)

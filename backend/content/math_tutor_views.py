@@ -12,6 +12,7 @@ from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from django.conf import settings
+from django.db import transaction
 from django.core import signing
 from django.core.cache import caches
 from django.http import HttpResponse
@@ -64,21 +65,28 @@ class NarrationInput(serializers.Serializer):
     step = serializers.IntegerField(min_value=1, max_value=MAX_STEPS)
 
 
-def paid_access(student):
-    # Never use a client-supplied payment ID, email or browser return status.
+def paid_workspace_sources(student_id):
+    """Apply the same verified-payment policy to admission and live roster."""
     return (
-        _paid_enrollments(student).exists()
-        or LiveClassBooking.objects.filter(
-            student=student, status__in=(LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED),
+        _paid_enrollments(student_id),
+        LiveClassBooking.objects.filter(
+            student_id=student_id,
+            status__in=(LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED),
             paid_at__isnull=False, gateway_verified_at__isnull=False, amount__gt=0,
-        ).exists()
-        or VideoRequest.objects.filter(
-            student=student, status__in=(VideoRequest.Status.QUEUED, VideoRequest.Status.TUTOR_ASSIGNED,
+        ),
+        VideoRequest.objects.filter(
+            student_id=student_id,
+            status__in=(VideoRequest.Status.QUEUED, VideoRequest.Status.TUTOR_ASSIGNED,
                 VideoRequest.Status.RECORDING, VideoRequest.Status.PROCESSING,
                 VideoRequest.Status.REVIEW, VideoRequest.Status.READY),
             paid_at__isnull=False, gateway_verified_at__isnull=False, amount__gt=0,
-        ).exists()
+        ),
     )
+
+
+def paid_access(student):
+    # Never use a client-supplied payment ID, email or browser return status.
+    return any(source.exists() for source in paid_workspace_sources(student.pk))
 
 
 def reserve_usage(student, kind):
@@ -264,7 +272,8 @@ class MathTutorView(MathTutorBase):
 
     def get(self, request):
         self.allow_feature()
-        return Response({"eligible": True, "activities": getattr(settings, "AMARIS_MATH_ACTIVITY_ENABLED", False), "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
+        return Response({"eligible": True, "presence": settings.AMARIS_MATH_TUTOR_PRESENCE_ENABLED,
+                         "activities": getattr(settings, "AMARIS_MATH_ACTIVITY_ENABLED", False), "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
 
     def post(self, request):
         self.allow_feature()
@@ -330,12 +339,14 @@ def read_solution_token(student, token):
 class GenerationInput(serializers.Serializer):
     attempt = serializers.UUIDField()
     solution_token = serializers.CharField(max_length=18000, trim_whitespace=False)
+    require_verified_correction = serializers.BooleanField(required=False, default=False)
 
 
 @extend_schema(exclude=True)
 class MathTutorGenerationView(MathTutorBase):
     parser_classes = (JSONParser,)
 
+    @transaction.atomic
     def post(self, request):
         self.allow_feature()
         from .math_tutor_vault import assets_bucket
@@ -346,9 +357,31 @@ class MathTutorGenerationView(MathTutorBase):
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
         token = fields["solution_token"]
-        read_solution_token(self.student, token)
-        record, status, created = start_generation(self.student, fields["attempt"], token)
-        return Response({"generation_id": str(record.pk), **status}, status=201 if created else 200)
+        solution = read_solution_token(self.student, token)
+        verified = bool(solution.get("activity") and settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)
+        if fields["require_verified_correction"] and not verified:
+            raise Unavailable("Verified correction videos are temporarily unavailable.")
+        if verified:
+            from .math_correction_quality import render_available
+            if not render_available() or not settings.AMARIS_MATH_TUTOR_API_KEY:
+                raise Unavailable("Verified correction videos are temporarily unavailable.")
+            from .math_tutor_assets import MathTutorGeneration
+            from .models import StudentRecord
+            # Use the same owner lock as quota allocation so concurrent tabs
+            # attach to the same activity's job rather than consuming two slots.
+            StudentRecord.objects.select_for_update().only("pk").get(pk=self.student.pk)
+            active = MathTutorGeneration.objects.filter(student=self.student, activity_id=solution["activity"]).exclude(
+                stage__in=("", MathTutorGeneration.Stage.FAILED),
+            ).order_by("-created_at").first()
+            if active is not None:
+                return Response({"generation_id": str(active.pk), "mode": "verified_correction",
+                                 "stage": active.stage, **quota_status(self.student)})
+        record, status, created = start_generation(self.student, fields["attempt"], token, activity_id=solution.get("activity"))
+        response = {"generation_id": str(record.pk), **status}
+        if verified:
+            from .math_correction_tasks import queue_verified_correction
+            response.update(mode="verified_correction", stage=queue_verified_correction(record, self.student, solution))
+        return Response(response, status=201 if created else 200)
 
 
 @extend_schema(exclude=True)
@@ -363,6 +396,8 @@ class MathTutorNarrationView(MathTutorBase):
         form.is_valid(raise_exception=True)
         fields = form.validated_data
         generation = require_generation(self.student, fields["generation_id"], fields["solution_token"])
+        if generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED):
+            raise PermissionDenied("Verified correction narration is created on the server.")
         from .math_tutor_assets import MathTutorAsset
         if MathTutorAsset.objects.filter(generation=generation, status=MathTutorAsset.Status.READY).exists():
             raise PermissionDenied("This lesson is already saved. Open it from your library.")

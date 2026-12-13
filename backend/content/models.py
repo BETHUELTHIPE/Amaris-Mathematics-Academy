@@ -976,3 +976,8 @@ from .math_tutor_assets import MathTutorAsset, MathTutorGeneration  # noqa: E402
 from .math_activity_models import MathTutorActivity  # noqa: E402
 from .math_guardian_models import MathTutorGuardianAuthorization  # noqa: E402,F401
 from .math_activity_review import MathActivityReview  # noqa: E402,F401
+from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
+
+from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
+
+from .math_correction_notification_models import MathCorrectionReadyNotice  # noqa: E402,F401

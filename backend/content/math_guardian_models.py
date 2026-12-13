@@ -14,6 +14,7 @@ class MathTutorGuardianAuthorization(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     student = models.ForeignKey("content.StudentRecord", on_delete=models.CASCADE)
     email = models.EmailField(blank=True)
+    correction_notices_allowed = models.BooleanField(default=False)
     basis = models.CharField(max_length=20, choices=Basis.choices, blank=True)
     evidence_ref = models.UUIDField(null=True, blank=True)
     reviewed_by = models.ForeignKey(
