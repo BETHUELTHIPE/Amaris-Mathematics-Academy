@@ -44,6 +44,7 @@ class MathTutorGeneration(models.Model):
     claimed_at = models.DateTimeField(null=True, blank=True)
     render_claim = models.UUIDField(null=True, blank=True)
     render_attempts = models.PositiveSmallIntegerField(default=0)
+    topic_request = models.JSONField(default=dict, blank=True)
     context_digest = models.CharField(max_length=64, blank=True, default="")
     verification_digest = models.CharField(max_length=64, blank=True, default="")
     verified_at = models.DateTimeField(null=True, blank=True)
