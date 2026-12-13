@@ -82,6 +82,7 @@ from .math_activity_views import (
 )
 from .math_tutor_guardians import GuardianContactView
 from .math_lesson_watch import MathLessonWatchView
+from .math_topic_views import TopicLessonView
 from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
 from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
 
@@ -148,6 +149,8 @@ urlpatterns = [
     path("student/math-tutor/activities/mark/", ActivityMarkView.as_view(), name="student-math-activity-mark"),
     path("student/math-tutor/activities/corrections/", ActivityCorrectionsView.as_view(), name="student-math-activity-corrections"),
     path("student/math-tutor/activities/<uuid:pk>/pdf/", ActivityPdfView.as_view(), name="student-math-activity-pdf"),
+    path("student/math-tutor/topics/", TopicLessonView.as_view(), name="student-math-topic-lessons"),
+    path("student/math-tutor/topics/<uuid:generation_id>/", TopicLessonView.as_view(), name="student-math-topic-status"),
     path("student/math-tutor/generation/", MathTutorGenerationView.as_view(), name="student-math-tutor-generation"),
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
