@@ -46,12 +46,16 @@ class MathTutorTests(APITestCase):
         self.other = self.make_student("other")
         self.solve = reverse("student-math-tutor")
         self.narrate = reverse("student-math-tutor-narration")
-        self.curriculum = patch("content.math_tutor_views.required_context", return_value={
+        curriculum_patch = patch("content.math_tutor_views.required_context", return_value={
             "scope": "caps/grade-12/mathematics/en", "academic_year": 2026,
             "topic": {"id": "algebra", "sequence": 1}, "release_sha256": "a" * 64,
             "references": [{"id": "fixture", "kind": "textbook", "excerpt": "Synthetic reference excerpt."}],
-        }).start()
-        self.addCleanup(patch.stopall)
+        })
+        self.curriculum = curriculum_patch.start()
+        self.addCleanup(curriculum_patch.stop)
+        s3_patch = patch("content.math_tutor_vault.s3")
+        s3_patch.start()
+        self.addCleanup(s3_patch.stop)
 
     @patch("content.math_tutor_views.reserve_usage")
     @patch("content.math_tutor_views.provider", return_value=provider_answer())
