@@ -188,7 +188,18 @@ jobs:
               definition = ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
               role = definition["executionRoleArn"]
               parameter_arn = "arn:aws:ssm:eu-north-1:110156539003:parameter/amaris/aws-staging/assistant/database-url"
-              decision = boto3.client("iam").simulate_principal_policy(PolicySourceArn=role,ActionNames=["ssm:GetParameters"],ResourceArns=[parameter_arn])
+              iam = boto3.client("iam")
+              context = [
+                  {"ContextKeyName":"aws:RequestedRegion","ContextKeyValues":["eu-north-1"],"ContextKeyType":"string"},
+                  {"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"},
+              ]
+              decision = iam.simulate_principal_policy(
+                  PolicySourceArn=role, ActionNames=["ssm:GetParameters"], ResourceArns=[parameter_arn],
+                  ContextEntries=context,
+              )
+              print("STAGING_ASSISTANT_EXECUTION_ROLE_SCOPE", role.rsplit("/",1)[-1],
+                    sorted(iam.list_role_policies(RoleName=role.rsplit("/",1)[-1])["PolicyNames"]),
+                    "boundary", bool(iam.get_role(RoleName=role.rsplit("/",1)[-1])["Role"].get("PermissionsBoundary")))
               print("STAGING_EXECUTION_ROLE_CAN_READ_ASSISTANT_PARAMETER",
                     [row["EvalDecision"] for row in decision["EvaluationResults"]])
           except ClientError as exc:
