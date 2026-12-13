@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from PIL import Image
 from rest_framework.test import APITestCase
 
 from .authentication import SupabaseStudentPrincipal
@@ -19,7 +20,7 @@ from .math_activity_bank import make_items
 from .math_activity_models import MathTutorActivity as Activity
 from .math_activity_review import MathActivityReview
 from .math_correction_quality import (
-    ArtifactRejected, _word_tokens, canonical_story, render_available,
+    ArtifactRejected, _word_tokens, canonical_story, render_available, verify_video,
 )
 from .math_correction_tasks import render_verified_correction
 from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration as Generation
@@ -208,8 +209,18 @@ class CorrectionQualityAPITests(APITestCase):
         client.head_object.side_effect = head
         response = self.request_generation()
         row = Generation.objects.get(pk=response.data["generation_id"])
-        render_verified_correction.apply(args=(str(row.pk),), throw=True)
-        render_verified_correction.apply(args=(str(row.pk),), throw=True)
+        def prove_media_checks(movie, expected):
+            # Check that playable but visually unrelated media is rejected by
+            # the real checker, not just when a mock raises a quality error.
+            wrong_board = movie.parent / "unrelated.png"
+            Image.new("RGB", (1280, 720), "#182030").save(wrong_board)
+            with self.assertRaisesRegex(ArtifactRejected, "frame_does_not_match_board"):
+                verify_video(movie, [(wrong_board, seconds) for _, seconds in expected])
+            return verify_video(movie, expected)
+
+        with patch("content.math_correction_tasks.verify_video", side_effect=prove_media_checks):
+            render_verified_correction.apply(args=(str(row.pk),), throw=True)
+            render_verified_correction.apply(args=(str(row.pk),), throw=True)
         row.refresh_from_db()
         self.assertEqual(row.stage, Generation.Stage.READY)
         self.assertIsNotNone(row.verified_at)
@@ -224,3 +235,11 @@ class CorrectionQualityAPITests(APITestCase):
         storyboard, digest = canonical_story(Activity.objects.get(pk=self.activity.pk))
         self.assertEqual([scene.number for scene in storyboard], [2])
         self.assertEqual(row.context_digest, digest)
+        self.assertIn(str(video.pk), [item["id"] for item in self.client.get(
+            reverse("student-math-vault"), secure=True).data["items"]])
+        MathActivityReview.objects.create(activity=self.activity, reason="Please review the reported final answer.")
+        self.assertNotIn(str(video.pk), [item["id"] for item in self.client.get(
+            reverse("student-math-vault"), secure=True).data["items"]])
+        private_player = reverse("student-math-vault-watch", args=[video.pk])
+        self.assertEqual(self.client.get(private_player, secure=True).status_code, 404)
+        client.get_object.assert_not_called()

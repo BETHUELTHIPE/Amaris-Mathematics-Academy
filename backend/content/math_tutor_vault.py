@@ -110,8 +110,11 @@ class MathVaultView(MathTutorBase):
             raise ValidationError("Invalid library page.")
         offset = int(raw)
         size = 40
-        rows = list(Asset.objects.filter(student=self.student, status=Asset.Status.READY)
-                    .order_by("-created_at", "-pk")[offset:offset + size + 1])
+        from .math_activity_review import MathActivityReview
+        rows = list(Asset.objects.filter(student=self.student, status=Asset.Status.READY).exclude(
+            generation__stage="ready",
+            generation__activity__mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED),
+        ).order_by("-created_at", "-pk")[offset:offset + size + 1])
         return Response({"items": [_data(row) for row in rows[:size]],
                          "next_offset": offset + size if len(rows) > size else None})
 
@@ -282,6 +285,15 @@ class MathVaultPlaybackView(MathTutorBase):
         self.allow_feature()
         asset = owner_asset(self.student, asset_id, status=Asset.Status.READY)
         document = asset.kind == Asset.Kind.SOURCE
+        if not document and asset.generation_id and asset.generation.stage == "ready":
+            from .math_activity_models import MathTutorActivity
+            from .math_activity_review import MathActivityReview
+            approved = MathTutorActivity.objects.filter(
+                pk=asset.generation.activity_id, student=self.student, photo_id=asset.source_id,
+                submitted_photo_id=asset.source_id, status=MathTutorActivity.Status.FINAL,
+            ).exclude(mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED)).exists()
+            if not approved:
+                raise Http404
         try:
             requested = parse_range(request.headers.get("Range"), asset.byte_count)
         except ValueError:

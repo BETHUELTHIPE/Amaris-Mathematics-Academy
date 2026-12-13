@@ -1,0 +1,157 @@
+"""Install loopback-only test hooks; no external provider, SMTP, or AWS is used."""
+import os
+import sys
+from pathlib import Path
+
+
+def _guard():
+    assert os.environ.get("AMARIS_E2E_CORRECTION_WORKER") == "1"
+    assert os.environ["DATABASE_URL"] == "postgresql://amaris:isolated-only@127.0.0.1:5432/amaris"
+    assert os.environ["AMARIS_MATH_TUTOR_API_KEY"] == "no-provider-synthetic-fixture"
+    assert os.environ["AMARIS_MATH_TUTOR_S3_BUCKET"] == "classroom-fixture-only"
+    assert os.environ["EMAIL_BACKEND"] == "django.core.mail.backends.locmem.EmailBackend"
+
+
+def fixture_root():
+    return Path("/tmp/amaris-verified-correction-browser")
+
+
+def install_worker(learner_id):
+    """Execute the real task after the synthetic learner reloads the queued job."""
+    _guard()
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+    import time
+
+    from django.contrib.auth import get_user_model
+    from django.core import mail
+    from django.db import close_old_connections
+    from django.utils import timezone
+    from uuid import uuid4
+    from content import math_tutor_realtime
+    from content.math_correction_notifications import drain_correction_ready_notices
+    from content.math_correction_notification_models import MathCorrectionReadyNotice
+    from content.math_correction_tasks import render_verified_correction
+    from content.math_guardian_models import MathTutorGuardianAuthorization
+    from content.models import StudentRecord
+    from content.test_math_correction_quality import fixture_audio
+
+    root = fixture_root()
+    root.mkdir(exist_ok=True)
+    reviewer = get_user_model().objects.create_superuser(username="synthetic-correction-reviewer",
+        email="reviewer@example.test", password=None)
+    now = timezone.now()
+    for learner in StudentRecord.objects.filter(supabase_user_id=learner_id):
+        MathTutorGuardianAuthorization.objects.create(student=learner, email="guardian@example.test",
+            correction_notices_allowed=True, basis=MathTutorGuardianAuthorization.Basis.MINOR,
+            reviewed_by=reviewer, reviewed_at=now, expires_at=now+timedelta(days=2), evidence_ref=uuid4())
+        break
+
+    def speech(**kwargs):
+        expected = kwargs["text"]
+        assert kwargs["transcript_validator"](expected)
+        assert not kwargs["transcript_validator"](expected+" An unrelated answer is ninety nine.")
+        return fixture_audio()
+
+    math_tutor_realtime.realtime_narration = speech
+    pool = ThreadPoolExecutor(max_workers=1)
+
+    def run(pk):
+        close_old_connections()
+        try:
+            deadline = time.monotonic()+90
+            while not (root/"resume.checked").is_file() and time.monotonic()<deadline:
+                time.sleep(.2)
+            assert (root/"resume.checked").is_file(), "Queued status was not verified before release"
+            render_verified_correction.apply(args=(pk,), throw=True)
+            notices = MathCorrectionReadyNotice.objects.filter(asset__generation_id=pk)
+            assert set(notices.values_list("audience",flat=True))=={"student","guardian","admin"}
+            asset_id = notices.first().asset_id
+            assert drain_correction_ready_notices(asset_id=asset_id)==3
+            assert len(mail.outbox)==3 and all(not m.attachments and len(m.to)==1 for m in mail.outbox)
+            (root/"notices.checked").touch()
+        except Exception as exc:
+            (root/"worker.failure").write_text(type(exc).__name__)
+            raise
+        finally:
+            close_old_connections()
+
+    def schedule(args,**_):
+        return pool.submit(run,args[0])
+
+    render_verified_correction.apply_async = schedule
+    # The fixture drains the real persisted batch above, never its broker or SMTP.
+    from content import math_correction_notifications as notices
+    notices._submit=lambda *a,**k: None
+
+
+def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
+    from playwright.sync_api import expect
+    from urllib.parse import urljoin
+
+    _guard()
+    root = fixture_root()
+    no_browser_render = []
+    page.on("request", lambda r: no_browser_render.append(r.url)
+        if r.url == prefix+"/narration" or (r.url.startswith(prefix+"/vault") and r.method in ("POST","PUT")) else None)
+    with page.expect_response(lambda r:r.url==prefix+"/generation" and r.request.method=="POST") as queued:
+        page.get_by_role("button", name="Create and save narrated lesson").click()
+    assert queued.value.status in (201,202), (queued.value.status, queued.value.text()[:160])
+    assert queued.value.json()["mode"] == "verified_correction"
+    assert queued.value.request.post_data_json["require_verified_correction"] is True
+    screen = page.locator("[data-video-stage]")
+    expect(screen).to_have_attribute("data-video-stage", "queued")
+    expect(page.get_by_role("progressbar", name="Correction video in progress")).to_be_visible()
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_role("region",name="Your recent correction videos").get_by_role("button",name="Track correction video").click()
+    expect(screen).to_have_attribute("data-video-stage","queued")
+    assert not (root/"worker.failure").is_file()
+    (root/"resume.checked").touch()
+    expect(screen).to_have_attribute("data-video-stage","ready",timeout=80_000)
+    history = owner.request.get(prefix+"/activities").json()["history"]
+    row, = [x for x in history if x["id"]==activity]
+    asset_id = row["workflow"]["correction_video_asset_id"]
+    assert asset_id and row["workflow"]["correction_video_status"]=="ready"
+    page.get_by_role("button",name="Watch this correction video privately").click()
+    video = page.locator("video")
+    expect(video).to_have_attribute("src",f"/dashboard/ai-math-tutor/vault/{asset_id}/watch")
+    page.wait_for_function("document.querySelector('video')?.readyState >= 2",timeout=20_000)
+    watched = urljoin(base,video.get_attribute("src"))
+    part = owner.request.get(watched,headers={"Range":"bytes=0-15"})
+    assert part.status==206 and part.body()[4:8]==b"ftyp"
+    assert not part.headers.get("location") and "no-store" in part.headers.get("cache-control","")
+    assert peer.request.get(watched,headers={"Range":"bytes=0-15"}).status==404
+    assert visitor.request.get(watched,max_redirects=0).status in (401,403,302,307)
+    peer_rows = peer.request.get(prefix+"/activities").json()["history"]
+    assert not any(r["id"]==activity for r in peer_rows)
+    assert owner.request.get(prefix+"/generation").json()["videos_remaining"]==4
+    assert not no_browser_render
+    for _ in range(20):
+        if (root/"notices.checked").is_file():
+            break
+        page.wait_for_timeout(250)
+    assert (root/"notices.checked").is_file(), "The three synthetic readiness notices did not pass"
+    print("PASS actual Django history, trusted FFmpeg renderer, browser resume, private MP4 and three synthetic notices")
+
+
+def main():
+    web = Path(sys.argv[1])
+    boot = web/"frontend/e2e/math_classroom_fullstack_boot.py"
+    browser = web/"frontend/e2e/math_classroom_fullstack.py"
+    source = boot.read_text()
+    anchor = '    try:\n        uvicorn.run(app,host="127.0.0.1",port=3001,'
+    assert source.count(anchor)==1
+    boot.write_text(source.replace(anchor, '    from verified_correction_browser import install_worker\n'
+                                  '    install_worker(sessions[0]["user"]["id"])\n'+anchor))
+    source = browser.read_text()
+    marker = '        if os.environ.get("AMARIS_E2E_CORRECTION_PROGRESS") == "1":'
+    assert source.count(marker)==1
+    browser.write_text(source.replace(marker,
+        '        from verified_correction_browser import assert_worker_journey\n'
+        '        assert_worker_journey(page, owner, peer, visitor, BASE, info.json()["activity"]["id"], PATH)\n'
+        '        browser.close()\n'
+        '        return\n'+marker))
+
+
+if __name__ == "__main__":
+    main()

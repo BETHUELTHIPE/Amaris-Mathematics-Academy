@@ -188,6 +188,10 @@ def _summary(row, *, show_questions=False):
         item["review"] = {"status": review.status, "staff_note": review.staff_note}
         if mark_on_hold(row):
             item["passed"] = None
+            item["workflow"]["correction_video_ready"] = False
+            item["workflow"]["correction_video_asset_id"] = None
+            if video_status != "not_requested":
+                item["workflow"]["correction_video_status"] = "failed"
     if show_questions:
         item["questions"] = [{"number": item["number"], "question": item["question"]} for item in row.rubric]
     return item
