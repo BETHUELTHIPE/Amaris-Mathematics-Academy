@@ -13,14 +13,14 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Wait for the exact staging rollout to succeed
+      - name: Wait for the exact staging release job to finish
         run: |
           set -euo pipefail
           for i in {1..98}; do
             row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49073818156")"
             jq -e '.head_sha=="d1852bf602d86afc24d8dd3c9aec4eb69984e0e5" and .path==".github/workflows/deploy-verified-assistant-stage.yml"' <<<"$row" >/dev/null
             if jq -e '.status=="completed"' <<<"$row" >/dev/null; then
-              jq -e '.conclusion=="success"' <<<"$row" >/dev/null
+              jq -e '.conclusion=="success" or .conclusion=="failure"' <<<"$row" >/dev/null
               exit 0
             fi
             sleep 12
@@ -60,6 +60,19 @@ jobs:
         run: |
           set -euo pipefail
           test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          live="$(aws ecs describe-services --cluster "$cluster" --services "$service")"
+          ref="$(jq -er '.services[] | select(.desiredCount==2 and .runningCount==2 and .pendingCount==0 and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED") | .taskDefinition' <<<"$live")"
+          [[ "$ref" == */amaris-ecs-staging-alb-web:58 ]]
+          # The release job errored after ECS reported SUCCESSFUL. Check the actual native
+          # deployment and target task definition directly before running any browser mutations.
+          latest="$(aws ecs list-service-deployments --cluster "$cluster" --service "$service" --max-results 5 |
+            jq -er '.serviceDeployments[] | select(.status=="SUCCESSFUL") | .serviceDeploymentArn' | head -1)"
+          target="$(aws ecs describe-service-deployments --service-deployment-arns "$latest" |
+            jq -er '.serviceDeployments[] | select(.status=="SUCCESSFUL") | .targetServiceRevision.arn')"
+          aws ecs describe-service-revisions --service-revision-arns "$target" |
+            jq -e --arg ref "$ref" '.serviceRevisions[0].taskDefinition==$ref' >/dev/null
           mapfile -t refs < <(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless |
             jq -er '.taskArns[]')
           test "${#refs[@]}" = 2
