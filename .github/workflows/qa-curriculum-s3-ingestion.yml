@@ -21,7 +21,7 @@ jobs:
           python-version: '3.13'
       - run: |
           python -m pip install -q boto3
-          python -m py_compile scripts/upload_reviewed_curriculum_s3.py scripts/download_reviewed_curriculum.py
+          python -m py_compile scripts/upload_reviewed_curriculum_s3.py scripts/download_reviewed_curriculum.py scripts/resolve_staging_curriculum_bucket.py
           python scripts/upload_reviewed_curriculum_s3.py --plan --report curriculum-plan.json
       - uses: actions/upload-artifact@v4
         with:
@@ -76,7 +76,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Resolve existing staging curriculum bucket
+      - name: Resolve existing private curriculum folder across staging buckets
         run: |
           python -m pip install -q boto3
           python scripts/resolve_staging_curriculum_bucket.py
