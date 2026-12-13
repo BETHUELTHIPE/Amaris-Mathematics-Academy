@@ -97,10 +97,10 @@ jobs:
           for name in sorted(current):
               a,b=current[name],previous[name]
               changed=sorted(k for k in set(a)|set(b) if a.get(k)!=b.get(k))
-              names=lambda c,k: {e["name"]:e.get("value",e.get("valueFrom")) for e in c.get(k,[])}
+              env_keys=lambda c,k: {e["name"]:e.get("value",e.get("valueFrom")) for e in c.get(k,[])}
               print("WEB_REVISION_DRIFT",name,changed)
               for k in ("environment","secrets"):
-                  left,right=names(a,k),names(b,k)
+                  left,right=env_keys(a,k),env_keys(b,k)
                   print("WEB_REVISION_DRIFT_NAMES",name,k,sorted(n for n in set(left)|set(right) if left.get(n)!=right.get(n)))
               if "image" in changed:
                   print("WEB_REVISION_IMAGE_DIGEST",name,a["image"].partition("@")[2])
