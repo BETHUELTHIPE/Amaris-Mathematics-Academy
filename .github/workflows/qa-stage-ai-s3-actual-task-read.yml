@@ -1,0 +1,114 @@
+name: Identify the actual S3 denial from the three existing staging tasks
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-s3-actual-task-read.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Probe one never-created synthetic object without writes, listing or data reads
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import re, shlex, time, uuid
+          import boto3
+          def svc(name):return boto3.client(name,region_name="eu-north-1")
+          assert svc("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs,ssm=svc("ecs"),svc("ssm")
+          cluster="amaris-ecs-staging"
+          param=ssm.get_parameter(Name="/amaris/staging/math-tutor/s3-bucket",WithDecryption=False)["Parameter"]
+          assert param["Type"]=="String" and re.fullmatch(r"amaris-staging-homework-[a-z0-9-]+",param["Value"])
+          bucket=param["Value"]
+          block=svc("s3").get_public_access_block(Bucket=bucket,ExpectedBucketOwner="110156539003")["PublicAccessBlockConfiguration"]
+          assert all(block.values())
+          key=f"students/math-tutor/v1/qa-never-created/grade-10/access-check/{uuid.uuid4()}"
+          calls={}
+          for label, name, box, count in (("WEB","amaris-web-staging-stateless","backend",2),("WORKER","amaris-staging-singleton-jobs","celery-worker",1)):
+              live,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+              assert (live["runningCount"],live["desiredCount"],live["pendingCount"])==(count,count,0)
+              arns=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+              assert len(arns)==count
+              for idx,task in enumerate(ecs.describe_tasks(cluster=cluster,tasks=arns)["tasks"],1):
+                  assert task["group"]=="service:"+name and task["lastStatus"]=="RUNNING" and task["taskDefinitionArn"]==live["taskDefinition"]
+                  runtime,=[c["runtimeId"] for c in task["containers"] if c["name"]==box and c["lastStatus"]=="RUNNING"]
+                  assert re.fullmatch(r"[0-9a-f]{64}",runtime)
+                  node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+                  script=r"""
+          set -eu
+          docker exec -i __RUNTIME__ python - <<'S3'
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError, BotoCoreError
+          try:
+              s3=boto3.client("s3",region_name="eu-north-1",config=Config(connect_timeout=4,read_timeout=8,retries={"max_attempts":0}))
+              result=s3.get_object(Bucket=__BUCKET__,Key=__KEY__,ExpectedBucketOwner="110156539003",Range="bytes=0-0")
+              result["Body"].close()
+              print("S3_TASK_RESULT UNEXPECTED_OBJECT_NO_BODY_READ")
+          except ClientError as exc:
+              code=exc.response.get("Error",{}).get("Code","")
+              message=exc.response.get("Error",{}).get("Message","").lower()
+              if "explicit deny" in message and "service control policy" in message:
+                  result="ORGANIZATIONS_SCP_EXPLICIT_DENY"
+              elif "service control policy" in message:
+                  result="ORGANIZATIONS_SCP_REPORTED"
+              elif "vpc endpoint policy" in message:
+                  result="VPC_ENDPOINT_POLICY_REPORTED"
+              elif code in ("NoSuchKey","NotFound","404"):
+                  result="ABSENT_OBJECT"
+              elif code in ("AccessDenied","403"):
+                  result="DENIED_WITHOUT_POLICY_DETAIL"
+              else:
+                  result="OTHER_S3_ERROR"
+              print("S3_TASK_RESULT",result)
+          except BotoCoreError:
+              print("S3_TASK_RESULT CLIENT_OR_CONNECTIVITY_ERROR")
+          S3
+          """.replace("__RUNTIME__",shlex.quote(runtime)).replace("__BUCKET__",repr(bucket)).replace("__KEY__",repr(key))
+                  iid=node["ec2InstanceId"]
+                  cmd=ssm.send_command(InstanceIds=[iid],DocumentName="AWS-RunShellScript",TimeoutSeconds=45,
+                      Parameters={"commands":[script],"executionTimeout":["30"]},Comment="Read-only synthetic missing-object S3 permission check")["Command"]["CommandId"]
+                  calls[(cmd,iid)]=(label,idx)
+          done={}
+          for _ in range(20):
+              for (cmd,iid),label in calls.items():
+                  if label in done:continue
+                  try: out=ssm.get_command_invocation(CommandId=cmd,InstanceId=iid)
+                  except ssm.exceptions.InvocationDoesNotExist:continue
+                  if out["Status"] in {"Pending","InProgress","Delayed"}:continue
+                  assert out["Status"]=="Success","Read-only inspection failed"
+                  lines=[l for l in out["StandardOutputContent"].splitlines() if re.fullmatch("S3_TASK_RESULT [A-Z_]+",l)]
+                  assert len(lines)==1 and "UNEXPECTED_OBJECT" not in lines[0]
+                  done[label]=lines[0].split()[1]
+                  print("EXACT_STAGING_TASK",*label,done[label])
+              if len(done)==3:break
+              time.sleep(2)
+          assert len(done)==3
+          print("NO_OBJECT_BODY_READ_NO_WRITES_NO_SECRET_VALUES_NO_IAM_OR_ECS_CHANGES")
+          PY
