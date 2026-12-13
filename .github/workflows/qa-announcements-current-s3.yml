@@ -1,0 +1,99 @@
+name: Verify the current ECS Announcements and private S3 workflow
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-announcements-current-s3.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-live-public-final
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read, actions: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect both current web replicas without writing any record
+        run: |
+          set -eu
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,re,shlex,time,json
+          from urllib.parse import urlsplit
+          region="eu-north-1"
+          account="110156539003"
+          cluster="amaris-ecs-staging"
+          service="amaris-web-staging-stateless"
+          def client(n): return boto3.client(n,region_name=region)
+          assert client("sts").get_caller_identity()["Account"]==account
+          ecs,ec2,ssm,s3=(client(n) for n in ("ecs","ec2","ssm","s3"))
+          bucket=f"amaris-mathematics-academy-media-stage-{account}-{region}"
+          assert all(s3.get_public_access_block(Bucket=bucket,ExpectedBucketOwner=account)["PublicAccessBlockConfiguration"].values())
+          assert not s3.get_bucket_policy_status(Bucket=bucket,ExpectedBucketOwner=account)["PolicyStatus"]["IsPublic"]
+          assert s3.get_bucket_versioning(Bucket=bucket,ExpectedBucketOwner=account)["Status"]=="Enabled"
+          web,=ecs.describe_services(cluster=cluster,services=[service])["services"]
+          assert (web["runningCount"],web["desiredCount"],web["pendingCount"])==(2,2,0)
+          definition=ecs.describe_task_definition(taskDefinition=web["taskDefinition"])["taskDefinition"]
+          assert "staging" in definition["family"] and "prod" not in definition["family"]
+          arn=definition["taskRoleArn"]
+          assert arn.startswith(f"arn:aws:iam::{account}:role/") and "staging" in arn.lower() and "prod" not in arn.lower()
+          role=arn.rsplit("/",1)[-1]
+          tasks=ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"]
+          assert len(tasks)==2
+          snap=sorted(tasks)
+          rows=ecs.describe_tasks(cluster=cluster,tasks=tasks)["tasks"]
+          print("ACTIVE_STAGE_ANNOUNCEMENTS_WEB_REVISION",definition["family"],definition["revision"],len(rows),flush=True)
+          probe="import os,re,sys\nfrom pathlib import Path\ndef adopt_live_environment():\n    eligible = []\n    for base in Path(\"/proc\").iterdir():\n        if not base.name.isdecimal() or int(base.name) == os.getpid():\n            continue\n        try:\n            args = (base / \"cmdline\").read_bytes().split(b\"\\0\")\n            if any(b\"/gunicorn\" in x or b\"gunicorn: \" in x for x in args[:4]):\n                env = dict(x.split(b\"=\", 1) for x in (base / \"environ\").read_bytes().split(b\"\\0\") if b\"=\" in x)\n                eligible.append((int(base.name), env, base))\n        except (OSError, PermissionError):\n            continue\n    assert eligible, \"active gunicorn process not found\"\n    _, current, process = min(eligible, key=lambda x: x[0])\n    os.environb.clear()\n    os.environb.update(current)\n    os.chdir(os.readlink(process / \"cwd\"))\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"amaris_cms.settings\")\n\nadopt_live_environment()\nimport boto3\nimport django\nfrom django.conf import settings\ndb=settings.DATABASES[\"default\"]\ndbhost=str(db.get(\"HOST\") or \"\")\nuser=str(db.get(\"USER\") or \"\")\nref=\"atyhhjwwxgzeurnwayay\"\npinned=db[\"ENGINE\"]==\"django.db.backends.postgresql\" and (dbhost==f\"db.{ref}.supabase.co\" or (dbhost.endswith(\".pooler.supabase.com\") and user.endswith(\".\"+ref)))\nlocal=db[\"ENGINE\"]==\"django.db.backends.sqlite3\" and Path(db[\"NAME\"]).resolve().is_relative_to(Path(\"/app\"))\nassert pinned or local, \"Not a recognized staging database\"\nidentity=boto3.client(\"sts\",region_name=\"eu-north-1\").get_caller_identity()\nassert identity[\"Account\"]==\"110156539003\" and \":assumed-role/\"+sys.argv[1]+\"/\" in identity[\"Arn\"]\nactive=bool(getattr(settings,\"ANNOUNCEMENT_AWS_STORAGE_ENABLED\",False))\nexact=getattr(settings,\"ACADEMY_MEDIA_BUCKET\",\"\")==sys.argv[2]\nprint(\"ANNOUNCEMENTS_CURRENT_BACKEND\", \"STAGING_POSTGRES\" if pinned else \"STAGING_LOCAL_SQLITE\",active,exact,flush=True)\ndjango.setup()\nfrom content.models import Announcement,AnnouncementMedia\nfrom django.db.models import Q\nvideos=AnnouncementMedia.objects.filter(kind=\"video\")\nlive=Announcement.objects.filter(is_published=True)\noutside=live.filter(Q(link_url__icontains=\"youtube\")|Q(link_url__icontains=\"youtu.be\")|Q(link_url__icontains=\"vimeo\")|Q(link_url__iendswith=\".mp4\")|Q(link_url__iendswith=\".webm\")).count()\nprint(\"ANNOUNCEMENTS_VIDEO_ASSETS\",videos.count(),videos.filter(file__startswith=\"marketing/announcements/aws-v1/\").count(),outside,flush=True)\n"
+          for idx,t in enumerate(sorted(rows,key=lambda x:x["taskArn"]),1):
+              assert t["taskDefinitionArn"]==web["taskDefinition"] and t["group"]=="service:"+service and t["lastStatus"]=="RUNNING"
+              node,=ecs.describe_container_instances(cluster=cluster,containerInstances=[t["containerInstanceArn"]])["containerInstances"]
+              iid=node["ec2InstanceId"]
+              raw=ec2.describe_instances(InstanceIds=[iid])["Reservations"]
+              host,=[n for r in raw for n in r["Instances"]]
+              ip=host.get("PublicIpAddress","none")
+              assert ip=="none" or re.fullmatch(r"[0-9.]{7,15}",ip)
+              print("CURRENT_STAGE_ANNOUNCEMENTS_ORIGIN",idx,ip)
+              runtime,=[x["runtimeId"] for x in t["containers"] if x["name"]=="backend" and x["lastStatus"]=="RUNNING"]
+              assert re.fullmatch("[0-9a-f]{64}",runtime)
+              args=["timeout","48","docker","exec","-i",runtime,"python","-c",probe,role,bucket]
+              command=ssm.send_command(InstanceIds=[iid],DocumentName="AWS-RunShellScript",TimeoutSeconds=70,
+                  Parameters={"commands":[shlex.join(args)],"executionTimeout":["54"]},Comment="Read only current Announcements S3 and staging data scope")["Command"]["CommandId"]
+              for _ in range(30):
+                  try: res=ssm.get_command_invocation(CommandId=command,InstanceId=iid)
+                  except ssm.exceptions.InvocationDoesNotExist: time.sleep(2); continue
+                  if res["Status"] not in ("Pending","InProgress","Delayed"): break
+                  time.sleep(2)
+              assert res["Status"]=="Success",res["Status"]
+              outputs=[x for x in res["StandardOutputContent"].splitlines() if re.fullmatch(r"ANNOUNCEMENTS_(?:CURRENT_BACKEND (?:STAGING_POSTGRES|STAGING_LOCAL_SQLITE) (?:True|False) (?:True|False)|VIDEO_ASSETS [0-9]+ [0-9]+ [0-9]+)",x)]
+              assert len(outputs)==2
+              for x in outputs: print(idx,x,flush=True)
+          assert sorted(ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus="RUNNING")["taskArns"])==snap
+          print("NO_DATABASE_CHANGES_NO_PERMISSION_CHANGES_NO_ROLLOUT")
+          PY
