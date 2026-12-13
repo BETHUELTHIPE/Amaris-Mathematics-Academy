@@ -5,8 +5,8 @@ on:
     paths: [.github/workflows/aws-stage-assistant-release-package.yml]
 permissions: {contents: read}
 env:
-  FRONT: 87f9f5463ad9e4f0b08d264ede97059b58bffa3f
-  BACK: 89d2781b9eef2816827f0b57e4546ae1adb6b247
+  FRONT: 1a5a4a9048ea306c47850f144f3f0fd0b125728b
+  BACK: 8a50d06aa59ddc9b2a3363770a3e9906e9d3a416
   BACK_BASE: 514690afa1c4b8e08c2547de8a4702e525fa7e6e
 jobs:
   assistant-storage:
@@ -41,11 +41,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: 89d2781b9eef2816827f0b57e4546ae1adb6b247
+          ref: 8a50d06aa59ddc9b2a3363770a3e9906e9d3a416
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: 87f9f5463ad9e4f0b08d264ede97059b58bffa3f
+          ref: 1a5a4a9048ea306c47850f144f3f0fd0b125728b
           path: paired-frontend
       - uses: actions/setup-python@v5
         with:
@@ -113,7 +113,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ matrix.component == 'frontend' && env.FRONT || env.BACK }}
-          fetch-depth: 2
+          fetch-depth: 4
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
         if: env.AWS_ROLE != ''
         with:
@@ -166,6 +166,15 @@ jobs:
             cat > "$scratch/Dockerfile" <<'DOCKER'
           ARG BASE
           FROM ${BASE}
+          USER root
+          RUN /usr/local/bin/python -m pip --python /opt/amaris/bin/python install --no-cache-dir --upgrade \
+                Django==5.2.20 certifi==2026.11.20 msgpack==1.2.4 setuptools==84.2.1 urllib3==2.8.0 \
+              && /usr/local/bin/python -m pip --python /opt/amaris/bin/python check \
+              && find /opt/amaris/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages -maxdepth 1 \
+                   \( -name pip -o -name 'pip-*.dist-info' \) -exec rm -rf {} + \
+              && rm -f /opt/amaris/bin/pip /opt/amaris/bin/pip3 /opt/amaris/bin/pip3.13 \
+                   /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.13
+          USER amaris
           COPY --chown=amaris:amaris overlay/ /app/
           DOCKER
             docker build --build-arg BASE="$base" --label "org.opencontainers.image.revision=$BACK" -t assistant:verified "$scratch"
