@@ -30,8 +30,8 @@ PART_SIZE = 5 * MIB
 SOURCE = {"application/pdf": 60 * MIB, "image/jpeg": 8 * MIB, "image/png": 8 * MIB, "image/webp": 8 * MIB}
 VIDEO = {"video/webm": 180 * MIB, "video/mp4": 180 * MIB}
 GRADES = [(f"grade-{n}", f"Grade {n}") for n in range(7, 13)] + [
-    ("tvet", "TVET"), ("university", "University"), ("other", "Other level"),
-]
+    (f"ncv-level-{n}", f"NC(V) Level {n}") for n in (2, 3, 4)
+] + [("tvet", "TVET"), ("university", "University"), ("other", "Other level")]
 
 
 def assets_bucket():
