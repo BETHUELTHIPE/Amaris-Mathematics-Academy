@@ -7,8 +7,8 @@ from random import Random
 
 from .math_required_curriculum import CurriculumUnavailable, HASH, SLUG, _read_manifest, verify_excerpt
 
-SCOPE = re.compile(r"(caps|ieb)/grade-([789]|1[012])/(mathematics|mathematical-literacy)/en/([a-z0-9][a-z0-9-]{0,31})\Z")
-TRACKS = tuple(f"{curr}-{subject}" for curr in ("caps", "ieb")
+SCOPE = re.compile(r"(?:(caps|ieb)/grade-([789]|1[012])|(ncv)/level-([234]))/(mathematics|mathematical-literacy)/en/([a-z0-9][a-z0-9-]{0,31})\\Z")
+TRACKS = tuple(f"{curr}-{subject}" for curr in ("caps", "ieb", "ncv")
                for subject in ("mathematics", "mathematical-literacy"))
 
 
@@ -26,8 +26,10 @@ def _hashes():
 def options():
     result = {}
     for key in sorted(_hashes()):
-        curriculum, grade, subject, topic = SCOPE.fullmatch(key).groups()
-        if int(grade) < 10 and subject != "mathematics":
+        match = SCOPE.fullmatch(key)
+        curriculum, grade, ncv, level, subject, topic = match.groups()
+        curriculum, grade = (ncv, level) if ncv else (curriculum, grade)
+        if curriculum != "ncv" and int(grade) < 10 and subject != "mathematics":
             continue
         result.setdefault(f"{curriculum}-{subject}", {}).setdefault(grade, []).append(topic)
     return result
@@ -37,8 +39,9 @@ def _scope(track, level, topic):
     if track not in TRACKS:
         raise CurriculumUnavailable("No approved past-paper activity for this curriculum")
     curriculum, subject = track.split("-", 1)
-    key = f"{curriculum}/grade-{level}/{subject}/en/{topic}"
-    if not SCOPE.fullmatch(key) or (int(level) < 10 and subject != "mathematics"):
+    key = (f"ncv/level-{level}/{subject}/en/{topic}" if curriculum == "ncv"
+           else f"{curriculum}/grade-{level}/{subject}/en/{topic}")
+    if not SCOPE.fullmatch(key) or (curriculum != "ncv" and int(level) < 10 and subject != "mathematics"):
         raise CurriculumUnavailable("Invalid activity scope")
     return key
 
@@ -63,8 +66,12 @@ def load_pairs(client, track, level, topic):
                 raise ValueError("Invalid examination year")
             # Pair identity includes sitting, paper number and official question locator.
             identity = tuple(pair[k] for k in ("year", "sitting", "paper_number", "question_number"))
-            if (pair["sitting"] not in ("main", "supplementary") or type(pair["paper_number"]) is not int
-                    or pair["paper_number"] not in (1, 2) or not isinstance(pair["question_number"], str)
+            paper_number = pair["paper_number"]
+            valid_paper = (type(paper_number) is int and paper_number in (1, 2)) or (
+                track == "ncv-mathematical-literacy" and level == "4" and paper_number == "X"
+            )
+            if (pair["sitting"] not in ("main", "supplementary") or not valid_paper
+                    or not isinstance(pair["question_number"], str)
                     or not re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,2}){0,3}", pair["question_number"])
                     or identity in identities):
                 raise ValueError("Invalid or repeated examination identity")
