@@ -14,10 +14,15 @@ Parameters:
 Conditions:
   Enable: !Equals [!Ref EnableSchedule, 'true']
 Resources:
+  ScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: amaris-staging-campaign
   Schedule:
     Type: AWS::Scheduler::Schedule
     Properties:
       Name: amaris-staging-fortnightly-campaign
+      GroupName: !Ref ScheduleGroup
       State: !If [Enable, ENABLED, DISABLED]
       ScheduleExpression: 'cron(15 8 * * ? *)'
       ScheduleExpressionTimezone: Africa/Johannesburg

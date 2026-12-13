@@ -95,10 +95,12 @@ jobs:
               echo "$label: API check failed"
             fi
           }
-          check template-validation aws cloudformation validate-template --region "$region" \
+          check schedule-template-validation aws cloudformation validate-template --region "$region" \
             --template-body file://deploy/ecs/staging-campaign-schedule.yml
+          check task-template-validation aws cloudformation validate-template --region "$region" \
+            --template-body file://deploy/ecs/staging-campaign-task.yml
           check scheduler-role aws iam get-role --role-name amaris-staging-campaign-scheduler
-          check staging-schedule aws scheduler get-schedule --region "$region" --name amaris-staging-fortnightly-campaign
+          check staging-schedule aws scheduler get-schedule --region "$region" --group-name amaris-staging-campaign --name amaris-staging-fortnightly-campaign
           definitions="$(aws ecs list-task-definitions --region "$region" --family-prefix amaris-staging-campaign \
             --query 'length(taskDefinitionArns)' --output text)"
           echo "Registered staging campaign task definitions: $definitions"

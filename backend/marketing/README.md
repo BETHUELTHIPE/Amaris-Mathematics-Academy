@@ -63,3 +63,10 @@ log routing using existing configuration; verify a task can be placed without sc
 or preempting the web/worker services. The scheduler role should permit only RunTask
 against the dedicated task definition and only the relevant ECS cluster, plus PassRole
 for the task's exact execution and task roles.
+
+`deploy/ecs/staging-campaign-task.yml` defines the task and isolated scheduler role using
+existing role ARNs, secret ARN references and an existing CloudWatch log group. Review a
+staging CloudFormation change set with `CAPABILITY_NAMED_IAM` before execution. Verify
+the scheduler trust only allows its dedicated staging schedule group and use the stack's
+exact task definition and scheduler role outputs in `staging-campaign-schedule.yml`.
+Use the scheduler's default disabled state until the one-shot ECS acceptance is green.
