@@ -1,0 +1,330 @@
+name: Rehearse the AI Tutor schema on the dedicated staging RDS without retaining data
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-rds-transaction-rehearsal.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-app-rds-bootstrap
+  cancel-in-progress: false
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency: {group: amaris-airflow-staging-metadata, cancel-in-progress: false}
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {ref: 665765a39d6fe38df4d2230ac109f6d4957b6815, persist-credentials: false, path: candidate}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: Install signed AWS Session Manager tooling in the disposable runner
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/amaris-app-db"
+          mkdir -p "$work/gpg"
+          cd "$work"
+          export GNUPGHOME="$work/gpg"
+          cat > signer.asc <<'KEY'
+          -----BEGIN PGP PUBLIC KEY BLOCK-----
+          
+          mFIEZ5ERQxMIKoZIzj0DAQcCAwQjuZy+IjFoYg57sLTGhF3aZLBaGpzB+gY6j7Ix
+          P7NqbpXyjVj8a+dy79gSd64OEaMxUb7vw/jug+CfRXwVGRMNtIBBV1MgU1NNIFNl
+          c3Npb24gTWFuYWdlciA8c2Vzc2lvbi1tYW5hZ2VyLXBsdWdpbi1zaWduZXJAYW1h
+          em9uLmNvbT4gKEFXUyBTeXN0ZW1zIE1hbmFnZXIgU2Vzc2lvbiBNYW5hZ2VyIFBs
+          dWdpbiBMaW51eCBTaWduZXIgS2V5KYkBAAQQEwgAqAUCZ5ERQ4EcQVdTIFNTTSBT
+          ZXNzaW9uIE1hbmFnZXIgPHNlc3Npb24tbWFuYWdlci1wbHVnaW4tc2lnbmVyQGFt
+          YXpvbi5jb20+IChBV1MgU3lzdGVtcyBNYW5hZ2VyIFNlc3Npb24gTWFuYWdlciBQ
+          bHVnaW4gTGludXggU2lnbmVyIEtleSkWIQR5WWNxJM4JOtUB1HosTUr/b2dX7gIe
+          AwIbAwIVCAAKCRAsTUr/b2dX7rO1AQCa1kig3lQ78W/QHGU76uHx3XAyv0tfpE9U
+          oQBCIwFLSgEA3PDHt3lZ+s6m9JLGJsy+Cp5ZFzpiF6RgluR/2gA861M=
+          =2DQm
+          -----END PGP PUBLIC KEY BLOCK-----
+          KEY
+          gpg --batch --import signer.asc
+          fingerprint="$(gpg --batch --with-colons --fingerprint 2C4D4AFF6F6757EE | awk -F: '$1=="fpr" {print $10;exit}')"
+          test "$fingerprint" = '7959637124CE093AD501D47A2C4D4AFF6F6757EE'
+          base='https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb'
+          curl -fsS --connect-timeout 8 --max-time 30 "$base" -o plugin.deb
+          curl -fsS --connect-timeout 8 --max-time 15 "$base.sig" -o plugin.sig
+          gpg --batch --verify plugin.sig plugin.deb
+          sudo dpkg -i plugin.deb
+          python -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install --quiet 'boto3==1.44.22' 'psycopg[binary]==3.3.4'
+          curl -fsS --connect-timeout 8 --max-time 20 https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem -o "$work/rds.pem"
+          "$work/venv/bin/python" -m pip install --quiet -r "$GITHUB_WORKSPACE/candidate/backend/requirements.txt"
+          test "$(git -C "$GITHUB_WORKSPACE/candidate" rev-parse HEAD)" = 665765a39d6fe38df4d2230ac109f6d4957b6815
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+
+
+      - name: Rehearse the exact candidate on the empty staging database and roll back
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/amaris-app-db"
+          cd "$work"
+          "$work/venv/bin/python" -u - <<'PY'
+          """Bootstrap only the empty Amaris staging application DB. No ECS or SG modifications."""
+          import contextlib
+          import hashlib
+          import json
+          import os
+          import re
+          import secrets
+          import shlex
+          import signal
+          import subprocess
+          import tempfile
+          import time
+          from urllib.parse import urlsplit
+          
+          import boto3
+          import psycopg
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          from psycopg import sql
+          
+          REGION = "eu-north-1"
+          ACCOUNT = "110156539003"
+          DB_ID = "amaris-staging-postgres-secondary"
+          DB = "amaris_app_staging"
+          RUNNER_ROLE = "amaris_app_staging"
+          OWNER = "amaris_app_staging_migrator"
+          STEM = "/amaris/staging/app-postgres/rds/"
+          CLUSTER = "amaris-ecs-staging"
+          
+          RELAY = r"""
+          import ctypes, os, select, signal, socket, sys
+          pid, port, target = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+          signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+          with socket.socket() as server:
+              server.bind(("127.0.0.1", port))
+              server.listen(2)
+              with os.fdopen(os.open(f"/proc/{pid}/ns/net", os.O_RDONLY)) as netns:
+                  while True:
+                      client, _ = server.accept()
+                      if os.fork():
+                          client.close()
+                          continue
+                      try:
+                          server.close()
+                          if ctypes.CDLL(None, use_errno=True).setns(netns.fileno(), 0) != 0:
+                              raise OSError("network namespace not available")
+                          with client, socket.create_connection((target, 5432), timeout=7) as upstream:
+                              client.settimeout(8)
+                              upstream.settimeout(8)
+                              while True:
+                                  readers, _, _ = select.select((client, upstream), (), (), 40)
+                                  if not readers:
+                                      break
+                                  stop=False
+                                  for src in readers:
+                                      data=src.recv(65536)
+                                      if not data:
+                                          stop=True
+                                          break
+                                      (upstream if src is client else client).sendall(data)
+                                  if stop:
+                                      break
+                      except OSError:
+                          pass
+                      finally:
+                          os._exit(0)
+          """
+          
+          gate = "AWS staging identity"
+          
+          def service(name):
+              return boto3.client(name, region_name=REGION, config=Config(
+                  connect_timeout=5, read_timeout=12, retries={"max_attempts": 1}
+              ))
+          
+          def only(rows):
+              row, = rows
+              return row
+          
+          def poll_command(ssm, instance, command, marker):
+              result = ssm.send_command(InstanceIds=[instance], DocumentName="AWS-RunShellScript", TimeoutSeconds=40,
+                                        Parameters={"commands":[command],"executionTimeout":["25"]},
+                                        Comment="Amaris approved staging application database private local tunnel")
+              cid = result["Command"]["CommandId"]
+              for _ in range(18):
+                  try:
+                      answer = ssm.get_command_invocation(CommandId=cid, InstanceId=instance)
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(1)
+                      continue
+                  if answer["Status"] in {"Pending", "InProgress", "Delayed"}:
+                      time.sleep(1)
+                      continue
+                  assert answer["Status"] == "Success" and marker in answer.get("StandardOutputContent", ""), "Private relay operation failed"
+                  return
+              raise TimeoutError("Private relay operation timed out")
+          
+          def rehearse(ssm, endpoint, forwarded_port, ca):
+              # This path uses only the approved database's migration login. It never obtains the RDS master secret.
+              raw=ssm.get_parameter(Name=STEM+"migrator",WithDecryption=True)["Parameter"]
+              assert raw["Type"]=="SecureString" and raw["Version"]==1
+              parsed=urlsplit(raw["Value"])
+              assert (parsed.scheme,parsed.username,parsed.hostname,parsed.port,parsed.path,parsed.query,parsed.fragment)==(
+                  "postgresql",OWNER,endpoint,5432,"/"+DB,"","")
+              del parsed
+              src=os.path.join(os.environ["GITHUB_WORKSPACE"],"candidate","backend")
+              import sys
+              sys.path.insert(0,src)
+              os.environ.update(DJANGO_SETTINGS_MODULE="amaris_cms.settings",DJANGO_DEBUG="true",
+                               DATABASE_URL=raw["Value"],DATABASE_RDS_REQUIRED="true",DATABASE_RDS_HOST=endpoint,
+                               DATABASE_RDS_CA_FILE=ca,SUPABASE_DATABASE_REQUIRED="false",DATABASE_CONN_MAX_AGE="0",
+                               AWS_EC2_METADATA_DISABLED="true",EMAIL_BACKEND="django.core.mail.backends.dummy.EmailBackend")
+              import django
+              django.setup()
+              os.environ.pop("DATABASE_URL",None)
+              del raw
+              from django.conf import settings
+              from django.core.management import call_command
+              from django.db import connection,transaction
+              from django.db.migrations.executor import MigrationExecutor
+              from content.management.commands.configure_staging_rds_runtime import TABLES
+              for flag in ("AMARIS_MATH_TUTOR_ENABLED","AMARIS_MATH_VERIFIED_CORRECTION_ENABLED","AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED"):
+                  assert not getattr(settings,flag)
+              assert set(settings.DATABASES)=={"default"} and str(connection.settings_dict["PORT"])=="5432"
+              assert connection.settings_dict["OPTIONS"]["sslmode"]=="verify-full"
+              connection.settings_dict["PORT"]=str(forwarded_port)
+              connection.settings_dict["OPTIONS"]["hostaddr"]="127.0.0.1"
+              def verify_empty(cursor):
+                  cursor.execute("select count(*) from pg_tables where schemaname='public'")
+                  assert cursor.fetchone()==(0,), "The staging database is not empty; refuse rehearsal"
+              try:
+                  with transaction.atomic(), connection.cursor() as cursor:
+                      cursor.execute("select current_database(), current_user, (select ssl from pg_stat_ssl where pid=pg_backend_pid())")
+                      assert cursor.fetchone()==(DB,OWNER,True)
+                      cursor.execute("select pg_try_advisory_xact_lock(62103341030)")
+                      assert cursor.fetchone()==(True,)
+                      verify_empty(cursor)
+                      executor=MigrationExecutor(connection)
+                      targets=[n for n in executor.loader.graph.leaf_nodes() if n[0]!="assistant_history"]
+                      plan=executor.migration_plan(targets)
+                      assert plan and all(not backwards and migration.atomic for migration,backwards in plan)
+                      assert ("content","0045_merge_verified_correction") in targets
+                      executor.migrate(targets,plan=plan)
+                      call_command("configure_staging_rds_runtime")
+                      cursor.execute("select tablename,has_table_privilege(%s,format('public.%%I',tablename),'SELECT,INSERT,UPDATE,DELETE') from pg_policies where schemaname='public' and roles=ARRAY[%s::name]",
+                                     [RUNNER_ROLE,RUNNER_ROLE])
+                      rows=cursor.fetchall()
+                      assert {name for name,allowed in rows if allowed}==TABLES and len(rows)==len(TABLES)
+                      cursor.execute("select exists(select 1 from public.django_migrations where app='content' and name='0045_merge_verified_correction')")
+                      assert cursor.fetchone()==(True,)
+                      transaction.set_rollback(True)
+                  with connection.cursor() as cursor:
+                      verify_empty(cursor)
+                  print("ACTUAL_STAGING_RDS_SCHEMA_REHEARSAL_PASSED_ROLLED_BACK_ALL_TABLES",len(plan),len(TABLES))
+              finally:
+                  connection.close()
+          
+          def main():
+              global gate
+              assert service("sts").get_caller_identity()["Account"]==ACCOUNT
+              ecs,ec2,ssm,rds=(service(n) for n in ("ecs","ec2","ssm","rds"))
+              db=only(rds.describe_db_instances(DBInstanceIdentifier=DB_ID)["DBInstances"])
+              assert not db["PubliclyAccessible"] and db["StorageEncrypted"] and db["BackupRetentionPeriod"]>=7
+              assert db["Engine"]=="postgres" and db["DBInstanceStatus"]=="available" and db["Endpoint"]["Port"]==5432
+              endpoint=db["Endpoint"]["Address"]
+              assert re.fullmatch(re.escape(DB_ID)+r"\.[a-z0-9-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+              ca=os.path.abspath("rds.pem")
+              with open(ca,"rb") as f:
+                  assert hashlib.sha256(f.read()).hexdigest()=="8d8dc42958c7b9351846609d552b4b38f3b19c92c9d4816b2f814fd148fe18be"
+              gate="verified staging worker only"
+              worker="amaris-staging-singleton-jobs"
+              task_arn=only(ecs.list_tasks(cluster=CLUSTER,serviceName=worker,desiredStatus="RUNNING")["taskArns"])
+              task=only(ecs.describe_tasks(cluster=CLUSTER,tasks=[task_arn])["tasks"])
+              assert task["group"]=="service:"+worker and task["lastStatus"]=="RUNNING"
+              runtime=only([c["runtimeId"] for c in task["containers"] if c["name"]=="celery-worker" and c["lastStatus"]=="RUNNING"])
+              assert re.fullmatch(r"[a-f0-9]{64}",runtime)
+              eni=only([d["value"] for a in task["attachments"] if a.get("type")=="ElasticNetworkInterface" for d in a["details"] if d["name"]=="networkInterfaceId"])
+              net=only(ec2.describe_network_interfaces(NetworkInterfaceIds=[eni])["NetworkInterfaces"])
+              assert net["VpcId"]==db["DBSubnetGroup"]["VpcId"]
+              node=only(ecs.describe_container_instances(cluster=CLUSTER,containerInstances=[task["containerInstanceArn"]])["containerInstances"])
+              assert node["agentConnected"]
+              inst=node["ec2InstanceId"]
+              relay_port=secrets.randbelow(10000)+42000
+              local_port=15442
+              unit="amaris-staging-app-db-qa-"+secrets.token_hex(5)
+              relay_command="\n".join((
+                 "set -eu", "pid=$(docker inspect --format '{{.State.Pid}}' "+shlex.quote(runtime)+")", 'test "$pid" -gt 1',
+                 "systemd-run --quiet --collect --property=RuntimeMaxSec=190 --property=KillMode=control-group --unit="+unit+
+                 " /usr/bin/python3 -c "+shlex.quote(RELAY)+' "$pid" '+str(relay_port)+" "+shlex.quote(endpoint),
+                 "echo PRIVATE_LOCAL_RELAY_CREATED",
+              ))
+              proc=None
+              try:
+                  gate="time-limited loopback relay"
+                  poll_command(ssm,inst,relay_command,"PRIVATE_LOCAL_RELAY_CREATED")
+                  with tempfile.TemporaryFile() as log:
+                      gate="staging SSM port forward"
+                      args={"portNumber":[str(relay_port)],"localPortNumber":[str(local_port)]}
+                      proc=subprocess.Popen(["aws","ssm","start-session","--target",inst,"--document-name","AWS-StartPortForwardingSession",
+                                             "--parameters",json.dumps(args),"--region",REGION],
+                                            stdout=log,stderr=log,start_new_session=True)
+                      for _ in range(15):
+                          if proc.poll() is not None:raise PermissionError("SSM forwarding stopped")
+                          log.seek(0)
+                          if b"Waiting for connections" in log.read():break
+                          time.sleep(1)
+                      else:raise TimeoutError("Private forwarding did not start")
+                      gate="PostgreSQL TLS identity verification"
+                      cmd=["openssl","s_client","-starttls","postgres","-connect",f"127.0.0.1:{local_port}","-servername",endpoint,
+                           "-verify_hostname",endpoint,"-verify_return_error","-CAfile",ca,"-brief"]
+                      for _ in range(3):
+                          try:
+                              tls=subprocess.run(cmd,input=b"",capture_output=True,timeout=10,check=False)
+                              if b"Verification: OK" in tls.stdout+tls.stderr:break
+                          except subprocess.TimeoutExpired:pass
+                          time.sleep(1)
+                      else:raise RuntimeError("RDS TLS identity not verified")
+                      print("PRIVATE_RDS_TLS_HOSTNAME_VERIFIED")
+                      gate="transactional Django schema rehearsal"
+                      rehearse(ssm,endpoint,local_port,ca)
+              finally:
+                  if proc and proc.poll() is None:
+                      os.killpg(proc.pid,signal.SIGTERM)
+                      with contextlib.suppress(subprocess.TimeoutExpired):
+                          proc.wait(timeout=5)
+                  cmd=f"sudo systemctl stop {unit}.service >/dev/null 2>&1 || true; ! systemctl is-active --quiet {unit}.service; echo PRIVATE_LOCAL_RELAY_STOPPED"
+                  poll_command(ssm,inst,"set -eu\n"+cmd,"PRIVATE_LOCAL_RELAY_STOPPED")
+                  print("PRIVATE_LOCAL_RELAY_STOPPED_NO_NETWORK_RULE_CHANGES")
+          
+          if __name__=="__main__":
+              def cancelled(*_):
+                  raise InterruptedError("Cancelled")
+              signal.signal(signal.SIGTERM,cancelled)
+              signal.signal(signal.SIGINT,cancelled)
+              try:
+                  main()
+              except Exception as exc:
+                  code=exc.response["Error"]["Code"] if isinstance(exc,ClientError) else getattr(exc,"sqlstate",None)
+                  print("FAILED_GATE",gate,type(exc).__name__,code or "")
+                  raise SystemExit(1) from None
+          PY
