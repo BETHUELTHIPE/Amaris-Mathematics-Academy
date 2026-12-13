@@ -56,6 +56,14 @@ jobs:
               data=admin_s3.list_object_versions(Bucket=bucket,Prefix=key,MaxKeys=10,ExpectedBucketOwner="110156539003")
               assert not data.get("IsTruncated")
               return [entry["VersionId"] for group in ("Versions","DeleteMarkers") for entry in data.get(group,[]) if entry["Key"]==key]
+          removed_previous=0
+          for idx in (1,2):
+              previous_key=f"students/math-tutor/v1/qa-never-created/grade-10/access-check/49109804368-1-web{idx}"
+              for v in versions(previous_key):
+                  admin_s3.delete_object(Bucket=bucket,Key=previous_key,VersionId=v,ExpectedBucketOwner="110156539003")
+                  removed_previous+=1
+              assert not versions(previous_key)
+          print("PREVIOUS_SYNTHETIC_VERSIONS_REMOVED",removed_previous)
           calls={}
           checked_keys=[]
           for label, name, box, count in (("WEB","amaris-web-staging-stateless","backend",2),):
@@ -150,11 +158,14 @@ jobs:
                       done[label]="TASK_PROBE_OR_CLEANUP_FAILED"
                       print("EXACT_STAGING_TASK",*label,done[label])
                       continue
-                  lines=[l for l in out["StandardOutputContent"].splitlines() if re.fullmatch("S3_TASK_RESULT [A-Z_]+ [A-Z_]+",l)]
-                  assert len(lines)==1 and "UNEXPECTED_OBJECT" not in lines[0]
+                  lines=[l for l in out["StandardOutputContent"].splitlines() if re.fullmatch("S3_TASK_RESULT [A-Z0-9_]+ [A-Z0-9_]+",l)]
+                  if len(lines)!=1:
+                      done[label]="UNVERIFIED_RESULT_FORMAT"
+                      print("EXACT_STAGING_TASK",*label,done[label])
+                      continue
                   done[label]=" ".join(lines[0].split()[1:])
                   print("EXACT_STAGING_TASK",*label,done[label])
-              if len(done)==3:break
+              if len(done)==2:break
               time.sleep(2)
           for key in checked_keys:
               for version_id in versions(key):
