@@ -1,0 +1,73 @@
+name: Verify existing ECS host headroom for an isolated AI Tutor acceptance stack
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-isolated-ecs-capacity.yml]
+permissions: {}
+jobs:
+  staging-combined-preflight:
+    concurrency: {group: amaris-staging-ai-tutor-combined-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Compare a bounded acceptance reservation with current staging capacity; place no tasks
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3
+          region="eu-north-1"
+          client=lambda n:boto3.client(n,region_name=region)
+          assert client("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs,ec2=client("ecs"),client("ec2")
+          cluster="amaris-ecs-staging"
+          active=[i for p in ecs.get_paginator("list_container_instances").paginate(cluster=cluster,status="ACTIVE")
+                    for i in p["containerInstanceArns"]]
+          assert active
+          instances=ecs.describe_container_instances(cluster=cluster,containerInstances=active)["containerInstances"]
+          svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert (svc["desiredCount"],svc["runningCount"],svc["pendingCount"])==(2,2,0)
+          vpc_config=svc["networkConfiguration"]["awsvpcConfiguration"]
+          assert vpc_config.get("assignPublicIp","DISABLED")=="DISABLED"
+          assert len(vpc_config.get("securityGroups",[]))>0
+          qualified=0
+          for idx,n in enumerate(instances,1):
+              if not n["agentConnected"]:continue
+              raw=ec2.describe_instances(InstanceIds=[n["ec2InstanceId"]])["Reservations"]
+              host,=[v for group in raw for v in group["Instances"]]
+              tags={e["Key"]:e["Value"] for e in host.get("Tags",[])}
+              is_approved=tags.get("AmarisReplacement","").startswith("staging-") and host["InstanceType"]=="t4g.xlarge"
+              attrs={e["name"]:e.get("value") for e in n.get("attributes",[])}
+              rem={e["name"]:e.get("integerValue") for e in n.get("remainingResources",[])}
+              allowed=is_approved and attrs.get("ecs.cpu-architecture")=="arm64" and host["SubnetId"] in vpc_config["subnets"]
+              # Do not consume all spare reservations: keep 512 MiB and 128 ECS CPU units free.
+              ok=bool(allowed and (rem.get("MEMORY") or 0)>=2816 and (rem.get("CPU") or 0)>=896)
+              print("STAGING_RESERVED_RESOURCE_HEADROOM",idx,rem.get("MEMORY"),rem.get("CPU"),
+                    "approved_arm64_subnet",bool(allowed),"acceptance_fits",ok)
+              qualified+=ok
+          print("STAGING_CAPACITY_CANDIDATE_HOST_COUNT",qualified)
+          print("NO_RESERVATIONS_APPLIED_NO_EXISTING_TASKS_PAUSED_NO_EXTRA_HOSTS")
+          PY
