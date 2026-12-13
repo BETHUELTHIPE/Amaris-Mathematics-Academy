@@ -73,7 +73,7 @@ def render_topic(directory, story, curriculum, archive, *, speak=None):
             "-movflags", "+faststart", movie, timeout=900)
     media = _probe(movie)
     streams = media["streams"]
-    if (abs(_duration(media) - LESSON_SECONDS) > 0.05 or len(streams) != 2
+    if (_duration(media) > LESSON_SECONDS or abs(_duration(media) - LESSON_SECONDS) > 0.05 or len(streams) != 2
             or not any(s["codec_type"] == "audio" and s["codec_name"] == "aac" for s in streams)
             or not any(s["codec_type"] == "video" and s["codec_name"] == "h264"
                        and (s["width"], s["height"]) == (WIDTH, HEIGHT) for s in streams)):
