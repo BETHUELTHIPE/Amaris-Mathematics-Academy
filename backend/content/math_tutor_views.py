@@ -92,7 +92,7 @@ def reserve_usage(student, kind):
     # Production activation requires the existing shared Redis-backed cache;
     # never silently fall back to a per-container counter or skip on cache failure.
     hour = int(time.time()) // 3600
-    limit, site_limit = {"solve": (4, 60), "narration": (40, 240), "upload": (12, 120), "activity": (12, 120)}[kind]
+    limit, site_limit = {"solve": (4, 60), "narration": (40, 240), "upload": (12, 120), "activity": (12, 120), "topic": (2, 6)}[kind]
     try:
         quotas = caches["math_tutor_quota"]
         for scope, maximum in ((f"student:{student.pk}", limit), ("site", site_limit)):
@@ -396,7 +396,7 @@ class MathTutorNarrationView(MathTutorBase):
         form.is_valid(raise_exception=True)
         fields = form.validated_data
         generation = require_generation(self.student, fields["generation_id"], fields["solution_token"])
-        if generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED):
+        if generation.topic_request or (generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)):
             raise PermissionDenied("Verified correction narration is created on the server.")
         from .math_tutor_assets import MathTutorAsset
         if MathTutorAsset.objects.filter(generation=generation, status=MathTutorAsset.Status.READY).exists():
