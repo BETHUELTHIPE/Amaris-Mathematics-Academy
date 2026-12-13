@@ -68,6 +68,8 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [answer, setAnswer] = useState<Answer | null>(null);
+  const [visibleStep, setVisibleStep] = useState(0);
+  useEffect(() => setVisibleStep(0), [answer]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"solve" | "video" | null>(null);
@@ -304,14 +306,13 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
     {canPractise && <MathActivityPanel videoRevision={videoRevision} savedCorrectionActivity={savedCorrectionActivity} onExplain={canNarrate ? (item, result) => {
       if (action.current) return;
       attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
-      setGrade(item.track.startsWith("caps") ? "grade-" + item.level : "tvet");
+      setGrade(/^(caps|ieb)-/.test(item.track) ? "grade-" + item.level : "tvet");
       setTopic(item.topic);
       setAnswer({ status: "solved", corrections: true, correctionActivityId: item.id, question: "Let’s clear up these mistakes",
         answer: "Try a new question on the same topic when you’re ready.", check: "Review the method before starting your next activity.",
-        steps: result.mistakes.map(mistake => ({
-          title: "Question " + mistake.number, explanation: mistake.steps.join(" "), board: "Correct answer: " + mistake.answer,
-          narration: "", latex: "",
-        })), solution_token: result.solution_token ?? undefined });
+        steps: result.mistakes.flatMap(mistake => [...mistake.steps.map((step, index) => ({
+          title: `Question ${mistake.number} — Step ${index + 1}`, explanation: step, board: step, narration: "", latex: "",
+        })), { title: `Question ${mistake.number} — Final answer`, explanation: String(mistake.answer), board: String(mistake.answer), narration: "", latex: "" }]), solution_token: result.solution_token ?? undefined });
     } : undefined} />}
     {notice && <p role="status" className="rounded-xl bg-[#eaf3ff] p-4 text-[#0b2347]">{notice}</p>}
     {error && <p role="alert" className="rounded-xl bg-[#fff1ee] p-4 text-[#812416]">{error}</p>}
@@ -320,15 +321,16 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">02 · Step-by-step solution</p>
       <h2 id="math-output" className="mt-2 text-2xl font-bold text-[#0b2347]">{answer.question}</h2>
       {answer.pages && <p className="mt-2 text-sm text-[#455775]">PDF pages {answer.pages[0]} to {answer.pages[1]} of {answer.pages[2]}.</p>}
-      <ol className="mt-5 space-y-3">{answer.steps?.map((step, index) => <li key={index} className="space-y-2 rounded-xl border border-[#dbe4f2] p-4">
-        <h3 className="font-bold text-[#0b2347]">{index + 1}. {step.title}</h3>
+      <ol className="mt-5 space-y-3">{answer.steps?.slice(visibleStep, visibleStep + 1).map((step, index) => <li key={visibleStep + index} className="space-y-2 rounded-xl border border-[#dbe4f2] p-4">
+        <h3 className="font-bold text-[#0b2347]">{visibleStep + index + 1}. {step.title}</h3>
         <p className="leading-7 text-[#344764]">{step.explanation}</p>
         <Formula latex={step.latex} />
       </li>)}</ol>
-      <div className="mt-4 space-y-2 rounded-xl bg-[#eaf6ee] p-4 text-[#173d2a]">
+      <div className="mt-3 flex flex-wrap items-center gap-3"><button type="button" className={button} disabled={visibleStep === 0} onClick={() => setVisibleStep(v => v - 1)}>Previous step</button><button type="button" className={button} disabled={visibleStep >= (answer.steps?.length ?? 0)} onClick={() => setVisibleStep(v => v + 1)}>{visibleStep + 1 === (answer.steps?.length ?? 0) ? "Show final answer" : "Next step"}</button></div>
+      {visibleStep >= (answer.steps?.length ?? 0) && <div className="mt-4 space-y-2 rounded-xl bg-[#eaf6ee] p-4 text-[#173d2a]">
         <h3 className="font-bold">Final answer</h3><p>{answer.answer}</p><Formula latex={answer.answer_latex} />
         <p><strong>Check:</strong> {answer.check}</p>
-      </div>
+      </div>}
       {references.length > 0 && <aside className="mt-4 rounded-xl border border-[#dbe4f2] p-4 text-sm" aria-label="Related textbook references">
         <p className="font-bold">Related textbook references</p>
         <ul className="mt-2 space-y-1">{references.map(source => <li key={source.id ?? source.url}>
