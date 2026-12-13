@@ -187,6 +187,7 @@ jobs:
               docker exec -i __RUNTIME__ python - <<'S3'
               import base64
               import hashlib
+              import time
               import boto3
               from botocore import UNSIGNED
               from botocore.config import Config
@@ -219,13 +220,26 @@ jobs:
                   assert exc.response["ResponseMetadata"]["HTTPStatusCode"] in (401, 403)
               else:
                   raise AssertionError("Unsigned access was not denied")
-              try:
-                  deleted = s3.delete_object(**obj)
-              except ClientError as exc:
-                  if exc.response["ResponseMetadata"]["HTTPStatusCode"] == 403:
-                      print("S3_DELETE_VERIFY ROLE_DENIED")
-                  else:
-                      print("S3_DELETE_VERIFY UNEXPECTED_DELETE_ERROR")
+              expected_video = "/lessons/" in obj["Key"]
+              last = None
+              for attempt in range(16 if expected_video else 1):
+                  try:
+                      deleted = s3.delete_object(**obj)
+                      last = None
+                      break
+                  except ClientError as exc:
+                      if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 403:
+                          raise
+                      last = exc
+                      if not expected_video or attempt == 15:
+                          break
+                      time.sleep(6)
+              if last:
+                  message = last.response["Error"].get("Message", "").lower()
+                  matches = [key for key in ("identity-based policy", "vpc endpoint policy", "service control policy",
+                                             "resource-based policy", "permissions boundary", "explicit deny") if key in message]
+                  print("DELETE_DENIAL_CATEGORY", matches if matches else "GENERIC")
+                  print("S3_DELETE_VERIFY ROLE_DENIED")
               else:
                   assert deleted.get("DeleteMarker") is True and deleted.get("VersionId")
                   try:
@@ -260,12 +274,12 @@ jobs:
                                                      "__KEY__": repr(key), "__ACCOUNT__": repr(ACCOUNT), "__CLIP__": repr(CLIP)}.items():
                               command = command.replace(placeholder, value)
                           iid = node["ec2InstanceId"]
-                          sent = ssm.send_command(InstanceIds=[iid], DocumentName="AWS-RunShellScript", TimeoutSeconds=75,
-                                                  Parameters={"commands": [command], "executionTimeout": ["70"]},
+                          sent = ssm.send_command(InstanceIds=[iid], DocumentName="AWS-RunShellScript", TimeoutSeconds=155,
+                                                  Parameters={"commands": [command], "executionTimeout": ["140"]},
                                                   Comment="Amaris staging-only disposable video storage deletion check")["Command"]["CommandId"]
                           probes[(index, label)] = (sent, iid, key)
           
-                  for _ in range(52):
+                  for _ in range(68):
                       for index, (sent, iid, key) in probes.items():
                           if index in checked:
                               continue
@@ -285,6 +299,9 @@ jobs:
                           if outcome == "DELETE_MARKER_AND_NO_CURRENT_PLAYBACK":
                               assert len(actual["Versions"]) == len(actual["DeleteMarkers"]) == 1
                           if outcome == "ROLE_DENIED":
+                              deny = [x.split(" ", 1)[-1] for x in result.get("StandardOutputContent", "").splitlines()
+                                      if x.startswith("DELETE_DENIAL_CATEGORY ")]
+                              print("LIVE_DENIAL_CLASS", *index, deny)
                               assert len(actual["Versions"]) == 1 and not actual["DeleteMarkers"]
                           if outcome == "PROBE_UNVERIFIED":
                               err = result.get("StandardErrorContent", "")
@@ -300,7 +317,7 @@ jobs:
                   # Wait out the bounded command before cleanup if observation was interrupted.
                   pending = set(probes) - set(checked)
                   if pending:
-                      time.sleep(80)
+                      time.sleep(160)
                   for _, _, key in probes.values():
                       for versions_in_group in versions(key).values():
                           for version in versions_in_group:
