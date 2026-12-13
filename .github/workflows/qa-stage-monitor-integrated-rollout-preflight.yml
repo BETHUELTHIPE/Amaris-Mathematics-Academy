@@ -41,9 +41,9 @@ jobs:
         run: |
           set -euo pipefail
           for n in $(seq 1 35); do
-            out="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49094935850")"
+            out="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49095012152")"
             if [[ "$(jq -r .status <<<"$out")" == completed ]]; then
-              jq -e '.conclusion=="success" and .head_sha=="0f7615ff34dd004c7fbf63f4ca82540f90f11203"' <<<"$out" >/dev/null
+              jq -e '.conclusion=="success" and .head_sha=="3250ac0b70e6e351dccacda028bb4d8ec5d9813e"' <<<"$out" >/dev/null
               exit 0
             fi
             sleep 6
