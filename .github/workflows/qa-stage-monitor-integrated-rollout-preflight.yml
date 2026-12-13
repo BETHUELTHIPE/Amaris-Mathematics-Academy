@@ -123,4 +123,8 @@ jobs:
                       print("STAGING_EXECUTION_ROLE_SIMULATION",label,capability,[(x["EvalActionName"],x["EvalDecision"]) for x in result])
                   except subprocess.CalledProcessError:
                       print("STAGING_EXECUTION_ROLE_SIMULATION_UNAVAILABLE",label,capability)
+          all_deployments=aws("ecs","list-service-deployments","--cluster",cluster,"--service",names[0],"--max-results","5")["serviceDeployments"]
+          if all_deployments:
+              roll,=aws("ecs","describe-service-deployments","--service-deployment-arns",all_deployments[0]["serviceDeploymentArn"])["serviceDeployments"]
+              print("STAGING_WEB_NATIVE_ROLLOUT_STATE",roll["status"],roll.get("lifecycleStage"),roll["targetServiceRevision"].get("runningTaskCount"),roll["targetServiceRevision"].get("pendingTaskCount"))
           PY
