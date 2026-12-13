@@ -1,0 +1,72 @@
+name: Read-only AI Tutor correction video staging readiness
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-correction-readiness.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      STAGING_ACTIONS_AI_KEY_PRESENT: ${{ secrets.AMARIS_MATH_TUTOR_API_KEY != '' }}
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read the exact web and worker contracts without retrieving secret contents
+        run: |
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3, os
+          from botocore.exceptions import ClientError
+          account,region,cluster="110156539003","eu-north-1","amaris-ecs-staging"
+          aws=lambda n:boto3.client(n,region_name=region)
+          assert aws("sts").get_caller_identity()["Account"]==account
+          ecs=aws("ecs")
+          names=("amaris-web-staging-stateless","amaris-staging-singleton-jobs")
+          svc={v["serviceName"]:v for v in ecs.describe_services(cluster=cluster,services=list(names))["services"]}
+          assert set(svc)==set(names)
+          flag=lambda e,k:e.get(k,"").strip().lower() in ("1","true","yes","on")
+          for name,container in zip(names,("backend","celery-worker")):
+              info=svc[name]
+              doc=ecs.describe_task_definition(taskDefinition=info["taskDefinition"])["taskDefinition"]
+              c,=[item for item in doc["containerDefinitions"] if item["name"]==container]
+              env={e["name"]:e["value"] for e in c["environment"]}
+              secret={v["name"] for v in c.get("secrets",[])}
+              print("MATH_CORRECTION_RUNTIME",container,doc["revision"],info["runningCount"],info["desiredCount"],
+                    "paid_tutor_flag",flag(env,"AMARIS_MATH_TUTOR_ENABLED"),
+                    "class_activity_flag",flag(env,"AMARIS_MATH_ACTIVITY_ENABLED"),
+                    "verified_render_flag",flag(env,"AMARIS_MATH_VERIFIED_CORRECTION_ENABLED"),
+                    "present_provider_reference","AMARIS_MATH_TUTOR_API_KEY" in secret,
+                    "present_private_storage",bool(env.get("AMARIS_MATH_TUTOR_S3_BUCKET")) or "AMARIS_MATH_TUTOR_S3_BUCKET" in secret)
+              if container=="backend":
+                  bucket=env.get("AMARIS_MATH_TUTOR_S3_BUCKET") or env.get("AMARIS_HOMEWORK_S3_BUCKET")
+                  if bucket:
+                      try:
+                          response=aws("s3").get_public_access_block(Bucket=bucket,ExpectedBucketOwner=account)
+                          print("STAGING_BUCKET_PUBLIC_BLOCK",all(response["PublicAccessBlockConfiguration"].values()))
+                      except ClientError as e:
+                          print("STAGING_BUCKET_PUBLIC_BLOCK_UNVERIFIED",e.response["Error"]["Code"])
+          print("DEDICATED_STAGING_ACTIONS_KEY_EXISTS",os.getenv("STAGING_ACTIONS_AI_KEY_PRESENT")=="true")
+          print("NO_PROVIDER_CALLS_NO_SECRETS_READ_NO_RUNTIME_MUTATION")
+          PY
