@@ -1,0 +1,190 @@
+name: Verify the exact AI Tutor candidate can render through RDS and private S3 on staging ECS
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-integrated-worker-canary.yml]
+permissions: {}
+jobs:
+  staging-combined-preflight:
+    concurrency: {group: amaris-staging-ai-tutor-combined-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Run the candidate worker image in one bounded private task, no service update
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import base64,hashlib,re,time,urllib.request
+          import boto3
+          region,account="eu-north-1","110156539003"
+          def svc(name):return boto3.client(name,region_name=region)
+          assert svc("sts").get_caller_identity()["Account"]==account
+          ecs=svc("ecs")
+          cluster="amaris-ecs-staging"
+          parameter=f"arn:aws:ssm:{region}:{account}:parameter/amaris/staging/app-postgres/rds/runtime"
+          db,=svc("rds").describe_db_instances(DBInstanceIdentifier="amaris-staging-postgres-secondary")["DBInstances"]
+          endpoint=db["Endpoint"]["Address"]
+          assert re.fullmatch(r"amaris-staging-postgres-secondary\.[a-z0-9-]+\.eu-north-1\.rds\.amazonaws\.com",endpoint)
+          assert not db["PubliclyAccessible"] and db["StorageEncrypted"]
+          s3,ssm=svc("s3"),svc("ssm")
+          param=ssm.get_parameter(Name="/amaris/staging/math-tutor/s3-bucket",WithDecryption=False)["Parameter"]
+          assert param["Type"]=="String" and re.fullmatch(r"amaris-staging-homework-[a-z0-9-]+",param["Value"])
+          bucket=param["Value"]
+          assert all(s3.get_public_access_block(Bucket=bucket,ExpectedBucketOwner=account)["PublicAccessBlockConfiguration"].values())
+          assert s3.get_bucket_versioning(Bucket=bucket,ExpectedBucketOwner=account).get("Status")=="Enabled"
+          import os
+          run,attempt=(os.environ[k] for k in ("GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT"))
+          assert run.isdecimal() and attempt.isdecimal()
+          key=f"students/math-tutor/v1/qa-worker-acceptance/grade-10/render-check/{run}-{attempt}.mp4"
+          def versions():
+              v=s3.list_object_versions(Bucket=bucket,Prefix=key,MaxKeys=10,ExpectedBucketOwner=account)
+              assert not v.get("IsTruncated")
+              return [o["VersionId"] for k in ("Versions","DeleteMarkers") for o in v.get(k,[]) if o["Key"]==key]
+          assert not versions()
+          s3.delete_object(Bucket=bucket,Key=key,VersionId="null",ExpectedBucketOwner=account)
+          assert not versions()
+          probe=r"""
+          import hashlib,os,sys,tempfile
+          from datetime import datetime,timezone
+          from pathlib import Path
+          stage=51
+          try:
+              os.environ.update(DJANGO_SETTINGS_MODULE="amaris_cms.settings",DJANGO_DEBUG="true",
+                  DATABASE_RDS_REQUIRED="true",DATABASE_RDS_HOST=__HOST__,SUPABASE_DATABASE_REQUIRED="false",
+                  DATABASE_CONN_MAX_AGE="0",EMAIL_BACKEND="django.core.mail.backends.dummy.EmailBackend",
+                  AMARIS_MATH_TUTOR_S3_BUCKET=__BUCKET__,AMARIS_MATH_TUTOR_S3_REGION="eu-north-1")
+              import django
+              django.setup()
+              from django.conf import settings
+              from django.db import connection, transaction
+              assert not settings.AMARIS_MATH_TUTOR_ENABLED and not settings.AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED
+              stage=52
+              with transaction.atomic(), connection.cursor() as cur:
+                  cur.execute("SET TRANSACTION READ ONLY")
+                  cur.execute("select current_database(),current_user,(select ssl from pg_stat_ssl where pid=pg_backend_pid())")
+                  assert cur.fetchone()==("amaris_app_staging","amaris_app_staging",True)
+                  for table in ("content_studentrecord","content_payment","content_mathtutoractivity"):
+                      cur.execute("select count(*) from "+connection.ops.quote_name(table))
+                      assert cur.fetchone()==(0,)
+              connection.close()
+              stage=53
+              from content import math_tutor_realtime
+              from content.math_correction_quality import Scene,lesson_title,render_canonical_video,verify_video
+              from content.math_tutor_vault import s3
+              from content.test_math_correction_quality import fixture_audio
+              def fixture_narration(**kwargs):
+                  assert kwargs["transcript_validator"](kwargs["text"])
+                  return fixture_audio()
+              math_tutor_realtime.realtime_narration=fixture_narration
+              with tempfile.TemporaryDirectory() as tmp:
+                  scenes=[Scene(1,"What is two plus three?",4,5,("Start with two.","Add three to get five."))]
+                  movie,frames=render_canonical_video(Path(tmp),scenes,title=lesson_title("number-patterns",datetime.now(timezone.utc)))
+                  hexdigest,checksum=verify_video(movie,frames)
+                  stage=54
+                  object_args={"Bucket":__BUCKET__,"Key":__KEY__,"ExpectedBucketOwner":"110156539003"}
+                  client=s3()
+                  with movie.open("rb") as stream:
+                      version=client.put_object(**object_args,Body=stream,ContentLength=movie.stat().st_size,
+                                   ContentType="video/mp4",CacheControl="private, no-store",ServerSideEncryption="AES256",
+                                   ChecksumSHA256=checksum,IfNoneMatch="*")["VersionId"]
+                  info=client.head_object(**object_args,ChecksumMode="ENABLED")
+                  assert info["VersionId"]==version and info["ChecksumSHA256"]==checksum
+                  response=client.get_object(**object_args)
+                  try:
+                      sha=hashlib.sha256()
+                      for block in response["Body"].iter_chunks(512*1024):sha.update(block)
+                      assert sha.hexdigest()==hexdigest
+                  finally:response["Body"].close()
+                  stage=55
+                  part=client.get_object(**object_args,Range="bytes=0-15")
+                  try:assert part["ResponseMetadata"]["HTTPStatusCode"]==206 and part["Body"].read()[4:8]==b"ftyp"
+                  finally:part["Body"].close()
+          except BaseException:
+              sys.exit(stage)
+          """.replace("__HOST__",repr(endpoint)).replace("__BUCKET__",repr(bucket)).replace("__KEY__",repr(key))
+          image=f"{account}.dkr.ecr.{region}.amazonaws.com/amaris-staging-frontend"
+          digest="sha256:852fbdbaf5e491b01eecf9501d301570e8efb339f05ff471ba7dcb62f995872e"
+          bound=svc("ecr").describe_images(repositoryName="amaris-staging-frontend",imageIds=[{"imageDigest":digest}])["imageDetails"]
+          assert len(bound)==1 and any(t.startswith("ai-acceptance-backend-d60121a72df2c6eca9b0f191ef3c1cdb9446c6ee-") for t in bound[0]["imageTags"])
+          for label,name,n in (("WORKER","amaris-staging-singleton-jobs",1),):
+              service,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+              assert (service["desiredCount"],service["runningCount"],service["pendingCount"])==(n,n,0)
+              doc=ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+              assert doc["networkMode"]=="awsvpc" and "staging" in doc["family"] and "production" not in doc["family"]
+              for field in ("taskRoleArn","executionRoleArn"):
+                  assert doc[field].startswith(f"arn:aws:iam::{account}:role/") and "staging" in doc[field].lower() and "prod" not in doc[field].lower()
+              assert doc["executionRoleArn"]!=doc["taskRoleArn"]
+              nets=service["networkConfiguration"]
+              assert nets["awsvpcConfiguration"].get("assignPublicIp","DISABLED")=="DISABLED"
+              net_data=svc("ec2").describe_subnets(SubnetIds=nets["awsvpcConfiguration"]["subnets"])["Subnets"]
+              assert all(x["VpcId"]==db["DBSubnetGroup"]["VpcId"] for x in net_data)
+              td=None
+              tid=None
+              try:
+                  td=ecs.register_task_definition(family="amaris-staging-ai-integrated-worker-canary",
+                       taskRoleArn=doc["taskRoleArn"],executionRoleArn=doc["executionRoleArn"],networkMode="awsvpc",
+                       requiresCompatibilities=["EC2"],runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},
+                       containerDefinitions=[{"name":"probe","image":image+"@"+digest,"essential":True,
+                           "cpu":192,"memory":640,"memoryReservation":384,"entryPoint":["python","-c"],"command":[probe],
+                           "secrets":[{"name":"DATABASE_URL","valueFrom":parameter}]}],
+                       tags=[{"key":"Environment","value":"staging"},{"key":"Purpose","value":"ai-rds-runtime-readonly"}])["taskDefinition"]["taskDefinitionArn"]
+                  started=ecs.run_task(cluster=cluster,taskDefinition=td,launchType="EC2",count=1,
+                       networkConfiguration=nets,startedBy="amaris-staging-ai-worker-smoke")
+                  if started.get("failures"):
+                      reasons={x.get("reason","") for x in started["failures"]}
+                      safe={"RESOURCE:MEMORY","RESOURCE:CPU","RESOURCE:ENI","ATTRIBUTE","NO ACTIVE INSTANCES"}
+                      print("CANARY_PLACEMENT_BLOCKED",label,sorted(reasons&safe))
+                      raise SystemExit(1)
+                  tid,=[t["taskArn"] for t in started["tasks"]]
+                  for _ in range(50):
+                      result,=ecs.describe_tasks(cluster=cluster,tasks=[tid])["tasks"]
+                      if result.get("lastStatus")=="STOPPED":break
+                      time.sleep(4)
+                  else:raise TimeoutError("Isolated staging probe did not exit")
+                  probe_result,=result["containers"]
+                  if probe_result.get("exitCode")!=0:
+                      reason=" ".join([result.get("stoppedReason",""),probe_result.get("reason","")]).lower()
+                      hint="secret_injection" if "secret" in reason else "image_pull" if "pull" in reason else "runtime_connection_or_assertion"
+                      details=next((key for key in ("manifest unknown","not found","accessdenied","403","timeout","no basic auth") if key in reason),"unclassified")
+                      print("CANARY_NOT_VERIFIED",label,hint,details,probe_result.get("exitCode"))
+                      raise SystemExit(1)
+                  print("ACTUAL_ECS_WORKER_IMAGE_RDS_TLS_FFMPEG_S3_SHA256_AND_RANGE_PASSED",label)
+              finally:
+                  if tid:
+                      task_check,=ecs.describe_tasks(cluster=cluster,tasks=[tid])["tasks"]
+                      if task_check["lastStatus"]!="STOPPED":
+                          ecs.stop_task(cluster=cluster,task=tid,reason="Bounded staging database canary cleanup")
+                  if td:
+                      ecs.deregister_task_definition(taskDefinition=td)
+                  for version_id in versions():
+                      s3.delete_object(Bucket=bucket,Key=key,VersionId=version_id,ExpectedBucketOwner=account)
+                  assert not versions(), "Synthetic canary version remains"
+                  print("CANARY_EPHEMERAL_TASK_DEFINITION_DEREGISTERED",label,bool(td))
+              after,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+              assert after["taskDefinition"]==service["taskDefinition"]
+          print("SYNTHETIC_AUDIO_ONLY_NO_DATABASE_WRITES_NO_SECRET_LOGS_NO_RUNNING_SERVICE_CHANGES")
+          PY
