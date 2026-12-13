@@ -21,7 +21,12 @@ def plan():
         raise ValueError("Unreviewed IEB rights configuration")
     if {s["subject"] for s in catalog["subjects"]} != {"mathematics", "mathematical-literacy"}:
         raise ValueError("Incomplete subjects")
+    official = "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+    if catalog["official_exams"] != official:
+        raise ValueError("Examination sources must be directly from IEB")
     for subject in catalog["subjects"]:
+        if subject["reference_index"] != official or any(row.get("source") != official for row in subject["years"]):
+            raise ValueError("Third-party examination sources are forbidden")
         if subject["grade"] != 12 or [r["year"] for r in subject["years"]] != list(range(2025, 2014, -1)):
             raise ValueError("Incomplete year coverage")
         if any(row["approved_for_ai"] is not False for row in subject["years"]):
