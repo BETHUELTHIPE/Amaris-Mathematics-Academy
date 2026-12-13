@@ -8,13 +8,20 @@ export async function refreshSupabaseSession(request: NextRequest) {
   const correlationReference = createCorrelationReference();
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-amaris-correlation-id", correlationReference);
+  const isPrivateDashboard = ["/dashboard", "/tutor/dashboard"].some(
+    path => request.nextUrl.pathname === path || request.nextUrl.pathname.startsWith(path + "/"),
+  );
+  const protectDashboardResponse = (response: NextResponse) => {
+    if (isPrivateDashboard) response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  };
   const createResponse = () => {
     const nextResponse = NextResponse.next({ request: { headers: requestHeaders } });
     nextResponse.headers.set("x-correlation-id", correlationReference);
     return nextResponse;
   };
   const config = getSupabaseConfig();
-  if (!config) return createResponse();
+  if (!config) return protectDashboardResponse(createResponse());
 
   let response = createResponse();
   const supabase = createServerClient<Database>(config.url, config.publishableKey, {
@@ -59,7 +66,7 @@ export async function refreshSupabaseSession(request: NextRequest) {
     destination.searchParams.set("next", returnTo);
     const redirectResponse = NextResponse.redirect(destination);
     redirectResponse.headers.set("x-correlation-id", correlationReference);
-    return redirectResponse;
+    return protectDashboardResponse(redirectResponse);
   }
-  return response;
+  return protectDashboardResponse(response);
 }

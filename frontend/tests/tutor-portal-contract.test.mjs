@@ -21,9 +21,13 @@ test("tutor dashboard requires verified Supabase identity and backend role gate"
   assert.match(page, /await getStudentIdentity\(\)/);
   assert.match(page, /if \(!identity\) redirect\("\/tutor\/login"\)/);
   assert.match(page, /if \(!identity\.emailVerified\)/);
-  assert.ok(page.indexOf("await getStudentIdentity()") < page.indexOf("getTutorEarnings().catch"));
-  assert.match(api, /supabase\.auth\.getUser\(\)/);
-  assert.match(api, /user\.email_confirmed_at/);
+  const historyFetch = page.indexOf("getTutorEarnings(notices.payments_page).catch");
+  assert.ok(historyFetch > page.indexOf("await getStudentIdentity()"));
+  assert.match(page, /tutorSection\(notices\.section, notices\.payments_page\)/);
+  assert.match(page, /active === "earnings"\s*\? getTutorEarnings/);
+  assert.doesNotMatch(page, /getTutorVideoLibrary/);
+  assert.match(api, /await getVerifiedStudentAccessToken\(\)/);
+  assert.match(read("../lib/auth.ts"), /user\.email_confirmed_at/);
   assert.match(api, /Authorization: `Bearer \$\{token\}`/);
   assert.match(api, /cache: "no-store"/);
   assert.doesNotMatch(page, /SUPABASE_SERVICE_ROLE_KEY|OPENAI_API_KEY/);

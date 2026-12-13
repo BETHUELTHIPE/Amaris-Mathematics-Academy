@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+process.env.SUPABASE_URL = "https://auth.example.test";
+process.env.SUPABASE_PUBLISHABLE_KEY = "synthetic-public-key";
 import test, { after, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
@@ -26,7 +28,11 @@ const vite = await createServer({
       if (id.endsWith("next/server")) return `export class NextResponse extends Response { static json(value, init = {}) { return new NextResponse(JSON.stringify(value), { ...init, headers: { ...init.headers, "content-type": "application/json" } }); } }`;
       return `export async function createSupabaseServerClient() { return { auth: {
         getUser: async () => ({ data: { user: globalThis.__libraryTest.user }, error: null }),
-        getSession: async () => ({ data: { session: { access_token: "synthetic-verified-token" } }, error: null })
+        getClaims: async () => ({ data: { claims: globalThis.__libraryTest.user
+          ? { sub: globalThis.__libraryTest.claimSubject ?? globalThis.__libraryTest.user.id } : null }, error: null }),
+        getSession: async () => ({ data: { session: {
+          access_token: "synthetic-verified-token", user: globalThis.__libraryTest.user,
+        } }, error: null })
       } }; }`;
     },
   }],
@@ -48,6 +54,7 @@ function form() {
 }
 beforeEach(() => {
   state.user = { email_confirmed_at: "2026-10-31", id: "synthetic-user" };
+  state.claimSubject = null;
   state.calls = [];
   state.respond = () => Response.json({ results: [], count: 0, page: 1, page_size: 24 });
   globalThis.fetch = async (url, init) => { state.calls.push({ url: String(url), init }); return state.respond(String(url), init); };
@@ -108,6 +115,13 @@ test("publication update cannot forward ownership or arbitrary metadata", async 
   assert.equal(response.status, 200);
   assert.deepEqual(JSON.parse(state.calls[0].init.body), { is_published: false });
   assert.match(state.calls[0].url, /\/tutor\/library\//);
+});
+
+test("the tutor Library rejects a token with a different authoritative subject", async () => {
+  state.claimSubject = "another-student";
+  const response = await download.GET(new Request(`${origin}/api/library/${id}/download?role=tutor`), context);
+  assert.equal(response.status, 401);
+  assert.equal(state.calls.length, 0);
 });
 
 test("student download redirects to the private signed URL without forwarding the token", async () => {

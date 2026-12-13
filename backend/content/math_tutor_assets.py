@@ -11,6 +11,7 @@ class MathTutorAsset(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Uploading"
         READY = "ready", "Ready"
+        DELETED = "deleted", "Deleted by student"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     student = models.ForeignKey("content.StudentRecord", on_delete=models.PROTECT, related_name="math_tutor_assets")

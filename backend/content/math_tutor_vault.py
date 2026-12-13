@@ -5,6 +5,7 @@ import hashlib
 import re
 import uuid
 from contextlib import closing, contextmanager
+from datetime import date, datetime, time, timedelta
 from tempfile import SpooledTemporaryFile
 
 import boto3
@@ -22,7 +23,7 @@ from rest_framework.parsers import BaseParser, JSONParser
 from rest_framework.response import Response
 
 from .math_tutor_assets import MathTutorAsset as Asset
-from .math_tutor_quota import require_generation
+from .math_tutor_quota import SAST, require_generation
 from .math_tutor_views import MathTutorBase, Unavailable, reserve_usage
 
 MIB = 1024 * 1024
@@ -111,10 +112,29 @@ class MathVaultView(MathTutorBase):
         offset = int(raw)
         size = 40
         from .math_activity_review import MathActivityReview
-        rows = list(Asset.objects.filter(student=self.student, status=Asset.Status.READY).exclude(
+        assets = Asset.objects.filter(student=self.student, status=Asset.Status.READY).exclude(
             generation__stage="ready",
             generation__activity__mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED),
-        ).order_by("-created_at", "-pk")[offset:offset + size + 1])
+        )
+        kind = request.query_params.get("kind")
+        query = request.query_params.get("q", "")
+        on_date = request.query_params.get("date", "")
+        if kind not in (None, Asset.Kind.LESSON, Asset.Kind.SOURCE) or len(query) > 100:
+            raise ValidationError("Invalid library filter.")
+        if kind:
+            assets = assets.filter(kind=kind)
+        for word in re.findall(r"\S+", query):
+            assets = assets.filter(topic__icontains=word)
+        if on_date:
+            try:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", on_date):
+                    raise ValueError
+                start = datetime.combine(date.fromisoformat(on_date), time.min, SAST)
+                end = start + timedelta(days=1)
+            except (ValueError, OverflowError):
+                raise ValidationError("Choose a valid South African calendar date.") from None
+            assets = assets.filter(created_at__gte=start, created_at__lt=end)
+        rows = list(assets.order_by("-created_at", "-pk")[offset:offset + size + 1])
         return Response({"items": [_data(row) for row in rows[:size]],
                          "next_offset": offset + size if len(rows) > size else None})
 
@@ -138,6 +158,8 @@ class MathVaultView(MathTutorBase):
                 raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
             existing = Asset.objects.filter(generation=generation).first()
             if existing:
+                if existing.status == Asset.Status.DELETED:
+                    raise ValidationError("This video was deleted. Start a new lesson instead.")
                 if existing.status == Asset.Status.PENDING and (existing.byte_count != fields["size"] or existing.mime != fields["mime"]):
                     raise ValidationError("Retry the original recording for this lesson.")
                 return Response({**_data(existing), "storage_status": existing.status, "part_size": PART_SIZE})
@@ -205,6 +227,8 @@ class MathVaultFinishView(MathTutorBase):
         asset = get_object_or_404(Asset.objects.select_for_update(), id=asset_id, student=self.student)
         if asset.status == Asset.Status.READY:
             return Response(_data(asset))
+        if asset.status != Asset.Status.PENDING:
+            raise Http404
         if asset.generation_id and asset.generation.activity_id and (
             asset.generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED
         ):
@@ -236,6 +260,25 @@ class MathVaultFinishView(MathTutorBase):
         asset.status, asset.upload_id = Asset.Status.READY, ""
         asset.save(update_fields=("status", "upload_id"))
         return Response(_data(asset))
+
+
+@extend_schema(exclude=True)
+class MathVaultDeleteView(MathTutorBase):
+    @transaction.atomic
+    def delete(self, request, asset_id):
+        self.allow_feature()
+        asset = get_object_or_404(
+            Asset.objects.select_for_update(), pk=asset_id, student=self.student,
+            kind=Asset.Kind.LESSON, status__in=(Asset.Status.READY, Asset.Status.DELETED),
+        )
+        if asset.status == Asset.Status.READY:
+            with aws_storage():
+                s3().delete_object(Bucket=assets_bucket(), Key=asset.key)
+            # Keep the generation/quota and attendance history. A deleted video
+            # must never be served or republished using its old generation.
+            asset.status = Asset.Status.DELETED
+            asset.save(update_fields=("status",))
+        return Response(status=204)
 
 
 @contextmanager

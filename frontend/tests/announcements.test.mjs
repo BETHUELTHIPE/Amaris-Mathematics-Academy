@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { announcementDeadline, filterAnnouncements, prepareAnnouncements, safeAnnouncementLink, safeCmsMediaUrl } from "../lib/announcements.ts";
+import { announcementMediaPath, announcementDeadline, filterAnnouncements, prepareAnnouncements, safeAnnouncementLink, safeCmsMediaUrl } from "../lib/announcements.ts";
 
 const now = Date.parse("2026-10-15T10:00:00Z");
 const notice = (fields = {}) => ({ id: 1, title: "Class timetable", message: "Choose your Mathematics topic.", priority: 0, expires_at: null, link_label: "View classes", link_url: "/book-online-live-class", ...fields });
@@ -69,4 +69,10 @@ test("validates optional image/video/PDF media metadata and retains legacy notic
   const [result] = prepareAnnouncements([notice({ media: [valid, { ...valid, id: "bad" }] })], now);
   assert.deepEqual(result.media, [valid]);
   assert.equal("media" in prepareAnnouncements([notice()], now)[0], false);
+});
+test("builds announcement attachments on the website origin regardless of internal CMS transport", () => {
+  assert.equal(announcementMediaPath(12), "/api/v1/marketing-media/12/");
+  for (const id of [0, -1, NaN, Infinity, 1.5, 10 ** 22, "12", "12/../../private", "//other.example/12"]) {
+    assert.equal(announcementMediaPath(id), null);
+  }
 });

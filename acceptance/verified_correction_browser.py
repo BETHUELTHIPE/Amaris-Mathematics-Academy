@@ -284,8 +284,10 @@ def assert_smtp_for_asset(asset_id):
 
 
 def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
+    from datetime import datetime
     from playwright.sync_api import expect
     from urllib.parse import urljoin
+    from zoneinfo import ZoneInfo
 
     _guard()
     root = fixture_root()
@@ -337,6 +339,50 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     else:
         raise AssertionError("The three synthetic readiness notices did not pass")
     print("PASS actual Django history, trusted FFmpeg renderer, browser resume, private MP4 and three synthetic notices")
+
+    vault = prefix + "/vault"
+    endpoint = vault + "/" + asset_id
+    item, = [entry for entry in owner.request.get(vault + "?kind=lesson").json()["items"] if entry["id"] == asset_id]
+    when = datetime.fromisoformat(item["created_at"]).astimezone(ZoneInfo("Africa/Johannesburg"))
+    shelf = page.get_by_role("region", name="Saved videos")
+    shelf.get_by_role("searchbox", name="Search by topic").fill("zz-no-such-lesson")
+    shelf.get_by_role("button", name="Search", exact=True).click()
+    expect(shelf.get_by_text("No videos match this search.")).to_be_visible()
+    shelf.get_by_role("searchbox", name="Search by topic").fill(item["topic"].upper())
+    shelf.get_by_label("Video date").fill(when.date().isoformat())
+    shelf.get_by_role("button", name="Search", exact=True).click()
+    card = shelf.get_by_role("article").filter(has=page.get_by_role("heading", name=item["topic"], exact=True))
+    expect(card).to_have_count(1)
+    expect(card.get_by_text(when.strftime("%H:%M SAST"), exact=True)).to_be_visible()
+    expect(card.get_by_role("heading",level=5)).to_have_count(1)
+    card.get_by_role("button", name="Delete video").click()
+    dialog = page.get_by_role("dialog", name="Delete this video?")
+    expect(dialog).to_be_visible()
+    dialog.get_by_role("button", name="Keep video").click()
+    expect(dialog).not_to_be_visible()
+    assert owner.request.get(watched, headers={"Range":"bytes=0-15"}).status == 206
+    assert peer.request.delete(endpoint, headers={"Origin":base}).status == 404
+    assert visitor.request.delete(endpoint, headers={"Origin":base}, max_redirects=0).status in (401,403)
+    assert owner.request.delete(endpoint, headers={"Origin":"https://other.example.test"}).status == 403
+    photo_id = row["workflow"]["photo_id"]
+    assert owner.request.delete(vault+"/"+photo_id, headers={"Origin":base}).status == 404
+    card.get_by_role("button", name="Delete video").click()
+    with page.expect_response(lambda r:r.url==endpoint and r.request.method=="DELETE") as deleted:
+        dialog.get_by_role("button", name="Delete permanently from my library").click()
+    assert deleted.value.status == 204
+    expect(shelf.get_by_text("Deleted video: "+item["topic"]+".", exact=True)).to_be_visible()
+    expect(video).to_have_count(0)
+    expect(shelf.get_by_text("No videos match this search.")).to_be_visible()
+    assert owner.request.delete(endpoint, headers={"Origin":base}).status == 204
+    assert owner.request.get(watched, headers={"Range":"bytes=0-15"}).status == 404
+    assert owner.request.get(vault+"/"+photo_id+"/watch", headers={"Range":"bytes=0-15"}).status == 206
+    assert owner.request.get(prefix+"/generation").json()["videos_remaining"]==4
+    after, = [entry for entry in owner.request.get(prefix+"/activities").json()["history"] if entry["id"]==activity]
+    assert after["workflow"]["correction_video_status"] == "deleted" and after["workflow"]["correction_video_asset_id"] is None
+    assert after["earned_marks"] == row["earned_marks"]
+    page.reload(wait_until="domcontentloaded")
+    expect(shelf.get_by_text("Your finished whiteboard and correction videos will appear here.")).to_be_visible()
+    print("PASS private video search by topic/date, SAST time, cancel/owner deletion, playback revoked, upload/marks/quota preserved")
 
 
 def main():

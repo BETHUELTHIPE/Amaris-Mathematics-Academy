@@ -183,8 +183,18 @@ export async function getManagedCourses(): Promise<Course[]> {
 }
 
 export async function getManagedAnnouncements() {
-  const response = await cmsFetch<unknown>("/announcements/");
-  return prepareAnnouncements(response);
+  if (!cmsBaseUrl) return null;
+  try {
+    // Announcement visibility changes with scheduling, expiry and manual withdrawal.
+    const response = await fetch(`${cmsBaseUrl}/announcements/`, {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(4_000),
+    });
+    return response.ok ? prepareAnnouncements(await response.json()) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function getManagedCourse(slug: string): Promise<Course | undefined> {
