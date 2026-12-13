@@ -138,7 +138,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       const response = await fetch("/dashboard/ai-math-tutor/solve", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, grade, topic: topic.trim(), ...(asset ? { asset: asset.id } : {}),
-          ...(referenceSubject ? { reference_subject: referenceSubject, reference_language: String(form.get("reference_language") || "en") } : {}),
+          ...(referenceSubject ? { reference_subject: referenceSubject, reference_language: String(form.get("reference_language") || "en"), reference_curriculum: String(form.get("reference_curriculum") || "caps") } : {}),
           ...(form.get("page_from") ? { page_from: Number(form.get("page_from")) } : {}),
           ...(form.get("page_to") ? { page_to: Number(form.get("page_to")) } : {}),
         }), signal: controller.signal, cache: "no-store",
@@ -256,7 +256,12 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
             </label>
           </div>
           {/^grade-(?:[789]|1[012])$/.test(grade) && <div className="grid gap-3 sm:grid-cols-2">
-            <label className="font-semibold">CAPS subject (required)
+            <label className="font-semibold">Curriculum
+              <select name="reference_curriculum" required className={input}>
+                <option value="caps">CAPS / DBE</option><option value="ieb">IEB</option>
+              </select>
+            </label>
+            <label className="font-semibold">Subject (required)
               <select name="reference_subject" required className={input}>
                 <option value="mathematics">Mathematics</option>
                 {["grade-10", "grade-11", "grade-12"].includes(grade) && <option value="mathematical-literacy">Mathematical Literacy</option>}
