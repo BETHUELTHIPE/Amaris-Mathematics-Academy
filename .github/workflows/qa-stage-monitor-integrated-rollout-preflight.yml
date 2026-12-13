@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     environment: {name: staging, deployment: false}
-    permissions: {id-token: write, contents: read}
+    permissions: {id-token: write, contents: read, actions: read}
     env:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
@@ -35,7 +35,21 @@ jobs:
 
 
 
-      - name: Determine whether private sidecars and a protected blue-green candidate fit
+      - name: Confirm the exact gateway repair passed its TLS checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for n in $(seq 1 35); do
+            out="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49094935850")"
+            if [[ "$(jq -r .status <<<"$out")" == completed ]]; then
+              jq -e '.conclusion=="success" and .head_sha=="0f7615ff34dd004c7fbf63f4ca82540f90f11203"' <<<"$out" >/dev/null
+              exit 0
+            fi
+            sleep 6
+          done
+          exit 1
+      - name: Verify two healthy web replicas and both staging HTTPS addresses after gateway repair
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -164,4 +178,9 @@ jobs:
           with ThreadPoolExecutor(max_workers=4) as pool:
               for result in pool.map(get,[(i,k,j) for j in (1,2,3) for i in range(2) for k in paths]):
                   print("PUBLIC_STAGING_POST_ROLLBACK_HTTPS",json.dumps(result,sort_keys=True))
+                  expected=200 if result["route"] in ("health","login") else 403 if result["route"]=="airflow-guard" else 302
+                  assert result["result"]==expected,result
+          assert web["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:59")
+          assert (web["desiredCount"],web["runningCount"],web["pendingCount"])==(2,2,0)
+          print("BOTH_PUBLIC_STAGING_ORIGINS_42_TLS_CHECKS_PASS_WITH_BOTH_REPLICAS_HEALTHY")
           PY
