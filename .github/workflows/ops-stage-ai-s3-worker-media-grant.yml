@@ -1,0 +1,137 @@
+name: Grant the existing staging worker only the private AI Tutor render permissions
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/ops-stage-ai-s3-worker-media-grant.yml]
+permissions: {}
+jobs:
+  staging-combined-preflight:
+    concurrency: {group: amaris-staging-ai-tutor-combined-preview, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Apply one narrowly scoped identity policy only if no existing denial or role sharing is present
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import boto3,json,re,time
+          from botocore.exceptions import ClientError
+          region,acct="eu-north-1","110156539003"
+          def svc(n):return boto3.client(n,region_name=region)
+          def all_rows(client,api,key,**p):return [row for page in client.get_paginator(api).paginate(**p) for row in page[key]]
+          assert svc("sts").get_caller_identity()["Account"]==acct
+          ecs,iam,s3,ec2,ssm=(svc(n) for n in ("ecs","iam","s3","ec2","ssm"))
+          cluster="amaris-ecs-staging"
+          worker="amaris-staging-singleton-jobs"
+          s,=ecs.describe_services(cluster=cluster,services=[worker])["services"]
+          assert (s["desiredCount"],s["runningCount"],s["pendingCount"])==(1,1,0)
+          cache={}
+          def defn(arn):
+              if arn not in cache:cache[arn]=ecs.describe_task_definition(taskDefinition=arn)["taskDefinition"]
+              return cache[arn]
+          active=defn(s["taskDefinition"])
+          role=active["taskRoleArn"]
+          rn=role.rsplit("/",1)[-1]
+          assert "staging" in rn.lower() and "prod" not in rn.lower() and active["executionRoleArn"]!=role
+          info=iam.get_role(RoleName=rn)["Role"]
+          assert info["Arn"]==role and not info.get("PermissionsBoundary")
+          trust=info["AssumeRolePolicyDocument"]["Statement"]
+          assert trust and all(x.get("Principal")=={"Service":"ecs-tasks.amazonaws.com"} for x in trust)
+          for ca in all_rows(ecs,"list_clusters","clusterArns"):
+              permitted=ca.rsplit("/",1)[-1]==cluster
+              ss=all_rows(ecs,"list_services","serviceArns",cluster=ca)
+              for i in range(0,len(ss),10):
+                  q=ecs.describe_services(cluster=ca,services=ss[i:i+10])
+                  assert not q.get("failures")
+                  for d in q["services"]:
+                      if any(defn(v).get("taskRoleArn")==role for v in {d["taskDefinition"]}|{k["taskDefinition"] for k in d.get("deployments",[]) if k.get("taskDefinition")}):
+                          assert permitted and d["serviceName"]==worker,"Task role is shared beyond staging worker"
+              ts=all_rows(ecs,"list_tasks","taskArns",cluster=ca,desiredStatus="RUNNING")
+              for i in range(0,len(ts),50):
+                  q=ecs.describe_tasks(cluster=ca,tasks=ts[i:i+50])
+                  assert not q.get("failures")
+                  for t in q["tasks"]:
+                      if defn(t["taskDefinitionArn"]).get("taskRoleArn")==role:
+                          assert permitted and t["group"]=="service:"+worker,"Task role is shared by an unrelated container"
+          config=ssm.get_parameter(Name="/amaris/staging/math-tutor/s3-bucket",WithDecryption=False)["Parameter"]
+          assert config["Type"]=="String" and re.fullmatch(r"amaris-staging-homework-[a-z0-9-]+",config["Value"])
+          b=config["Value"]
+          assert all(s3.get_public_access_block(Bucket=b,ExpectedBucketOwner=acct)["PublicAccessBlockConfiguration"].values())
+          assert not s3.get_bucket_policy_status(Bucket=b,ExpectedBucketOwner=acct)["PolicyStatus"]["IsPublic"]
+          subnet=s["networkConfiguration"]["awsvpcConfiguration"]["subnets"][0]
+          vpc=ec2.describe_subnets(SubnetIds=[subnet])["Subnets"][0]["VpcId"]
+          vpce,=[e["VpcEndpointId"] for e in ec2.describe_vpc_endpoints(Filters=[{"Name":"vpc-id","Values":[vpc]},
+                {"Name":"service-name","Values":["com.amazonaws.eu-north-1.s3"]}])["VpcEndpoints"] if e["State"]=="available"]
+          prefix=f"arn:aws:s3:::{b}/students/math-tutor/v1/"
+          secure={"StringEquals":{"aws:RequestedRegion":region,"aws:SourceVpce":vpce,"s3:ResourceAccount":acct},
+                  "Bool":{"aws:SecureTransport":"true"}}
+          encrypted={"StringEquals":{**secure["StringEquals"],"s3:x-amz-server-side-encryption":"AES256"},"Bool":secure["Bool"]}
+          final={"Version":"2012-10-17","Statement":[
+             {"Sid":"ReadAndDiscardPrivateCorrectionMedia","Effect":"Allow","Action":["s3:GetObject","s3:DeleteObject"],"Resource":prefix+"*","Condition":secure},
+             {"Sid":"SaveEncryptedPrivateCorrectionMedia","Effect":"Allow","Action":"s3:PutObject","Resource":prefix+"*","Condition":encrypted}]}
+          actions=["s3:GetObject","s3:PutObject","s3:DeleteObject"]
+          def decisions(target, tls="true", enc="AES256"):
+              params=[{"ContextKeyName":k,"ContextKeyValues":[v],"ContextKeyType":t} for k,v,t in (
+                   ("aws:RequestedRegion",region,"string"),("aws:SecureTransport",tls,"boolean"),
+                   ("aws:ResourceAccount",acct,"string"),("s3:ResourceAccount",acct,"string"),
+                   ("aws:PrincipalArn",role,"string"),("aws:PrincipalAccount",acct,"string"),
+                   ("aws:SourceVpc",vpc,"string"),("aws:SourceVpce",vpce,"string"),
+                   ("s3:x-amz-server-side-encryption",enc,"string"))]
+              evaluations=iam.simulate_principal_policy(PolicySourceArn=role,ActionNames=actions,ResourceArns=[target],ContextEntries=params)["EvaluationResults"]
+              assert len(evaluations)==3 and all(x.get("OrganizationsDecisionDetail",{}).get("AllowedByOrganizations") is True for x in evaluations)
+              return {x["EvalActionName"]:x["EvalDecision"] for x in evaluations}
+          canary=prefix+"qa-never-created/grade-10/access-check/iam-scope-check"
+          other=f"arn:aws:s3:::{b}/qa-outside-ai-tutor-policy/never-created"
+          baseline_outside=decisions(other)
+          name="AmarisAITutorPrivateStagingRendererOnly"
+          try:
+              prior=iam.get_role_policy(RoleName=rn,PolicyName=name)["PolicyDocument"]
+              assert prior==final
+          except iam.exceptions.NoSuchEntityException:
+              prior=None
+          assert set(decisions(canary).values()) <= ({"allowed"} if prior else {"implicitDeny"}),"Refuse to modify an explicit deny"
+          written=False
+          try:
+              if prior is None:
+                  iam.put_role_policy(RoleName=rn,PolicyName=name,PolicyDocument=json.dumps(final))
+                  written=True
+              for _ in range(15):
+                  if set(decisions(canary).values())=={"allowed"}:break
+                  time.sleep(4)
+              else:raise RuntimeError("Narrow worker policy was not verified")
+              assert decisions(other)==baseline_outside
+              assert decisions(canary,tls="false")["s3:PutObject"]!="allowed"
+              assert decisions(canary,enc="aws:kms")["s3:PutObject"]!="allowed"
+              assert iam.get_role_policy(RoleName=rn,PolicyName=name)["PolicyDocument"]==final
+          except (Exception,KeyboardInterrupt) as exc:
+              if written:iam.delete_role_policy(RoleName=rn,PolicyName=name)
+              code=exc.response["Error"]["Code"] if isinstance(exc,ClientError) else type(exc).__name__
+              print("WORKER_STORAGE_POLICY_NOT_VERIFIED",code,"rolled_back_if_new",written)
+              raise SystemExit(1) from None
+          print("PRIVATE_WORKER_ROLE_SCOPE_VERIFIED_GET_PUT_DELETE",written)
+          print("AWS_ORGANIZATIONS_BUCKET_POLICY_STAGING_SERVICES_AND_PUBLIC_ACCESS_UNCHANGED")
+          PY
