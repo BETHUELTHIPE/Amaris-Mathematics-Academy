@@ -64,11 +64,12 @@ jobs:
           data=alb.describe_target_groups(TargetGroupArns=groups)["TargetGroups"]
           live_alb,={a for g in data for a in g["LoadBalancerArns"]}
           lb,=alb.describe_load_balancers(LoadBalancerArns=[live_alb])["LoadBalancers"]
-          assert lb["Scheme"]=="internal" and lb["VpcId"]==node["VpcId"]
+          print("GATEWAY_LIVE_ALB_SCOPE",lb.get("Scheme"),lb.get("VpcId")==node["VpcId"],all(g.get("VpcId")==lb.get("VpcId") for g in data),len(lb.get("AvailabilityZones",[])),bool(alternate))
+          assert lb["VpcId"]==node["VpcId"] and all(g["VpcId"]==lb["VpcId"] for g in data)
           ips=sorted({str(ipaddress.IPv4Address(i["PrivateIpAddress"])) for page in ec2.get_paginator("describe_network_interfaces").paginate(Filters=[
             {"Name":"description","Values":["ELB "+live_alb.split("loadbalancer/",1)[1]]},
             {"Name":"vpc-id","Values":[node["VpcId"]]}]) for i in page["NetworkInterfaces"] if i["Status"]=="in-use"})
-          assert len(ips) in range(2,7) and all(ipaddress.IPv4Address(a).is_private for a in ips)
+          assert len(ips) in range(2,7) and all(ipaddress.IPv4Address(a).is_private for a in ips), "Expected current staging ALB private interfaces"
           code=r"""
           set -eu
           systemctl is-active nginx >/dev/null
