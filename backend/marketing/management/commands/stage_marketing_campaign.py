@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from botocore.exceptions import ClientError
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from content.models import Announcement, AnnouncementMedia
@@ -101,10 +101,8 @@ THEMES = (
 )
 
 
-def _eligible_briefs(day, reusable_id, *, lock=False):
+def _eligible_briefs(day, reusable_id):
     brief_query = CampaignBrief.objects.filter(reviewed_at__isnull=False, allow_staging_schedule=True)
-    if lock:
-        brief_query = brief_query.select_for_update()
     dated = list(brief_query.filter(campaign_date=day)[:2])
     if dated or reusable_id is None:
         return dated, False
@@ -150,7 +148,10 @@ def stage(slot, storage, reusable_id=None, anchor=None):
         key = f"{storage.PREFIX}{hashlib.sha256(body).hexdigest()}.mp4"
         _upload(storage, body, key)
     with transaction.atomic():
-        locked, still_reused = _eligible_briefs(day, reusable_id, lock=True)
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [28117191, day.toordinal()])
+        locked, still_reused = _eligible_briefs(day, reusable_id)
         if StagedCampaign.objects.filter(slot=day).exists():
             return "already scheduled"
         if (len(locked) != 1 or locked[0].pk != brief.pk or locked[0].reviewed_at != brief.reviewed_at

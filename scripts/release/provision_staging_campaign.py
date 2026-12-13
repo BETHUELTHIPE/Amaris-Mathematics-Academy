@@ -26,9 +26,9 @@ def call(*cmd, missing=False, timeout=90):
     if result.returncode:
         err = result.stderr
         for name in ("AccessDenied", "UnauthorizedOperation", "NoSuchEntity", "ResourceNotFound",
-                     "RepositoryNotFound", "ImageNotFound", "ValidationError", "Waiter"):
+                     "RepositoryNotFound", "ImageNotFound", "ValidationError", "InvalidResourceId", "Waiter"):
             if name in err:
-                if missing and name in ("ResourceNotFound", "RepositoryNotFound", "ImageNotFound", "ValidationError"):
+                if missing and name in ("ResourceNotFound", "RepositoryNotFound", "ImageNotFound", "ValidationError", "InvalidResourceId"):
                     return None
                 raise ReleaseError(f"{' '.join(cmd[:3])}: {name}") from None
         raise ReleaseError(f"{' '.join(cmd[:3])}: command failed") from None
@@ -63,6 +63,13 @@ def source():
 
 def database_reference(secrets):
     ref = os.getenv("AMARIS_CAMPAIGN_DB_SECRET_ARN") or secrets.get("DATABASE_URL")
+    if not ref:
+        parameter = "/amaris/staging/campaign/database-url"
+        tags = aws("ssm", "list-tags-for-resource", "--resource-type", "Parameter",
+                   "--resource-id", parameter, missing=True)
+        if any(t["Key"] == "CampaignDatabaseVerified" and t["Value"] == "true"
+               for t in (tags or {}).get("TagList", [])):
+            ref = f"arn:aws:ssm:eu-north-1:{ACCOUNT}:parameter{parameter}"
     if not ref:
         raise ReleaseError(
             "The web task uses a bundled runtime secret; a standalone encrypted staging DATABASE_URL "
