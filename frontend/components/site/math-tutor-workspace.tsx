@@ -117,7 +117,6 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
     const question = String(form.get("question") || "").trim();
     const referenceSubject = String(form.get("reference_subject") || "");
     if (!grade || !topic.trim()) { setError("Choose the grade and enter a topic."); return; }
-    if (!selectedFile && !source && !question) { setError("Type a question or choose your work first."); return; }
     const controller = new AbortController();
     action.current = controller;
     attempt.current = null; setCanRetry(false);
@@ -134,7 +133,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         setSource(asset);
         setArchive(old => [asset!, ...old.filter(item => item.id !== asset!.id)]);
       }
-      setNotice("Reading your question and checking the solution…");
+      setNotice("Retrieving approved curriculum materials and preparing your explanation…");
       const response = await fetch("/dashboard/ai-math-tutor/solve", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, grade, topic: topic.trim(), ...(asset ? { asset: asset.id } : {}),
@@ -240,7 +239,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   const pdf = source ? source.mime === "application/pdf" : file?.name.toLowerCase().endsWith(".pdf");
   return <div ref={workspace} className="space-y-5">
     <section className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-input">
-      <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">01 · Your question</p>
+      <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">01 · Choose what to learn</p>
       <h2 id="math-input" className="mt-2 text-2xl font-bold text-[#0b2347]">What are you working on?</h2>
       <form onSubmit={solve} className="mt-4 space-y-4">
         <fieldset disabled={Boolean(busy)} className="space-y-4">
@@ -273,7 +272,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
                 <option value="af">Afrikaans</option>
               </select>
             </label>
-            <p className="text-sm text-[#455775] sm:col-span-2">The tutor requires approved curriculum references before answering.</p>
+            <p className="text-sm text-[#455775] sm:col-span-2">Choose your grade and topic. The tutor uses only approved curriculum material from private AWS S3. A question or upload is optional.</p>
           </div>}
           {archive.some(item => item.kind === "source") && <label className="block font-semibold">Use work from my private library
             <select value={source?.id ?? ""} className={input} onChange={event => {
@@ -286,7 +285,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
                 <option value={item.id} key={item.id}>{item.topic} · {new Date(item.created_at).toLocaleDateString("en-ZA")}</option>)}
             </select>
           </label>}
-          <label className="block font-semibold">Question or instructions
+          <label className="block font-semibold">Question or instructions (optional)
             <textarea name="question" maxLength={1400} rows={4} className={input} placeholder="Example: On page 12, explain where I went wrong in question 4." />
           </label>
           <label className="block font-semibold">Upload handwritten work, a photo or a PDF
@@ -298,7 +297,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
             <label className="font-semibold">Last page<input type="number" name="page_to" min={1} max={2000} placeholder="Up to six pages" className={input} /></label>
           </div>}
           <p className="text-xs leading-5 text-[#455775]">Send only work you have permission to share. Cover names, learner numbers, and identifying details. Selected pages or the image are sent to an AI provider to answer the question.</p>
-          <button className={button} type="submit">Solve step by step</button>
+          <button className={button} type="submit">Teach or solve step by step</button>
         </fieldset>
       </form>
     </section>
