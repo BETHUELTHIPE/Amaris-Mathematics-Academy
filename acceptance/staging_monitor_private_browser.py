@@ -84,7 +84,22 @@ with sync_playwright() as p:
         ctx=b.new_context(viewport=viewport)
         page=ctx.new_page()
         login(page,"AMARIS_MONITOR_ADMIN_USER","AMARIS_MONITOR_ADMIN_PASSWORD")
-        assert hit(page,ROOT)[0]==200
+        assert hit(page,"/admin/")[0]==200
+        expect(page.get_by_role("heading",name="Admin workspace",exact=True)).to_be_visible()
+        from urllib.parse import urljoin
+        css=page.locator('link[rel="stylesheet"][href*="admin-workspace"]').first
+        href=css.get_attribute("href")
+        assert href and same_origin(urljoin(BASE,href)).startswith("/static/content/admin-workspace")
+        assert page.evaluate("""async href => (await fetch(href,{credentials:'same-origin'})).ok""",href)
+        with page.expect_navigation(wait_until="domcontentloaded",timeout=12000):
+            page.locator("a.ama-hero-action").filter(has_text="Operations monitoring").click()
+        expect(page.get_by_role("heading",name="Operations monitoring",exact=True)).to_be_visible()
+        launch_nav=page.evaluate("""() => {
+            const n=performance.getEntriesByType('navigation')[0];
+            return {ttfbMs:Math.round(n.responseStart-n.startTime),
+                    domContentLoadedMs:Math.round(n.domContentLoadedEventEnd-n.startTime)};
+        }""")
+        print("STAGE_BROWSER_GATE_CHECKPOINT redesign-launchpad-navigation",json.dumps(launch_nav,sort_keys=True),flush=True)
         for label,path in PATHS.items():
             if label not in {"Grafana","Prometheus","Flower"}:
                 continue
@@ -109,6 +124,11 @@ with sync_playwright() as p:
             elif label=="Airflow charts":
                 expect(page.get_by_role("heading",name="Workflow execution",exact=True)).to_be_visible()
                 expect(page.get_by_role("region",name="Airflow execution results")).to_be_visible()
+            load_event=page.evaluate("""() => {
+                const n=performance.getEntriesByType('navigation')[0];
+                return Math.round(n.domContentLoadedEventEnd-n.startTime);
+            }""")
+            print("STAGE_BROWSER_GATE_CHECKPOINT native-console-navigation-ms",label,load_event,flush=True)
             if label=="Grafana":
                 proof=api(page,ROOT+"grafana/api/dashboards/uid/amaris-stage-fresh")
                 assert proof.status==200 and any(v.get("title")=="Live Django replicas" for v in proof.json()["dashboard"]["panels"])
@@ -241,7 +261,7 @@ with sync_playwright() as p:
                 expect(page.locator("#af-panel")).to_be_visible()
                 expect(page.get_by_role("heading",name="Workflow execution",exact=True)).to_be_visible()
             results[label]=duration
-        print(json.dumps({"private_shadow_signed_in":True,"width":viewport["width"],"native_routes_domcontentloaded_ms":results,
+        print(json.dumps({"private_shadow_signed_in":True,"width":viewport["width"],"console_verification_and_tracker_navigation_ms":results,
           "django_staff_denied":True,"anonymous_denied":True,"native_airflow_viewer_logged_in":True},sort_keys=True))
         ctx.close()
     b.close()
