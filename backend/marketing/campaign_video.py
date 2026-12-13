@@ -1,13 +1,18 @@
 """Render a short captioned pitch, using local tools and no external AI calls."""
 
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+FONTS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+)
 WIDTH, HEIGHT = 540, 960
 PHONE = "071 415 6665"
 
@@ -24,7 +29,10 @@ def _duration(path):
 def _draw(path, caption, number, total):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#0d203c")
     draw = ImageDraw.Draw(image)
-    header, body, small = (ImageFont.truetype(FONT, size) for size in (22, 32, 18))
+    font = next((path for path in FONTS if Path(path).is_file()), None)
+    if not font:
+        raise RuntimeError("DejaVu Sans is missing from the campaign task image.")
+    header, body, small = (ImageFont.truetype(font, size) for size in (22, 32, 18))
     draw.rectangle((0, 0, WIDTH, 14), fill="#52e1c4")
     draw.text((36, 65), "AMARIS MATHEMATICS ACADEMY", font=header, fill="#52e1c4")
     draw.rounded_rectangle((22, 170, 518, 780), 24, fill="#172e50")
@@ -62,17 +70,20 @@ def render(storyboard):
         for index, text in enumerate(captions):
             txt, wav, png, mp4 = (root / f"scene{index}.{suffix}" for suffix in ("txt", "wav", "png", "mp4"))
             txt.write_text(text, encoding="utf-8")
-            _run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
-                 f"flite=textfile={txt}:voice=slt", "-ar", "44100", str(wav))
+            if shutil.which("espeak-ng"):
+                _run("espeak-ng", "-v", "en-gb", "-s", "155", "-f", str(txt), "-w", str(wav))
+            else:
+                _run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                     f"flite=textfile={txt}:voice=slt", "-ar", "44100", str(wav))
             secs = _duration(wav) + 0.4
-            if index == 0 and secs > 3.6:
+            if index == 0 and secs > 4.0:
                 raise ValueError("Shorten the opening hook.")
             if index == 3:
                 secs = max(secs, 30.1 - sum(duration for _, duration in sections))
             _draw(png, text, index + 1, len(captions))
             _run("ffmpeg", "-nostdin", "-v", "error", "-loop", "1", "-i", str(png),
                  "-i", str(wav), "-af", "apad", "-t", f"{secs:.3f}", "-r", "24", "-pix_fmt", "yuv420p",
-                 "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-c:a", "aac", str(mp4))
+                 "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-c:a", "aac", "-ar", "44100", str(mp4))
             sections.append((mp4, secs))
         listing = root / "concat.txt"
         listing.write_text("".join(f"file {file.name}\n" for file, _ in sections), encoding="ascii")

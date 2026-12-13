@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import sys
+import traceback
 import tempfile
 from pathlib import Path
 from urllib.parse import quote
@@ -160,5 +161,6 @@ if __name__ == "__main__":
     except BaseException as error:
         # Do not put DSNs, secret material, SQL arguments, or provider exception text in SSM logs.
         detail = str(error) if isinstance(error, RuntimeError) and re.fullmatch(r"[A-Za-z]+", str(error)) else ""
-        print(f"CAMPAIGN_DB_BLOCKED {type(error).__name__} {getattr(error,'sqlstate','') or ''} {detail}", flush=True)
+        line = next((str(f.lineno) for f in reversed(traceback.extract_tb(error.__traceback__)) if f.filename == "<stdin>"), "")
+        print(f"CAMPAIGN_DB_BLOCKED {type(error).__name__} {getattr(error,'sqlstate','') or ''} {line} {detail}", flush=True)
         raise SystemExit(1) from None

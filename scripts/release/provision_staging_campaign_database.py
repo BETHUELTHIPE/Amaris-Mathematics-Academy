@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+import traceback
 from pathlib import Path
 
 import boto3
@@ -149,5 +150,6 @@ if __name__ == "__main__":
         raise SystemExit(1) from None
     except BaseException as err:
         message = str(err) if isinstance(err, RuntimeError) and re.fullmatch(r"STAGING_DATABASE_[A-Za-z0-9_ ]+", str(err)) else ""
-        print("STAGING_CAMPAIGN_DB_BLOCKER", type(err).__name__, getattr(err, "sqlstate", "") or "", message, flush=True)
+        frames = " ".join(f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(err.__traceback__) if Path(frame.filename).name == Path(__file__).name)
+        print("STAGING_CAMPAIGN_DB_BLOCKER", type(err).__name__, getattr(err, "sqlstate", "") or "", frames, message, flush=True)
         raise SystemExit(1) from None

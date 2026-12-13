@@ -1,9 +1,18 @@
 ARG STAGING_BACKEND_IMAGE
 FROM ${STAGING_BACKEND_IMAGE}
 USER root
-RUN apt-get update && apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core \
-    && rm -rf /var/lib/apt/lists/* \
-    && ffmpeg -hide_banner -filters 2>/dev/null | grep -w flite
+RUN set -eu; \
+    if command -v apk >/dev/null; then \
+      apk add --no-cache ffmpeg font-dejavu espeak-ng; \
+    elif command -v apt-get >/dev/null; then \
+      apt-get update; \
+      apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core espeak-ng; \
+      rm -rf /var/lib/apt/lists/*; \
+    else \
+      echo "This staging image has no supported package manager" >&2; exit 1; \
+    fi; \
+    ffmpeg -hide_banner -encoders 2>/dev/null | grep -w libx264; \
+    command -v espeak-ng
 COPY --chown=amaris:amaris backend/marketing /app/marketing
 USER amaris
 ENTRYPOINT ["python", "/app/marketing/task_entrypoint.py"]

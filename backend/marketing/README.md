@@ -34,7 +34,7 @@ it is not auto-imported at deployment. Run `python manage.py test marketing` for
   and `AMARIS_CAMPAIGN_STAGING_BUCKET`. Set `AMARIS_CAMPAIGN_TARGET=aws-ecs-staging`.
   The command checks ECS metadata, DB project, and the AWS-only media adapter before writing.
   Do not use production credentials. The task needs scope-limited S3 PutObject/GetObject.
-- The task image needs stock FFmpeg/FFprobe with libflite, libx264 and AAC, plus DejaVu Sans.
+- The task image needs FFmpeg/FFprobe with libx264 and AAC, eSpeak NG (or FFmpeg with libflite), plus DejaVu Sans.
   Use the verified staging backend image as its base, preserving the AWS announcement adapter.
   Apply marketing migration 0003 on staging before enabling the schedule. Test a disposable
   reviewed staging brief, both browser sizes and both replicas, no early access, duplicate
