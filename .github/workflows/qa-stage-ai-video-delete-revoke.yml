@@ -1,0 +1,330 @@
+name: Revoke AI Tutor student video deletion from AWS staging
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-video-delete-revoke.yml]
+permissions: {}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Remove the withdrawn staging IAM grant and confirm deletion is denied
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          CLIP = 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOSbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAr10cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAKAAAABaAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAQAAABAAAAAAI1bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAQABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAB4G1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAaBzdGJsAAAAwHN0c2QAAAAAAAAAAQAAALBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAKAAWgBIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANmF2Y0MBZAAK/+EAGWdkAAqs2UKN+TARAAADAAEAAAMAEA8SJZYBAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAGpgAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAgAAAgAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAABIY3R0cwAAAAAAAAAHAAAAAQAAEAAAAAABAAAoAAAAAAEAABAAAAAAAQAAAAAAAAABAAAIAAAAAAEAACAAAAAAAgAACAAAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAgAAAABAAAANHN0c3oAAAAAAAAAAAAAAAgAAALqAAAAEAAAAA0AAAANAAAADQAAABYAAAAPAAAADQAAABRzdGNvAAAAAAAAAAEAAAPCAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMwAAAAhmcmVlAAADW21kYXQAAAKtBgX//6ncRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY0IHIzMTA4IDMxZTE5ZjkgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDIzIC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MSByZWY9MyBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTEzIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS0yIHRocmVhZHM9MyBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49OCBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAADVliIQAEf/+5+P8Cm18xHE6dhj699bXcqLo14dXGIU8gurtjqjfh3cMtTgUH12BEgAF7Br68QAAAAxBmiRsQQ/+qlUAPGAAAAAJQZ5CeIf/AElBAAAACQGeYXRDvwBoQAAAAAkBnmNqQ78AaEEAAAASQZpnSahBaJlMCHf//qmWAOaBAAAAC0GehUURLDv/AGhBAAAACQGepmpDvwBoQQ=='
+          import os
+          import re
+          import shlex
+          import time
+          
+          import boto3
+          
+          ACCOUNT = "110156539003"
+          REGION = "eu-north-1"
+          CLUSTER = "amaris-ecs-staging"
+          SERVICE = "amaris-web-staging-stateless"
+          
+          def client(service):
+              return boto3.client(service, region_name=REGION)
+          
+          assert client("sts").get_caller_identity()["Account"] == ACCOUNT
+          ecs, ssm, admin = client("ecs"), client("ssm"), client("s3")
+          param = ssm.get_parameter(Name="/amaris/staging/math-tutor/s3-bucket", WithDecryption=False)["Parameter"]
+          assert param["Type"] == "String" and re.fullmatch(r"amaris-staging-homework-[a-z0-9-]+", param["Value"])
+          bucket = param["Value"]
+          bucket_args = dict(Bucket=bucket, ExpectedBucketOwner=ACCOUNT)
+          assert all(admin.get_public_access_block(**bucket_args)["PublicAccessBlockConfiguration"].values())
+          assert admin.get_bucket_policy_status(**bucket_args)["PolicyStatus"]["IsPublic"] is False
+          assert admin.get_bucket_versioning(**bucket_args)["Status"] == "Enabled"
+          
+          def versions(key):
+              assert re.fullmatch(r"students/math-tutor/v1/(?:lessons/)?qa-never-created/grade-10/access-check/delete-[0-9]+-[0-9]+-web[12]", key)
+              data = admin.list_object_versions(**bucket_args, Prefix=key, MaxKeys=20)
+              assert not data.get("IsTruncated")
+              return {group: [e["VersionId"] for e in data.get(group, []) if e["Key"] == key]
+                      for group in ("Versions", "DeleteMarkers")}
+          
+          def snapshot():
+              cfg, = ecs.describe_services(cluster=CLUSTER, services=[SERVICE])["services"]
+              assert cfg["status"] == "ACTIVE" and (cfg["runningCount"], cfg["desiredCount"], cfg["pendingCount"]) == (2, 2, 0)
+              ids = sorted(ecs.list_tasks(cluster=CLUSTER, serviceName=SERVICE, desiredStatus="RUNNING")["taskArns"])
+              assert len(ids) == 2
+              return cfg["taskDefinition"], ids
+          
+          revision, tasks = snapshot()
+          cfg = ecs.describe_task_definition(taskDefinition=revision)["taskDefinition"]
+          assert cfg["taskRoleArn"].startswith(f"arn:aws:iam::{ACCOUNT}:role/") and "staging" in cfg["taskRoleArn"].lower()
+          import json
+          
+          def rows(api, key, **kwargs):
+              for page in ecs.get_paginator(api).paginate(**kwargs):
+                  yield from page[key]
+          
+          iam, ec2 = client("iam"), client("ec2")
+          live, = ecs.describe_services(cluster=CLUSTER, services=[SERVICE])["services"]
+          role = cfg["taskRoleArn"]
+          rn = role.rsplit("/", 1)[-1]
+          assert cfg["executionRoleArn"] != role and "prod" not in rn.lower()
+          identity = iam.get_role(RoleName=rn)["Role"]
+          assert identity["Arn"] == role and not identity.get("PermissionsBoundary")
+          trust = identity["AssumeRolePolicyDocument"]["Statement"]
+          assert trust and all(s.get("Principal") == {"Service": "ecs-tasks.amazonaws.com"} for s in trust)
+          defs = {revision: cfg}
+          def role_for(task_revision):
+              if task_revision not in defs:
+                  defs[task_revision] = ecs.describe_task_definition(taskDefinition=task_revision)["taskDefinition"]
+              return defs[task_revision].get("taskRoleArn")
+          
+          for cluster_arn in rows("list_clusters", "clusterArns"):
+              names = list(rows("list_services", "serviceArns", cluster=cluster_arn))
+              for j in range(0, len(names), 10):
+                  response = ecs.describe_services(cluster=cluster_arn, services=names[j:j+10])
+                  assert not response.get("failures")
+                  for service in response["services"]:
+                      revisions = {service["taskDefinition"]} | {x["taskDefinition"] for x in service["deployments"]}
+                      if any(role_for(rev) == role for rev in revisions):
+                          assert cluster_arn.rsplit("/", 1)[-1] == CLUSTER and service["serviceName"] == SERVICE
+              running = list(rows("list_tasks", "taskArns", cluster=cluster_arn, desiredStatus="RUNNING"))
+              for j in range(0, len(running), 50):
+                  response = ecs.describe_tasks(cluster=cluster_arn, tasks=running[j:j+50])
+                  assert not response.get("failures")
+                  for task in response.get("tasks", []):
+                      if role_for(task["taskDefinitionArn"]) == role:
+                          assert cluster_arn.rsplit("/", 1)[-1] == CLUSTER and task["taskArn"] in tasks
+          
+          subnets = live["networkConfiguration"]["awsvpcConfiguration"]["subnets"]
+          vpc, = {x["VpcId"] for x in ec2.describe_subnets(SubnetIds=subnets)["Subnets"]}
+          endpoint, = [x["VpcEndpointId"] for x in ec2.describe_vpc_endpoints(Filters=[
+              {"Name": "vpc-id", "Values": [vpc]}, {"Name": "service-name", "Values": [f"com.amazonaws.{REGION}.s3"]},
+          ])["VpcEndpoints"] if x["State"] == "available" and x["VpcEndpointType"] == "Gateway"]
+          
+          PREFIX = "students/math-tutor/v1/"
+          VIDEOS = PREFIX + "lessons/"
+          name = "AmarisAITutorStagingLessonCurrentDeleteOnly"
+          policy = {"Version": "2012-10-17", "Statement": [{
+              "Sid": "DeleteCurrentAITutorVideoOnly", "Effect": "Allow", "Action": "s3:DeleteObject",
+              "Resource": f"arn:aws:s3:::{bucket}/{VIDEOS}*",
+              "Condition": {"Bool": {"aws:SecureTransport": "true"}, "StringEquals": {
+                  "aws:RequestedRegion": REGION, "aws:SourceVpce": endpoint, "s3:ResourceAccount": ACCOUNT,
+              }},
+          }]}
+          
+          def evaluate(key, action="s3:DeleteObject", tls="true", endp=endpoint):
+              ctx = [{"ContextKeyName": k, "ContextKeyValues": [value], "ContextKeyType": kind} for k, value, kind in (
+                  ("aws:PrincipalArn", role, "string"), ("aws:PrincipalAccount", ACCOUNT, "string"),
+                  ("aws:ResourceAccount", ACCOUNT, "string"), ("s3:ResourceAccount", ACCOUNT, "string"),
+                  ("aws:SourceVpc", vpc, "string"), ("aws:SourceVpce", endp, "string"),
+                  ("aws:RequestedRegion", REGION, "string"), ("aws:SecureTransport", tls, "boolean"),
+              )]
+              entry, = iam.simulate_principal_policy(PolicySourceArn=role, ActionNames=[action],
+                          ResourceArns=[f"arn:aws:s3:::{bucket}/{key}"], ContextEntries=ctx)["EvaluationResults"]
+              return entry["EvalDecision"]
+          
+          video_key = VIDEOS + "qa-never-created/grade-10/access-check/permission-scope"
+          original_key = PREFIX + "qa-never-created/grade-10/access-check/permission-scope"
+          try:
+              previous = iam.get_role_policy(RoleName=rn, PolicyName=name)["PolicyDocument"]
+              assert previous == policy
+          except iam.exceptions.NoSuchEntityException:
+              previous = None
+          if previous is not None:
+              iam.delete_role_policy(RoleName=rn, PolicyName=name)
+              print("WITHDRAWN_STAGING_VIDEO_DELETE_POLICY_REMOVED")
+          else:
+              print("WITHDRAWN_STAGING_VIDEO_DELETE_POLICY_ALREADY_ABSENT")
+          for _ in range(20):
+              if evaluate(video_key) != "allowed":
+                  break
+              time.sleep(4)
+          else:
+              raise RuntimeError("Staging video delete access is still allowed")
+          try:
+              iam.get_role_policy(RoleName=rn, PolicyName=name)
+          except iam.exceptions.NoSuchEntityException:
+              pass
+          else:
+              raise RuntimeError("Withdrawn policy is still attached")
+          assert evaluate(original_key) != "allowed"
+          assert evaluate(video_key, action="s3:DeleteObjectVersion") != "allowed"
+          assert snapshot() == (revision, tasks)
+          print("STAGING_ROLE_SIMULATION_DENIES_VIDEO_ORIGINAL_AND_VERSION_DELETE")
+          # IAM evaluation can see revocation before all S3 endpoints. Allow propagation
+          # before probing only the disposable objects on the running staging task roles.
+          time.sleep(36)
+          run_id, attempt = (os.environ[k] for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+          assert run_id.isdecimal() and attempt.isdecimal()
+          probes = {}
+          script = r"""
+          set -eu
+          docker exec -i __RUNTIME__ python - <<'S3'
+          import base64
+          import hashlib
+          import time
+          import boto3
+          from botocore import UNSIGNED
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          session = boto3.Session()
+          assert session.get_credentials().method == "container-role"
+          s3 = session.client("s3", region_name="eu-north-1",
+                              config=Config(connect_timeout=4, read_timeout=10, retries={"max_attempts": 0}))
+          obj = {"Bucket": __BUCKET__, "Key": __KEY__, "ExpectedBucketOwner": __ACCOUNT__}
+          video = base64.b64decode(__CLIP__, validate=True)
+          assert video[4:8] == b"ftyp" and b"mdat" in video
+          stored = s3.put_object(**obj, Body=video, ContentType="video/mp4", ServerSideEncryption="AES256",
+                                 CacheControl="private, no-store", IfNoneMatch="*")
+          assert stored.get("VersionId") and stored.get("ServerSideEncryption") == "AES256"
+          get = s3.get_object(**obj)
+          try:
+              assert hashlib.sha256(get["Body"].read()).digest() == hashlib.sha256(video).digest()
+          finally:
+              get["Body"].close()
+          part = s3.get_object(**obj, Range="bytes=0-15")
+          try:
+              assert part["ResponseMetadata"]["HTTPStatusCode"] == 206 and part["Body"].read() == video[:16]
+          finally:
+              part["Body"].close()
+          anon = session.client("s3", region_name="eu-north-1", config=Config(signature_version=UNSIGNED,
+                                connect_timeout=4, read_timeout=8, retries={"max_attempts": 0}))
+          try:
+              anon.head_object(Bucket=obj["Bucket"], Key=obj["Key"])
+          except ClientError as exc:
+              assert exc.response["ResponseMetadata"]["HTTPStatusCode"] in (401, 403)
+          else:
+              raise AssertionError("Unsigned access was not denied")
+          expected_video = False
+          last = None
+          for attempt in range(16 if expected_video else 1):
+              try:
+                  deleted = s3.delete_object(**obj)
+                  last = None
+                  break
+              except ClientError as exc:
+                  if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 403:
+                      raise
+                  last = exc
+                  if not expected_video or attempt == 15:
+                      break
+                  time.sleep(6)
+          if last:
+              message = last.response["Error"].get("Message", "").lower()
+              matches = [key for key in ("identity-based policy", "vpc endpoint policy", "service control policy",
+                                         "resource-based policy", "permissions boundary", "explicit deny") if key in message]
+              print("DELETE_DENIAL_CATEGORY", matches if matches else "GENERIC")
+              print("S3_DELETE_VERIFY ROLE_DENIED")
+          else:
+              assert deleted.get("DeleteMarker") is True and deleted.get("VersionId")
+              try:
+                  s3.get_object(**obj, Range="bytes=0-15")
+              except ClientError as exc:
+                  assert exc.response["ResponseMetadata"]["HTTPStatusCode"] == 404
+                  assert exc.response["Error"]["Code"] in ("NoSuchKey", "404")
+              else:
+                  raise AssertionError("Deleted video could still be read")
+              print("S3_DELETE_VERIFY DELETE_MARKER_AND_NO_CURRENT_PLAYBACK")
+          S3
+          """
+          checked = {}
+          try:
+              for index, task in enumerate(sorted(ecs.describe_tasks(cluster=CLUSTER, tasks=tasks)["tasks"],
+                                                  key=lambda x: x["taskArn"]), 1):
+                  assert task["lastStatus"] == "RUNNING" and task["taskDefinitionArn"] == revision
+                  assert task["group"] == "service:" + SERVICE
+                  runtime, = [c["runtimeId"] for c in task["containers"] if c["name"] == "backend" and c["lastStatus"] == "RUNNING"]
+                  assert re.fullmatch(r"[0-9a-f]{64}", runtime)
+                  node, = ecs.describe_container_instances(cluster=CLUSTER,
+                               containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+                  assert node["status"] == "ACTIVE" and node["agentConnected"]
+                  for label, namespace in (("VIDEO", VIDEOS), ("ORIGINAL", PREFIX)):
+                      key = f"{namespace}qa-never-created/grade-10/access-check/delete-{run_id}-{attempt}-web{index}"
+                      assert not any(versions(key).values())
+                      # Prove the existing operator can clean only this disposable versioned key.
+                      admin.delete_object(**bucket_args, Key=key, VersionId="null")
+                      assert not any(versions(key).values())
+                      command = __import__("textwrap").dedent(script)
+                      for placeholder, value in {"__RUNTIME__": shlex.quote(runtime), "__BUCKET__": repr(bucket),
+                                                 "__KEY__": repr(key), "__ACCOUNT__": repr(ACCOUNT), "__CLIP__": repr(CLIP)}.items():
+                          command = command.replace(placeholder, value)
+                      iid = node["ec2InstanceId"]
+                      sent = ssm.send_command(InstanceIds=[iid], DocumentName="AWS-RunShellScript", TimeoutSeconds=155,
+                                              Parameters={"commands": [command], "executionTimeout": ["140"]},
+                                              Comment="Amaris staging-only disposable video storage deletion check")["Command"]["CommandId"]
+                      probes[(index, label)] = (sent, iid, key)
+          
+              for _ in range(68):
+                  for index, (sent, iid, key) in probes.items():
+                      if index in checked:
+                          continue
+                      try:
+                          result = ssm.get_command_invocation(CommandId=sent, InstanceId=iid)
+                      except ssm.exceptions.InvocationDoesNotExist:
+                          continue
+                      state = result["Status"]
+                      if state not in {"Success", "Cancelled", "TimedOut", "Failed", "Cancelling", "DeliveryTimedOut", "Undeliverable", "Terminated"}:
+                          continue
+                      if state == "Cancelling":
+                          continue
+                      out = [line.split()[-1] for line in result.get("StandardOutputContent", "").splitlines()
+                             if re.fullmatch(r"S3_DELETE_VERIFY [A-Z_]+", line)]
+                      outcome = out[0] if state == "Success" and len(out) == 1 else "PROBE_UNVERIFIED"
+                      actual = versions(key)
+                      if outcome == "DELETE_MARKER_AND_NO_CURRENT_PLAYBACK":
+                          assert len(actual["Versions"]) == len(actual["DeleteMarkers"]) == 1
+                      if outcome == "ROLE_DENIED":
+                          deny = [x.split(" ", 1)[-1] for x in result.get("StandardOutputContent", "").splitlines()
+                                  if x.startswith("DELETE_DENIAL_CATEGORY ")]
+                          print("LIVE_DENIAL_CLASS", *index, deny)
+                          assert len(actual["Versions"]) == 1 and not actual["DeleteMarkers"]
+                      if outcome == "PROBE_UNVERIFIED":
+                          err = result.get("StandardErrorContent", "")
+                          categories = [key for key in ("SyntaxError", "IndentationError", "Parameter validation failed",
+                              "AccessDenied", "NoSuchKey", "AssertionError", "InvalidRequest", "No such container") if key in err]
+                          print("PROBE_DIAGNOSTIC", *index, state, categories)
+                      checked[index] = outcome
+                      print("LIVE_STAGING_WEB_S3_DELETE", *index, outcome)
+                  if len(checked) == len(probes):
+                      break
+                  time.sleep(3)
+          finally:
+              # Wait out the bounded command before cleanup if observation was interrupted.
+              pending = set(probes) - set(checked)
+              if pending:
+                  time.sleep(160)
+              for _, _, key in probes.values():
+                  for versions_in_group in versions(key).values():
+                      for version in versions_in_group:
+                          admin.delete_object(**bucket_args, Key=key, VersionId=version)
+                  assert not any(versions(key).values())
+              print("EXACT_SYNTHETIC_VERSIONS_AND_MARKERS_CLEANED", len(probes))
+              assert snapshot() == (revision, tasks)
+              print("BOTH_STAGING_WEB_TASKS_UNCHANGED_NO_BUCKET_OR_PRODUCTION_CHANGES")
+          assert all(checked.get((i, "VIDEO")) == "ROLE_DENIED"
+                     and checked.get((i, "ORIGINAL")) == "ROLE_DENIED" for i in (1, 2)), checked
+          print("BOTH_STAGING_WEB_TASKS_DENIED_VIDEO_AND_ORIGINAL_DELETE")
+          PY
