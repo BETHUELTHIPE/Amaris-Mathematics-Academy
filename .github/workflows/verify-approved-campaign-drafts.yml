@@ -1,0 +1,85 @@
+name: Verify and prepare three private media drafts on the existing staging replicas
+on:
+  push:
+    branches: [ops/stage-approved-campaign-clips-20261213]
+    paths: [.github/workflows/verify-approved-campaign-drafts.yml]
+permissions: {}
+concurrency: amaris-campaign-staging-drafts
+jobs:
+  private-stage-probe:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify actual private MP4 bytes, draft denial and fortnightly date gate
+        run: |
+          python3 -m pip install -q boto3==1.44.22
+          python3 - <<'PY'
+          import re, time
+          import boto3
+          code="import hashlib\nimport os\nfrom pathlib import Path\nimport sys\nfrom datetime import datetime, timedelta, timezone\nfrom unittest.mock import patch\n\ncandidates=[]\nfor entry in Path('/proc').iterdir():\n    if not entry.name.isdecimal() or int(entry.name)==os.getpid(): continue\n    try:\n        args=(entry/'cmdline').read_bytes().split(b'\\0')\n        if any(b'/gunicorn' in part or b'gunicorn: ' in part for part in args[:4]):\n            env=dict(s.split(b'=',1) for s in (entry/'environ').read_bytes().split(b'\\0') if b'=' in s)\n            candidates.append((int(entry.name),entry,env))\n    except (OSError,PermissionError): pass\n_,proc,env=min(candidates)\nos.environb.clear()\nos.environb.update(env)\nos.chdir(os.readlink(proc/'cwd'))\nos.environ.setdefault('DJANGO_SETTINGS_MODULE','amaris_cms.settings')\nimport boto3\nimport django\nfrom django.conf import settings\ncfg=settings.DATABASES['default']\nref='atyhhjwwxgzeurnwayay'\nassert cfg['ENGINE']=='django.db.backends.postgresql'\nassert cfg['HOST']==f'db.{ref}.supabase.co' or (cfg['HOST'].endswith('.pooler.supabase.com') and cfg['USER'].endswith('.'+ref))\nassert django.get_version()=='5.2.20'\nassert settings.ANNOUNCEMENT_AWS_STORAGE_ENABLED\nbucket='amaris-mathematics-academy-media-stage-110156539003-eu-north-1'\nassert settings.ACADEMY_MEDIA_BUCKET==bucket and settings.ACADEMY_MEDIA_REGION=='eu-north-1'\ndjango.setup()\nfrom django.db import connection, transaction\nfrom django.test import RequestFactory\nfrom django.http import Http404\nfrom content.models import Announcement, AnnouncementMedia\nfrom content.views import AnnouncementViewSet, public_marketing_media\nclips=[\n ('Maths support for your child',\n  'Looking for help with maths? Amaris offers one-to-one online lessons. Register to get started.',\n  '1f0391cd3b26602e57c2b7ec1046a7128e298793c0ec48288d27eefcdfebadd6',619776),\n ('Stuck on a maths topic?',\n  'Bring the topic that is holding you back. Work through it step by step in an online maths lesson. Register to get started.',\n  '1e9b47267d9b7b0909c54454806d04fbb7ea68693a3c2cad97ee77793673ca7d',624339),\n ('Start exam revision with one topic',\n  'Start with one topic you want to practise. Amaris offers one-to-one online maths lessons. Register to get started.',\n  'b387c24eb9addb2512b88cc50d821c24b541124632baef603b33ab5b2294e4aa',653853),\n]\nmode=sys.argv[1]\nassert mode in {'prepare','verify'}\ns3=boto3.client('s3',region_name='eu-north-1')\nreq=RequestFactory().get('/',secure=True,HTTP_HOST='51.20.206.175')\nwith transaction.atomic():\n    if mode=='prepare':\n        with connection.cursor() as cursor:\n            cursor.execute('SELECT pg_advisory_xact_lock(%s)',[7196328501])\n    records=[]\n    for title,copy,sha,size in clips:\n        key='marketing/announcements/aws-v1/'+sha[:32]+'.mp4'\n        obj=s3.get_object(Bucket=bucket,Key=key,ExpectedBucketOwner='110156539003')\n        with obj['Body'] as body:\n            assert hashlib.sha256(body.read()).hexdigest()==sha\n        assert obj['ContentLength']==size and obj['ServerSideEncryption']=='AES256'\n        keys=AnnouncementMedia.objects.filter(file=key)\n        if not keys.exists():\n            assert mode=='prepare'\n            a=Announcement(title=title,message=copy,link_label='Register',\n                link_url='https://amaris-mathematics-academy.bethuelthipe.chatgpt.site/register',is_published=False)\n            a.full_clean(); a.save()\n            m=AnnouncementMedia(announcement=a,title=title,kind=AnnouncementMedia.Kind.VIDEO,file=key)\n            m.full_clean(); m.save()\n        else:\n            m=keys.get()\n            a=m.announcement\n        assert (m.title,m.kind,a.title,a.message,a.is_published,a.publish_at,a.expires_at)==(title,'video',title,copy,False,None,None)\n        assert not AnnouncementViewSet().get_queryset().filter(pk=a.pk).exists()\n        try:\n            public_marketing_media(req,m.pk)\n        except Http404:\n            pass\n        else:\n            raise AssertionError('draft media route was public')\n        records.append((a,m))\n    if mode=='prepare':\n        # Simulate the real Django time gate transactionally. Never commit a\n        # published/scheduled state or prime a public cache with these clips.\n        start=datetime(2026,12,27,7,tzinfo=timezone.utc)\n        with transaction.atomic():\n            for index,(a,m) in enumerate(records):\n                at=start+timedelta(days=14*index)\n                Announcement.objects.filter(pk=a.pk).update(is_published=True,publish_at=at)\n                with patch('content.views.timezone.now',return_value=at-timedelta(seconds=1)):\n                    assert not AnnouncementViewSet().get_queryset().filter(pk=a.pk).exists()\n                    try: public_marketing_media(req,m.pk)\n                    except Http404: pass\n                    else: raise AssertionError('future clip accessible early')\n                with patch('content.views.timezone.now',return_value=at):\n                    assert AnnouncementViewSet().get_queryset().filter(pk=a.pk).exists()\n                    reply=public_marketing_media(req,m.pk)\n                    assert reply.status_code==302 and reply['Location'].startswith('https://') and 'X-Amz-Signature=' in reply['Location']\n            transaction.set_rollback(True)\nprint('ALL_THREE_EXACT_CLIPS_PRIVATE_STAGING_DRAFTS '+mode)\n"
+          account='110156539003'
+          cluster='amaris-ecs-staging'
+          service='amaris-web-staging-stateless'
+          assert boto3.client('sts').get_caller_identity()['Account']==account
+          ecs=boto3.client('ecs')
+          ssm=boto3.client('ssm')
+          svc,=ecs.describe_services(cluster=cluster,services=[service])['services']
+          assert svc['desiredCount']==svc['runningCount']==2 and svc['pendingCount']==0
+          ids=ecs.list_tasks(cluster=cluster,serviceName=service,desiredStatus='RUNNING')['taskArns']
+          tasks=ecs.describe_tasks(cluster=cluster,tasks=ids)['tasks']
+          assert len(tasks)==2 and len({t['containerInstanceArn'] for t in tasks})==2
+          for t,mode in zip(tasks,('prepare','verify'),strict=True):
+              assert t['taskDefinitionArn']==svc['taskDefinition'] and t['healthStatus']=='HEALTHY'
+              backend,=[c for c in t['containers'] if c['name']=='backend']
+              rid=backend['runtimeId']
+              assert re.fullmatch('[0-9a-f]{64}',rid)
+              assert backend['imageDigest']=='sha256:64295c4c8be7ccb37f334d092cadbf1caf248091ea7e82cfb1b99954c5eadfdf'
+              host,=ecs.describe_container_instances(cluster=cluster,containerInstances=[t['containerInstanceArn']])['containerInstances']
+              assert host['agentConnected']
+              instance=host['ec2InstanceId']
+              shell=f"set -eu\ntimeout --kill-after=2 105 docker exec -i {rid} python - {mode} <<'PROBE'\n{code}\nPROBE"
+              command=ssm.send_command(InstanceIds=[instance],DocumentName='AWS-RunShellScript',TimeoutSeconds=140,
+                       Parameters={'commands':[shell],'executionTimeout':['115']},
+                       Comment='Amaris approved campaign staging draft and private S3 check')['Command']['CommandId']
+              limit=time.monotonic()+145
+              while time.monotonic()<limit:
+                  try:
+                      result=ssm.get_command_invocation(CommandId=command,InstanceId=instance)
+                  except ssm.exceptions.InvocationDoesNotExist:
+                      time.sleep(2)
+                      continue
+                  if result['Status'] in ('Pending','InProgress','Delayed'):
+                      time.sleep(2)
+                      continue
+                  if result['Status']!='Success':
+                      err=result.get('StandardErrorContent','')
+                      print('Result',mode,result['Status'],re.findall(r'line [0-9]+',err),[k for k in ('AssertionError','403','AccessDenied','AttributeError','ImportError','OperationalError','ValidationError','NoSuchKey') if k in err])
+                      raise SystemExit(1)
+                  assert 'ALL_THREE_EXACT_CLIPS_PRIVATE_STAGING_DRAFTS '+mode in result['StandardOutputContent']
+                  print('ALL_THREE_EXACT_CLIPS_PRIVATE_STAGING_DRAFTS',mode,flush=True)
+                  break
+              else:
+                  raise TimeoutError('staging task check timed out')
+          PY
