@@ -1,4 +1,4 @@
-Diagnose the temporary staging HTTPS gateway without changing it
+name: Diagnose the temporary staging HTTPS gateway without changing it
 on:
   push:
     branches: [ops/aws-student-contact-booking-staging-20261211]
