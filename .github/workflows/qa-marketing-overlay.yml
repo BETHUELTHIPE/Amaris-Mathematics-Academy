@@ -1,1 +1,106 @@
-bmFtZTogQnVpbGQgbWFya2V0aW5nIGRyYWZ0cyBvbiB0aGUgZXhhY3QgcnVubmluZyBzdGFnaW5nIGJhY2tlbmQKb246CiAgcHVzaDoKICAgIGJyYW5jaGVzOiBbcWEvc3RhZ2luZy1tYXJrZXRpbmctb3ZlcmxheS0yMDI2MTIxM10KICAgIHBhdGhzOiBbLmdpdGh1Yi93b3JrZmxvd3MvcWEtbWFya2V0aW5nLW92ZXJsYXkueW1sXQpwZXJtaXNzaW9uczoge30KY29uY3VycmVuY3k6CiAgZ3JvdXA6IGFtYXJpcy1zdGFnaW5nLW1hcmtldGluZy1pbWFnZS1idWlsZAogIGNhbmNlbC1pbi1wcm9ncmVzczogZmFsc2UKam9iczoKICBjYW5hcnk6CiAgICBydW5zLW9uOiB1YnVudHUtMjQuMDQtYXJtCiAgICB0aW1lb3V0LW1pbnV0ZXM6IDI0CiAgICBlbnZpcm9ubWVudDoKICAgICAgbmFtZTogc3RhZ2luZwogICAgICBkZXBsb3ltZW50OiBmYWxzZQogICAgcGVybWlzc2lvbnM6IHtpZC10b2tlbjogd3JpdGUsIGNvbnRlbnRzOiByZWFkLCBhY3Rpb25zOiByZWFkfQogICAgZW52OgogICAgICBBV1NfUkVHSU9OOiBldS1ub3J0aC0xCiAgICAgIEFXU19ERUZBVUxUX1JFR0lPTjogZXUtbm9ydGgtMQogICAgICBBV1NfUEFHRVI6ICcnCiAgICAgIEFXU19ST0xFOiAke3sgdmFycy5BV1NfUk9MRV9UT19BU1NVTUUgfHwgc2VjcmV0cy5BV1NfUk9MRV9UT19BU1NVTUUgfX0KICAgIHN0ZXBzOgogICAgICAtIHVzZXM6IGFjdGlvbnMvc2V0dXAtcHl0aG9uQHY1CiAgICAgICAgd2l0aDoKICAgICAgICAgIHB5dGhvbi12ZXJzaW9uOiAnMy4xMycKICAgICAgLSB1c2VzOiBhd3MtYWN0aW9ucy9jb25maWd1cmUtYXdzLWNyZWRlbnRpYWxzQGUxMjUzODI0ZTVjMTBmZjlkZjQ2ODc0ZjgxZWQzZWM5MjllMTljZmQKICAgICAgICBpZjogZW52LkFXU19ST0xFICE9ICcnCiAgICAgICAgd2l0aDoKICAgICAgICAgIHJvbGUtdG8tYXNzdW1lOiAke3sgZW52LkFXU19ST0xFIH19CiAgICAgICAgICBhd3MtcmVnaW9uOiBldS1ub3J0aC0xCiAgICAgICAgICBhbGxvd2VkLWFjY291bnQtaWRzOiAnMTEwMTU2NTM5MDAzJwogICAgICAgICAgbWFzay1hd3MtYWNjb3VudC1pZDogdHJ1ZQogICAgICAtIHVzZXM6IGF3cy1hY3Rpb25zL2NvbmZpZ3VyZS1hd3MtY3JlZGVudGlhbHNAZTEyNTM4MjRlNWMxMGZmOWRmNDY4NzRmODFlZDNlYzkyOWUxOWNmZAogICAgICAgIGlmOiBlbnYuQVdTX1JPTEUgPT0gJycKICAgICAgICB3aXRoOgogICAgICAgICAgYXdzLWFjY2Vzcy1rZXktaWQ6ICR7eyBzZWNyZXRzLkFXU19BQ0NFU1NfS0VZX0lEIH19CiAgICAgICAgICBhd3Mtc2VjcmV0LWFjY2Vzcy1rZXk6ICR7eyBzZWNyZXRzLkFXU19TRUNSRVRfQUNDRVNTX0tFWSB9fQogICAgICAgICAgYXdzLXNlc3Npb24tdG9rZW46ICR7eyBzZWNyZXRzLkFXU19TRVNTSU9OX1RPS0VOIH19CiAgICAgICAgICBhd3MtcmVnaW9uOiBldS1ub3J0aC0xCiAgICAgICAgICBhbGxvd2VkLWFjY291bnQtaWRzOiAnMTEwMTU2NTM5MDAzJwogICAgICAgICAgbWFzay1hd3MtYWNjb3VudC1pZDogdHJ1ZQogICAgICAtIHVzZXM6IGFjdGlvbnMvY2hlY2tvdXRAdjQKICAgICAgICB3aXRoOgogICAgICAgICAgcGVyc2lzdC1jcmVkZW50aWFsczogZmFsc2UKICAgICAgICAgIHJlZjogYmE2ZTQ1ZjRiYmEzYmNlYmViZTQ2MGI4Mjk4NjFhZTA4NDU5NTAxZAogICAgICAtIG5hbWU6IEJ1aWxkIGFuZCB0ZXN0IGFnYWluc3QgZGlzcG9zYWJsZSBQb3N0Z3JlU1FMOyBuZXZlciBhbHRlciB0aGUgRUNTIHNlcnZpY2UKICAgICAgICBlbnY6CiAgICAgICAgICBMSVZFX0RJR0VTVDogc2hhMjU2OjlhNzgzN2M4NjIxMmFlYjgwZWY2NjdkMzQ5Mzc3M2Y0OWIyZWFhMzZlNjY3YTRmMmJhYWRlYjk5NWE5ZWUxZDUKICAgICAgICAgIFJFTEVBU0VfU0hBOiBiYTZlNDVmNGJiYTNiY2ViZWJlNDYwYjgyOTg2MWFlMDg0NTk1MDFkCiAgICAgICAgcnVuOiB8CiAgICAgICAgICBzZXQgLWV1byBwaXBlZmFpbAogICAgICAgICAgcmVwbz0iMTEwMTU2NTM5MDAzLmRrci5lY3IuZXUtbm9ydGgtMS5hbWF6b25hd3MuY29tL2FtYXJpcy1zdGFnaW5nLWZyb250ZW5kIgogICAgICAgICAgbGl2ZT0kKGF3cyBlY3MgZGVzY3JpYmUtc2VydmljZXMgLS1jbHVzdGVyIGFtYXJpcy1lY3Mtc3RhZ2luZyAtLXNlcnZpY2VzIGFtYXJpcy13ZWItc3RhZ2luZy1zdGF0ZWxlc3MgLS1xdWVyeSAnc2VydmljZXNbMF0udGFza0RlZmluaXRpb24nIC0tb3V0cHV0IHRleHQpCiAgICAgICAgICB0ZXN0ICIke2xpdmUjIyovfSIgPSBhbWFyaXMtc3RhZ2luZy1hZG1pbi1uYXRpdmUtbW9uaXRvcmluZy1mdWxsLWNhbmRpZGF0ZTo2CiAgICAgICAgICBjdXJyZW50PSQoYXdzIGVjcyBkZXNjcmliZS10YXNrLWRlZmluaXRpb24gLS10YXNrLWRlZmluaXRpb24gIiRsaXZlIiAtLXF1ZXJ5ICd0YXNrRGVmaW5pdGlvbi5jb250YWluZXJEZWZpbml0aW9uc1s/bmFtZT09YGJhY2tlbmRgXS5pbWFnZSB8IFswXScgLS1vdXRwdXQgdGV4dCkKICAgICAgICAgIHRlc3QgIiRjdXJyZW50IiA9ICIkcmVwb0AkTElWRV9ESUdFU1QiCiAgICAgICAgICBhd3MgZWNyIGdldC1sb2dpbi1wYXNzd29yZCB8IGRvY2tlciBsb2dpbiAtLXVzZXJuYW1lIEFXUyAtLXBhc3N3b3JkLXN0ZGluICIke3JlcG8lJS8qfSIKICAgICAgICAgIGRvY2tlciBwdWxsICIkY3VycmVudCIKICAgICAgICAgIHRlc3QgIiQoZG9ja2VyIGluc3BlY3QgLS1mb3JtYXQgJ3t7LkNvbmZpZy5Vc2VyfX0nICIkY3VycmVudCIpIiA9IGFtYXJpcwogICAgICAgICAgdGVzdCAiJChkb2NrZXIgaW5zcGVjdCAtLWZvcm1hdCAne3suQ29uZmlnLldvcmtpbmdEaXJ9fScgIiRjdXJyZW50IikiID0gL2FwcAogICAgICAgICAgdHJhcCAnZG9ja2VyIHJtIC1mIG1hcmtldGluZy1kYiA+L2Rldi9udWxsIDI+JjEgfHwgdHJ1ZTsgZG9ja2VyIG5ldHdvcmsgcm0gbWFya2V0aW5nLWNoZWNrcyA+L2Rldi9udWxsIDI+JjEgfHwgdHJ1ZTsgZG9ja2VyIGxvZ291dCAiJHtyZXBvJSUvKn0iID4vZGV2L251bGwgMj4mMSB8fCB0cnVlJyBFWElUCiAgICAgICAgICBjYXQgPiAvdG1wL0RvY2tlcmZpbGUubWFya2V0aW5nIDw8J0VPRicKICAgICAgICAgIEFSRyBCQVNFCiAgICAgICAgICBGUk9NICR7QkFTRX0KICAgICAgICAgIFVTRVIgcm9vdAogICAgICAgICAgQVJHIFJFTEVBU0VfU0hBCiAgICAgICAgICBMQUJFTCBvcmcub3BlbmNvbnRhaW5lcnMuaW1hZ2UucmV2aXNpb249IiR7UkVMRUFTRV9TSEF9IgogICAgICAgICAgQ09QWSAtLWNob3duPWFtYXJpczphbWFyaXMgbWFya2V0aW5nIC9hcHAvbWFya2V0aW5nCiAgICAgICAgICBSVU4gcHl0aG9uIC1tIHZlbnYgL3RtcC9hbWFyaXMtcGF0Y2ggJiYgL3RtcC9hbWFyaXMtcGF0Y2gvYmluL3BpcCAtLWRpc2FibGUtcGlwLXZlcnNpb24tY2hlY2sgLS1weXRob24gL3Vzci9sb2NhbC9iaW4vcHl0aG9uIGluc3RhbGwgLS1uby1kZXBzIC0tbm8tY2FjaGUtZGlyIERqYW5nbz09NS4yLjIwICYmIHJtIC1yZiAvdG1wL2FtYXJpcy1wYXRjaCAmJiBweXRob24gLWMgJ2ltcG9ydCBkamFuZ287IGFzc2VydCBkamFuZ28uZ2V0X3ZlcnNpb24oKSA9PSAiNS4yLjIwIicKICAgICAgICAgIFJVTiBweXRob24gLWMgImZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aDsgcD1QYXRoKCcvYXBwL2FtYXJpc19jbXMvc2V0dGluZ3MucHknKTsgcz1wLnJlYWRfdGV4dCgpOyBtYXJrZXI9J0lOU1RBTExFRF9BUFBTID0gWyc7IGFzc2VydCBzLmNvdW50KG1hcmtlcik9PTEgYW5kIG5vdCBQYXRoKCcvYXBwL2NvbnRlbnQnKS5pc19zeW1saW5rKCk7IHAud3JpdGVfdGV4dChzLnJlcGxhY2UobWFya2VyLG1hcmtlcisnXFxuICAgIFxcXCJtYXJrZXRpbmdcXFwiLCcpKSIKICAgICAgICAgIFVTRVIgYW1hcmlzCiAgICAgICAgICBFT0YKICAgICAgICAgIGRvY2tlciBidWlsZCAtLXB1bGwgLS1idWlsZC1hcmcgQkFTRT0iJGN1cnJlbnQiIC0tYnVpbGQtYXJnIFJFTEVBU0VfU0hBPSIkUkVMRUFTRV9TSEEiIC10IGFtYXJpcy1tYXJrZXRpbmctY2FuZGlkYXRlIC1mIC90bXAvRG9ja2VyZmlsZS5tYXJrZXRpbmcgYmFja2VuZAogICAgICAgICAgdGVzdCAiJChkb2NrZXIgaW5zcGVjdCAtLWZvcm1hdCAne3tqc29uIC5Db25maWcuRW50cnlwb2ludH19IHt7anNvbiAuQ29uZmlnLkNtZH19IHt7LkNvbmZpZy5Vc2VyfX0nICIkY3VycmVudCIpIiA9ICIkKGRvY2tlciBpbnNwZWN0IC0tZm9ybWF0ICd7e2pzb24gLkNvbmZpZy5FbnRyeXBvaW50fX0ge3tqc29uIC5Db25maWcuQ21kfX0ge3suQ29uZmlnLlVzZXJ9fScgYW1hcmlzLW1hcmtldGluZy1jYW5kaWRhdGUpIgogICAgICAgICAgZG9ja2VyIG5ldHdvcmsgY3JlYXRlIG1hcmtldGluZy1jaGVja3MKICAgICAgICAgIGRvY2tlciBydW4gLWQgLS1uYW1lIG1hcmtldGluZy1kYiAtLW5ldHdvcmsgbWFya2V0aW5nLWNoZWNrcyAtZSBQT1NUR1JFU19VU0VSPW1hcmtldGluZ19xYSAtZSBQT1NUR1JFU19IT1NUX0FVVEhfTUVUSE9EPXRydXN0IHBvc3RncmVzOjE3LWFscGluZQogICAgICAgICAgZm9yIGkgaW4gJChzZXEgMSAzMCk7IGRvIGlmIGRvY2tlciBleGVjIG1hcmtldGluZy1kYiBwZ19pc3JlYWR5IC1VIG1hcmtldGluZ19xYTsgdGhlbiBicmVhazsgZmk7IHNsZWVwIDI7IGRvbmUKICAgICAgICAgIGRvY2tlciBleGVjIG1hcmtldGluZy1kYiBwZ19pc3JlYWR5IC1VIG1hcmtldGluZ19xYQogICAgICAgICAgZG9ja2VyIHJ1biAtLXJtIC0tbmV0d29yayBtYXJrZXRpbmctY2hlY2tzIC1lIERBVEFCQVNFX1VSTD1wb3N0Z3Jlc3FsOi8vbWFya2V0aW5nX3FhQG1hcmtldGluZy1kYjo1NDMyL21hcmtldGluZ19xYSAtZSBESkFOR09fU0VDUkVUX0tFWT1zeW50aGV0aWMtcWEtcGxhY2Vob2xkZXItbm90LXVzZWQtZWxzZXdoZXJlIC1lIERKQU5HT19TRUNVUkVfU1NMX1JFRElSRUNUPXRydWUgLS1lbnRyeXBvaW50IHB5dGhvbiBhbWFyaXMtbWFya2V0aW5nLWNhbmRpZGF0ZSBtYW5hZ2UucHkgdGVzdCBtYXJrZXRpbmcgLS12ZXJib3NpdHkgMgogICAgICAgICAgZWNobyAiQVJNNjQgaW1hZ2UgcGFzc2VkIG1pZ3JhdGlvbiBhbmQgc2l4IHNpZ25lZC1pbiBIVFRQUyB3b3JrZmxvdyBjaGVja3Mgb24gaXNvbGF0ZWQgUG9zdGdyZVNRTC4gRUNTIHdhcyB1bmNoYW5nZWQuIgogICAgICAtIG5hbWU6IFNjYW4gdGhlIGV4YWN0IGNhbmRpZGF0ZSBpbWFnZSBiZWZvcmUgcmVsZWFzZQogICAgICAgIHVzZXM6IGFxdWFzZWN1cml0eS90cml2eS1hY3Rpb25AZWQxNDJmZDA2NzNlOTdlMjNlYWM1NDYyMGNmYjkxM2U1Y2UzNmMyNQogICAgICAgIHdpdGg6CiAgICAgICAgICBpbWFnZS1yZWY6IGFtYXJpcy1tYXJrZXRpbmctY2FuZGlkYXRlCiAgICAgICAgICB2dWxuLXR5cGU6IG9zLGxpYnJhcnkKICAgICAgICAgIHNldmVyaXR5OiBISUdILENSSVRJQ0FMCiAgICAgICAgICBpZ25vcmUtdW5maXhlZDogdHJ1ZQogICAgICAgICAgZXhpdC1jb2RlOiAiMSIKICAgICAgLSBuYW1lOiBQdWJsaXNoIHRoZSBzY2FubmVkIHJlbGVhc2UgY2FuZGlkYXRlIG9ubHkgdG8gcHJpdmF0ZSBzdGFnaW5nIEVDUgogICAgICAgIGVudjoKICAgICAgICAgIFJFTEVBU0VfU0hBOiBiYTZlNDVmNGJiYTNiY2ViZWJlNDYwYjgyOTg2MWFlMDg0NTk1MDFkCiAgICAgICAgcnVuOiB8CiAgICAgICAgICBzZXQgLWV1byBwaXBlZmFpbAogICAgICAgICAgcmVnaXN0cnk9IjExMDE1NjUzOTAwMy5ka3IuZWNyLmV1LW5vcnRoLTEuYW1hem9uYXdzLmNvbSIKICAgICAgICAgIHJlcG89ImFtYXJpcy1zdGFnaW5nLWZyb250ZW5kIgogICAgICAgICAgdGFnPSJkamFuZ28tbWFya2V0aW5nLSRSRUxFQVNFX1NIQS0ke0dJVEhVQl9SVU5fSUR9IgogICAgICAgICAgdGVzdCAiJChhd3Mgc3RzIGdldC1jYWxsZXItaWRlbnRpdHkgLS1xdWVyeSBBY2NvdW50IC0tb3V0cHV0IHRleHQpIiA9ICIxMTAxNTY1MzkwMDMiCiAgICAgICAgICBhd3MgZWNyIGdldC1sb2dpbi1wYXNzd29yZCB8IGRvY2tlciBsb2dpbiAtLXVzZXJuYW1lIEFXUyAtLXBhc3N3b3JkLXN0ZGluICIkcmVnaXN0cnkiCiAgICAgICAgICB0cmFwICdkb2NrZXIgbG9nb3V0ICIkcmVnaXN0cnkiID4vZGV2L251bGwgMj4mMSB8fCB0cnVlJyBFWElUCiAgICAgICAgICBkb2NrZXIgdGFnIGFtYXJpcy1tYXJrZXRpbmctY2FuZGlkYXRlICIkcmVnaXN0cnkvJHJlcG86JHRhZyIKICAgICAgICAgIGRvY2tlciBwdXNoICIkcmVnaXN0cnkvJHJlcG86JHRhZyIKICAgICAgICAgIGRpZ2VzdD0kKGF3cyBlY3IgZGVzY3JpYmUtaW1hZ2VzIC0tcmVwb3NpdG9yeS1uYW1lICIkcmVwbyIgLS1pbWFnZS1pZHMgaW1hZ2VUYWc9IiR0YWciIC0tcXVlcnkgJ2ltYWdlRGV0YWlsc1swXS5pbWFnZURpZ2VzdCcgLS1vdXRwdXQgdGV4dCkKICAgICAgICAgIFtbICIkZGlnZXN0IiA9fiBec2hhMjU2OltbOnhkaWdpdDpdXXs2NH0kIF1dCiAgICAgICAgICBlY2hvICJWZXJpZmllZCBzdGFnaW5nIGNhbmRpZGF0ZSBkaWdlc3Q6ICRkaWdlc3QiCiAgICAgICAgICBlY2hvICJJbWFnZSBwdWJsaXNoZWQgdG8gc3RhZ2luZyBFQ1Igb25seS4gTm8gRUNTIHRhc2sgb3Igc2VydmljZSB3YXMgY2hhbmdlZC4iCg==
+name: Build marketing drafts on the exact running staging backend
+on:
+  push:
+    branches: [qa/staging-marketing-overlay-20261213]
+    paths: [.github/workflows/qa-marketing-overlay.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-marketing-image-build
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 24
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read, actions: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ba6e45f4bba3bcebebe460b829861ae08459501d
+      - name: Build and test against disposable PostgreSQL; never alter the ECS service
+        env:
+          LIVE_DIGEST: sha256:9a7837c86212aeb80ef667d3493773f49b2eaa36e667a4f2baadeb995a9ee1d5
+          RELEASE_SHA: ba6e45f4bba3bcebebe460b829861ae08459501d
+        run: |
+          set -euo pipefail
+          repo="110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend"
+          live=$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)
+          test "${live##*/}" = amaris-staging-admin-native-monitoring-full-candidate:6
+          current=$(aws ecs describe-task-definition --task-definition "$live" --query 'taskDefinition.containerDefinitions[?name==`backend`].image | [0]' --output text)
+          test "$current" = "$repo@$LIVE_DIGEST"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
+          docker pull "$current"
+          test "$(docker inspect --format '{{.Config.User}}' "$current")" = amaris
+          test "$(docker inspect --format '{{.Config.WorkingDir}}' "$current")" = /app
+          trap 'docker rm -f marketing-db >/dev/null 2>&1 || true; docker network rm marketing-checks >/dev/null 2>&1 || true; docker logout "${repo%%/*}" >/dev/null 2>&1 || true' EXIT
+          cat > /tmp/Dockerfile.marketing <<'EOF'
+          ARG BASE
+          FROM ${BASE}
+          USER root
+          ARG RELEASE_SHA
+          LABEL org.opencontainers.image.revision="${RELEASE_SHA}"
+          COPY --chown=amaris:amaris marketing /app/marketing
+          RUN python -m venv /tmp/amaris-patch && /tmp/amaris-patch/bin/pip --disable-pip-version-check --python /usr/local/bin/python install --no-deps --no-cache-dir Django==5.2.20 && rm -rf /tmp/amaris-patch && python -c 'import django; assert django.get_version() == "5.2.20"'
+          RUN python -c "from pathlib import Path; p=Path('/app/amaris_cms/settings.py'); s=p.read_text(); marker='INSTALLED_APPS = ['; assert s.count(marker)==1 and not Path('/app/content').is_symlink(); p.write_text(s.replace(marker,marker+'\\n    \\\"marketing\\\",'))"
+          USER amaris
+          EOF
+          docker build --pull --build-arg BASE="$current" --build-arg RELEASE_SHA="$RELEASE_SHA" -t amaris-marketing-candidate -f /tmp/Dockerfile.marketing backend
+          test "$(docker inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{.Config.User}}' "$current")" = "$(docker inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{.Config.User}}' amaris-marketing-candidate)"
+          docker network create marketing-checks
+          docker run -d --name marketing-db --network marketing-checks -e POSTGRES_USER=marketing_qa -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine
+          for i in $(seq 1 30); do if docker exec marketing-db pg_isready -U marketing_qa; then break; fi; sleep 2; done
+          docker exec marketing-db pg_isready -U marketing_qa
+          docker run --rm --network marketing-checks -e DATABASE_URL=postgresql://marketing_qa@marketing-db:5432/marketing_qa -e DJANGO_SECRET_KEY=synthetic-qa-placeholder-not-used-elsewhere -e DJANGO_SECURE_SSL_REDIRECT=true --entrypoint python amaris-marketing-candidate manage.py test marketing --verbosity 2
+          echo "ARM64 image passed migration and six signed-in HTTPS workflow checks on isolated PostgreSQL. ECS was unchanged."
+      - name: Scan the exact candidate image before release
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-marketing-candidate
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Publish the scanned release candidate only to private staging ECR
+        env:
+          RELEASE_SHA: ba6e45f4bba3bcebebe460b829861ae08459501d
+        run: |
+          set -euo pipefail
+          registry="110156539003.dkr.ecr.eu-north-1.amazonaws.com"
+          repo="amaris-staging-frontend"
+          tag="django-marketing-$RELEASE_SHA-${GITHUB_RUN_ID}"
+          test "$(aws sts get-caller-identity --query Account --output text)" = "110156539003"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          docker tag amaris-marketing-candidate "$registry/$repo:$tag"
+          docker push "$registry/$repo:$tag"
+          digest=$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[[:xdigit:]]{64}$ ]]
+          echo "Verified staging candidate digest: $digest"
+          echo "Image published to staging ECR only. No ECS task or service was changed."
