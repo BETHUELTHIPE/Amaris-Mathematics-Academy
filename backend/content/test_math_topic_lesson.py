@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from .math_required_curriculum import CurriculumUnavailable
+from .test_math_required_curriculum import evidence_objects, s3_fixture
 from .math_topic_lesson import (LESSON_SECONDS, SCENE_SECONDS, SCHEDULE, YEARS,
                                 AUDIO_RATE, FRAME_SAMPLES, TopicLessonRejected, archive_context, step_slots, validate_story)
 
@@ -24,15 +25,16 @@ def archive():
         return {"id": f"{kind}-{year}", "year": year, "kind": kind, "pair_id": f"pair-{year}",
                 "title": "Synthetic source", "locator": "page 1", "rights": "Synthetic fixture",
                 "excerpt": "Synthetic evidence.", "approved_for_ai": True, "sha256": "b" * 64,
-                "object_key": f"curriculum/v1/{SCOPE}/topics/{TOPIC}/{kind}/{year}/fixture.pdf"}
+                "object_key": f"curriculum/v1/{SCOPE}/topics/{TOPIC}/{kind}/{year}/fixture.json"}
     return {"schema_version": 1, "scope": SCOPE, "topic": TOPIC, "years": [
         {"year": year, **{kind: ref(year, kind) for kind in ("exam-paper", "memorandum")}} for year in YEARS]}
 
 
 def load_archive(data):
+    objects = evidence_objects([row[kind] for row in data["years"] for kind in ("exam-paper", "memorandum")])
     raw = json.dumps(data).encode()
     client = Mock()
-    client.get_object.return_value = {"Body": io.BytesIO(raw), "ContentLength": len(raw)}
+    s3_fixture(client, f"curriculum/v1/{SCOPE}/topics/{TOPIC}/exam-archive.json", raw, objects)
     with patch.dict(os.environ, {"AMARIS_MATH_CURRICULUM_BUCKET": "fixture",
                                  "AMARIS_MATH_TOPIC_ARCHIVE_HASHES":
                                      json.dumps({f"{SCOPE}/{TOPIC}": hashlib.sha256(raw).hexdigest()})}):
