@@ -1,4 +1,4 @@
-name: Verify live Assistant onboarding, saved chat and owner isolation on AWS staging
+name: Verify the live HTTPS Assistant repair through Chrome on AWS staging
 on:
   push:
     branches: [qa/verify-live-assistant-staging-20261213]
@@ -17,10 +17,10 @@ jobs:
         run: |
           set -euo pipefail
           for i in {1..98}; do
-            row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49073818156")"
-            jq -e '.head_sha=="d1852bf602d86afc24d8dd3c9aec4eb69984e0e5" and .path==".github/workflows/deploy-verified-assistant-stage.yml"' <<<"$row" >/dev/null
+            row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49075504503")"
+            jq -e '.head_sha=="0236f5df54a6739dd50fcacd828a7130679e73c2" and .path==".github/workflows/deploy-assistant-https-fix-staging.yml"' <<<"$row" >/dev/null
             if jq -e '.status=="completed"' <<<"$row" >/dev/null; then
-              jq -e '.conclusion=="success" or .conclusion=="failure"' <<<"$row" >/dev/null
+              jq -e '.conclusion=="success"' <<<"$row" >/dev/null
               exit 0
             fi
             sleep 12
@@ -64,11 +64,16 @@ jobs:
           service=amaris-web-staging-stateless
           live="$(aws ecs describe-services --cluster "$cluster" --services "$service")"
           ref="$(jq -er '.services[] | select(.desiredCount==2 and .runningCount==2 and .pendingCount==0 and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED") | .taskDefinition' <<<"$live")"
-          [[ "$ref" == */amaris-ecs-staging-alb-web:58 ]]
+          [[ "$ref" =~ /amaris-ecs-staging-alb-web:[0-9]+$ && "$ref" != */amaris-ecs-staging-alb-web:58 ]]
+          repo=amaris-staging-frontend
+          tag="assistant-release-frontend-15ce75308c2d498c795ac8f2fe7733c694a76163-49075412080"
+          digest="$(aws ecr batch-get-image --registry-id 110156539003 --repository-name "$repo" --image-ids "imageTag=$tag" |
+            jq -er '.images | select(length==1) | .[0].imageId.imageDigest | select(test("^sha256:[a-f0-9]{64}$"))')"
+          printf 'ASSISTANT_HTTPS_REVISION %s %s\n' "${ref##*/}" "$digest"
           # The release job errored after ECS reported SUCCESSFUL. Check the actual native
           # deployment and target task definition directly before running any browser mutations.
           latest="$(aws ecs list-service-deployments --cluster "$cluster" --service "$service" --max-results 5 |
-            jq -er '.serviceDeployments[] | select(.status=="SUCCESSFUL") | .serviceDeploymentArn' | head -1)"
+            jq -er '[.serviceDeployments[] | select(.status=="SUCCESSFUL")][0].serviceDeploymentArn')"
           target="$(aws ecs describe-service-deployments --service-deployment-arns "$latest" |
             jq -er '.serviceDeployments[] | select(.status=="SUCCESSFUL") | .targetServiceRevision.arn')"
           aws ecs describe-service-revisions --service-revision-arns "$target" |
@@ -76,10 +81,10 @@ jobs:
           mapfile -t refs < <(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless |
             jq -er '.taskArns[]')
           test "${#refs[@]}" = 2
-          aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${refs[@]}" | jq -e '
+          aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${refs[@]}" | jq -e --arg digest "$digest" '
             (.failures | length)==0 and (.tasks | length)==2 and
             all(.tasks[]; .lastStatus=="RUNNING" and .healthStatus=="HEALTHY" and
-              any(.containers[]; .name=="frontend" and .imageDigest=="sha256:5190e827af743693e629c317b6c97abfd393d4c89b527408e40173b8ead03025") and
+              any(.containers[]; .name=="frontend" and .imageDigest==$digest) and
               any(.containers[]; .name=="backend" and .imageDigest=="sha256:2bbed1000f119455446b079ca219b701cd80453308c8f05c9e82e86906f491c2"))' >/dev/null
       - name: Verify the live onboarding response, chat resume, and private second-account gate
         env:
