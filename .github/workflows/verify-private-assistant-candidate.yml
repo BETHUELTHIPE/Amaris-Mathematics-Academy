@@ -1,0 +1,90 @@
+name: Verify the exact private Assistant candidate without moving staging traffic
+on:
+  push:
+    branches: [qa/assistant-private-candidate-check-20261213]
+    paths: [.github/workflows/verify-private-assistant-candidate.yml]
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.ref == 'refs/heads/qa/assistant-private-candidate-check-20261213'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify the running candidate privately if its isolated containers are still available
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          from pathlib import Path
+          import time
+          import boto3
+          assert boto3.client("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs,ssm=(boto3.client(n) for n in ("ecs","ssm"))
+          cluster="amaris-ecs-staging"
+          svc,=ecs.describe_services(cluster=cluster,services=["amaris-web-staging-stateless"])["services"]
+          assert svc["taskDefinition"].endswith("/amaris-ecs-staging-alb-web:56")
+          refs=ecs.list_container_instances(cluster=cluster)["containerInstanceArns"]
+          ci=ecs.describe_container_instances(cluster=cluster,containerInstances=refs)["containerInstances"]
+          hosts=[e["ec2InstanceId"] for e in ci if e["agentConnected"] and e["status"]=="ACTIVE"]
+          assert 1<=len(hosts)<=4
+          code=Path("deploy/aws/assistant-verified-stage/staging_candidate_probe.py").read_text()
+          source=r"""
+          set -eu
+          candidates="$(docker ps -q --filter label=com.amazonaws.ecs.task-definition-family=amaris-ecs-staging-alb-web --filter label=com.amazonaws.ecs.task-definition-version=57 --filter label=com.amazonaws.ecs.container-name=backend)"
+          if [ -z "$candidates" ]; then echo ASSISTANT_CANDIDATE_NOT_RUNNING; exit 0; fi
+          set -- $candidates
+          test "$#" = 1
+          test "$(docker inspect --format '{{.Config.Image}}' "$1")" = '110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend@sha256:2bbed1000f119455446b079ca219b701cd80453308c8f05c9e82e86906f491c2'
+          timeout --kill-after=2 42 docker exec -i "$1" python - <<'ASSISTANT_CODE'
+          __CHECK__
+          ASSISTANT_CODE
+          """.replace("__CHECK__",code)
+          call=ssm.send_command(InstanceIds=hosts,DocumentName="AWS-RunShellScript",TimeoutSeconds=40,
+                Parameters={"commands":[source],"executionTimeout":["45"]},Comment="Native private staging Assistant candidate read and rollback-safe synthetic canary")["Command"]["CommandId"]
+          pending=set(hosts)
+          matches=0
+          end=time.monotonic()+64
+          while pending and time.monotonic()<end:
+              for host in list(pending):
+                  try: status=ssm.get_command_invocation(InstanceId=host,CommandId=call)
+                  except ssm.exceptions.InvocationDoesNotExist: continue
+                  if status["Status"] in {"Pending","InProgress","Delayed"}: continue
+                  pending.remove(host)
+                  out=status.get("StandardOutputContent","").splitlines()
+                  errors=status.get("StandardErrorContent","")
+                  if status["Status"]!="Success":
+                      print("PRIVATE_ASSISTANT_CANDIDATE_ERROR_TYPE",status["Status"],status.get("ResponseCode"),
+                            [t for t in ("AssertionError","OperationalError","ModuleNotFoundError","DisallowedHost","ProgrammingError","KeyError","ConnectionRefusedError","AppRegistryNotReady","ImproperlyConfigured") if t in errors])
+                      for line in errors.splitlines():
+                          if line.lstrip().startswith("File ") and "<stdin>" in line: print(line[:180])
+                      continue
+                  if "PASS_ASSISTANT_TLS_AND_PRIVATE_ROLLBACK_SAFE_HISTORY" in out: matches+=1
+              if pending:time.sleep(2)
+          print("STAGING_ASSISTANT_PRIVATE_CANDIDATES_VERIFIED",matches)
+          assert not pending and matches==1
+          PY
