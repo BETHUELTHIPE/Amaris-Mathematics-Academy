@@ -71,4 +71,22 @@ jobs:
               web=definitions[names[0]]
               reservation=int(web.get("memory") or sum(x.get("memoryReservation",x.get("memory",0)) for x in web["containerDefinitions"]))
               print("RESERVATION_ONLY_REPLACEMENT_WEB_FIT",free["MEMORY"]>=reservation,"WITH_MONITOR_LIMITS",free["MEMORY"]>=reservation+1056)
+          web=next(s for s in svcs if s["serviceName"]==names[0])
+          worker=next(s for s in svcs if s["serviceName"]==names[1])
+          for s in (web,worker):
+              recent=aws("ecs","list-service-deployments","--cluster",cluster,"--service",s["serviceName"],"--max-results","5")["serviceDeployments"]
+              print("LATEST_DEPLOYMENT_AND_ROLLBACK_BASELINE",s["serviceName"],s["taskDefinition"].rsplit("/",1)[-1],[(x["status"]) for x in recent])
+          for band in web.get("loadBalancers",[]):
+              for label,arn in (("primary",band.get("targetGroupArn")),("alternate",(band.get("advancedConfiguration") or {}).get("alternateTargetGroupArn"))):
+                  if arn:
+                      rows=aws("elbv2","describe-target-health","--target-group-arn",arn)["TargetHealthDescriptions"]
+                      print("STAGING_TARGET_GROUP_HEALTH",label,dict(collections.Counter(x["TargetHealth"]["State"] for x in rows)))
+          cloudwatch=aws("logs","describe-log-groups","--log-group-name-prefix","/ecs/amaris-staging/monitored-apps-v1")["logGroups"]
+          for group in cloudwatch:
+              if group["logGroupName"]=="/ecs/amaris-staging/monitored-apps-v1":
+                  print("PERMANENT_MONITOR_LOG_GROUP_RETENTION",group.get("retentionInDays"))
+          latest=aws("ecs","list-task-definitions","--family-prefix","amaris-staging-admin-log-worker-candidate","--status","ACTIVE","--sort","DESC","--max-items","1")["taskDefinitionArns"]
+          if latest:
+              worker_candidate=aws("ecs","describe-task-definition","--task-definition",latest[0])["taskDefinition"]
+              print("STAGING_WORKER_LOG_CANDIDATE",latest[0].rsplit("/",1)[-1],[(c["name"],c["logConfiguration"]["logDriver"]) for c in worker_candidate["containerDefinitions"]])
           PY
