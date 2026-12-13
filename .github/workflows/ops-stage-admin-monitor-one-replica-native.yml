@@ -38,12 +38,12 @@ jobs:
 
 
 
-      - name: Require the exact signed-in verification and rollback preflight
+      - name: Require exact signed-in verification, rollback, and the repaired-gateway acceptance
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for run in 49090991344 49091029078 49090818753; do
+          for run in 49090991344 49091029078 49090818753 49095029891; do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.status=="completed" and .conclusion=="success" and .head_branch=="ops/aws-student-contact-booking-staging-20261211"' >/dev/null
           done
       - name: Keep native rollback and replace staging web at one healthy replica
@@ -128,34 +128,47 @@ jobs:
                   with urllib.request.urlopen(url,timeout=10) as q:
                       assert q.status==200 and q.geturl()==url
           def public_dashboards():
-              urls_live(True)
-              class StopRedirect(urllib.request.HTTPRedirectHandler):
-                  def redirect_request(self, *args, **kwargs): return None
+              from concurrent.futures import ThreadPoolExecutor
               from urllib.error import HTTPError
-              client=urllib.request.build_opener(StopRedirect())
-              for ip in ("16.171.164.5","51.20.206.175"):
-                  for route in ("/admin/monitoring/student-workflows/","/admin/monitoring/tutor-workflows/","/admin/monitoring/airflow-runs/","/admin/monitoring/airflow-runs/panel/","/admin/monitoring/airflow-access/"):
-                      target_url=f"https://{ip}{route}"
-                      try:
-                          with client.open(target_url,timeout=8):
-                              raise AssertionError("Private dashboard exposed unauthenticated access")
-                      except HTTPError as e:
-                          if route.endswith("/airflow-access/"): assert e.code==403
-                          else: assert e.code==302 and "/admin/login/" in e.headers.get("Location","")
-                  airflow_page=f"https://{ip}/airflow/"
-                  try:
-                      with client.open(airflow_page,timeout=8):
-                          raise AssertionError("Native Airflow exposed anonymous access")
-                  except HTTPError as e:
-                      assert e.code in (302,401,403)
-                  path=f"https://{ip}/static/content/admin-workspace.css"
-                  with client.open(path,timeout=8) as r:
-                      assert r.status==200 and b"ama-workspace" in r.read(128000)
-                  path=f"https://{ip}/static/content/workflow-steps.css"
-                  with client.open(path,timeout=8) as r:
-                      assert r.status==200 and b"amaris-step-track" in r.read(128000)
-                  with client.open(f"https://{ip}/static/content/airflow-runs.css",timeout=8) as r:
-                      assert r.status==200 and b"af-bars" in r.read(128000)
+              class StopRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args,**kwargs): return None
+              checks={
+                 "health":("/health/live/", (200,), b""),
+                 "student":("/admin/monitoring/student-workflows/", (302,), b""),
+                 "tutor":("/admin/monitoring/tutor-workflows/", (302,), b""),
+                 "charts":("/admin/monitoring/airflow-runs/", (302,), b""),
+                 "chart-panel":("/admin/monitoring/airflow-runs/panel/", (302,), b""),
+                 "airflow-guard":("/admin/monitoring/airflow-access/", (403,), b""),
+                 "native-airflow":("/airflow/", (302,401,403), b""),
+                 "admin-css":("/static/content/admin-workspace.css",(200,),b"ama-workspace"),
+                 "tracker-css":("/static/content/workflow-steps.css",(200,),b"amaris-step-track"),
+                 "chart-css":("/static/content/airflow-runs.css",(200,),b"af-bars"),
+              }
+              def check_origin(pair):
+                  number,ip=pair
+                  client=urllib.request.build_opener(StopRedirect())
+                  deadline=time.monotonic()+95
+                  for key,(route,expected,marker) in checks.items():
+                      for attempt in (1,2,3):
+                          if deadline-time.monotonic()<12:
+                              raise TimeoutError(f"staging origin {number} exceeded the HTTPS check budget at {key}")
+                          try:
+                              with client.open(f"https://{ip}{route}",timeout=10) as resp:
+                                  status,location,body=resp.status,resp.getheader("Location",""),resp.read(128000)
+                          except HTTPError as e:
+                              status,location,body=e.code,e.headers.get("Location",""),b""
+                          except OSError as e:
+                              print("PUBLIC_HTTPS_TRANSPORT_RETRY",number,key,attempt,type(e).__name__)
+                              if attempt==3: raise
+                              time.sleep(2)
+                              continue
+                          print("PUBLIC_HTTPS_ROUTE_VERIFIED",number,key,status)
+                          assert status in expected,(number,key,status)
+                          if status==302:assert "/admin/login/" in location,(number,key,"non-login redirect")
+                          if marker:assert marker in body,(number,key,"asset mismatch")
+                          break
+              with ThreadPoolExecutor(max_workers=2) as pool:
+                  list(pool.map(check_origin,enumerate(("16.171.164.5","51.20.206.175"),1)))
               return True
           def wait(what,seconds,test):
               end=time.monotonic()+seconds
@@ -394,19 +407,15 @@ jobs:
               ecs.update_service(cluster=cluster,service=name,taskDefinition=target)
               wait("private candidate route and verified native pause",760,lambda:signal_test(before))
               public_checked=False
-              failures=0
               def during_bake():
-                  global public_checked,failures
+                  global public_checked
                   state=identity(owned_deployment)
                   if state.get("lifecycleStage")=="BAKE_TIME" and not public_checked:
-                      try:
-                          public_checked=public_dashboards()
-                      except (OSError,AssertionError):
-                          failures+=1
-                          if failures>=3:raise
-                          return False
+                      assert group(pubrule)==green_group,"Live listener did not select the verified candidate"
+                      assert len(ips_for(green_group))==1,"Candidate live target not healthy in bake"
+                      public_checked=public_dashboards()
                       print("BOTH_PUBLIC_ORIGINS_DASHBOARD_CSS_AND_ROLE_GATE_VERIFIED_DURING_ROLLBACK_WINDOW")
-                  return stable(target,1,True)
+                  return public_checked and stable(target,1,True)
               wait("native blue-green ready and dashboard checks",max(600,bake*60+420),during_bake)
               ecs.update_service(cluster=cluster,service=name,desiredCount=2)
               wait("two healthy web replicas restored",650,lambda:stable(target,2,True))
