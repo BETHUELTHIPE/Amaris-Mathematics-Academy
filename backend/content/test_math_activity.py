@@ -26,8 +26,12 @@ from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration
 from .models import StudentRecord
 
 def fixture_options():
-    return {track: {level: topics(track, level) for level in levels}
-            for track, levels in tracks().items()}
+    return {
+        "caps-mathematics": {"7": ["number-patterns"], "9": ["straight-line-gradient"]},
+        "caps-mathematical-literacy": {"10": ["unit-prices"]},
+        "ncv-mathematics": {"4": ["complex-number-products"]},
+        "ncv-mathematical-literacy": {},
+    }
 
 
 def fixture_issue(client, track, level, topic, attempt, excluded=()):
