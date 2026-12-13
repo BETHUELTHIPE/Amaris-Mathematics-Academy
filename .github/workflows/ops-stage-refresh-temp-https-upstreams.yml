@@ -75,7 +75,7 @@ jobs:
           systemctl is-active nginx >/dev/null
           nginx -t >/dev/null 2>&1
           python3 - <<'REPAIR'
-          import os, pathlib, re, shutil, tempfile, subprocess
+          import os, pathlib, re, shutil, tempfile, subprocess, time
           live=set("__VERIFIED_ONLY__".split())
           assert len(live)==2
           path=pathlib.Path("/etc/nginx/nginx.conf")
@@ -97,7 +97,9 @@ jobs:
                   args+=["--resolve","51.20.206.175:443:127.0.0.1"]
                   url="https://51.20.206.175"+pathpart
               p=subprocess.run(args+[url],capture_output=True,text=True)
-              assert (p.returncode,p.stdout)==(0,str(expected)),(pathpart,p.returncode,p.stdout)
+              safe=p.stdout if p.stdout.isdigit() else "unknown"
+              print("STAGING_EDGE_SMOKE_STATUS","upstream" if private else "TLS",pathpart,expected,p.returncode,safe,flush=True)
+              assert (p.returncode,p.stdout)==(0,str(expected)),(pathpart,p.returncode,safe)
           for upstream in sorted(live):
               smoke("/health/live/",200,upstream)
               smoke("/admin/monitoring/student-workflows/",302,upstream)
@@ -115,10 +117,22 @@ jobs:
               os.replace(candidate,path)
               try:
                   subprocess.run(["systemctl","reload","nginx"],check=True,capture_output=True)
-                  for _ in range(7):
+                  active=subprocess.run(["nginx","-T"],check=True,capture_output=True,text=True).stdout
+                  stanza_now=re.search(r"upstream\s+amaris_stage_private_alb\s*\{([^}]+)\}",active,re.S)
+                  assert stanza_now and set(re.findall(r"\bserver\s+(\d+\.\d+\.\d+\.\d+):80\b",stanza_now[1]))==live
+                  def cold_round():
                       smoke("/health/live/",200)
                       smoke("/login",200)
                       smoke("/admin/monitoring/student-workflows/",302)
+                  for attempt in range(3):
+                      time.sleep(3)
+                      try:
+                          cold_round()
+                          break
+                      except AssertionError:
+                          if attempt==2:raise
+                  for _ in range(7):
+                      cold_round()
                   print("STAGING_EDGE_TWO_CURRENT_ALB_UPSTREAMS_LOCAL_TLS_21_CHECKS_PASS",flush=True)
               except BaseException:
                   os.replace(backup,path)
