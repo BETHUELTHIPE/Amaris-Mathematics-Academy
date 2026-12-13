@@ -286,7 +286,9 @@ def assert_smtp_for_asset(asset_id):
 
 def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     from datetime import datetime
+    import json
     from playwright.sync_api import expect
+    from urllib.request import urlopen
     from urllib.parse import urljoin
     from zoneinfo import ZoneInfo
 
@@ -366,6 +368,8 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
 
     controls = page.get_by_role("region", name="Lesson playback controls")
     clock = controls.get_by_role("progressbar", name="Video playback progress")
+    new_lessons = []
+    page.on("request", lambda r: new_lessons.append(r.url) if r.url == prefix+"/generation" and r.method == "POST" else None)
     expect(clock).to_be_visible()
     assert float(clock.get_attribute("max")) > 1
     expect(clock).to_have_attribute("aria-valuetext", re.compile(r"0:00 of [0-9]+:[0-9]{2}"))
@@ -398,7 +402,14 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
     }""")
     page.wait_for_function("document.querySelector('video').ended")
     expect(controls.get_by_text("Replays this visit: 2", exact=True)).to_be_visible()
-    assert owner.request.get(prefix+"/generation").json()["videos_remaining"] == 4
+    assert not new_lessons, "Replay must not ask for another generation."
+    # Check the durable allowance at its source. The local Next proxy can
+    # briefly return 503 while the player is closing range requests.
+    with urlopen("http://127.0.0.1:3002/fixture/sessions", timeout=3) as response:
+        session = json.load(response)[0]
+    quota = owner.request.get("http://127.0.0.1:3001/api/v1/student/math-tutor/",
+                              headers={"Authorization": "Bearer " + session["access_token"]})
+    assert quota.status == 200 and quota.json()["videos_remaining"] == 4
     assert "nodownload" in video.get_attribute("controlslist")
     assert page.get_by_role("link", name="Download lesson", exact=True).count() == 0
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
