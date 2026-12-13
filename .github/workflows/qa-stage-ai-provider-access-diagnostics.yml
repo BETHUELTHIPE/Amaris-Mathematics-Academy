@@ -55,7 +55,18 @@ jobs:
                       "invalid_value","unknown_parameter","permission_denied","unsupported_value","invalid_request"}
           def safe(err):
               x=err.get("code") or err.get("type")
-              return x if x in safe_codes else "unclassified"
+              code=x if isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",x) else "unclassified"
+              parameter=err.get("param")
+              p=parameter if isinstance(parameter,str) and re.fullmatch(r"(?:session|model|audio|type|voice)(?:[.][A-Za-z0-9_-]+){0,7}",parameter) else "not_reported"
+              msg=str(err.get("message","")).lower()
+              reason=next((tag for tag,fragments in (
+                  ("project_or_key_permission",("not have access","not authorized","permissions","organization does not")),
+                  ("model_unavailable",("model does not exist","model not found","not available","model is not")),
+                  ("unsupported_session_field",("unknown parameter","unsupported","unrecognized")),
+                  ("request_shape",("invalid","must be","missing required")),
+                  ("quota",("quota","balance","rate limit")),
+              ) if any(f in msg for f in fragments)), "unclassified")
+              return f"{code} {p} {reason}"
           for model in ("gpt-realtime-2.1-mini","gpt-realtime-mini"):
               conn=None
               try:
