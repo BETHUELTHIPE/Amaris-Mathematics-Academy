@@ -71,10 +71,13 @@ def invoke(ssm, host, runtime, action, public="-"):
 
 
 def verify(dsn):
-    with psycopg.connect(dsn, connect_timeout=8) as db:
+    with psycopg.connect(dsn, connect_timeout=8, sslmode="verify-full", sslrootcert="system") as db:
         with db.cursor() as cur:
-            cur.execute("SELECT current_user, ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()")
-            assert cur.fetchone() == (ROLE, True)
+            if not db.pgconn.ssl_in_use:
+                raise RuntimeError("STAGING_DATABASE_CLIENT_TLS_NOT_ACTIVE")
+            cur.execute("SELECT current_user")
+            if cur.fetchone() != (ROLE,):
+                raise RuntimeError("STAGING_DATABASE_UNEXPECTED_RUNTIME_ROLE")
             cur.execute("SELECT count(*) FROM public.marketing_campaignbrief WHERE reviewed_at IS NOT NULL")
             cur.fetchone()
             cur.execute("SELECT count(*) FROM public.marketing_stagedcampaign")
