@@ -1,0 +1,83 @@
+name: Verify the staging AI Tutor provider key can see the two approved models
+on:
+  push:
+    branches: [ops/aws-student-contact-booking-staging-20261211]
+    paths: [.github/workflows/qa-stage-ai-provider-model-access.yml]
+permissions: {}
+jobs:
+  staging-key-context:
+    concurrency: {group: amaris-staging-ai-tutor-key-policy-source, cancel-in-progress: false}
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+
+      - name: Read model metadata only from the official provider; no inference
+        run: |
+          set -eu
+          python -m pip install --quiet boto3==1.44.22
+          python -u - <<'PY'
+          import json,re,urllib.error,urllib.request
+          import boto3
+          from botocore.exceptions import ClientError
+          from botocore.config import Config
+          region,account="eu-north-1","110156539003"
+          opts=Config(connect_timeout=5,read_timeout=8,retries={"max_attempts":1})
+          assert boto3.client("sts",region_name=region,config=opts).get_caller_identity()["Account"]==account
+          client=boto3.client("secretsmanager",region_name=region,config=opts)
+          name="amaris/staging/math-tutor/openai-api-key"
+          try:
+              metadata=client.describe_secret(SecretId=name)
+              assert metadata["Name"]==name and not metadata.get("DeletedDate")
+              expected=re.escape(f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-")+r"[A-Za-z0-9]{6}"
+              assert re.fullmatch(expected,metadata["ARN"])
+              value=client.get_secret_value(SecretId=metadata["ARN"],VersionStage="AWSCURRENT")["SecretString"].strip()
+          except ClientError as exc:
+              print("STAGING_PROVIDER_SECRET_UNAVAILABLE",exc.response["Error"]["Code"])
+              raise SystemExit(1) from None
+          if not re.fullmatch(r"sk-[A-Za-z0-9_-]{20,280}",value):
+              print("STAGING_PROVIDER_SECRET_FORMAT_NOT_VERIFIED")
+              raise SystemExit(1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+          stopped=False
+          for model in ("gpt-5-mini","gpt-realtime-2.1-mini"):
+              request=urllib.request.Request("https://api.openai.com/v1/models/"+model,method="GET",
+                     headers={"Authorization":"Bearer "+value,"Accept":"application/json"})
+              try:
+                  with opener.open(request,timeout=9) as response:
+                      data=json.loads(response.read(32000))
+                      assert response.status==200 and data.get("id")==model
+                  print("STAGING_PROVIDER_MODEL_METADATA_OK",model)
+              except urllib.error.HTTPError as exc:
+                  print("STAGING_PROVIDER_MODEL_METADATA_DENIED",model,exc.code)
+                  stopped=True
+              except Exception as exc:
+                  print("STAGING_PROVIDER_MODEL_CHECK_UNVERIFIED",model,type(exc).__name__)
+                  stopped=True
+          print("NO_STUDENT_DATA_NO_GENERATION_NO_SECRET_LOGGING")
+          if stopped:raise SystemExit(1)
+          PY
