@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
 import { assistantRequestOrigin } from "@/lib/assistant-request-origin";
-import { getVerifiedStudentAccessToken } from "@/lib/auth";
+import { getVerifiedStudentRequestToken } from "@/lib/auth";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
 import { boundedBody } from "@/lib/library-http";
 import { fetchPrivateUpstream } from "@/lib/private-upstream";
@@ -19,7 +19,7 @@ async function proxy(request: Request) {
     return json({ detail: "Open the support box from your Amaris student dashboard." }, 403);
   }
   try {
-    const token = await getVerifiedStudentAccessToken();
+    const token = await getVerifiedStudentRequestToken();
     if (!token) return json({ detail: "Sign in with a verified email to open the support box." }, 401);
     const worker = env as unknown as { CMS_API_URL?: string };
     const base = worker.CMS_API_URL || process.env.CMS_API_URL;
