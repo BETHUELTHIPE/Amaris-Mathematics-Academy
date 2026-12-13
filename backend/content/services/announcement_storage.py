@@ -12,6 +12,7 @@ from django.utils.deconstruct import deconstructible
 
 
 PREFIX = "marketing/announcements/aws-v1/"
+VIDEO_SUFFIXES = frozenset({".mp4", ".webm"})
 TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
     ".webp": "image/webp", ".webm": "video/webm", ".mp4": "video/mp4",
@@ -36,8 +37,12 @@ def legacy_ready():
     )
 
 
-def upload_ready():
-    if settings.ANNOUNCEMENT_AWS_STORAGE_ENABLED:
+def is_video_upload(name):
+    return PurePosixPath(name).suffix.lower() in VIDEO_SUFFIXES
+
+
+def upload_ready(name):
+    if is_video_upload(name) or settings.ANNOUNCEMENT_AWS_STORAGE_ENABLED:
         return aws_ready()
     return legacy_ready()
 
@@ -74,6 +79,8 @@ def _check_host(url, aws):
 @deconstructible
 class AnnouncementMediaStorage(Storage):
     def save(self, name, content, max_length=None):
+        if is_video_upload(name) and not aws_ready():
+            raise ImproperlyConfigured("Announcement video uploads require private AWS S3 storage.")
         if not settings.ANNOUNCEMENT_AWS_STORAGE_ENABLED:
             if not legacy_ready():
                 raise ImproperlyConfigured("Private announcement storage is not configured.")

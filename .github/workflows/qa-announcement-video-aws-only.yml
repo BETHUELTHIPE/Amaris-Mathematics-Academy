@@ -1,0 +1,26 @@
+name: Require private AWS S3 for announcement video uploads
+on:
+  push:
+    branches: [fix/announcements-video-aws-only-20261213]
+permissions: {contents: read}
+jobs:
+  video-storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DJANGO_DEBUG: 'true'
+      ENVIRONMENT: development
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Check private video upload and fail-closed behavior without AWS
+        working-directory: backend
+        run: |
+          python -m pip install -r requirements.txt
+          python manage.py check
+          python manage.py test content.test_announcement_s3_video_only --noinput

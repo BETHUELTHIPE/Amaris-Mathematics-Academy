@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.utils.html import format_html
 from kombu.exceptions import OperationalError
 
-from .services.announcement_storage import readable, upload_ready
+from .services.announcement_storage import is_video_upload, readable, upload_ready
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
 from .admin_media import VideoAssetForm, begin_admin_upload
@@ -436,7 +436,9 @@ class AnnouncementAttachmentForm(forms.ModelForm):
 
     def clean_file(self):
         file = self.cleaned_data.get("file")
-        if isinstance(file, UploadedFile) and not upload_ready():
+        if isinstance(file, UploadedFile) and not upload_ready(file.name):
+            if is_video_upload(file.name):
+                raise forms.ValidationError("Announcement videos require private AWS S3 storage. No video was saved.")
             raise forms.ValidationError(
                 "Private announcement storage is not configured. Save the notice without this attachment and ask an administrator to configure storage."
             )
