@@ -17,8 +17,8 @@ jobs:
         run: |
           set -euo pipefail
           for i in {1..98}; do
-            row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49072816535")"
-            jq -e '.head_sha=="6cdf891f83b7d27f13af6d99a72963f6c4c7d698" and .path==".github/workflows/deploy-verified-assistant-stage.yml"' <<<"$row" >/dev/null
+            row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49073818156")"
+            jq -e '.head_sha=="d1852bf602d86afc24d8dd3c9aec4eb69984e0e5" and .path==".github/workflows/deploy-verified-assistant-stage.yml"' <<<"$row" >/dev/null
             if jq -e '.status=="completed"' <<<"$row" >/dev/null; then
               jq -e '.conclusion=="success"' <<<"$row" >/dev/null
               exit 0

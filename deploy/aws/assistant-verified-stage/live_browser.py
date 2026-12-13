@@ -15,7 +15,7 @@ MANAGEMENT = f"https://api.supabase.com/v1/projects/{PROJECT}"
 AUTH = f"https://{PROJECT}.supabase.co/auth/v1"
 ORIGINS = ("https://16.171.164.5", "https://51.20.206.175")
 GUIDE = "/ai-guide?assistant=open"
-API = "/api/assistant/"
+API = "/api/assistant"
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -83,7 +83,7 @@ def check_browser(owner, visitor):
                 dialog.get_by_role("button", name="Chat assistant").click()
                 dialog.get_by_role("textbox", name="Ask Amaris Assistant").fill(question)
                 with page.expect_response(
-                    lambda res: urlsplit(res.url).path.rstrip("/") == API.rstrip("/")
+                    lambda res: urlsplit(res.url).path == API
                     and res.request.method == "POST", timeout=26000,
                 ) as received:
                     dialog.get_by_role("button", name="Send question").click()
