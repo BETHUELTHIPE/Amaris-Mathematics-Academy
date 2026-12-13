@@ -292,6 +292,7 @@ class ActivityView(ActivityBase):
         now, day, reset = _clock()
         rows = Activity.objects.filter(student=self.student).select_related("mark_review")
         return Response({"limit": LIMIT, "remaining": LIMIT - rows.filter(day=day).count(), "reset_at": reset.isoformat(),
+                         "verified_correction_enabled": bool(getattr(settings, "AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)),
                          "options": {track: {level: topics(track, level) for level in levels} for track, levels in tracks().items()},
                          "progress": _recent_progress(rows, day),
                          "history": [_summary(row, show_questions=_can_continue(row, now))
