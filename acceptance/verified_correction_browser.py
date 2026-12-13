@@ -207,6 +207,7 @@ def main():
     browser.write_text(source.replace(marker,
         '        from verified_correction_browser import assert_worker_journey\n'
         '        assert_worker_journey(page, owner, peer, visitor, BASE, info.json()["activity"]["id"], PATH)\n'
+        '        if RELEASE: release_extra(page, owner, peer, visitor)\n'
         '        browser.close()\n'
         '        return\n'+marker))
 
