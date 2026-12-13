@@ -78,3 +78,40 @@ class RequiredCurriculumTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(CurriculumUnavailable):
             required_context(client, grade=10, subject="mathematics", language="en", topic="algebra")
         client.get_object.assert_not_called()
+
+
+    def test_ieb_never_falls_back_to_caps_and_requires_ieb_guidelines(self):
+        data = fixture()
+        scope = SCOPE.replace("caps/", "ieb/", 1)
+        data["scope"] = scope
+        refs = data["topics"][0]["references"]
+        for ref in refs:
+            ref["object_key"] = ref["object_key"].replace("curriculum/v1/caps/", "curriculum/v1/ieb/", 1)
+            if ref["kind"] in ("exam-paper", "memorandum"):
+                ref["authority"] = "IEB"
+        def retrieve_ieb():
+            raw = json.dumps(data).encode()
+            client = Mock()
+            client.get_object.return_value = {"Body": io.BytesIO(raw), "ContentLength": len(raw)}
+            env = {"AMARIS_MATH_CURRICULUM_BUCKET": "private-fixture",
+                   "AMARIS_MATH_CURRICULUM_MANIFEST_HASHES": json.dumps({scope: hashlib.sha256(raw).hexdigest()})}
+            with patch.dict(os.environ, env):
+                result = required_context(client, curriculum="ieb", grade=10, subject="mathematics",
+                                          language="en", topic="Algebra")
+            client.get_object.assert_called_once_with(Bucket="private-fixture", Key="curriculum/v1/" + scope + "/manifest.json")
+            return result
+        with self.assertRaises(CurriculumUnavailable):
+            retrieve_ieb()
+        refs.append({**refs[0], "id": "ieb-sag", "kind": "assessment-guideline", "authority": "IEB"})
+        self.assertEqual(retrieve_ieb()["scope"], scope)
+        refs[-1]["authority"] = "DBE"
+        with self.assertRaises(CurriculumUnavailable):
+            retrieve_ieb()
+
+    def test_ieb_requires_its_own_release_hash(self):
+        client = Mock()
+        with patch.dict(os.environ, {"AMARIS_MATH_CURRICULUM_BUCKET": "private-fixture",
+                                    "AMARIS_MATH_CURRICULUM_MANIFEST_HASHES": json.dumps({SCOPE: "a" * 64})}, clear=True):
+            with self.assertRaises(CurriculumUnavailable):
+                required_context(client, curriculum="ieb", grade=10, subject="mathematics", language="en", topic="algebra")
+        client.get_object.assert_not_called()
