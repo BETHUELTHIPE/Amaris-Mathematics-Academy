@@ -7,7 +7,7 @@ from pathlib import Path
 import dj_database_url
 from dotenv import load_dotenv
 
-from amaris_cms.database_policy import assert_supabase_database
+from amaris_cms.database_policy import assert_supabase_database, enforce_staging_rds
 from assistant_history.database import RUNTIME_ALIAS, build_connection
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -95,8 +95,9 @@ TEMPLATES = [
 WSGI_APPLICATION = "amaris_cms.wsgi.application"
 ASGI_APPLICATION = "amaris_cms.asgi.application"
 
-if not DEBUG and not os.getenv("DATABASE_URL"):
-    raise RuntimeError("DATABASE_URL must be set to the production Supabase Postgres connection string.")
+DATABASE_RDS_REQUIRED = env_bool("DATABASE_RDS_REQUIRED")
+if (not DEBUG or DATABASE_RDS_REQUIRED) and not os.getenv("DATABASE_URL"):
+    raise RuntimeError("DATABASE_URL must be set to the approved application PostgreSQL connection.")
 
 DATABASES = {
     "default": dj_database_url.config(
@@ -118,12 +119,24 @@ if _assistant_url:
         logging.getLogger(__name__).warning("Assistant PostgreSQL settings were rejected; chat history disabled.")
 del _assistant_url
 
-SUPABASE_DATABASE_REQUIRED = env_bool("SUPABASE_DATABASE_REQUIRED", not DEBUG)
+SUPABASE_DATABASE_REQUIRED = env_bool("SUPABASE_DATABASE_REQUIRED", not DEBUG and not DATABASE_RDS_REQUIRED)
+if DATABASE_RDS_REQUIRED:
+    if SUPABASE_DATABASE_REQUIRED:
+        raise RuntimeError("Choose exactly one database enforcement policy.")
+    enforce_staging_rds(
+        DATABASES["default"],
+        os.getenv("DATABASE_RDS_HOST", ""),
+        os.getenv(
+            "DATABASE_RDS_CA_FILE", str(BASE_DIR / "amaris_cms" / "certs" / "aws-rds-eu-north-1.pem"),
+        ),
+    )
 SUPABASE_PROJECT_REF = os.getenv("SUPABASE_PROJECT_REF", "").strip()
 if SUPABASE_DATABASE_REQUIRED:
     assert_supabase_database(DATABASES["default"], SUPABASE_PROJECT_REF)
 if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
     database_schema = os.getenv("DATABASE_SCHEMA", "").strip()
+    if DATABASE_RDS_REQUIRED and database_schema not in {"", "public"}:
+        raise RuntimeError("AWS staging application tables must use the public schema of the dedicated database.")
     if database_schema and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", database_schema):
         raise RuntimeError("DATABASE_SCHEMA must be a simple Postgres schema identifier.")
     DATABASES["default"].setdefault("OPTIONS", {}).update(

@@ -79,4 +79,4 @@ jobs:
           PY
       - name: Verify AI Tutor and existing monitoring access controls
         run: |
-          python manage.py test content.test_math_correction_quality content.test_math_correction_worker_integration content.test_math_correction_notifications content.test_math_correction_progress content.test_math_activity content.test_math_tutor content.test_math_tutor_vault content.test_math_tutor_quota content.test_math_tutor_guardians content.test_math_lesson_watch tests.test_monitoring_admin --verbosity 2
+          python manage.py test content.test_math_correction_quality content.test_math_correction_worker_integration content.test_math_correction_notifications content.test_math_correction_progress content.test_math_activity content.test_math_tutor content.test_math_tutor_vault content.test_math_tutor_quota content.test_math_tutor_guardians content.test_math_lesson_watch tests.test_monitoring_admin tests.test_staging_rds_policy --verbosity 2
