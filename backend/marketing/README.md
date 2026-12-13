@@ -53,3 +53,13 @@ brief with **Reuse until** filled in. When no dated brief exists, the task rotat
 headlines and video hooks using only that brief's approved facts. A dated approved brief wins.
 The reusable brief must be valid until the new post expires; no campaign is generated after
 its approval period. Existing unpublished media drafts are never modified.
+
+Staging web rollout: carry forward only the Announcements cache-decorator change from
+`content/views.py` into the verified staging source; do not replace the existing AWS-aware
+media handler or switch the web image to the PR's older source base. Deploy compatible
+marketing admin code so authorized staff can review or withdraw scheduled campaigns.
+The scheduled job is a bridge-network EC2 task. Set its task-level limits and private
+log routing using existing configuration; verify a task can be placed without scaling
+or preempting the web/worker services. The scheduler role should permit only RunTask
+against the dedicated task definition and only the relevant ECS cluster, plus PassRole
+for the task's exact execution and task roles.
