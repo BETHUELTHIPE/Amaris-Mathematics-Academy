@@ -9,13 +9,17 @@ from django.db import connections, transaction
 from django.test import override_settings
 
 
-def check_http(port, path, status):
+def check_http(port, path, status, *, origin=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
+        headers = {"Host": "16.171.164.5", "X-Forwarded-Proto": "https"}
+        if origin:
+            headers.update({"Origin": origin, "Content-Type": "application/json"})
         connection.request(
-            "GET",
+            "POST" if origin else "GET",
             path,
-            headers={"Host": "16.171.164.5", "X-Forwarded-Proto": "https"},
+            body=b"{}" if origin else None,
+            headers=headers,
         )
         response = connection.getresponse()
         assert response.status == status, (port, path, response.status)
@@ -95,6 +99,8 @@ def main():
     check_http(8080, "/login", 200)
     check_http(3000, "/ai-guide", 200)
     check_http(3000, "/api/assistant", 401)
+    check_http(8080, "/api/assistant", 401, origin="https://16.171.164.5")
+    check_http(8080, "/api/assistant", 403, origin="https://unrelated.example")
     check_history()
     print("PASS_ASSISTANT_TLS_AND_PRIVATE_ROLLBACK_SAFE_HISTORY")
 

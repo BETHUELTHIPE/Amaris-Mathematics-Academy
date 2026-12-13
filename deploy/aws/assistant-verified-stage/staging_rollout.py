@@ -23,8 +23,8 @@ ASSISTANT_EXECUTION_ROLE = f"arn:aws:iam::{ACCOUNT}:role/amaris-staging-web-assi
 PARAMETER = f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/amaris/aws-staging/assistant/database-url"
 REPOSITORY = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend"
 BASE_DIGESTS = {
-    "backend": "sha256:46b695fbaaa1675cb01fd33f82a8e07202fd06221446ad346931743de6a603d3",
-    "frontend": "sha256:2c5864ee075040561e6c4c2a07def26af5fa52809bb836aa232b474e9ecd3621",
+    "backend": "sha256:2bbed1000f119455446b079ca219b701cd80453308c8f05c9e82e86906f491c2",
+    "frontend": "sha256:5190e827af743693e629c317b6c97abfd393d4c89b527408e40173b8ead03025",
     "cms": "sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3",
 }
 OPEN_STATES = {"PENDING", "IN_PROGRESS", "ROLLBACK_REQUESTED", "ROLLBACK_IN_PROGRESS", "STOP_REQUESTED"}
@@ -163,7 +163,7 @@ def rollout():
     rows = services()
     current = rows[WEB]
     previous = current["taskDefinition"]
-    assert previous.endswith("/amaris-ecs-staging-alb-web:56"), "Staging baseline changed"
+    assert previous.endswith("/amaris-ecs-staging-alb-web:58"), "Staging baseline changed"
     others = {name: (rows[name]["taskDefinition"], rows[name]["desiredCount"]) for name in UNCHANGED}
     assert stable(previous, 2, BASE_DIGESTS, others)
     assert not OPEN_STATES.intersection(history().values())
@@ -186,18 +186,17 @@ def rollout():
     assert len(healthy_targets(blue)) == 2
 
     task = ecs.describe_task_definition(taskDefinition=previous)["taskDefinition"]
-    assert task["executionRoleArn"] == EXECUTION_ROLE
+    assert task["executionRoleArn"] == ASSISTANT_EXECUTION_ROLE
     api = ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
     updated = copy.deepcopy({key:value for key,value in task.items() if key in api})
-    updated["executionRoleArn"] = ASSISTANT_EXECUTION_ROLE
     containers = {c["name"]:c for c in updated["containerDefinitions"]}
     assert set(containers) == set(expected)
     for name in ("frontend", "backend"):
         containers[name]["image"] = f"{REPOSITORY}@{expected[name]}"
     backend = containers["backend"]
-    for key in ("environment", "secrets"):
-        assert not any(x["name"] == "AMARIS_ASSISTANT_DATABASE_URL" for x in backend.get(key, []))
-    backend.setdefault("secrets", []).append({"name":"AMARIS_ASSISTANT_DATABASE_URL", "valueFrom": PARAMETER})
+    assert not any(x["name"] == "AMARIS_ASSISTANT_DATABASE_URL" for x in backend.get("environment", []))
+    protected, = [x for x in backend["secrets"] if x["name"] == "AMARIS_ASSISTANT_DATABASE_URL"]
+    assert protected["valueFrom"] == PARAMETER
     public_checks()
     target = ecs.register_task_definition(**updated)["taskDefinition"]["taskDefinitionArn"]
     owned = None
