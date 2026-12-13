@@ -259,7 +259,7 @@ def rollout():
         state = candidate_state()
         if state and state["status"] not in OPEN_STATES | {"SUCCESSFUL"}:
             raise RuntimeError(f"ECS Assistant deployment finished with {state['status']}")
-        if state and state["lifecycleStage"] == "BAKE_TIME":
+        if state and state.get("lifecycleStage") == "BAKE_TIME":
             public_checks()
         return stable(target, 1, expected, others)
 
