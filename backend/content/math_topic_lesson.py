@@ -174,3 +174,28 @@ def generate_story(curriculum, archive):
         return validate_story(json.loads("".join(parts))["scenes"], curriculum, archive)
     except (KeyError, ValueError, TypeError) as exc:
         raise TopicLessonRejected("Unusable generated lesson") from exc
+
+
+# One frame at 25 fps is exactly 960 PCM samples at 24 kHz.
+AUDIO_RATE = 24000
+VIDEO_FPS = 25
+FRAME_SAMPLES = AUDIO_RATE // VIDEO_FPS
+
+
+def step_slots(sample_counts):
+    """Return frame-aligned step lengths with a reading pause after each clip.
+
+    A later step never starts while the current explanation is playing.
+    No speed changes, clipping, or long filler audio to force the duration.
+    """
+    if not 1 <= len(sample_counts) <= 3 or any(type(n) is not int or n < 2 * AUDIO_RATE for n in sample_counts):
+        raise TopicLessonRejected("Incomplete step narration")
+    used = sum(sample_counts)
+    if used < 15 * AUDIO_RATE:
+        raise TopicLessonRejected("Insufficient spoken teaching")
+    frames = [(n + FRAME_SAMPLES - 1) // FRAME_SAMPLES + 15 for n in sample_counts]
+    extra = SCENE_SECONDS * VIDEO_FPS - sum(frames)
+    if extra < 0:
+        raise TopicLessonRejected("Narration cannot fit without rushing")
+    share, remainder = divmod(extra, len(frames))
+    return [(frames[i] + share + (i < remainder)) * FRAME_SAMPLES for i in range(len(frames))]
