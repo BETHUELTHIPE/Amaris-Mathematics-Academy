@@ -7,9 +7,10 @@ from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
-from .authentication import SupabaseStudentAuthentication
-from .services.student_support import is_explicitly_unhappy, redact_message, support_reply
-from .student_support_models import StudentSupportThread, StudentSupportTurn
+from content.authentication import SupabaseStudentAuthentication
+
+from .models import StudentSupportThread, StudentSupportTurn
+from .policies import is_explicitly_unhappy, redact_message, support_reply
 
 CONTACT = {"phone": "071 415 6665", "tel": "+27714156665", "email": "bethuelmoukangwe8@gmail.com"}
 SATISFACTION_QUESTION = "Are you happy with how I helped resolve your complaint?"

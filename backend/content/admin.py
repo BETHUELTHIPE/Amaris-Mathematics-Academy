@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 10200)
+Total output lines: 1172
+
 from datetime import timedelta
 
 from django import forms
@@ -50,53 +53,11 @@ from .services import paystack
 from .services.live_classes import process_paystack_live_class_payment
 from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
-from .student_support_models import StudentSupportThread, StudentSupportTurn
 from .tasks import upload_private_youtube_copy
 
 admin.site.site_header = "Amaris Mathematics Academy"
 admin.site.site_title = "Amaris Academy Admin"
 admin.site.index_title = "Content and learning operations"
-
-
-class PrivateStudentSupportAdmin(admin.ModelAdmin):
-    actions = None
-
-    def has_module_permission(self, request):
-        return request.user.is_superuser
-
-    def has_view_permission(self, request, obj=None):
-        return request.user.is_superuser
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
-@admin.register(StudentSupportThread)
-class StudentSupportThreadAdmin(PrivateStudentSupportAdmin):
-    list_display = ("student",)
-    list_select_related = ("student",)
-    search_fields = ("student__email",)
-    fields = readonly_fields = ("student",)
-
-
-@admin.register(StudentSupportTurn)
-class StudentSupportTurnAdmin(PrivateStudentSupportAdmin):
-    list_display = ("student", "kind", "outcome", "created_at")
-    list_filter = ("kind", "outcome")
-    search_fields = ("message", "thread__student__email")
-    list_select_related = ("thread", "thread__student")
-    ordering = ("-created_at",)
-    fields = readonly_fields = ("student", "kind", "message", "reply", "outcome", "created_at")
-
-    @admin.display(description="Student")
-    def student(self, obj):
-        return obj.thread.student
 
 
 class TimeStampedAdmin(admin.ModelAdmin):
@@ -577,35 +538,7 @@ class EnrollmentAdmin(TimeStampedAdmin):
 
 
 @admin.register(Payment)
-class PaymentAdmin(TimeStampedAdmin):
-    list_display = (
-        "reference",
-        "student",
-        "course",
-        "provider",
-        "amount",
-        "currency",
-        "status",
-        "gateway_verified_at",
-    )
-    list_filter = ("status", "provider", "currency", "gateway_verified_at", "paid_at", "created_at")
-    search_fields = ("reference", "provider_reference", "student__email", "course__title")
-    autocomplete_fields = ("student", "course", "enrollment")
-    readonly_fields = (
-        "reference",
-        "student",
-        "course",
-        "enrollment",
-        "provider",
-        "provider_reference",
-        "amount",
-        "currency",
-        "status",
-        "paid_at",
-        "gateway_verified_at",
-        "verification_source",
-        "raw_response",
-        "created_at",
+class Pay…200 tokens truncated…reated_at",
         "updated_at",
     )
 

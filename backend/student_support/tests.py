@@ -5,7 +5,7 @@ from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from .student_support_models import StudentSupportTurn
+from .models import StudentSupportTurn
 
 
 class StudentSupportTests(TestCase):
@@ -47,7 +47,7 @@ class StudentSupportTests(TestCase):
         history = self.history()
         self.assertEqual(history["Cache-Control"], "private, no-store")
         generation = history.json()["generation"]
-        with patch("content.student_support_views.support_reply", return_value="Check Orders & payments."):
+        with patch("student_support.views.support_reply", return_value="Check Orders & payments."):
             turn = self.send(generation).json()["turn"]
         self.use("other")
         other = self.history().json()
@@ -64,7 +64,7 @@ class StudentSupportTests(TestCase):
         self.assertEqual(self.history().json()["turns"], [turn])
 
     @patch(
-        "content.services.student_support.request_assistant_response", return_value=("Try the booking page.", "fixture")
+        "student_support.policies.request_assistant_response", return_value=("Try the booking page.", "fixture")
     )
     def test_policy_context_redaction_retry_and_escalation(self, provider):
         generation = self.history().json()["generation"]
@@ -90,7 +90,7 @@ class StudentSupportTests(TestCase):
         self.assertEqual(history["contact"]["phone"], "071 415 6665")
         self.assertEqual(history["contact"]["email"], "bethuelmoukangwe8@gmail.com")
 
-    @patch("content.services.student_support.request_assistant_response", side_effect=RuntimeError("unavailable"))
+    @patch("student_support.policies.request_assistant_response", side_effect=RuntimeError("unavailable"))
     def test_provider_failure_keeps_complaint_and_suggestion(self, _provider):
         generation = self.history().json()["generation"]
         complaint = self.send(generation, message="Can I cancel my class and get a refund?").json()["turn"]
@@ -105,7 +105,7 @@ class StudentSupportTests(TestCase):
         self.assertIn("will take your feedback into consideration", suggestion["closing"])
         self.assertEqual(StudentSupportTurn.objects.count(), 2)
 
-    @patch("content.student_support_views.support_reply", return_value="Check your booking.")
+    @patch("student_support.views.support_reply", return_value="Check your booking.")
     def test_typed_dissatisfaction_also_escalates(self, provider):
         generation = self.history().json()["generation"]
         self.assertEqual(self.send(generation).status_code, 200)
@@ -117,7 +117,7 @@ class StudentSupportTests(TestCase):
 
     def test_clear_deletes_existing_messages_and_rejects_a_reply_in_flight(self):
         generation = self.history().json()["generation"]
-        with patch("content.student_support_views.support_reply", return_value="Previous answer."):
+        with patch("student_support.views.support_reply", return_value="Previous answer."):
             self.assertEqual(self.send(generation).status_code, 200)
 
         def clear_while_waiting(*_args):
@@ -126,7 +126,7 @@ class StudentSupportTests(TestCase):
             self.assertEqual(cleared["turns"], [])
             return "This reply arrived after Clear chat."
 
-        with patch("content.student_support_views.support_reply", side_effect=clear_while_waiting):
+        with patch("student_support.views.support_reply", side_effect=clear_while_waiting):
             self.assertEqual(self.send(generation).status_code, 409)
         self.assertEqual(self.history().json()["turns"], [])
         self.assertFalse(StudentSupportTurn.objects.exists())

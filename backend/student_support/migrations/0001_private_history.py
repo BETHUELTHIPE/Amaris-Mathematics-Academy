@@ -13,7 +13,7 @@ def protect_support_tables(apps, schema_editor):
         cursor.execute("SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated')")
         roles = [schema_editor.quote_name(name) for (name,) in cursor.fetchall()]
     for model in ("StudentSupportThread", "StudentSupportTurn"):
-        table = schema_editor.quote_name(apps.get_model("content", model)._meta.db_table)
+        table = schema_editor.quote_name(apps.get_model("student_support", model)._meta.db_table)
         schema_editor.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         schema_editor.execute(f"REVOKE ALL ON TABLE {table} FROM PUBLIC")
         if roles:
@@ -23,7 +23,7 @@ def protect_support_tables(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("content", "0045_merge_verified_correction"),
+        ("content", "0001_initial"),
     ]
 
     operations = [
@@ -65,7 +65,7 @@ class Migration(migrations.Migration):
                     models.ForeignKey(
                         on_delete=django.db.models.deletion.CASCADE,
                         related_name="turns",
-                        to="content.studentsupportthread",
+                        to="student_support.studentsupportthread",
                     ),
                 ),
             ],

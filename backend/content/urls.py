@@ -1,6 +1,8 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from student_support.views import StudentSupportView
+
 from .assistant_views import AmarisAssistantOnboardingView, AmarisAssistantView
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .library_views import (
@@ -20,7 +22,6 @@ from .payfast_views import PayFastITNView
 from .paystack_views import paystack_webhook
 from .math_tutor_presence import MathTutorPresenceView
 from .rum import collect_web_vitals
-from .student_support_views import StudentSupportView
 from .student_views import (
     AcceptancePaymentCompleteView,
     AcceptanceSeedView,

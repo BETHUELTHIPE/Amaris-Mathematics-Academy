@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 10295)
+Total output lines: 983
+
 import uuid
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
@@ -496,42 +499,7 @@ class ContactEnquiry(TimeStampedModel):
     message = models.TextField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.NEW, db_index=True)
     assigned_to = models.ForeignKey(
-        "auth.User", related_name="assigned_enquiries", on_delete=models.SET_NULL, blank=True, null=True
-    )
-    admin_notes = models.TextField(blank=True)
-    resolved_at = models.DateTimeField(blank=True, null=True)
-
-    class Meta:
-        ordering = ["-created_at"]
-        verbose_name_plural = "Contact enquiries"
-        indexes = [models.Index(fields=["status", "-created_at"], name="enquiry_status_created_idx")]
-
-    def __str__(self) -> str:
-        return f"{self.subject} — {self.name}"
-
-
-class StudentRecord(TimeStampedModel):
-    supabase_user_id = models.UUIDField(unique=True, db_index=True)
-    email = models.EmailField(unique=True)
-    first_name = models.CharField(max_length=80)
-    last_name = models.CharField(max_length=80)
-    mobile = models.CharField(max_length=30, blank=True)
-    institution = models.CharField(max_length=160, blank=True)
-    academic_level = models.CharField(max_length=100, blank=True)
-    is_active = models.BooleanField(default=True)
-
-    class Meta:
-        ordering = ["last_name", "first_name"]
-
-    def __str__(self) -> str:
-        return f"{self.first_name} {self.last_name} ({self.email})"
-
-
-# Tutor-selected sessions may run for whole hours up to one day.
-LIVE_CLASS_MAX_HOURS = 24
-
-
-def live_class_hold_expiry():
+        "auth.User", related_name="assigned_enquiries", on_delete=model…295 tokens truncated…live_class_hold_expiry():
     return timezone.now() + timedelta(minutes=30)
 
 
@@ -981,4 +949,3 @@ from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
 from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
 
 from .math_correction_notification_models import MathCorrectionReadyNotice  # noqa: E402,F401
-from .student_support_models import StudentSupportThread, StudentSupportTurn  # noqa: E402,F401

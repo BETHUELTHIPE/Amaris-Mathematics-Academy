@@ -4,7 +4,7 @@ import json
 import logging
 import re
 
-from .assistant import request_assistant_response
+from content.services.assistant import request_assistant_response
 
 logger = logging.getLogger(__name__)
 
