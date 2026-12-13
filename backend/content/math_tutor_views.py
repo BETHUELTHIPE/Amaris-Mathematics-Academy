@@ -164,7 +164,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def provider(path, payload, *, maximum, accept):
+def provider(path, payload, *, maximum, accept, timeout=38):
     key = getattr(settings, "AMARIS_MATH_TUTOR_API_KEY", "").strip()
     if not key or any(c.isspace() for c in key):
         raise Unavailable()
@@ -175,7 +175,7 @@ def provider(path, payload, *, maximum, accept):
         method="POST",
     )
     try:
-        with build_opener(NoRedirect()).open(request, timeout=38) as response:
+        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
             body = response.read(maximum + 1)
             if len(body) > maximum or not body:
                 raise Unavailable()
