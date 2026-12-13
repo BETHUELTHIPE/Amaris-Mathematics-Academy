@@ -1,0 +1,25 @@
+name: AI Tutor topic lesson contract
+on:
+  pull_request:
+    paths:
+      - 'backend/content/math_topic_*.py'
+      - 'backend/content/test_math_topic_lesson.py'
+      - 'backend/content/math_required_curriculum.py'
+      - 'backend/content/test_math_required_curriculum.py'
+      - '.github/workflows/qa-math-topic-lesson.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Validate Python and source contract
+        working-directory: backend
+        run: |
+          python -m py_compile content/math_topic_lesson.py content/math_topic_render.py
+          python -m unittest content.test_math_topic_lesson content.test_math_required_curriculum -v
