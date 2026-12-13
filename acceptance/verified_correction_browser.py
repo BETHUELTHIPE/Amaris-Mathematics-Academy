@@ -20,6 +20,8 @@ def install_worker(learner_id):
     """Execute the real task after the synthetic learner reloads the queued job."""
     _guard()
     from concurrent.futures import ThreadPoolExecutor
+    import base64
+    from hashlib import sha256
     from datetime import timedelta
     import time
 
@@ -28,7 +30,7 @@ def install_worker(learner_id):
     from django.db import close_old_connections
     from django.utils import timezone
     from uuid import uuid4
-    from content import math_correction_tasks, math_tutor_realtime
+    from content import math_correction_tasks, math_tutor_realtime, math_tutor_vault
     from content.math_tutor_assets import MathTutorGeneration
     from content.math_correction_notifications import drain_correction_ready_notices
     from content.math_correction_notification_models import MathCorrectionReadyNotice
@@ -57,6 +59,35 @@ def install_worker(learner_id):
     math_tutor_realtime.realtime_narration = speech
     pool = ThreadPoolExecutor(max_workers=1)
     original_render=math_correction_tasks._render
+    original_storage=math_tutor_vault.s3
+
+    class CheckedLoopbackStorage:
+        """Moto omits persisted SHA256 from HeadObject. Compute it from stored bytes."""
+        def __init__(self, client):
+            assert client.meta.endpoint_url == "http://127.0.0.1:3004"
+            self.client=client
+
+        def __getattr__(self, key):
+            return getattr(self.client,key)
+
+        def head_object(self, **kwargs):
+            result=self.client.head_object(**kwargs)
+            if kwargs.get("ChecksumMode")=="ENABLED":
+                response=self.client.get_object(Bucket=kwargs["Bucket"], Key=kwargs["Key"])
+                try:
+                    image=response["Body"].read(32*1024*1024+1)
+                finally:
+                    response["Body"].close()
+                assert len(image)<=32*1024*1024 and len(image)==result["ContentLength"]
+                actual=base64.b64encode(sha256(image).digest()).decode()
+                if result.get("ChecksumSHA256") is not None:
+                    assert result["ChecksumSHA256"]==actual
+                else:
+                    result["ChecksumSHA256"]=actual
+                print("FIXTURE_STORED_MP4_CHECKSUM_COMPUTED_FROM_BYTES",flush=True)
+            return result
+
+    math_tutor_vault.s3=lambda:CheckedLoopbackStorage(original_storage())
 
     def diagnosed_render(row):
         print("FIXTURE_REAL_RENDER_STARTED", row.stage, flush=True)
@@ -117,7 +148,8 @@ def assert_worker_journey(page, owner, peer, visitor, base, activity, prefix):
         if r.url == prefix+"/narration" or (r.url.startswith(prefix+"/vault") and r.method in ("POST","PUT")) else None)
     with page.expect_response(lambda r:r.url==prefix+"/generation" and r.request.method=="POST") as queued:
         page.get_by_role("button", name="Create and save narrated lesson").click()
-    assert queued.value.status in (201,202), (queued.value.status, queued.value.text()[:160])
+    status=queued.value.status
+    assert status in (201,202), (status, "redirect" if 300<=status<400 else "generation rejected")
     assert queued.value.json()["mode"] == "verified_correction"
     assert queued.value.request.post_data_json["require_verified_correction"] is True
     screen = page.locator("[data-video-stage]")
