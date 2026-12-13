@@ -102,3 +102,5 @@ jobs:
                               "missing_context",rd.get("MissingContextValues",[]))
                   except ClientError as exc: print("STAGING_S3_SIMULATOR_ERROR",label,exc.response["Error"]["Code"])
           PY
+
+# Recheck current staging permissions before the AWS acceptance test, without applying changes.
