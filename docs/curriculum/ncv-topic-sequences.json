@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "curriculum": "ncv",
+  "reviewed_on": "2026-12-14",
+  "authority": "South African Department of Education / Department of Higher Education and Training",
+  "source_note": "Topic order below follows the published NC(V) Subject Guidelines sections on Subject and Learning Outcomes. The publicly located Mathematics and Mathematical Literacy guides are dated 2006/2007. Verify current DHET amendments before activating any release. No official term/week calendar is asserted.",
+  "language": "en",
+  "scopes": [
+    {
+      "level": 2,
+      "subject": "mathematics",
+      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCSV/Vocational/Fundamentals/Math%20Fund/SG%20Mathematics%20-%2025%20Sep%2006.pdf?ver=2007-10-10-082228-000",
+      "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel2/NCVocationalAssessmentGuidelinesLevel2/tabid/261/Default.aspx",
+      "topics": [
+        "Numbers",
+        "Functions",
+        "Space, Shape and Orientation",
+        "Statistical and Probability Models",
+        "Financial Mathematics"
+      ]
+    },
+    {
+      "level": 2,
+      "subject": "mathematical-literacy",
+      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCSV/Vocational/Fundamentals/Maths%20Lit/SGuide%206%20Sep%2006%20final.pdf?ver=2007-10-10-083306-000",
+      "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel2/NCVocationalAssessmentGuidelinesLevel2/tabid/261/Default.aspx",
+      "topics": [
+        "Numbers",
+        "Patterns and Relationships",
+        "Finance",
+        "Space, Shape and Orientation",
+        "Information Communicated Through Numbers, Graphs and Tables"
+      ]
+    },
+    {
+      "level": 3,
+      "subject": "mathematics",
+      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCV3/Fundamentals/Maths/Subject%20Guidelines%20Mathematics%20L3.GSedit%2001%2006%2007.pdf?ver=2007-10-09-135102-000",
+      "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel3/NCVocationalAssessmentGuidelinesLevel3/tabid/263/Default.aspx",
+      "topics": [
+        "Complex Numbers",
+        "Functions",
+        "Space, Shape and Orientation",
+        "Statistical and Probability Models",
+        "Financial Mathematics"
+      ],
+      "assessment_note": "The guide's assessment-weighting table breaks out number relationships, algebra/functions, differential calculus, statistical analysis/data collection, geometry/trigonometry and financial mathematics. Keep this weighting metadata separate from the five top-level learning-outcome topics."
+    },
+    {
+      "level": 3,
+      "subject": "mathematical-literacy",
+      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCV3/Fundamentals/Maths%20Lit/SGuide%20Maths%20LiteracyL3%20GSeditv5%2003%2009%2007.pdf?ver=2007-10-09-135348-000",
+      "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel3/NCVocationalAssessmentGuidelinesLevel3/tabid/263/Default.aspx",
+      "topics": [
+        "Numbers",
+        "Patterns and Relationships",
+        "Finance",
+        "Space, Shape and Orientation",
+        "Information Communicated Through Numbers, Graphs and Tables"
+      ]
+    },
+    {
+      "level": 4,
+      "subject": "mathematics",
+      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCV4/Fundamentals/Mathematics/Subject%20Guidelines%20Mathematics%20L4.GSeditV2.pdf?ver=2007-10-09-201741-000",
+      "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel4/NCVocationalAssessmentGuidelinesLevel4/tabid/265/Default.aspx",
+      "topics": [
+        "Functions and Algebra",
+        "Data Handling and Probability",
+        "Space, Shape and Measurement",
+        "Complex Numbers",
+        "Derivatives and Integrals",
+        "Financial Mathematics"
+      ],
+      "assessment_note": "The weighted-value table splits geometry and trigonometry into separate assessment components; retain the six top-level learning-outcome topics and store paper weightings separately."
+    },
+    {
+      "level": 4,
+      "subject": "mathematical-literacy",
+      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCV4/Fundamentals/Maths%20Lit/Subject%20Guidelines%20Maths%20Literacy%20L4.GSeditV2.pdf?ver=2007-10-09-201914-000",
+      "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel4/NCVocationalAssessmentGuidelinesLevel4/tabid/265/Default.aspx",
+      "topics": [
+        "Numbers",
+        "Patterns and Relationships",
+        "Finance",
+        "Space, Shape and Orientation",
+        "Information Communicated Through Numbers, Graphs and Tables"
+      ]
+    }
+  ],
+  "release_rules": [
+    "Each scope is independent: ncv/level-2|3|4/mathematics|mathematical-literacy/en.",
+    "Keep NC(V) separate from CAPS, IEB and NATED. Never use a CAPS or NATED manifest as an NC(V) fallback.",
+    "No official term/week plan was located in these subject guides; keep term and week null rather than inventing a calendar.",
+    "Siyavula CC-BY Mathematics Grades 10–12 and Mathematical Literacy Grade 10 are supplementary references only, not official NC(V) textbooks. Map each excerpt to a level-specific NC(V) outcome and review mathematical notation before approval.",
+    "For NC(V) Mathematical Literacy Levels 3 and 4, the Siyavula Grade 10 book is foundation-only and must not be represented as full level coverage.",
+    "Paper archives require an exact question-paper/memorandum pair, source authority, rights decision, file checksum and reviewed topic/question locator. Third-party index pages are discovery links only.",
+    "The activity engine must return unavailable if fewer than five approved fresh question/memorandum pairs exist for the selected topic. It must not generate synthetic questions or borrow another curriculum's questions.",
+    "For any lesson or correction video, retain the hard maximum of 900 seconds."
+  ]
+}
