@@ -196,6 +196,36 @@ class MathVaultPartView(MathTutorBase):
         return Response(status=204)
 
 
+def _verify_uploaded_video(client, bucket, asset):
+    """Verify actual media bytes, not client-reported duration."""
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from .math_correction_quality import _probe, _duration
+
+    try:
+        response = client.get_object(Bucket=bucket, Key=asset.key)
+        if response["ContentLength"] != asset.byte_count:
+            response["Body"].close()
+            raise ValueError("video size mismatch")
+        with TemporaryDirectory(prefix="amaris-video-duration-") as tmp:
+            movie = Path(tmp) / "lesson"
+            count = 0
+            with closing(response["Body"]) as body, movie.open("wb") as out:
+                for chunk in body.iter_chunks(256 * 1024):
+                    count += len(chunk)
+                    if count > asset.byte_count:
+                        raise ValueError("video size mismatch")
+                    out.write(chunk)
+            if count != asset.byte_count:
+                raise ValueError("video size mismatch")
+            media = _probe(movie)
+            types = [stream["codec_type"] for stream in media["streams"]]
+            if _duration(media) > 900 or sorted(types) != ["audio", "video"]:
+                raise ValueError("invalid video duration or streams")
+    except Exception:
+        raise ValidationError("The recording could not be verified as a valid video of at most 15 minutes. Record a shorter lesson.") from None
+
+
 @extend_schema(exclude=True)
 class MathVaultFinishView(MathTutorBase):
     @transaction.atomic
@@ -233,6 +263,8 @@ class MathVaultFinishView(MathTutorBase):
             stored = client.head_object(Bucket=bucket, Key=asset.key)
             if stored["ContentLength"] != asset.byte_count or stored["ContentType"] != asset.mime:
                 raise ValidationError("The saved object does not match this upload.")
+            if asset.kind == Asset.Kind.LESSON:
+                _verify_uploaded_video(client, bucket, asset)
         asset.status, asset.upload_id = Asset.Status.READY, ""
         asset.save(update_fields=("status", "upload_id"))
         return Response(_data(asset))
