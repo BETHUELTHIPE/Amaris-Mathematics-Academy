@@ -339,6 +339,7 @@ def read_solution_token(student, token):
 class GenerationInput(serializers.Serializer):
     attempt = serializers.UUIDField()
     solution_token = serializers.CharField(max_length=18000, trim_whitespace=False)
+    require_verified_correction = serializers.BooleanField(required=False, default=False)
 
 
 @extend_schema(exclude=True)
@@ -358,6 +359,8 @@ class MathTutorGenerationView(MathTutorBase):
         token = fields["solution_token"]
         solution = read_solution_token(self.student, token)
         verified = bool(solution.get("activity") and settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)
+        if fields["require_verified_correction"] and not verified:
+            raise Unavailable("Verified correction videos are temporarily unavailable.")
         if verified:
             from .math_correction_quality import render_available
             if not render_available() or not settings.AMARIS_MATH_TUTOR_API_KEY:
