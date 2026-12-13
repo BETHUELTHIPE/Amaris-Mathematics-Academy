@@ -1,0 +1,65 @@
+name: Prepare private staging uploads for three approved campaign clips
+on:
+  push:
+    branches: [ops/stage-approved-campaign-clips-20261213]
+    paths: [.github/workflows/stage-approved-campaign-clips.yml]
+permissions: {}
+jobs:
+  encrypted-upload-tickets:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Encrypt checksum-bound upload tickets for the three exact media files
+        run: |
+          python3 -m pip install -q boto3==1.44.22
+          python3 - <<'PY'
+          import base64, json, subprocess, tempfile
+          from pathlib import Path
+          import boto3
+          from botocore.config import Config
+          bucket = 'amaris-mathematics-academy-media-stage-110156539003-eu-north-1'
+          account = '110156539003'
+          assert boto3.client('sts').get_caller_identity()['Account']==account
+          digests = (
+              '1f0391cd3b26602e57c2b7ec1046a7128e298793c0ec48288d27eefcdfebadd6',
+              '1e9b47267d9b7b0909c54454806d04fbb7ea68693a3c2cad97ee77793673ca7d',
+              'b387c24eb9addb2512b88cc50d821c24b541124632baef603b33ab5b2294e4aa',
+          )
+          s3=boto3.client('s3', config=Config(signature_version='s3v4',s3={'addressing_style':'virtual'}))
+          ticket=[]
+          for sha,size in zip(digests,(619776,624339,653853),strict=True):
+              k='marketing/announcements/aws-v1/'+sha[:32]+'.mp4'
+              base={'Bucket':bucket,'Key':k,'ExpectedBucketOwner':account}
+              checksum=base64.b64encode(bytes.fromhex(sha)).decode()
+              put={**base,'ContentType':'video/mp4','ContentLength':size,'IfNoneMatch':'*','ServerSideEncryption':'AES256','ChecksumSHA256':checksum,'Metadata':{'sha256':sha}}
+              ticket.append({'sha':sha,'size':size,'key':k,'checksum':checksum,
+                'put':s3.generate_presigned_url('put_object',Params=put,ExpiresIn=600),
+                'get':s3.generate_presigned_url('get_object',Params=base,ExpiresIn=600)})
+          with tempfile.TemporaryDirectory() as tmp:
+              cert=Path(tmp)/'recipient.pem'
+              cert.write_text("-----BEGIN CERTIFICATE-----\nMIIEJzCCAo+gAwIBAgIUbsxCJbW46IgfvEL66GftXV84t2QwDQYJKoZIhvcNAQEL\nBQAwIzEhMB8GA1UEAwwYYW1hcmlzLWNhbXBhaWduLXRyYW5zZmVyMB4XDTI2MTIx\nMzE3NTQzNFoXDTI2MTIxNDE3NTQzNFowIzEhMB8GA1UEAwwYYW1hcmlzLWNhbXBh\naWduLXRyYW5zZmVyMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAqeFB\n/4w/2vxliRxj8gSaAOwqLCCv3APcGGEejgrp4f/mz4cV6eypbNEpuU+c4Wu4xM7f\nQKugtolBqb5LUsfJr5byKO+//92jjo4bxbtctPImaHwYfg0Lk+JMEIKz/9vH7b2R\nBKy+WyNP0MtnJ4f/KHnoUJn1g+DcJ8q4CC9Bbeo6qKGCS3iYfFPddL2sP6SjzyQ5\ninsAkHh8I8pnWmVMoFCRTy8fb1y/wwz9muskCLrsrCB7aRjHMvRNHtzliUk+/uYh\nGdv2HL8nyfUJ8prvime3GqwVNNqJEElgNsO76OxEeBmBik1YdIpfWLuJM+Mmst7K\no50nndVgIX3laKj0REingKlmGQsiuRU7vWr5S6nACBguk83CLF07Q4HQ6RXC6zsL\njbkLp0reOvD9iiYua7JJnmlE6Ju3zfGFkl3eMJeQ2lsly80ZkZa8hC+6ceGoO17G\no8U8iZfSNwECGRpdu4htUq5heKKQFBsxkwrIdMxNFkZjfHa6zgU1tHQtARpzAgMB\nAAGjUzBRMB0GA1UdDgQWBBRDQTcBjVtpwqO4RBYJro4szPH19jAfBgNVHSMEGDAW\ngBRDQTcBjVtpwqO4RBYJro4szPH19jAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3\nDQEBCwUAA4IBgQATrJTNLwVkR2Qfq0BaE2K96q7C6Sk2idtBOsii5DCFqum5EwcI\nKaPQLhs+iyS8aXyGa5Zz6YdfaPmWudghZlB8KxFzdWshOJSGGQ02zxD3So2/Maqq\nFPsKhJ8A+gRINRpjKeEOUesFtg4yEVd2RD2G6K2wrItGvqOh75DXBXtAG63ycKPz\nAymBGfWL7M/m8nTATSQTqR5lsb7qjzmCRK+1yeKhY6ixGQah7iUDZx2pOZkOFz2M\ntjw6BwRURVEiG6xthoKa1H1vPEV4AIb52S7Ca/2dIfRw5sQLsU0g95JWvTCn649e\nLihOM/5SUnttkOhIacOCeCXpA+ONJW2GX46uZ79Nqo+lmNpFiATTDQC7GL4AER1a\nXh+7QabSKhK56+eTDLbaook7n2HAq/Cj9D9Og6pI3YdXYlPirxUTYmm72Gsjl91o\nfdnakO4ca6noRWIAwceNCLP27TkS0YbYIMThRSvLxzcN0D7czuz7pTVgnJ11g5wN\n8RPwv68b1GFOWlQ=\n-----END CERTIFICATE-----\n")
+              encrypted=subprocess.check_output(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-outform','DER',str(cert)],input=json.dumps(ticket).encode())
+          print('SEALED_CAMPAIGN_TICKETS '+base64.b64encode(encrypted).decode())
+          PY
