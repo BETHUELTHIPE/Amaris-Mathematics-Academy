@@ -92,6 +92,14 @@ jobs:
                   else
                     echo CLASSROOM_MEDIA_TOOLS_MISSING
                   fi' '''
+                  if container=="backend":
+                      command += f"""
+                  if info=$(docker exec {runtime} python /app/manage.py showmigrations content --list 2>/dev/null); then
+                    printf '%s\\n' "$info" | grep -E '^ *\\[[X ]\\] [0-9a-z_]+' | tail -10 | sed 's/^/CLASSROOM_SCHEMA /'
+                  else
+                    echo CLASSROOM_SCHEMA_READBACK_UNAVAILABLE
+                  fi
+                  """
                   command_id=ssm.send_command(InstanceIds=[ci["ec2InstanceId"]],DocumentName="AWS-RunShellScript",
                       Parameters={"commands":[command],"executionTimeout":["40"]},TimeoutSeconds=45,
                       Comment="Read-only AI Tutor module and media tool presence")["Command"]["CommandId"]
