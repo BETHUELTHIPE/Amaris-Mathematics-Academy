@@ -115,7 +115,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
     life.current = controller;
     async function load() {
       try {
-        const response = await fetch("/api/assistant/", { cache: "no-store", signal: controller.signal });
+        const response = await fetch("/api/assistant", { cache: "no-store", signal: controller.signal });
         if (controller.signal.aborted) return;
         if (response.status === 401) {
           setAccess("signed-out");
@@ -188,7 +188,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
     setLoadingOlder(true);
     setChatError("");
     try {
-      const response = await fetch(`/api/assistant/?before=${encodeURIComponent(older)}`, { cache: "no-store", signal });
+      const response = await fetch(`/api/assistant?before=${encodeURIComponent(older)}`, { cache: "no-store", signal });
       if (signal?.aborted) return;
       if (response.status === 401 || response.status === 403) {
         refresh();
@@ -247,7 +247,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
     setChatError("");
     setVoiceError("");
     try {
-      const response = await fetch("/api/assistant/", {
+      const response = await fetch("/api/assistant", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ message, request_id: request.current.key }),

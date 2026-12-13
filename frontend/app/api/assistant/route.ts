@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
+import { assistantRequestOrigin } from "@/lib/assistant-request-origin";
 import { getVerifiedStudentAccessToken } from "@/lib/auth";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
 import { boundedBody } from "@/lib/library-http";
@@ -16,7 +17,7 @@ function json(payload: unknown, status = 200) {
 async function proxy(request: Request, onboarding = false) {
   const url = new URL(request.url);
   const write = request.method === "POST";
-  if (write && request.headers.get("origin") !== url.origin) {
+  if (write && request.headers.get("origin") !== assistantRequestOrigin(request)) {
     return json({ detail: "Open Amaris Assistant from the academy website." }, 403);
   }
   try {

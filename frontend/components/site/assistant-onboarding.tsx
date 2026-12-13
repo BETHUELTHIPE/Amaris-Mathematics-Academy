@@ -44,7 +44,7 @@ export function AssistantOnboarding({
     setSaving(true);
     setError("");
     try {
-      const response = await fetch("/api/assistant/?action=onboarding", {
+      const response = await fetch("/api/assistant?action=onboarding", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
