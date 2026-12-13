@@ -68,7 +68,7 @@ def load_pairs(client, track, level, topic):
             identity = tuple(pair[k] for k in ("year", "sitting", "paper_number", "question_number"))
             paper_number = pair["paper_number"]
             valid_paper = (type(paper_number) is int and paper_number in (1, 2)) or (
-                track == "ncv-mathematical-literacy" and level == "4" and paper_number == "X"
+                track.startswith("ncv-") and level in ("3", "4") and paper_number in ("X", "Y")
             )
             if (pair["sitting"] not in ("main", "supplementary") or not valid_paper
                     or not isinstance(pair["question_number"], str)
