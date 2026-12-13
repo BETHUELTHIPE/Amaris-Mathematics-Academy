@@ -47,7 +47,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Build and test against the active staging image versions
+      - name: Build and test the active staging image versions including streamed sign-in redirects
         run: bash deploy/student-support-stage/build.sh "${{ matrix.component }}"
       - name: Scan the exact candidate image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25

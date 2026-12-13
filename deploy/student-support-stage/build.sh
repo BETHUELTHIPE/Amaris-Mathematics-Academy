@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 component=${1:?backend or frontend}
-release=fd43165ab8ce0eb6a19cf7aef8d22e9e55ef64ec
+release=c7e859e52f9cba659ff5c2507236ce41959f0bb4
 frontend_base=15ce75308c2d498c795ac8f2fe7733c694a76163
 backend_base=8a50d06aa59ddc9b2a3363770a3e9906e9d3a416
 export AWS_PAGER=
@@ -81,6 +81,7 @@ else
         sleep 2
     done
     python - <<'PY'
+import re
 from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPRedirectHandler
 class NoRedirect(HTTPRedirectHandler):
@@ -88,19 +89,23 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 client = build_opener(NoRedirect())
 base = "http://127.0.0.1:3400"
-for path, status in [
-    ("/login", 200),
-    ("/api/student-support", 401),
-    ("/dashboard/complaint-or-suggestion", 307),
+for path, allowed in [
+    ("/login", (200,)),
+    ("/api/student-support", (401,)),
+    ("/dashboard/complaint-or-suggestion", (200, 302, 303, 307, 308)),
 ]:
     try:
         response = client.open(base + path, timeout=8)
     except HTTPError as error:
         response = error
-    assert response.code == status, (path, response.code, status)
-    if status == 307:
-        assert response.headers["Location"].split("?")[0] == "/login"
-    if status == 401:
+    assert response.code in allowed, (path, response.code, allowed)
+    if path.startswith("/dashboard/"):
+        if response.code == 200:
+            body = response.read(1024 * 1024).decode(errors="replace")
+            assert re.search(r"(?:NEXT_REDIRECT|http-equiv=.refresh.).{0,150}/login", body, re.IGNORECASE)
+        else:
+            assert "/login" in response.headers["Location"]
+    if response.code == 401:
         assert "no-store" in response.headers["Cache-Control"]
 PY
 fi
