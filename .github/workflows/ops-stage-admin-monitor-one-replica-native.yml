@@ -226,9 +226,9 @@ jobs:
               return action["TargetGroupArn"]
           blue_group=group(pubrule)
           prehistory=ecs.list_service_deployments(cluster=cluster,service=name,maxResults=10)["serviceDeployments"]
-          assert prehistory and prehistory[0]["status"]=="SUCCESSFUL"
+          assert prehistory and prehistory[0]["status"] in {"SUCCESSFUL","ROLLBACK_SUCCESSFUL"}, "Staging still has an unresolved deployment"
           assert any(x["status"]=="ROLLBACK_SUCCESSFUL" for x in prehistory)
-          print("VERIFIED_ACTIVE_PREVIOUS_TASK_AND_NATIVE_ROLLBACK_HISTORY")
+          print("NATIVE_PREVIOUS_DEPLOYMENT_TERMINAL",prehistory[0]["status"])
           green_group,={mapping["targetGroupArn"],a["alternateTargetGroupArn"]}-{blue_group}
           def ips_for(group_arn):
               rows=alb.describe_target_health(TargetGroupArn=group_arn)["TargetHealthDescriptions"]
@@ -397,6 +397,13 @@ jobs:
                       print("BASELINE_HTTPS_LOGIN_RETRY", type(e).__name__)
                       return False
               wait("both current HTTPS login routes",90,baseline_login_ready)
+              assert stable(previous,2), "Both exact rollback replicas must be healthy before staging scale-down"
+              ids=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"]
+              active=ecs.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+              active_ips={z["value"] for t in active for a in t["attachments"] if a["type"]=="ElasticNetworkInterface" and a["status"]=="ATTACHED"
+                          for z in a["details"] if z["name"]=="privateIPv4Address"}
+              assert len(active_ips)==2 and ips_for(blue_group)==active_ips
+              print("VERIFIED_ACTIVE_PREVIOUS_TASK_AND_NATIVE_ROLLBACK_HISTORY")
               print("STAGING_BASELINE_BOTH_HTTPS_LOGIN_ROUTES_READY")
               scaled=True
               ecs.update_service(cluster=cluster,service=name,desiredCount=1)
