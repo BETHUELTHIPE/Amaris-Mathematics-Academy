@@ -36,7 +36,7 @@ INSTRUCTIONS = (
     "academy admin. Do not give legal advice. Do not ask for passwords, codes, card details, or private identifiers "
     "in chat. For suggestions, acknowledge the idea and clarify the benefit when useful without promising a change. "
     "Write in plain text, in the student's language when possible. Keep the reply short. The app handles the "
-    "satisfaction question and contact details separately."
+    "satisfaction question, contact details and closing thank-you separately."
 )
 
 PRIVATE_TEXT = (
@@ -74,7 +74,7 @@ def is_explicitly_unhappy(message: str) -> bool:
 def fallback_reply(kind: str, message: str) -> str:
     text = message.casefold()
     if kind == "suggestion":
-        return "Thank you for sharing this suggestion. It is saved in this box for Amaris to review."
+        return "Your suggestion is saved in this box for Amaris to review."
     if any(word in text for word in ("refund", "cancel")):
         return (
             "I understand you want this reviewed. The Payment Policy asks you to email the admin with the service, "

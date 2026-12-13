@@ -13,6 +13,7 @@ from .student_support_models import StudentSupportThread, StudentSupportTurn
 
 CONTACT = {"phone": "071 415 6665", "tel": "+27714156665", "email": "bethuelmoukangwe8@gmail.com"}
 SATISFACTION_QUESTION = "Are you happy with how I helped resolve your complaint?"
+FEEDBACK_REASSURANCE = "Amaris will take your feedback into consideration as we work to improve your experience."
 PAGE_SIZE = 30
 
 
@@ -36,6 +37,11 @@ class SupportWriteThrottle(UserRateThrottle):
 
 
 def as_turn(row):
+    closing = ""
+    if row.kind == StudentSupportTurn.Kind.SUGGESTION:
+        closing = f"Thank you for sharing your suggestion with us. {FEEDBACK_REASSURANCE}"
+    elif row.outcome:
+        closing = f"Thank you for bringing your complaint to our attention. {FEEDBACK_REASSURANCE}"
     return {
         "id": str(row.request_id),
         "kind": row.kind,
@@ -43,6 +49,7 @@ def as_turn(row):
         "reply": row.reply,
         "question": SATISFACTION_QUESTION if row.kind == StudentSupportTurn.Kind.COMPLAINT and not row.outcome else "",
         "outcome": row.outcome,
+        "closing": closing,
         "created_at": row.created_at.isoformat(),
     }
 
@@ -137,7 +144,7 @@ class StudentSupportView(APIView):
             and is_explicitly_unhappy(data["message"])
         )
         answer = (
-            "Thank you for telling us. The academy admin can review this with you directly."
+            "The academy admin can review this with you directly."
             if unhappy
             else support_reply(data["kind"], data["message"], history[::-1])
         )

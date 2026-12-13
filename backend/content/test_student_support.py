@@ -73,6 +73,7 @@ class StudentSupportTests(TestCase):
         first = self.send(generation, message=message, key=key).json()["turn"]
         self.assertEqual(first["reply"], "Try the booking page.")
         self.assertIn("Are you happy", first["question"])
+        self.assertEqual(first["closing"], "")
         for private in ("student@example.test", "danger123", "123456", "owner@example.test"):
             self.assertNotIn(private, provider.call_args.kwargs["input_text"])
             self.assertNotIn(private, first["message"])
@@ -82,8 +83,10 @@ class StudentSupportTests(TestCase):
         provider.assert_called_once()
         result = self.write(action="feedback", generation=generation, request_id=str(key), outcome="unhappy")
         self.assertEqual(result.json()["turn"]["outcome"], "unhappy")
+        self.assertIn("Thank you for bringing your complaint", result.json()["turn"]["closing"])
         history = self.history().json()
         self.assertEqual(history["turns"][0]["outcome"], "unhappy")
+        self.assertEqual(history["turns"][0]["closing"], result.json()["turn"]["closing"])
         self.assertEqual(history["contact"]["phone"], "071 415 6665")
         self.assertEqual(history["contact"]["email"], "bethuelmoukangwe8@gmail.com")
 
@@ -94,9 +97,12 @@ class StudentSupportTests(TestCase):
         self.assertIn("Payment Policy", complaint["reply"])
         accepted = self.write(action="feedback", generation=generation, request_id=complaint["id"], outcome="satisfied")
         self.assertEqual(accepted.json()["turn"]["outcome"], "satisfied")
+        self.assertIn("will take your feedback into consideration", accepted.json()["turn"]["closing"])
         suggestion = self.send(generation, kind="suggestion", message="Please add a timetable view.").json()["turn"]
         self.assertFalse(suggestion["question"])
         self.assertIn("saved", suggestion["reply"])
+        self.assertIn("Thank you for sharing your suggestion", suggestion["closing"])
+        self.assertIn("will take your feedback into consideration", suggestion["closing"])
         self.assertEqual(StudentSupportTurn.objects.count(), 2)
 
     @patch("content.student_support_views.support_reply", return_value="Check your booking.")
@@ -106,6 +112,7 @@ class StudentSupportTests(TestCase):
         response = self.send(generation, message="No, I’m still unhappy.").json()["turn"]
         self.assertEqual(response["outcome"], "unhappy")
         self.assertFalse(response["question"])
+        self.assertIn("will take your feedback into consideration", response["closing"])
         provider.assert_called_once()
 
     def test_clear_deletes_existing_messages_and_rejects_a_reply_in_flight(self):

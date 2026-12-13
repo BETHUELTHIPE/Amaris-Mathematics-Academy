@@ -13,6 +13,7 @@ type Turn = {
   reply: string;
   question: string;
   outcome: Outcome | "";
+  closing?: string;
   created_at: string;
 };
 type History = {
@@ -198,16 +199,16 @@ export function StudentSupportChat({ studentName }: { studentName: string | null
                   <button type="button" className={secondary} disabled={!!busy} onClick={() => giveFeedback(turn, "unhappy")}>I’m still unhappy</button>
                 </div>
               )}
-              {turn.outcome === "satisfied" && <p className="mt-2 text-sm font-semibold text-[#126348]">Thank you for confirming that this helped.</p>}
               {turn.outcome === "unhappy" && history && (
                 <div className="mt-3 border-t border-[#c4d6ed] pt-3">
-                  <p className="text-sm leading-6">I’m sorry this is still unresolved. Please call or email the academy admin so a person can help you.</p>
+                  <p className="text-sm leading-6">Please call or email the academy admin so a person can help you with your concern.</p>
                   <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm font-bold text-[#123e76]">
                     <a className="inline-flex min-h-11 items-center gap-2 underline" href={`tel:${history.contact.tel}`}><Phone aria-hidden="true" className="size-4 shrink-0" />{history.contact.phone}</a>
                     <a className="inline-flex min-h-11 max-w-full items-center gap-2 underline [overflow-wrap:anywhere]" href={`mailto:${history.contact.email}`}><Mail aria-hidden="true" className="size-4 shrink-0" /><span className="min-w-0">{history.contact.email}</span></a>
                   </div>
                 </div>
               )}
+              {turn.closing && <p className="mt-3 text-sm leading-6">{turn.closing}</p>}
             </div>
           </article>
         ))}
