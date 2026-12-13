@@ -13,6 +13,7 @@ const labels: Record<string, string> = { queued: "Queued", checking: "Checking c
 export function MathTopicLessonPanel() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [grade, setGrade] = useState("10");
+  const [curriculum, setCurriculum] = useState("caps");
   const [subject, setSubject] = useState("mathematics");
   const [topic, setTopic] = useState("");
   const [language, setLanguage] = useState("en");
@@ -46,7 +47,7 @@ export function MathTopicLessonPanel() {
     event.preventDefault();
     if (busy || active || !topic.trim()) return;
     setBusy(true); setError("");
-    const fields = { grade: Number(grade), subject, language, topic: topic.trim() };
+    const fields = { curriculum, grade: Number(grade), subject, language, topic: topic.trim() };
     const key = JSON.stringify(fields);
     if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
     try {
@@ -66,8 +67,9 @@ export function MathTopicLessonPanel() {
   const input = "w-full min-w-0 rounded-lg border border-[#c6d4e5] bg-white p-2 text-[#0b2347]";
   return <section aria-labelledby="topic-lesson-title" className="my-5 space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6 text-[#0b2347]">
     <h2 id="topic-lesson-title" className="text-xl font-bold">Full-topic video lessons</h2>
-    <p className="text-sm text-[#455775]">Learn a CAPS topic in 15 minutes, with clear step-by-step teaching and approved examination examples from 2015–2025. A complete approved archive is required. The narration is AI-generated.</p>
+    <p className="text-sm text-[#455775]">Learn a CAPS or IEB topic in 15 minutes, with clear step-by-step teaching and approved examination examples from 2015–2025. A complete approved archive is required. The narration is AI-generated.</p>
     <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+      <label>Curriculum<select className={input} value={curriculum} onChange={event => { setCurriculum(event.target.value); setTopic(""); }}><option value="caps">CAPS / DBE</option><option value="ieb">IEB</option></select></label>
       <label>Grade<select className={input} value={grade} onChange={event => { setGrade(event.target.value); if (Number(event.target.value) < 10) setSubject("mathematics"); }}>
         {[7,8,9,10,11,12].map(n => <option key={n} value={n}>Grade {n}</option>)}</select></label>
       <label>Subject<select className={input} value={subject} onChange={event => setSubject(event.target.value)}>
