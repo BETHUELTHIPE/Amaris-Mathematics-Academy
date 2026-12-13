@@ -20,6 +20,7 @@ from .payfast_views import PayFastITNView
 from .paystack_views import paystack_webhook
 from .math_tutor_presence import MathTutorPresenceView
 from .rum import collect_web_vitals
+from .student_support_views import StudentSupportView
 from .student_views import (
     AcceptancePaymentCompleteView,
     AcceptanceSeedView,
@@ -168,6 +169,7 @@ urlpatterns = [
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),
+    path("student/support/", StudentSupportView.as_view(), name="student-support"),
     path(
         "student/orders/<str:reference>/invoice/",
         StudentCourseInvoiceDownloadView.as_view(),

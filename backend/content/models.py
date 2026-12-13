@@ -981,3 +981,4 @@ from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
 from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
 
 from .math_correction_notification_models import MathCorrectionReadyNotice  # noqa: E402,F401
+from .student_support_models import StudentSupportThread, StudentSupportTurn  # noqa: E402,F401

@@ -406,6 +406,7 @@ REST_FRAMEWORK = {
         "user": "1000/hour",
         "enquiries": "5/hour",
         "assistant": "30/hour",
+        "student_support": "30/hour",
         "video_requests": "20/hour",
     },
 }

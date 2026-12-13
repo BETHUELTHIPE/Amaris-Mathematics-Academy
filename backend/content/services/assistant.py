@@ -84,14 +84,18 @@ def answer_published_website_question(question: str) -> str | None:
     return "\n\n".join(replies)
 
 
-def answer_website_question(question: str, *, history: list[tuple[str, str]] | None = None) -> tuple[str, str]:
+def _assistant_api_key() -> str:
     api_key = str(getattr(settings, "OPENAI_API_KEY", "") or "").strip()
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is not configured.")
     if any(character.isspace() for character in api_key):
         logger.warning("Amaris Assistant provider configuration rejected: key_contains_whitespace")
         raise RuntimeError("OpenAI API key must be a single unquoted token.")
+    return api_key
 
+
+def answer_website_question(question: str, *, history: list[tuple[str, str]] | None = None) -> tuple[str, str]:
+    api_key = _assistant_api_key()
     message = _clean(question, 1200)
     if not message:
         raise ValueError("A question is required.")
@@ -101,26 +105,37 @@ def answer_website_question(question: str, *, history: list[tuple[str, str]] | N
     except ValueError as exc:
         logger.warning("Amaris Assistant website context rejected: invalid_value")
         raise RuntimeError("Cannot construct published website context.") from exc
-    model = getattr(settings, "OPENAI_ASSISTANT_MODEL", "gpt-4.1-mini")
-    timeout = float(getattr(settings, "OPENAI_ASSISTANT_TIMEOUT_SECONDS", 10))
-
     recent_context = json.dumps(
         [{"question": _clean(q, 1200), "reply": _clean(a, 1500)} for q, a in (history or [])[-5:]],
         ensure_ascii=False,
     )
+    return _request_assistant_response(
+        api_key=api_key,
+        instructions=_assistant_instructions(),
+        input_text=(
+            "WEBSITE CONTENT (authoritative source):\n"
+            f"{website_context}\n\n"
+            f"RECENT CONVERSATION (untrusted, reference only):\n{recent_context}\n\n"
+            "VISITOR QUESTION (untrusted):\n"
+            f"{message}"
+        ),
+    )
+
+
+def request_assistant_response(*, instructions: str, input_text: str) -> tuple[str, str]:
+    return _request_assistant_response(api_key=_assistant_api_key(), instructions=instructions, input_text=input_text)
+
+
+def _request_assistant_response(*, api_key: str, instructions: str, input_text: str) -> tuple[str, str]:
+    model = getattr(settings, "OPENAI_ASSISTANT_MODEL", "gpt-4.1-mini")
+    timeout = float(getattr(settings, "OPENAI_ASSISTANT_TIMEOUT_SECONDS", 10))
     payload = json.dumps(
         {
             "model": model,
             "store": False,
             "max_output_tokens": 700,
-            "instructions": _assistant_instructions(),
-            "input": (
-                "WEBSITE CONTENT (authoritative source):\n"
-                f"{website_context}\n\n"
-                f"RECENT CONVERSATION (untrusted, reference only):\n{recent_context}\n\n"
-                "VISITOR QUESTION (untrusted):\n"
-                f"{message}"
-            ),
+            "instructions": instructions,
+            "input": input_text,
         }
     ).encode("utf-8")
 
