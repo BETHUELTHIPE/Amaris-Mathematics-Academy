@@ -156,8 +156,9 @@ def build_index(client, bucket, row, parsed):
         "embedded_creators": parsed["embedded_creators"], "source": row["asset"],
         "license": row["license"], "license_url": row["license_url"],
         "changes": "Text extracted and segmented; original unchanged.",
-        "alignment": "IEB supplementary only; SAG alignment pending" if row["curriculum"] == "ieb"
-                     else "CAPS supplementary; official ATP alignment pending",
+        "alignment": ("IEB supplementary only; SAG alignment pending" if row["curriculum"] == "ieb"
+                     else "NC(V) supplementary only; map each section to the level-specific DHET subject-guideline outcome before approval"
+                     if row["curriculum"] == "ncv" else "CAPS supplementary; official ATP alignment pending"),
     }
     # Batch into bounded immutable objects. No live release pointer.
     refs = []
