@@ -99,6 +99,7 @@ def release_extra(page, audit, peer, visitor):
     assert len(pdfs) == 1 and pdfs[0]["topic"] == "Linear equations"
     assert peer.request.get(PATH+"/vault").json()["items"] == []
     page.reload(wait_until="domcontentloaded")
+    page.locator('[data-ready="true"]').wait_for()
     page.get_by_label("Use work from my private library").select_option(pdfs[0]["id"])
     expect(topic).to_have_value("Linear equations")
     expect(topic).not_to_be_editable()

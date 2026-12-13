@@ -36,6 +36,7 @@ type Answer = {
   answer_latex?: string;
   check?: string;
   solution_token?: string;
+  lessonContext?: { grade: string; topic: string };
   pages?: [number, number, number];
   related_references?: Reference[];
 };
@@ -224,7 +225,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       const payload = parsed as Record<string, unknown>;
       if (!response.ok) throw new Error(problemError(response.status, payload));
       if (payload.status !== "solved" && payload.status !== "clarify") throw new Error("The tutor returned an unreadable answer.");
-      setAnswer(payload as Answer);
+      setAnswer({ ...(payload as Answer), lessonContext: { grade: asset?.grade ?? grade, topic: asset?.topic ?? activityTopic } });
     } catch (caught) {
       if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "The tutor is unavailable.");
     } finally {
@@ -290,6 +291,8 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         attempt.current = current;
       }
       if (answer.corrections) throw new Error("Reopen the written corrections before checking this video.");
+      const lessonContext = answer.lessonContext;
+      if (!lessonContext) throw new Error("Open the original solution before creating this video.");
       const generationId = current.generationId;
       if (!generationId) throw new Error("Missing lesson attempt. Please try again.");
       const result = current.recording ?? await createWhiteboardVideo(
@@ -297,7 +300,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       );
       attempt.current = { ...current, recording: result };
       setVideoProgress({ stage: "uploading", bytes: 0, total: result.blob.size });
-      const item = await uploadVaultFile(result.blob, { kind: "lesson", grade, topic: topic.trim(),
+      const item = await uploadVaultFile(result.blob, { kind: "lesson", ...lessonContext,
         mime: result.extension === "mp4" ? "video/mp4" : "video/webm", solution_token: answer.solution_token,
         generation_id: generationId },
         controller.signal, () => undefined,
@@ -400,7 +403,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
           <p id="math-file-help" className="text-sm text-[#455775]">JPEG, PNG or WebP up to 8 MB; textbook, exam paper or worksheet PDF up to 60 MB. Choose up to six pages at a time. Your original is stored privately in S3; only the selected pages go to the AI.</p>
           <div>
             <label className="block font-semibold" htmlFor="math-upload-topic">Topic</label>
-            <input id="math-upload-topic" required readOnly={Boolean(source)} maxLength={100} value={topic}
+            <input id="math-upload-topic" required readOnly={Boolean(source)} maxLength={100} value={source?.topic ?? topic}
               onChange={event => setTopic(event.target.value)} placeholder="e.g. Number patterns" className={input} aria-describedby="math-upload-topic-help" />
             <p id="math-upload-topic-help" className="mt-1 text-sm text-[#455775]">{source
               ? "This is the topic saved with the selected work. Choose a new file to enter a different topic."
@@ -425,8 +428,6 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       setCorrectionAssetId(previous?.assetId ?? null);
       setVideoProgress(previous ? { stage: previous.stage } : null);
       setCorrectionWatch(previous && correctionActiveStages.has(previous.stage === "interrupted" ? "expired" : previous.stage) ? target : null);
-      setGrade(item.track.startsWith("caps") ? "grade-" + item.level : "tvet");
-      setTopic(item.topic);
       setAnswer({ status: "solved", corrections: true, question: "Let’s clear up these mistakes",
         answer: "Try a new question on the same topic when you’re ready.", check: "Review the method before starting your next activity.",
         steps: result.mistakes.map(mistake => ({
