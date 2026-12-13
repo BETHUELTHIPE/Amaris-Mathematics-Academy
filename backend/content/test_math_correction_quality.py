@@ -126,11 +126,15 @@ class CorrectionQualityAPITests(APITestCase):
         with self.captureOnCommitCallbacks(execute=True):
             first = self.request_generation()
             second = self.request_generation()
+            self.attempt = uuid.uuid4()
+            second_tab = self.request_generation()
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(first.data["mode"], "verified_correction")
         self.assertEqual(first.data["stage"], "queued")
         self.assertEqual(second.data["generation_id"], first.data["generation_id"])
+        self.assertEqual(second_tab.data["generation_id"], first.data["generation_id"])
+        self.assertEqual(second_tab.data["videos_remaining"], 4)
         queue.assert_called_once()
         result = self.client.post(reverse("student-math-vault"), {
             "kind": "lesson", "grade": "grade-7", "topic": "number-patterns", "size": 10,
