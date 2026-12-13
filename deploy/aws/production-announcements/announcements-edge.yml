@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Optional public HTTPS edge for the Amaris production Announcements feed.
+  Requires a pre-existing private production Django ECS origin. Does not
+  create or alter the origin, DNS, databases, media, or capacity.
+
+Parameters:
+  ProductionVpcLinkSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnets in the production VPC in two Availability Zones.
+  ProductionVpcLinkSecurityGroupIds:
+    Type: List<AWS::EC2::SecurityGroup::Id>
+    Description: Dedicated VPC-link security group(s), not staging or shared public groups.
+  ProductionInternalListenerArn:
+    Type: String
+    AllowedPattern: '^arn:aws:elasticloadbalancing:eu-north-1:[0-9]{12}:listener/app/[^/]+/[0-9a-f]+/[0-9a-f]+$'
+    Description: Existing internal production ALB listener; confirm VPC and ownership before deployment.
+  BackendTlsServerName:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^[a-zA-Z0-9.-]+$'
+    Description: >-
+      Hostname to validate on the private listener's TLS certificate, if using HTTPS.
+      Leave empty only for an approved private HTTP hop with the feed proxy normalizing Host and scheme.
+
+Rules:
+  StockholmOnly:
+    Assertions:
+      - Assert: !Equals [!Ref 'AWS::Region', eu-north-1]
+        AssertDescription: This candidate is scoped to Stockholm.
+
+Conditions:
+  OriginUsesTls: !Not [!Equals [!Ref BackendTlsServerName, ""]]
+
+Resources:
+  FeedApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: amaris-production-announcements-feed
+      Description: Public GET routes for published notices and short-lived private media playback redirects.
+      ProtocolType: HTTP
+      DisableExecuteApiEndpoint: false
+      Tags:
+        Project: Amaris
+        Environment: production
+        Component: announcements-feed
+
+  FeedVpcLink:
+    Type: AWS::ApiGatewayV2::VpcLink
+    Properties:
+      Name: amaris-production-announcements-feed
+      SubnetIds: !Ref ProductionVpcLinkSubnetIds
+      SecurityGroupIds: !Ref ProductionVpcLinkSecurityGroupIds
+
+  FeedOrigin:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref FeedApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: GET
+      IntegrationUri: !Ref ProductionInternalListenerArn
+      ConnectionType: VPC_LINK
+      ConnectionId: !Ref FeedVpcLink
+      PayloadFormatVersion: "1.0"
+      TimeoutInMillis: 2200
+      RequestParameters:
+        "overwrite:path": "$request.path"
+      TlsConfig: !If
+        - OriginUsesTls
+        - ServerNameToVerify: !Ref BackendTlsServerName
+        - !Ref "AWS::NoValue"
+
+  ListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref FeedApi
+      AuthorizationType: NONE
+      RouteKey: GET /api/v1/announcements/
+      Target: !Sub integrations/${FeedOrigin}
+
+  MediaRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref FeedApi
+      AuthorizationType: NONE
+      RouteKey: GET /api/v1/marketing-media/{id}/
+      Target: !Sub integrations/${FeedOrigin}
+
+  FeedAccessLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RetentionInDays: 14
+
+  FeedStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: [ListRoute, MediaRoute]
+    Properties:
+      ApiId: !Ref FeedApi
+      StageName: "$default"
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 30
+        ThrottlingRateLimit: 15
+      AccessLogSettings:
+        DestinationArn: !GetAtt FeedAccessLogs.Arn
+        Format: >-
+          {"requestId":"$context.requestId","routeKey":"$context.routeKey","status":"$context.status","responseLatency":"$context.responseLatency"}
+      Tags:
+        Project: Amaris
+        Environment: production
+        Component: announcements-feed
+
+Outputs:
+  HttpsApiBase:
+    Description: Candidate CMS base for the public Site, only after live acceptance.
+    Value: !Sub '${FeedApi.ApiEndpoint}/api/v1'
