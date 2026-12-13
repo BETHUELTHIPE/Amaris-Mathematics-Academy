@@ -75,10 +75,17 @@ jobs:
           RUN python /tmp/patch-admin-settings.py && DJANGO_DEBUG=true python /app/manage.py collectstatic --noinput && rm /tmp/patch-admin-settings.py
           DOCKER
           docker build --network none --build-arg BASE="$base" -t amaris-admin-integrated:sealed "$scratch"
-          docker run --rm --network none --entrypoint /bin/sh -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=true -e AIRFLOW_UI_URL=/airflow/ amaris-admin-integrated:sealed -ec '
-            python /app/manage.py check
-            python /app/manage.py shell -c "from django.conf import settings; from django.contrib.staticfiles.storage import staticfiles_storage as assets; from amaris_cms.monitoring_admin import _airflow_ui_url; assert _airflow_ui_url() == "/airflow/"; assert settings.JAZZMIN_SETTINGS["custom_css"] == "content/admin-workspace.css"; assert assets.stored_name("content/admin-workspace.css") != "content/admin-workspace.css"; assert assets.stored_name("content/admin-monitoring-panel.js") != "content/admin-monitoring-panel.js""
-          '
+          docker run --rm --network none --entrypoint python -e DJANGO_DEBUG=true amaris-admin-integrated:sealed /app/manage.py check
+          docker run --rm -i --network none --entrypoint python -e DJANGO_DEBUG=true -e AIRFLOW_UI_ENABLED=true -e AIRFLOW_UI_URL=/airflow/ amaris-admin-integrated:sealed /app/manage.py shell <<'PY'
+          from django.conf import settings
+          from django.contrib.staticfiles.storage import staticfiles_storage as assets
+          from amaris_cms.monitoring_admin import _airflow_ui_url
+          assert _airflow_ui_url() == "/airflow/"
+          assert settings.JAZZMIN_SETTINGS["custom_css"] == "content/admin-workspace.css"
+          for path in ("content/admin-workspace.css", "content/admin-monitoring-panel.js"):
+              assert assets.stored_name(path) != path
+              assert assets.exists(assets.stored_name(path))
+          PY
           repo=amaris-staging-frontend
           tag="staging-admin-workspace-integrated-$GITHUB_RUN_ID"
           docker tag amaris-admin-integrated:sealed "$reg/$repo:$tag"
@@ -108,8 +115,9 @@ jobs:
           arn="$(aws ecs register-task-definition --cli-input-json "file://$scratch/new.json" --tags key=Environment,value=staging key=Purpose,value=no-traffic-yet --query taskDefinition.taskDefinitionArn --output text)"
           aws ecs describe-task-definition --task-definition "$arn" > "$scratch/readback.json"
           jq -e --slurpfile prior "$scratch/base.json" --arg image "$reg/$repo@$digest" '
-            .taskDefinition.containerDefinitions as $actual |
-            $prior[0].taskDefinition.containerDefinitions as $previous |
+            def normalize: map(if has("environment") then .environment |= sort_by(.name) else . end | if has("secrets") then .secrets |= sort_by(.name) else . end);
+            (.taskDefinition.containerDefinitions|normalize) as $actual |
+            ($prior[0].taskDefinition.containerDefinitions|normalize) as $previous |
             ($actual|map(select(.name!="backend")))==($previous|map(select(.name!="backend"))) and
             ($actual|map(select(.name=="backend")))==($previous|map(select(.name=="backend")|.image=$image))
           ' "$scratch/readback.json" >/dev/null
