@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import MethodNotAllowed, ValidationError
 
 from .math_required_curriculum import CurriculumUnavailable, required_context
 from .math_topic_lesson import archive_context, LESSON_SECONDS
@@ -54,8 +54,10 @@ class TopicLessonView(MathTutorBase):
             raise Unavailable("Full-topic lessons are not yet available.")
         assets_bucket()
 
-    def post(self, request):
+    def post(self, request, generation_id=None):
         self.allow_topic()
+        if generation_id is not None:
+            raise MethodNotAllowed("POST")
         form = TopicInput(data=request.data)
         form.is_valid(raise_exception=True)
         fields = form.validated_data
@@ -72,6 +74,10 @@ class TopicLessonView(MathTutorBase):
                 if existing.topic_request != metadata:
                     raise ValidationError("This request ID belongs to a different lesson.")
                 return Response(topic_status(existing, self.student))
+            # Expired jobs cannot block a learner indefinitely. Invalidate any stale claim.
+            Generation.objects.filter(student=self.student, expires_at__lte=timezone.now()).exclude(topic_request={}).exclude(
+                stage__in=(Generation.Stage.READY, Generation.Stage.FAILED)).update(
+                    stage=Generation.Stage.FAILED, render_claim=None, claimed_at=None)
             active = Generation.objects.filter(student=self.student).exclude(topic_request={}).exclude(
                 stage__in=(Generation.Stage.READY, Generation.Stage.FAILED)).first()
             if active:
