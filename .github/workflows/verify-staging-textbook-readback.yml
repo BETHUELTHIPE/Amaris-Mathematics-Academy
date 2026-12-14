@@ -57,6 +57,7 @@ jobs:
           ecs = boto3.client("ecs", region_name=region)
           service = ecs.describe_services(cluster=cluster, services=[service_name])["services"][0]
           task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+          print(f"ECS_EXEC_ENABLED={service.get('enableExecuteCommand', False)}")
           role = task["taskRoleArn"]
           if service["status"] != "ACTIVE" or role.rsplit("/", 1)[-1] != physical["MediaTaskRole"]:
               raise SystemExit("Unexpected staging service or task role")
@@ -94,6 +95,12 @@ jobs:
           print("GITHUB_IAM_PDF_GET_AND_SHA256=pass")
 
           ecr = boto3.client("ecr", region_name=region)
+          try:
+              lifecycle = ecr.get_lifecycle_policy(repositoryName="amaris-staging-frontend")
+              rules = json.loads(lifecycle["lifecyclePolicyText"])["rules"]
+              print("ECR_LIFECYCLE_SELECTIONS=" + json.dumps([rule["selection"] for rule in rules], sort_keys=True))
+          except ClientError as exc:
+              print(f"ECR_LIFECYCLE_READ={exc.response['Error']['Code']}")
           for component, digest in {
               "backend": "sha256:feffc9dfc8844560fc68bac8706eaf27943744361dd6135bcdfa8f745f65478c",
               "frontend": "sha256:ab5d2e6a94411ca8178fd3c6c3b553260e28773cdf1da032996b4161170129df",
@@ -106,6 +113,30 @@ jobs:
                   except ClientError as exc:
                       status = exc.response["Error"]["Code"]
                   print(f"ECR {component} {field}={status}")
+
+          organization = boto3.client("organizations", region_name=region)
+          target = account
+          try:
+              org = organization.describe_organization()["Organization"]
+              management_account = org.get("ManagementAccountId", org.get("MasterAccountId"))
+              print(f"ORGANIZATION_MANAGEMENT_ACCOUNT={management_account == account}")
+          except ClientError as exc:
+              print(f"ORGANIZATION_DESCRIPTION={exc.response['Error']['Code']}")
+          while target:
+              try:
+                  scoped = list(organization.get_paginator("list_policies_for_target").paginate(
+                      TargetId=target, Filter="SERVICE_CONTROL_POLICY"
+                  ))
+                  policies = [policy for page in scoped for policy in page["Policies"]]
+                  level = "account" if target == account else "root" if target.startswith("r-") else "ou"
+                  print(f"SCP_VISIBLE_LEVEL={level} POLICY_COUNT={len(policies)}")
+                  if target.startswith("r-"):
+                      break
+                  parents = organization.list_parents(ChildId=target)["Parents"]
+                  target = parents[0]["Id"] if parents else None
+              except ClientError as exc:
+                  print(f"SCP_POLICY_READ={exc.response['Error']['Code']}")
+                  break
 
           ec2 = boto3.client("ec2", region_name=region)
           network = service["networkConfiguration"]["awsvpcConfiguration"]
