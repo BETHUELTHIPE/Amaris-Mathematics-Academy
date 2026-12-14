@@ -1,4 +1,4 @@
-name: My Library ECS preflight (organization-approved student bucket check)
+name: My Library ECS preflight (read organization SCP)
 on:
   push:
     branches: [ops/my-library-ecs-staging-20261214]
