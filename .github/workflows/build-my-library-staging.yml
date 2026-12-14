@@ -73,3 +73,7 @@ jobs:
           digest=$(aws ecr describe-images --repository-name "$repository" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "SEALED_MY_LIBRARY_IMAGE $COMPONENT $digest"
+          printf '%s\n' "### My Library staging image ($COMPONENT)" \
+            "- Source: \`$GITHUB_SHA\`" \
+            "- ECR tag: \`$tag\`" \
+            "- Digest: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
