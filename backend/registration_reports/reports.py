@@ -20,7 +20,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from content.models import StudentRecord, Payment, LiveClassBooking, VideoRequest, Enrollment
-from .models import MarketingPermission, RegistrationReport
+from .models import MarketingPermission, RegistrationReport, SalesFollowUp
 
 TZ=ZoneInfo("Africa/Johannesburg")
 MIME="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -125,12 +125,17 @@ def safe(value):
     return str(value or "").replace("\x00","")[:500]
 
 def workbook(report):
+    if not getattr(settings,"AMARIS_REGISTRATION_REPORT_COVERAGE_VERIFIED",False):
+        raise RuntimeError("Report coverage must be verified before exporting")
     # Historical cohort stays fixed; contact details are resolved and permission checked anew.
     cohort=set(report.cohort_ids)
     rows=[r for r in registration_source() if r["id"] in cohort]
     purchased,suppressed=account_exclusions(rows)
     rows=[r for r in rows if r["id"] not in purchased|suppressed]
     allowed=channels(rows)
+    latest={}
+    for event in SalesFollowUp.objects.filter(account_id__in=list(allowed)).order_by("-recorded_at","-pk").iterator():
+        latest.setdefault(str(event.account_id),event)
     wb=Workbook()
     summary=wb.active; summary.title="Summary"
     summary.append(["AMARIS MATHEMATICS ACADEMY","Private admin report"])
@@ -141,15 +146,16 @@ def workbook(report):
     summary.append(["Currently eligible for follow-up",len(allowed)])
     summary.append(["Important","Recheck consent and payment before every contact; do not forward."])
     ws=wb.create_sheet("Approved follow-up")
-    headers=["First name","Surname","Email (consented)","Cell (consented)","Registered (SAST)","Institution","Academic level","Province","Permitted channels","Follow-up status"]
+    headers=["First name","Surname","Email (consented)","Cell (consented)","Registered (SAST)","Institution","Academic level","Province","Permitted channels","Follow-up status","Internal account ID","Last follow-up (SAST)"]
     ws.append(headers)
     for r in sorted(rows,key=lambda x:x["registered"],reverse=True):
         ch=allowed.get(r["id"])
         if not ch: continue
-        values=[r["first"],r["last"],r["email"] if "email" in ch else "",r["mobile"] if "phone" in ch else "",r["registered"].astimezone(TZ).strftime("%Y-%m-%d %H:%M"),r["institution"],r["level"],r["province"],", ".join(ch),"Not contacted — check live record"]
+        event=latest.get(r["id"])
+        values=[r["first"],r["last"],r["email"] if "email" in ch else "",r["mobile"] if "phone" in ch else "",r["registered"].astimezone(TZ).strftime("%Y-%m-%d %H:%M"),r["institution"],r["level"],r["province"],", ".join(ch),event.get_outcome_display() if event else "Not contacted",r["id"],event.recorded_at.astimezone(TZ).strftime("%Y-%m-%d %H:%M") if event else ""]
         ws.append([safe(v) for v in values])
         for cell in ws[ws.max_row]: cell.data_type="s"
-    for sheet,widths in [(summary,[46,85]),(ws,[20,20,36,22,24,36,24,22,24,40])]:
+    for sheet,widths in [(summary,[46,85]),(ws,[20,20,36,22,24,36,24,22,24,28,40,26])]:
         sheet.freeze_panes="A2"
         sheet.sheet_view.showGridLines=False
         for cell in sheet[1]:
