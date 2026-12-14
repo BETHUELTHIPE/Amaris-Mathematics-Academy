@@ -138,6 +138,80 @@ jobs:
                   print(f"SCP_POLICY_READ={exc.response['Error']['Code']}")
                   break
 
+          import re
+          import shlex
+          import time
+
+          task_arns = ecs.list_tasks(cluster=cluster, serviceName=service_name, desiredStatus="RUNNING")["taskArns"]
+          if len(task_arns) != 2 or service["runningCount"] != 2:
+              raise SystemExit("Expected two existing staging web tasks")
+          replicas = ecs.describe_tasks(cluster=cluster, tasks=task_arns)["tasks"]
+          if any(row["taskDefinitionArn"] != service["taskDefinition"] or row["lastStatus"] != "RUNNING" for row in replicas):
+              raise SystemExit("Staging web replicas changed during the readback")
+          ssm = boto3.client("ssm", region_name=region)
+          role_name = role.rsplit("/", 1)[-1]
+          statements = [
+              "import boto3",
+              "from botocore.exceptions import ClientError",
+              f"identity = boto3.client('sts', region_name={region!r}).get_caller_identity()",
+              f"if identity['Account'] != {account!r} or '/{role_name}/' not in identity['Arn']:",
+              "    raise SystemExit('RUNTIME_ROLE_MISMATCH')",
+              "print('RUNTIME_TASK_ROLE_CONFIRMED')",
+              "try:",
+              f"    client = boto3.client('s3', region_name={region!r})",
+              f"    response = client.get_object(Bucket={bucket!r}, Key={sample['key']!r}, ExpectedBucketOwner={account!r}, Range='bytes=0-4')",
+              "    content = response['Body']",
+              "    try:",
+              "        valid = content.read() == b'%PDF-'",
+              "    finally:",
+              "        content.close()",
+              "    print('RUNTIME_TEXTBOOK_GET=pass' if valid else 'RUNTIME_TEXTBOOK_GET=invalid_sample')",
+              "except ClientError as error:",
+              "    print('RUNTIME_TEXTBOOK_GET=' + error.response['Error']['Code'])",
+          ]
+          for index, row in enumerate(replicas, start=1):
+              backend, = [item for item in row["containers"] if item["name"] == "backend"]
+              container = backend["runtimeId"]
+              host, = ecs.describe_container_instances(
+                  cluster=cluster, containerInstances=[row["containerInstanceArn"]]
+              )["containerInstances"]
+              instance = host["ec2InstanceId"]
+              if not host["agentConnected"] or not re.fullmatch(r"[a-f0-9]{64}", container):
+                  raise SystemExit("Unexpected staging runtime identifier")
+              image = shlex.quote(backend["image"])
+              command = "\n".join([
+                  "set -eu",
+                  f'''active=$(docker inspect --format '{{{{.Image}}}}' {container})''',
+                  f'''cached=$(docker image inspect --format '{{{{.Id}}}}' {image} 2>/dev/null || true)''',
+                  'if [ "$active" = "$cached" ]; then echo BACKEND_BASE_CACHE=matched; else echo BACKEND_BASE_CACHE=unavailable; fi',
+                  f"timeout --kill-after=2 25 docker exec {container} python -c {shlex.quote(chr(10).join(statements))}",
+              ])
+              try:
+                  command_id = ssm.send_command(
+                      InstanceIds=[instance],
+                      DocumentName="AWS-RunShellScript",
+                      TimeoutSeconds=35,
+                      Comment="Read only Amaris staging textbook and cached backend identity",
+                      Parameters={"commands": [command], "executionTimeout": ["30"]},
+                  )["Command"]["CommandId"]
+                  for attempt in range(17):
+                      time.sleep(3)
+                      try:
+                          invocation = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance)
+                      except ssm.exceptions.InvocationDoesNotExist:
+                          continue
+                      if invocation["Status"] in {"Pending", "InProgress", "Delayed"}:
+                          continue
+                      print(f"REPLICA_{index}_RUNTIME_PROBE={invocation['Status']}")
+                      for line in invocation.get("StandardOutputContent", "").splitlines():
+                          if re.fullmatch(r"(BACKEND_BASE_CACHE=[a-z]+|RUNTIME_TASK_ROLE_CONFIRMED|RUNTIME_TEXTBOOK_GET=[a-zA-Z0-9_]+)", line):
+                              print(f"REPLICA_{index}_{line}")
+                      break
+                  else:
+                      print(f"REPLICA_{index}_RUNTIME_PROBE=timed_out")
+              except ClientError as exc:
+                  print(f"REPLICA_{index}_RUNTIME_PROBE={exc.response['Error']['Code']}")
+
           ec2 = boto3.client("ec2", region_name=region)
           network = service["networkConfiguration"]["awsvpcConfiguration"]
           subnets = ec2.describe_subnets(SubnetIds=network["subnets"])["Subnets"]
