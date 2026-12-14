@@ -264,7 +264,7 @@ def rollout():
     def baked():
         state = owned()
         require(state and state["status"] not in failed, "The staging candidate entered rollback during bake")
-        if state["lifecycleStage"] == "BAKE_TIME" or state["status"] == "SUCCESSFUL":
+        if state["status"] == "SUCCESSFUL" or state.get("lifecycleStage") == "BAKE_TIME":
             require(group(main_rule) == new_group, "Staging traffic did not move to the expected target group")
             require(status(origin, "/health/live/") == 200 and status(origin, "/login") == 200
                     and status(origin, "/dashboard/library/textbooks") == 401,
