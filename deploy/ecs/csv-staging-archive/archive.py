@@ -9,11 +9,14 @@ from urllib.parse import unquote_plus
 # CloudFormation prepends the shared, dependency-free layout to index.py.
 # The same module is imported from source for repository tests and tools.
 if "letterhead_html" not in globals():
-    import sys
+    from importlib.util import module_from_spec, spec_from_file_location
     from pathlib import Path
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "backend"))
-    from amaris_cms.letterhead_layout import letterhead_html, letterhead_text
+    layout_file = Path(__file__).resolve().parents[3] / "backend" / "amaris_cms" / "letterhead_layout.py"
+    layout_spec = spec_from_file_location("amaris_letterhead_layout", layout_file)
+    _layout = module_from_spec(layout_spec)
+    layout_spec.loader.exec_module(_layout)
+    letterhead_html, letterhead_text = _layout.letterhead_html, _layout.letterhead_text
 
 SES_PREFIX = "csv-ses-canary/"
 SES_FIXTURE_SHA = "ad561813dab3af3c88518bade94d335ca78c215b2f9abf2790a5d2f56af376c1"

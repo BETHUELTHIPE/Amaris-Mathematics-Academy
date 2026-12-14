@@ -62,3 +62,5 @@ jobs:
           '
 
 # Run on the exact branding candidate; do not send or change live identities.
+
+# Confirm the Lambda renderer independently of Django and Celery.
