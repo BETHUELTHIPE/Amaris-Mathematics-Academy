@@ -174,23 +174,9 @@ def preflight():
             "decision_details":x.get("EvalDecisionDetails"),"organizations":x.get("OrganizationsDecisionDetail"),
             "boundary":x.get("PermissionsBoundaryDecisionDetail"),"matched":x.get("MatchedStatements",[])} for x in response["EvaluationResults"]],default=str),flush=True)
         print("MEDIA_BUCKET_IAM_DECISION:",sim,flush=True)
-        ssm=boto3.client("ssm",region_name=REGION)
-        candidate=ssm.get_parameter(Name="/amaris/staging/math-tutor/s3-bucket",WithDecryption=True)["Parameter"]["Value"].strip()
-        from upload_reviewed_curriculum_s3 import guard as bucket_guard
-        bucket_guard(candidate)
-        student_response=iam.simulate_principal_policy(PolicySourceArn=td["taskRoleArn"],
-            ActionNames=["s3:GetObject"],ResourceArns=[f"arn:aws:s3:::{candidate}/students/math-tutor/v1/curriculum/v1/*"],
-            ContextEntries=[{"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"}])
-        print("STUDENT_BUCKET_IAM_SIMULATION:",json.dumps([{"decision":x["EvalDecision"],
-            "organizations":x.get("OrganizationsDecisionDetail"),"missing_context":x.get("MissingContextValues"),
-            "matched":x.get("MatchedStatements",[])} for x in student_response["EvaluationResults"]],default=str),flush=True)
         require(all(x["EvalDecision"]=="allowed" and x.get("OrganizationsDecisionDetail",{}).get("AllowedByOrganizations",True)
-                    for x in student_response["EvaluationResults"]),
-                "Existing ECS task role is not allowed to read the private student curriculum prefix")
-        student_block=s3.get_public_access_block(Bucket=candidate,ExpectedBucketOwner=ACCOUNT)["PublicAccessBlockConfiguration"]
-        require(all(student_block.get(k) is True for k in ("BlockPublicAcls","IgnorePublicAcls","BlockPublicPolicy","RestrictPublicBuckets")),
-                "Student bucket public access block is incomplete")
-        report_student_bucket=candidate
+                    for x in response["EvaluationResults"]),
+                "AWS Organizations must permit this ECS task role to read curriculum/v1 before deployment")
 
     except ClientError as exc:
         if exc.response["Error"]["Code"] not in ("AccessDenied","AccessDeniedException"):
@@ -213,13 +199,16 @@ def preflight():
     require(len(ready)==2,"Two temporary replacement hosts are not both ready")
     lbs=svc.get("loadBalancers",[])
     require(lbs and all(lb.get("advancedConfiguration",{}).get("alternateTargetGroupArn") for lb in lbs),"ECS blue-green alternate target groups missing")
+    policy=[s for s in iam.get_role_policy(RoleName=role_name,PolicyName="PrivateAcademyMedia")["PolicyDocument"].get("Statement",[])
+            if s.get("Sid")=="StudentTextbookReadOnly"]
+    require(len(policy)==1 and policy[0].get("Action")=="s3:GetObject" and policy[0].get("Resource")==f"arn:aws:s3:::{bucket}/curriculum/v1/*",
+            "CloudFormation curriculum read-only task-role policy is not installed")
     report={
       "account":"verified","region":REGION,"cluster":CLUSTER,"service":SERVICE,
       "current_task_definition":current,"desired_running":2,"blue_green":"enabled",
       "rollback_alarm_names":cfg["alarms"]["alarmNames"],"post_test_pause_hook":"verified",
       "task_role_name":td["taskRoleArn"].rsplit("/",1)[-1],"task_role_simulation":sim,
       "curriculum_bucket_source":source,"curriculum_bucket_sha256":hashlib.sha256(bucket.encode()).hexdigest()[:12],
-      "student_bucket_candidate_sha256":hashlib.sha256(report_student_bucket.encode()).hexdigest()[:12],
       "textbook_entries":len(BOOKS),"unique_s3_objects_verified":len(seen),
       "images":{k:{"tag":v[0],"digest":v[1]} for k,v in IMAGES.items()},
       "temporary_hosts":[{"instance":h["ec2InstanceId"],"running_tasks":h["runningTasksCount"],
