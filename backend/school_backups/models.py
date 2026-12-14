@@ -13,7 +13,9 @@ class BackupLog(models.Model):
 
     operation = models.CharField(max_length=10, choices=Operation.choices)
     local_date = models.DateField()
-    status = models.CharField(max_length=10, choices=Status.choices, default=Status.RUNNING)
+    status = models.CharField(
+        max_length=10, choices=Status.choices, default=Status.RUNNING
+    )
     started_at = models.DateTimeField()
     finished_at = models.DateTimeField(null=True, blank=True)
     object_key = models.CharField(max_length=128, blank=True)
@@ -23,7 +25,9 @@ class BackupLog(models.Model):
     failure_code = models.CharField(max_length=48, blank=True)
 
     class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=("operation", "local_date"), name="school_backup_once_per_day")
-        ]
+        constraints = (
+            models.UniqueConstraint(
+                fields=("operation", "local_date"), name="school_backup_once_per_day"
+            ),
+        )
         ordering = ("-local_date", "-pk")

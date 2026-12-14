@@ -73,6 +73,7 @@ determination.
 | `BACKUP_RETENTION_DAYS` | 35; range 35–365. Must equal bucket governance/default and lifecycle policy. |
 | `SCHOOL_BACKUP_DB_ALIAS` | Default `default`; PostgreSQL source alias. The normal Django connection records audit events. |
 | `SCHOOL_BACKUP_DB_EXPECTED_HOST`, `SCHOOL_BACKUP_DB_EXPECTED_NAME` | Pin the exact approved source endpoint and database. |
+| `SCHOOL_BACKUP_PG_BIN_DIR` | Optional absolute directory of reviewed PostgreSQL binaries, prepended to the subprocess PATH. |
 | `SCHOOL_BACKUP_DB_CA_FILE` | Absolute trusted CA file; verify-full, no TLS downgrade. |
 | `SCHOOL_BACKUP_PGDUMP_USER`, `SCHOOL_BACKUP_PGDUMP_PASSWORD` | ECS secret references for a dedicated read-only dump login. It must have the least permissions that can dump protected school tables; test RLS/ownership compatibility. Never log or save the values. |
 | `SCHOOL_BACKUP_RESTORE_ISOLATED` | Off; enable only in the isolated restore task. |
@@ -81,7 +82,7 @@ determination.
 The archive is PostgreSQL custom format. Its bytes are SHA-256 checksummed,
 sent by HTTPS and encrypted by SSE-KMS in S3. The private local archive
 exists in task scratch only (deployment must provide encryption at rest there).
-A single conditional PUT caps each dump at 5 GiB; larger archives fail closed
+A single conditional PUT caps each dump at 5 GB; larger archives fail closed
 until an approved multipart design exists. No remote object overwrites or
 delete permission; the verified version and checksum are stored in BackupLog.
 Governance protection sets the minimum retention. Lifecycle moves eligible
@@ -110,3 +111,12 @@ release blocker, not permission to weaken the safety checks.
 References: [PostgreSQL pg_restore](https://www.postgresql.org/docs/18/app-pgrestore.html),
 [AWS Object Lock and replication](https://docs.aws.amazon.com/us_en/AmazonS3/latest/userguide/object-lock-managing.html),
 [AWS Scheduler ECS tasks](https://docs.aws.amazon.com/scheduler/latest/UserGuide/ecs-task-scheduler.html).
+
+### Synthetic tests
+
+Run `python -m django test school_backups --settings=school_backups.test_settings`
+from the backend directory. Add `SCHOOL_BACKUP_RUN_PG_REHEARSAL=1` and
+`SCHOOL_BACKUP_PG_BIN_DIR=/absolute/path/to/postgresql/bin` for the optional
+native PostgreSQL dump/restore integration test. Run that test only in a
+fixture environment with local Unix sockets enabled; it creates exactly two
+temporary clusters and never uses an existing database.
