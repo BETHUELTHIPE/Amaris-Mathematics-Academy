@@ -11,10 +11,10 @@ CLUSTER = "amaris-ecs-staging"
 WEB_SERVICE = "amaris-web-staging-stateless"
 STACK = "amaris-staging-school-pilot-storage"
 ROLE = f"arn:aws:iam::{ACCOUNT}:role/amaris-staging-school-pilot-runtime"
-DIGEST = "sha256:847032e54f5c3d01d39aa5563f5fbb19214c53de57ec8eb04cfebc93c00bc5db"
+DIGEST = "sha256:e1ec48a5f1b7b9e25d05ff8452d1b575bc26bedb1eab5365d11f02ec4f4246f4"
 IMAGE = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend@{DIGEST}"
 FAMILY = "amaris-staging-school-s3-canary"
-CONTAINER = "school-s3-check"
+CONTAINER = "backend"
 
 CHECK = r"""
 import os, uuid
@@ -99,6 +99,8 @@ def main():
     assert logging["options"]["awslogs-region"] == REGION
     log_group = logging["options"]["awslogs-group"]
     assert "staging" in log_group and "production" not in log_group
+    log_prefix = logging["options"]["awslogs-stream-prefix"]
+    assert log_prefix and "/" not in log_prefix
     revision = aws("ecs", "register-task-definition", payload={
         "family": FAMILY,
         "taskRoleArn": ROLE,
@@ -129,7 +131,8 @@ def main():
             "logConfiguration": {"logDriver": "awslogs", "options": {
                 "awslogs-region": REGION,
                 "awslogs-group": log_group,
-                "awslogs-stream-prefix": FAMILY,
+                "awslogs-stream-prefix": log_prefix,
+                "mode": "blocking",
             }},
         }],
         "tags": [{"key": "Environment", "value": "staging"}, {"key": "Feature", "value": "school-pilot"}],
@@ -150,15 +153,18 @@ def main():
     if result.get("failures") or len(result.get("tasks", [])) != 1:
         raise SystemExit("ECS placement failed: " + str([f.get("reason") for f in result.get("failures", [])]))
     task = result["tasks"][0]["taskArn"]
+    print("CANARY_TASK_ID=" + task.rsplit("/", 1)[-1], flush=True)
     for _ in range(35):
         current = aws("ecs", "describe-tasks", "--cluster", CLUSTER, "--tasks", task)["tasks"][0]
         if current["lastStatus"] == "STOPPED":
             container = next(c for c in current["containers"] if c["name"] == CONTAINER)
             if container.get("exitCode") != 0:
                 # Startup/runtime messages may contain temporary URLs; output only statuses and reason codes.
-                print(json.dumps({"stopCode": current.get("stopCode"), "exitCode": container.get("exitCode")}))
+                reason = " ".join(filter(None, (current.get("stoppedReason"), container.get("reason"))))
+                classifier = next((label for label in ("AccessDenied", "ResourceInitializationError", "CannotPullContainerError", "CannotStartContainerError") if label in reason), "other")
+                print(json.dumps({"stopCode": current.get("stopCode"), "exitCode": container.get("exitCode"), "classifier": classifier}))
                 raise SystemExit("School S3 acceptance task did not pass")
-            log_stream = f"{FAMILY}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
+            log_stream = f"{log_prefix}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
             for _ in range(5):
                 try:
                     log = aws("logs", "get-log-events", "--log-group-name", log_group, "--log-stream-name", log_stream)
