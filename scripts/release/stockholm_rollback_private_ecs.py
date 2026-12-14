@@ -115,7 +115,7 @@ def main():
             definition = aws("ecs", "register-task-definition", "--cli-input-json", json.dumps(config))[
                 "taskDefinition"]["taskDefinitionArn"]
             response = aws("ecs", "start-task", "--cluster", CLUSTER, "--task-definition", definition,
-                           "--container-instances", idle[0], "--started-by", prefix,
+                           "--container-instances", idle[0], "--started-by", prefix[:32],
                            "--network-configuration", json.dumps({"awsvpcConfiguration":{
                                "subnets": network["subnets"], "securityGroups": network["securityGroups"],
                                "assignPublicIp":"DISABLED"}}))
