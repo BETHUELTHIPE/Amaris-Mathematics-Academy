@@ -497,3 +497,12 @@ SCHOOLS_PAYFAST_SANDBOX = {
     "trusted_proxies": env_list("SCHOOLS_PAYFAST_TRUSTED_PROXIES"),
 }
 CELERY_TASK_ROUTES = {**globals().get("CELERY_TASK_ROUTES", {}), "school_portal.*": {"queue": "school_uploads"}}
+
+# Preserve existing Django staff sessions and keep learner authentication opt-in.
+AUTHENTICATION_BACKENDS = [
+    "django.contrib.auth.backends.ModelBackend",
+    "school_portal.learner_auth.SchoolLearnerBackend",
+]
+SCHOOLS_SETUP_LINKS_ENABLED = env_bool("SCHOOLS_SETUP_LINKS_ENABLED", False)
+SCHOOLS_LEARNER_PAYMENT_GATE = env_bool("SCHOOLS_LEARNER_PAYMENT_GATE", True)
+SCHOOLS_SETUP_LINK_HOURS = max(1, min(72, int(os.getenv("SCHOOLS_SETUP_LINK_HOURS", "24"))))

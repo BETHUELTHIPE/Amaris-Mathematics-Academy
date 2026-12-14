@@ -1,0 +1,4 @@
+<!doctype html><html lang="en-ZA"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Amaris school learner account</title></head>
+<body><main><h1>Welcome, {{ learner.first_name }}</h1><p>{{ learner.school.name }} · {{ learner.grade.label }}</p>
+<p>{% if paid %}Your school-funded seat is active.{% else %}Your school-funded seat is not active yet.{% endif %}</p>
+<form method="post" action="{% url 'school_portal:learner-logout' %}">{% csrf_token %}<button>Sign out</button></form></main></body></html>

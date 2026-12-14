@@ -40,4 +40,5 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python manage.py check
       - run: python manage.py makemigrations school_portal --check --dry-run
+      - run: python manage.py collectstatic --noinput --verbosity 0
       - run: python manage.py test school_portal --verbosity 2

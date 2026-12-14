@@ -31,16 +31,29 @@
   leading zeros and accepts 5–16 numeric digits; verify the institution's authority before
   approval. Approval is separate from inbox ownership and prevents a verified impostor from
   collecting learner data for a school.
-- Use the signed-in Django school workspace independently of the existing Supabase student
-  workspace. Do not grant access to existing student services based on an email match.
-  Unresolved: identity binding, guardians with multiple email-less learners, one-time learner
-  onboarding, adult first-login consent, an entitlement policy when a school adds learners
-  after invoicing, and tests through the real student services. This candidate does not create
-  active student accounts or unlock services when an invoice is paid.
-- Prefer one-time, expiring set-password links to emailed passwords. A reusable initial
-  password is a secret that would remain in mailboxes and cannot be safely retried after a
-  worker crash if the system stores only hashes. The candidate does not email learner
-  credentials. Agree the first-login flow and account adapter before enabling invitations.
+- The staging learner workspace issues one-time setup links after a successful confirmed
+  upload when both invite and email flags are on. Tokens are random (256 bits), stored
+  only as hashes, expire after 24 hours by default, and are consumed by a CSRF-protected
+  POST. The URL fragment is not sent in GET requests or HTTP referrers; email scanners
+  cannot use the link merely by opening it. Reissue revokes older links and is rate limited.
+  Automatic delivery does not repeat an ambiguous send. No password is emailed.
+- Each learner has a different opaque username. Email-less minors use the approved
+  guardian recipient for setup, with separate links and distinct usernames for siblings.
+  Adult first-time setup records the accepted draft learner terms version and timestamp.
+  The current template requires policy review before use with real learners.
+- This is a separate school learner session, not an implicit link to Supabase or any
+  existing profile. Learner credentials are intentionally inactive in the generic Django
+  backend; the dedicated scoped backend authenticates them only through the learner
+  sign-in flow. Do not change those accounts to active in standard Django Admin.
+- A verified settlement activates the exact learner seats on the invoice snapshot inside
+  the school workspace. Adding learners later never silently adds them to a previously
+  paid invoice or locks out the covered cohort. Sign-in requires unexpired verified
+  coverage by default; the disabled-gate option permits the pilot account page only.
+  Reissue any provisional quotes created before seat snapshots were added.
+- Still separate: verified identity handoff into Amaris’s existing Supabase sign-in,
+  course/video entitlements, and policy for paid school seats across those services.
+  This candidate does not unlock an existing Amaris paid service or create a Supabase
+  account. No real learner email or settlement should be used for pilot acceptance.
 - Use an approved guardian attestation and record its actor, version and timestamp. Have
   Amaris confirm the consent evidence, retention and withdrawal process and take legal
   advice when needed. POPIA children’s information provisions are in sections 34 and 35:
@@ -91,6 +104,9 @@
 | `SCHOOLS_DEPLOYMENT_ENV` | Must explicitly equal `staging` for sandbox checkout. |
 | `SCHOOLS_PORTAL_ORIGIN` | Verified staging HTTPS origin for links. No path or query. |
 | `SCHOOLS_PORTAL_EMAIL_ENABLED` | Default false. Enables verification and upload mail. |
+| `SCHOOLS_SETUP_LINKS_ENABLED` | Default false. Enables one-time setup in the staging learner portal. |
+| `SCHOOLS_SETUP_LINK_HOURS` | Default 24; clamped to 1–72 hours. |
+| `SCHOOLS_LEARNER_PAYMENT_GATE` | Default true. Only learners on a current settled seat can sign in. |
 | `SCHOOLS_UPLOAD_BUCKET`, `SCHOOLS_UPLOAD_KMS_KEY` | Both required; no local file fallback. |
 | `UPLOAD_RETENTION_DAYS` | Optional policy; default no automatic deletion. |
 | `SCHOOLS_PAYFAST_SANDBOX_ENABLED` | Default false; cannot enable a live merchant. |

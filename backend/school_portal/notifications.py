@@ -39,7 +39,7 @@ def message(job, audience):
     elif success:
         body = (
             f"Learners created: {job.created_count}. Rejected: {job.rejected_count}.\n"
-            "Learner sign-in is not enabled by this upload. Account invitations require the account and payment setup."
+            "Setup links, when enabled, are sent separately. Payment may still be required before learner sign-in."
         )
     else:
         body = (

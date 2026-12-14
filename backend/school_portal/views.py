@@ -19,8 +19,8 @@ from django.views.decorators.http import require_http_methods
 
 from .billing import issue_invoice, paid_school_summary
 from .forms import LearnerUploadForm, SchoolRegistrationForm
-from .models import School, SchoolInvoice, SchoolMember, UploadJob
-from .tasks import notify_learner_upload, process_learner_upload
+from .models import LearnerEnrollment, School, SchoolInvoice, SchoolMember, UploadJob
+from .tasks import deliver_learner_setup, notify_learner_upload, process_learner_upload
 from .uploads import confirm, intake, require_access
 from .validation import COLUMNS, UploadFormatError
 
@@ -168,6 +168,7 @@ def dashboard(request, pk):
         jobs=school.uploads.all()[:30],
         learner_count=school.enrollments.count(),
         learners=school.enrollments.select_related("grade").order_by("last_name", "first_name")[:30],
+        offer_setup=settings.SCHOOLS_SETUP_LINKS_ENABLED and settings.SCHOOLS_PORTAL_EMAIL_ENABLED,
     )
 
 
@@ -284,3 +285,23 @@ def staff_mfa(request):
         otp_login(request, form.get_user().otp_device)
         return redirect("admin:school_portal_school_changelist")
     return _page(request, title="Verify school administration access", form=form)
+
+
+@require_http_methods(["POST"])
+@login_required(login_url="school_portal:login")
+def learner_reissue(request, pk, learner_id):
+    from .learner_setup import enabled
+
+    if not enabled() or not settings.SCHOOLS_PORTAL_EMAIL_ENABLED:
+        raise Http404
+    school = _school(request, pk)
+    learner = get_object_or_404(LearnerEnrollment, pk=learner_id, school=school, account__isnull=True)
+    try:
+        deliver_learner_setup.apply_async(args=[str(learner.pk)], kwargs={"reissue": True}, retry=False)
+    except Exception:
+        return _page(request, title="Setup link request unavailable", detail="Please try again later.")
+    return _page(
+        request,
+        title="Setup link requested",
+        detail="If the learner is eligible, Amaris will email a new link. Recent requests are not duplicated.",
+    )

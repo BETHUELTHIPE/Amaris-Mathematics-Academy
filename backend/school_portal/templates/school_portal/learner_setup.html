@@ -1,0 +1,15 @@
+{% load static %}
+<!doctype html><html lang="en-ZA"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Set up your Amaris learner account</title>
+<script src="{% static 'school_portal/learner_setup.js' %}" defer></script></head>
+<body><main><h1>Set up your Amaris learner account</h1>
+<p>Choose a password of at least 14 characters. This link can be used only once. If you retry after a form error, open the original email link again.</p>
+{{ form.non_field_errors }}
+<form method="post" data-school-setup-form>{% csrf_token %}
+<input type="hidden" name="setup_token" data-school-setup-token autocomplete="off">
+{% if form.setup_token.errors %}<p>A current link is needed. Reopen the email from Amaris.</p>{% endif %}
+<p>{{ form.password.label_tag }} {{ form.password }} {{ form.password.errors }}</p>
+<p>{{ form.repeat_password.label_tag }} {{ form.repeat_password }} {{ form.repeat_password.errors }}</p>
+<details><summary>Learner access terms</summary><p>Use this account only for your own learning. Your school provides the details needed to enrol you, manage your school-funded access, and support your account. Keep your password private. Contact your school or Amaris if your information or access needs to be corrected.</p></details>
+<p>{{ form.accept_terms }} {{ form.accept_terms.label_tag }} {{ form.accept_terms.errors }}</p>
+<button data-school-setup-submit disabled>Set password</button>
+</form><noscript>JavaScript is needed to read the private part of your setup link.</noscript></main></body></html>

@@ -5,7 +5,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import Pricing, School, SchoolInvoice, Settlement
+from .models import Pricing, School, SchoolInvoice, SchoolInvoiceSeat, Settlement
 
 
 def _add_months(value, months):
@@ -23,7 +23,8 @@ def issue_invoice(school):
         price = Pricing.objects.select_for_update().get(school_type=school.school_type, active=True)
     except Pricing.DoesNotExist as exc:
         raise ValidationError("Pricing is not configured for this school type.") from exc
-    count = school.enrollments.count()
+    cohort = set(school.enrollments.values_list("pk", flat=True))
+    count = len(cohort)
     if count == 0:
         raise ValidationError("An invoice requires at least one confirmed learner.")
     total = price.monthly_per_learner * price.months * count
@@ -34,9 +35,25 @@ def issue_invoice(school):
         unit_price=price.monthly_per_learner,
         total=total,
     ).first()
-    return prior or SchoolInvoice.objects.create(
+    if prior and set(prior.seats.values_list("learner_id", flat=True)) == cohort:
+        return prior
+    invoice = SchoolInvoice.objects.create(
         school=school, learner_count=count, months=price.months, unit_price=price.monthly_per_learner, total=total
     )
+    SchoolInvoiceSeat.objects.bulk_create(
+        [SchoolInvoiceSeat(invoice=invoice, learner_id=learner_id) for learner_id in cohort], batch_size=500
+    )
+    return invoice
+
+
+def current_paid_seat(learner):
+    now = timezone.now()
+    return learner.invoice_seats.filter(
+        invoice__school_id=learner.school_id,
+        invoice__paid_at__lte=now,
+        invoice__coverage_until__gt=now,
+        invoice__settlement__isnull=False,
+    ).exists()
 
 
 @transaction.atomic

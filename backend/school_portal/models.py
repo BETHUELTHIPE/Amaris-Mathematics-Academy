@@ -155,6 +155,7 @@ class LearnerEnrollment(models.Model):
     parent_cell = models.CharField(max_length=12, blank=True, validators=[cell])
     minor_on_upload = models.BooleanField()
     adult_consent_at = models.DateTimeField(null=True, blank=True)
+    adult_consent_version = models.CharField(max_length=40, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -230,3 +231,32 @@ class NotificationLog(models.Model):
     address = models.EmailField()
     status = models.CharField(max_length=7, choices=Status.choices)
     attempted_at = models.DateTimeField(auto_now_add=True)
+
+
+class SchoolInvoiceSeat(models.Model):
+    """The learner cohort covered by a particular quote, frozen at issue time."""
+
+    invoice = models.ForeignKey(SchoolInvoice, on_delete=models.PROTECT, related_name="seats")
+    learner = models.ForeignKey(LearnerEnrollment, on_delete=models.PROTECT, related_name="invoice_seats")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("invoice", "learner"), name="school_invoice_unique_seat")]
+
+
+class LearnerSetupInvite(models.Model):
+    class Delivery(models.TextChoices):
+        PREPARING = "PREPARING", "Sending or uncertain"
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Not sent"
+
+    learner = models.ForeignKey(LearnerEnrollment, on_delete=models.PROTECT, related_name="setup_invites")
+    token_digest = models.CharField(max_length=64, unique=True, editable=False)
+    recipient_digest = models.CharField(max_length=64, editable=False)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    delivery = models.CharField(max_length=10, choices=Delivery.choices, default=Delivery.PREPARING)
+
+    class Meta:
+        indexes = [models.Index(fields=("learner", "-created_at"))]
