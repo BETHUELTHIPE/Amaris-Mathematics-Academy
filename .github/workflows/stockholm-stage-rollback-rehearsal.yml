@@ -1,0 +1,100 @@
+name: Rehearse a replacement rollback pair for Stockholm staging
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stockholm-stage-rollback-rehearsal.yml
+      - deploy/ecs/Dockerfile.school-staging-rollback
+permissions:
+  contents: read
+jobs:
+  image-only:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 609 && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: school_stage_qa
+          POSTGRES_PASSWORD: disposable-fixture-only
+          POSTGRES_DB: isolated_school_rehearsal
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U school_stage_qa -d isolated_school_rehearsal" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      REGISTRY: 110156539003.dkr.ecr.eu-north-1.amazonaws.com
+      OLD_ACTIVE_BACKEND: sha256:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd
+      VERIFIED_SCHOOL_BASE: sha256:0344b81f2838ae43b00f8b8c974830c15c6ad83cfc231707ecb0091c653874c6
+      ACTIVE_FRONTEND: sha256:ed26fbbe92e56f97e75dbcd064605951a731ace3a34145230124c0431fcdd2e6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Confirm exact rehearsal inputs and build the inactive rollback backend
+        env:
+          APPROVED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git diff-tree --root --no-commit-id --name-only -r "$APPROVED_HEAD" | grep -Fx '.github/workflows/stockholm-stage-rollback-rehearsal.yml'
+          test "$AWS_REGION" = eu-north-1
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          svc="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --output json)"
+          jq -e '.services[0] | .desiredCount==2 and .runningCount==2 and .pendingCount==0' <<<"$svc"
+          task="$(jq -er '.services[0].taskDefinition' <<<"$svc")"
+          config="$(aws ecs describe-task-definition --task-definition "$task" --output json)"
+          registry="$REGISTRY/amaris-staging-frontend"
+          jq -e --arg b "$registry@$OLD_ACTIVE_BACKEND" --arg f "$registry@$ACTIVE_FRONTEND"             '.taskDefinition.containerDefinitions as $containers | any($containers[]; .name=="backend" and .image==$b) and any($containers[]; .name=="frontend" and .image==$f)' <<<"$config"
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          docker pull "$registry@$ACTIVE_FRONTEND"
+          test "$(docker image inspect --format '{{.Architecture}}' "$registry@$ACTIVE_FRONTEND")" = arm64
+          docker build --pull --build-arg "STAGING_ROLLBACK_BASE=$registry@$VERIFIED_SCHOOL_BASE"             -f deploy/ecs/Dockerfile.school-staging-rollback -t school-staging:rollback .
+          test "$(docker image inspect --format '{{.Architecture}}' school-staging:rollback)" = arm64
+      - name: Rehearse the previous backend configuration on a disposable database
+        run: |
+          set -euo pipefail
+          docker run --rm --network host --entrypoint /bin/sh             -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=disposable-rollback-no-production-fixture             -e SUPABASE_DATABASE_REQUIRED=false -e SCHOOLS_PORTAL_ENABLED=false             -e DATABASE_URL=postgresql://school_stage_qa:disposable-fixture-only@127.0.0.1:5432/isolated_school_rehearsal             school-staging:rollback -ec '
+              test "$(id -u)" -ne 0
+              python manage.py shell -c "import django; from django.conf import settings; assert django.get_version() == \"5.2.20\" and not settings.SCHOOLS_PORTAL_ENABLED"
+              python manage.py check
+              python manage.py migrate --noinput --verbosity 0
+              python manage.py collectstatic --noinput --verbosity 0
+              python manage.py test school_portal school_backups --verbosity 1
+            '
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: school-staging:rollback
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - name: Pin the tested replacement artifact without touching ECS or ALB
+        run: |
+          set -euo pipefail
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          tag="tracking-rollback-${GITHUB_SHA:0:16}"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          docker tag school-staging:rollback "$REGISTRY/amaris-staging-frontend:$tag"
+          docker push "$REGISTRY/amaris-staging-frontend:$tag"
+          aws ecr describe-images --repository-name amaris-staging-frontend --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text
+          printf 'UNCHANGED_FRONTEND=%s\n' "$ACTIVE_FRONTEND"
