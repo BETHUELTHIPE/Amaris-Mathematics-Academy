@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "storages",
     "content",
+    "registration_reports",
 ]
 
 MIDDLEWARE = [
@@ -474,6 +475,11 @@ if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
     OPENAI_ASSISTANT_MODEL = "gpt-4.1-mini"
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
+AMARIS_REGISTRATION_REPORTS_ENABLED = env_bool("AMARIS_REGISTRATION_REPORTS_ENABLED", False)
+AMARIS_REGISTRATION_REPORT_COVERAGE_VERIFIED = env_bool("AMARIS_REGISTRATION_REPORT_COVERAGE_VERIFIED", False)
+AMARIS_REGISTRATION_REPORT_ADMIN_EMAIL = os.getenv("AMARIS_REGISTRATION_REPORT_ADMIN_EMAIL", "").strip()
+AMARIS_REGISTRATION_REPORT_ADMIN_URL = os.getenv("AMARIS_REGISTRATION_REPORT_ADMIN_URL", "").strip()
+
 CELERY_BEAT_SCHEDULE = {
     "deliver-tutor-personnel-forms": {
         "task": "content.tasks.deliver_tutor_personnel_forms",
@@ -553,6 +559,13 @@ if AMARIS_CHURN_FOLLOWUPS_ENABLED:
         "options": {"queue": "notifications"},
     }
 
+
+if AMARIS_REGISTRATION_REPORTS_ENABLED:
+    CELERY_BEAT_SCHEDULE["private-unpaid-registration-reports"] = {
+        "task": "registration_reports.tasks.run_registration_reports",
+        "schedule": 900.0,
+        "options": {"queue": "notifications"},
+    }
 
 # A lightweight, two-container external deployment intentionally processes only
 # notifications. Do not let its singleton Beat publish critical/default jobs:
