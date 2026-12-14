@@ -1,4 +1,4 @@
-name: Read staging scale-out configuration for My Library
+name: Verify existing staging host template before temporary scale-out
 on:
   push:
     branches: [ops/my-library-ecs-staging-20261214]
