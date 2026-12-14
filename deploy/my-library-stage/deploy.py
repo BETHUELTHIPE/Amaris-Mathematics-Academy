@@ -21,8 +21,8 @@ ECR="amaris-staging-frontend"
 REGISTRY=f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
 PURPOSE="my-library-blue-green-r7g-20261214"
 IMAGES={
- "backend":("my-library-backend-49239558653-1","sha256:feffc9dfc8844560fc68bac8706eaf27943744361dd6135bcdfa8f745f65478c"),
- "frontend":("my-library-frontend-49239558653-1","sha256:ab5d2e6a94411ca8178fd3c6c3b553260e28773cdf1da032996b4161170129df"),
+ "backend":("my-library-backend-49315395622-1","sha256:a67d5c0b7490dbf6d9989c5c62e751e03453311b3ceb9ba8cabd9b10509273c7"),
+ "frontend":("my-library-frontend-49313973399-1","sha256:89305ec01f1b97ec59e363fb5655966acb297953221306308c7fdadde83139f2"),
 }
 EXPECTED_CURRENT="amaris-staging-admin-native-monitoring-full-candidate:8"
 BOOKS=json.loads((ROOT/"backend/content/student_textbook_catalog.json").read_text())["books"]
@@ -61,6 +61,14 @@ def preflight():
     require({"backend","frontend","cms"}.issubset(containers),"Live container set changed")
     require(containers["backend"].get("memory")==8192 and containers["frontend"].get("memory")==4096,"Live task memory profile changed")
     require(td.get("runtimePlatform",{}).get("cpuArchitecture")=="ARM64","Live task is not ARM64")
+    for name in ("backend", "frontend"):
+        repository, separator, rollback_digest = containers[name]["image"].partition("@")
+        require(separator and repository == f"{REGISTRY}/{ECR}" and rollback_digest.startswith("sha256:"),
+                f"Unexpected staging rollback image reference for {name}")
+        try:
+            ecr.describe_images(repositoryName=ECR, imageIds=[{"imageDigest": rollback_digest}])
+        except ecr.exceptions.ImageNotFoundException as error:
+            raise RuntimeError(f"The current staging {name} rollback image is missing from ECR") from error
     for name,(tag,digest) in IMAGES.items():
         info=ecr.describe_images(repositoryName=ECR,imageIds=[{"imageTag":tag}])["imageDetails"][0]
         require(info["imageDigest"]==digest,f"Immutable {name} image digest does not match tested build")
