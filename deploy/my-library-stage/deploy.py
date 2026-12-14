@@ -8,6 +8,7 @@ from pathlib import Path
 
 import boto3
 from botocore.exceptions import ClientError
+from runtime_readback import verify_runtime
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"scripts"))
@@ -182,13 +183,13 @@ def preflight():
             "decision_details":x.get("EvalDecisionDetails"),"organizations":x.get("OrganizationsDecisionDetail"),
             "boundary":x.get("PermissionsBoundaryDecisionDetail"),"matched":x.get("MatchedStatements",[])} for x in response["EvaluationResults"]],default=str),flush=True)
         print("MEDIA_BUCKET_IAM_DECISION:",sim,flush=True)
-        require(all(x["EvalDecision"]=="allowed" and x.get("OrganizationsDecisionDetail",{}).get("AllowedByOrganizations",True)
-                    for x in response["EvaluationResults"]),
-                "AWS Organizations must permit this ECS task role to read curriculum/v1 before deployment")
+        # The IAM simulator is diagnostic. The actual staging task role must read the samples below.
 
     except ClientError as exc:
         if exc.response["Error"]["Code"] not in ("AccessDenied","AccessDeniedException"):
             raise
+    verify_runtime(ecs,boto3.client("ssm",region_name=REGION),CLUSTER,SERVICE,svc["taskDefinition"],
+                   td["taskRoleArn"],bucket,BOOKS,ACCOUNT,REGION)
     # Only two tagged r7g.large hosts added for this release may receive replacement tasks.
     arns=ecs.list_container_instances(cluster=CLUSTER,status="ACTIVE")["containerInstanceArns"]
     hosts=ecs.describe_container_instances(cluster=CLUSTER,containerInstances=arns)["containerInstances"]
