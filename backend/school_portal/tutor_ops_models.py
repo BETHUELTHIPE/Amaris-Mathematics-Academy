@@ -7,18 +7,28 @@ from django.db import models
 from django.db.models import F, Q
 from django.utils import timezone
 
-PROFILE_STATUS = [["active","Active"],["suspended","Suspended"],["left","Left"]]
-ACCESS_STATUS = [["login","Login"],["logout","Logout"]]
-SESSION_STATUS = [["scheduled","Scheduled"],["attended","Attended"],["missed","Missed"],["cancelled","Cancelled"]]
-ACTOR_ROLE = [["tutor","Tutor"],["student","Student"],["admin","Admin"]]
-CANCELLATION_CODE = [["unavailable","Unavailable"],["rescheduled","Rescheduled"],["technical_issue","Technical issue"],["other_approved","Other approved"]]
-ATTENDANCE_STATUS = [["present","Present"],["absent","Absent"],["late","Late"]]
-HOURS_SOURCE = [["session","Session"],["manual","Manual"]]
-APPROVAL_STATUS = [["pending","Pending"],["approved","Approved"],["rejected","Rejected"]]
-LESSON_STATUS = [["draft","Draft"],["published","Published"],["archived","Archived"]]
-CREATED_WITH = [["manual","Manual"],["chatgpt_assisted","Chatgpt assisted"]]
-PROGRESS_STATUS = [["not_started","Not started"],["in_progress","In progress"],["completed","Completed"]]
-VIDEO_STATUS = [["processing","Processing"],["ready","Ready"],["failed","Failed"]]
+PROFILE_STATUS = [["active", "Active"], ["suspended", "Suspended"], ["left", "Left"]]
+ACCESS_STATUS = [["login", "Login"], ["logout", "Logout"]]
+SESSION_STATUS = [
+    ["scheduled", "Scheduled"],
+    ["attended", "Attended"],
+    ["missed", "Missed"],
+    ["cancelled", "Cancelled"],
+]
+ACTOR_ROLE = [["tutor", "Tutor"], ["student", "Student"], ["admin", "Admin"]]
+CANCELLATION_CODE = [
+    ["unavailable", "Unavailable"],
+    ["rescheduled", "Rescheduled"],
+    ["technical_issue", "Technical issue"],
+    ["other_approved", "Other approved"],
+]
+ATTENDANCE_STATUS = [["present", "Present"], ["absent", "Absent"], ["late", "Late"]]
+HOURS_SOURCE = [["session", "Session"], ["manual", "Manual"]]
+APPROVAL_STATUS = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"]]
+LESSON_STATUS = [["draft", "Draft"], ["published", "Published"], ["archived", "Archived"]]
+CREATED_WITH = [["manual", "Manual"], ["chatgpt_assisted", "Chatgpt assisted"]]
+PROGRESS_STATUS = [["not_started", "Not started"], ["in_progress", "In progress"], ["completed", "Completed"]]
+VIDEO_STATUS = [["processing", "Processing"], ["ready", "Ready"], ["failed", "Failed"]]
 
 
 class SoftDeleteQuerySet(models.QuerySet):
@@ -46,6 +56,7 @@ class TutorAuditModel(models.Model):
         if self._state.adding:
             raise ValueError("Cannot soft-delete an unsaved record.")
         from django.db import router
+
         using = using or router.db_for_write(type(self), instance=self)
         result = type(self).objects.using(using).filter(pk=self.pk).delete()
         self.refresh_from_db(using=using, fields=("deleted_at", "updated_at"))
@@ -54,7 +65,12 @@ class TutorAuditModel(models.Model):
 
 class TutorProfile(TutorAuditModel):
     tutor_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False, serialize=False)
-    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="amaris_tutor_profile", limit_choices_to={"groups__name": "Tutors"})
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="amaris_tutor_profile",
+        limit_choices_to={"groups__name": "Tutors"},
+    )
     name = models.CharField(max_length=150)
     surname = models.CharField(max_length=150)
     cell = models.CharField(max_length=32)
@@ -67,7 +83,9 @@ class TutorProfile(TutorAuditModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(status__in=["active","suspended","left"]), name="tutor_profile_values_valid"),
+            models.CheckConstraint(
+                condition=Q(status__in=["active", "suspended", "left"]), name="tutor_profile_values_valid"
+            ),
         ]
 
     def __str__(self):
@@ -76,7 +94,9 @@ class TutorProfile(TutorAuditModel):
     def clean(self):
         super().clean()
         from django.core.exceptions import ValidationError
+
         from .tutor_csv import normalized_cell
+
         if not normalized_cell(self.cell):
             raise ValidationError({"cell": "Enter an SA phone number in 0XX or +27 format."})
         for label in ("subjects", "grades"):
@@ -94,7 +114,9 @@ class TutorAccessEvent(TutorAuditModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(event_type__in=["login","logout"]), name="tutor_accessevent_values_valid"),
+            models.CheckConstraint(
+                condition=Q(event_type__in=["login", "logout"]), name="tutor_accessevent_values_valid"
+            ),
         ]
         indexes = [models.Index(fields=("tutor", "occurred_at"), name="tutor_access_time_idx")]
 
@@ -110,8 +132,15 @@ class TutorAssignment(TutorAuditModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(unassigned_at__isnull=True) | Q(unassigned_at__gte=F("assigned_at")), name="tutor_assignment_dates_ordered"),
-            models.UniqueConstraint(fields=("tutor", "student", "subject", "grade"), condition=Q(unassigned_at__isnull=True, deleted_at__isnull=True), name="one_current_tutor_assignment"),
+            models.CheckConstraint(
+                condition=Q(unassigned_at__isnull=True) | Q(unassigned_at__gte=F("assigned_at")),
+                name="tutor_assignment_dates_ordered",
+            ),
+            models.UniqueConstraint(
+                fields=("tutor", "student", "subject", "grade"),
+                condition=Q(unassigned_at__isnull=True, deleted_at__isnull=True),
+                name="one_current_tutor_assignment",
+            ),
         ]
 
 
@@ -129,10 +158,29 @@ class TutorSession(TutorAuditModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(scheduled_end__gt=F("scheduled_start")), name="tutor_session_schedule_order"),
-            models.CheckConstraint(condition=Q(actual_end__isnull=True) | (Q(actual_start__isnull=False) & Q(actual_end__gte=F("actual_start"))), name="tutor_session_actual_order"),
-            models.CheckConstraint(condition=(Q(status="cancelled", cancelled_by__in=["tutor", "student", "admin"], cancellation_code__in=["unavailable", "rescheduled", "technical_issue", "other_approved"]) | (~Q(status="cancelled") & Q(cancelled_by="", cancellation_code=""))), name="tutor_session_fixed_cancellation"),
-            models.CheckConstraint(condition=Q(status__in=["scheduled","attended","missed","cancelled"]), name="tutor_session_values_valid"),
+            models.CheckConstraint(
+                condition=Q(scheduled_end__gt=F("scheduled_start")), name="tutor_session_schedule_order"
+            ),
+            models.CheckConstraint(
+                condition=Q(actual_end__isnull=True)
+                | (Q(actual_start__isnull=False) & Q(actual_end__gte=F("actual_start"))),
+                name="tutor_session_actual_order",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        status="cancelled",
+                        cancelled_by__in=["tutor", "student", "admin"],
+                        cancellation_code__in=["unavailable", "rescheduled", "technical_issue", "other_approved"],
+                    )
+                    | (~Q(status="cancelled") & Q(cancelled_by="", cancellation_code=""))
+                ),
+                name="tutor_session_fixed_cancellation",
+            ),
+            models.CheckConstraint(
+                condition=Q(status__in=["scheduled", "attended", "missed", "cancelled"]),
+                name="tutor_session_values_valid",
+            ),
         ]
         indexes = [models.Index(fields=("tutor", "scheduled_start"), name="tutor_session_time_idx")]
 
@@ -147,8 +195,14 @@ class TutorAttendance(TutorAuditModel):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=("session", "student"), condition=Q(deleted_at__isnull=True), name="one_tutor_attendance_per_student"),
-            models.CheckConstraint(condition=Q(present__in=["present","absent","late"]), name="tutor_attendance_values_valid"),
+            models.UniqueConstraint(
+                fields=("session", "student"),
+                condition=Q(deleted_at__isnull=True),
+                name="one_tutor_attendance_per_student",
+            ),
+            models.CheckConstraint(
+                condition=Q(present__in=["present", "absent", "late"]), name="tutor_attendance_values_valid"
+            ),
         ]
 
 
@@ -160,20 +214,32 @@ class TutorHours(TutorAuditModel):
     minutes = models.PositiveSmallIntegerField()
     source = models.CharField(max_length=8, choices=HOURS_SOURCE)
     approval_status = models.CharField(max_length=10, choices=APPROVAL_STATUS, default="pending")
-    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+", null=True, blank=True)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+", null=True, blank=True
+    )
     approved_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(minutes__gt=0) & Q(minutes__lte=1440), name="tutor_hours_minutes_in_range"),
-            models.CheckConstraint(condition=Q(source="session", session__isnull=False) | Q(source="manual", session__isnull=True), name="tutor_hours_source_matches_session"),
-            models.CheckConstraint(condition=Q(approval_status="pending", approved_by__isnull=True, approved_at__isnull=True) | Q(approval_status__in=["approved", "rejected"], approved_by__isnull=False, approved_at__isnull=False), name="tutor_hours_decision_audited"),
+            models.CheckConstraint(
+                condition=Q(minutes__gt=0) & Q(minutes__lte=1440), name="tutor_hours_minutes_in_range"
+            ),
+            models.CheckConstraint(
+                condition=Q(source="session", session__isnull=False) | Q(source="manual", session__isnull=True),
+                name="tutor_hours_source_matches_session",
+            ),
+            models.CheckConstraint(
+                condition=Q(approval_status="pending", approved_by__isnull=True, approved_at__isnull=True)
+                | Q(approval_status__in=["approved", "rejected"], approved_by__isnull=False, approved_at__isnull=False),
+                name="tutor_hours_decision_audited",
+            ),
         ]
         indexes = [models.Index(fields=("tutor", "date"), name="tutor_hours_date_idx")]
 
     def clean(self):
         super().clean()
         from django.core.exceptions import ValidationError
+
         if self.session_id and self.session.tutor_id != self.tutor_id:
             raise ValidationError({"session": "The session belongs to a different tutor."})
 
@@ -191,8 +257,12 @@ class TutorLesson(TutorAuditModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=~Q(status="published") | Q(published_at__isnull=False), name="tutor_lesson_published_has_date"),
-            models.CheckConstraint(condition=Q(status__in=["draft","published","archived"]), name="tutor_lesson_values_valid"),
+            models.CheckConstraint(
+                condition=~Q(status="published") | Q(published_at__isnull=False), name="tutor_lesson_published_has_date"
+            ),
+            models.CheckConstraint(
+                condition=Q(status__in=["draft", "published", "archived"]), name="tutor_lesson_values_valid"
+            ),
         ]
 
 
@@ -207,9 +277,19 @@ class TutorStudentProgress(TutorAuditModel):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=("student", "lesson"), condition=Q(deleted_at__isnull=True), name="one_current_learner_lesson_progress"),
-            models.CheckConstraint(condition=Q(score__isnull=True) | Q(score__gte=0, score__lte=100), name="tutor_progress_score_percentage"),
-            models.CheckConstraint(condition=Q(status__in=["not_started","in_progress","completed"]), name="tutor_studentprogress_values_valid"),
+            models.UniqueConstraint(
+                fields=("student", "lesson"),
+                condition=Q(deleted_at__isnull=True),
+                name="one_current_learner_lesson_progress",
+            ),
+            models.CheckConstraint(
+                condition=Q(score__isnull=True) | Q(score__gte=0, score__lte=100),
+                name="tutor_progress_score_percentage",
+            ),
+            models.CheckConstraint(
+                condition=Q(status__in=["not_started", "in_progress", "completed"]),
+                name="tutor_studentprogress_values_valid",
+            ),
         ]
 
 
@@ -224,13 +304,19 @@ class TutorVideo(TutorAuditModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=~Q(status="ready") | (Q(duration_seconds__isnull=False) & Q(duration_seconds__gt=0)), name="tutor_ready_video_duration"),
-            models.CheckConstraint(condition=Q(status__in=["processing","ready","failed"]), name="tutor_video_values_valid"),
+            models.CheckConstraint(
+                condition=~Q(status="ready") | (Q(duration_seconds__isnull=False) & Q(duration_seconds__gt=0)),
+                name="tutor_ready_video_duration",
+            ),
+            models.CheckConstraint(
+                condition=Q(status__in=["processing", "ready", "failed"]), name="tutor_video_values_valid"
+            ),
         ]
 
     def clean(self):
         super().clean()
         from django.core.exceptions import ValidationError
+
         if self.lesson_id and self.lesson.tutor_id != self.tutor_id:
             raise ValidationError({"lesson": "The lesson belongs to a different tutor."})
         key = self.s3_key
@@ -254,6 +340,7 @@ class TutorClassActivity(TutorAuditModel):
     def clean(self):
         super().clean()
         from django.core.exceptions import ValidationError
+
         if self.lesson_id and self.lesson.tutor_id != self.tutor_id:
             raise ValidationError({"lesson": "The lesson belongs to a different tutor."})
 

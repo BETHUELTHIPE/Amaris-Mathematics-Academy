@@ -1,10 +1,23 @@
 """Machine-readable Amaris tutor export. Letterhead belongs in the email."""
+
 import csv
 import io
 import re
 
-TUTOR_CSV_HEADERS = ("NAME", "SURNAME", "CELL", "EMAIL", "TUTOR ID", "STUDENTS AFFECTED",
-                     "EVENT", "OBJECT", "TIMESTAMP (SAST)", "DURATION (SECONDS)", "SCORE", "RESULT")
+TUTOR_CSV_HEADERS = (
+    "NAME",
+    "SURNAME",
+    "CELL",
+    "EMAIL",
+    "TUTOR ID",
+    "STUDENTS AFFECTED",
+    "EVENT",
+    "OBJECT",
+    "TIMESTAMP (SAST)",
+    "DURATION (SECONDS)",
+    "SCORE",
+    "RESULT",
+)
 
 
 def csv_cell(value):

@@ -7,11 +7,10 @@ from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives as EmailMessage
-
-from amaris_cms.letterhead_layout import letterhead_html, letterhead_text
 from django.db.models import Q
 from django.utils import timezone
 
+from amaris_cms.letterhead_layout import letterhead_html, letterhead_text
 from content.models import (
     FAQ,
     ContactEnquiry,

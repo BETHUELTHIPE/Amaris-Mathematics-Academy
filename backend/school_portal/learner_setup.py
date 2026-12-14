@@ -11,12 +11,13 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
-from amaris_cms.email_letterhead import send_mail
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_variables
+
+from amaris_cms.email_letterhead import send_mail
 
 from .models import LearnerEnrollment, LearnerSetupInvite, UploadJob
 from .setup_admin_alerts import record_admin_alerts

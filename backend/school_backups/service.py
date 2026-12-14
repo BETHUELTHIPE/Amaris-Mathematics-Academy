@@ -54,9 +54,7 @@ class Target:
 
     @classmethod
     def checked(cls):
-        if not yes("SCHOOL_BACKUPS_ENABLED") or not yes(
-            "SCHOOL_BACKUP_RESIDENCY_ATTESTED"
-        ):
+        if not yes("SCHOOL_BACKUPS_ENABLED") or not yes("SCHOOL_BACKUP_RESIDENCY_ATTESTED"):
             raise BackupError("backup_not_approved")
         if env("AWS_REGION") != REGION or env("AWS_DEFAULT_REGION") not in ("", REGION):
             raise BackupError("wrong_backup_task_region")
@@ -65,10 +63,7 @@ class Target:
             env("SCHOOL_BACKUP_ACCOUNT"),
         )
         bucket, key = env("SCHOOL_BACKUP_BUCKET"), env("SCHOOL_BACKUP_KMS_ARN")
-        if (
-            not (re.fullmatch(r"\d{12}", source) and re.fullmatch(r"\d{12}", owner))
-            or source == owner
-        ):
+        if not (re.fullmatch(r"\d{12}", source) and re.fullmatch(r"\d{12}", owner)) or source == owner:
             raise BackupError("backup_requires_separate_account")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket):
             raise BackupError("invalid_backup_bucket")
@@ -100,9 +95,7 @@ def s3_client(target):
     lock = client.get_object_lock_configuration(**identity)["ObjectLockConfiguration"]
     versioned = client.get_bucket_versioning(**identity).get("Status") == "Enabled"
     retention = lock.get("Rule", {}).get("DefaultRetention", {})
-    block = client.get_public_access_block(**identity).get(
-        "PublicAccessBlockConfiguration", {}
-    )
+    block = client.get_public_access_block(**identity).get("PublicAccessBlockConfiguration", {})
     if not (
         versioned
         and lock.get("ObjectLockEnabled") == "Enabled"
@@ -119,10 +112,7 @@ def child_environment():
     path = os.defpath + ":/usr/local/bin"
     directory = env("SCHOOL_BACKUP_PG_BIN_DIR")
     if directory:
-        if (
-            not re.fullmatch(r"/[A-Za-z0-9_./-]+", directory)
-            or not Path(directory).is_dir()
-        ):
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]+", directory) or not Path(directory).is_dir():
             raise BackupError("invalid_postgresql_binary_directory")
         path = directory + ":" + path
     return {"PATH": path, "LC_ALL": "C"}
@@ -266,12 +256,7 @@ def staged_object(path, *, client, target, day):
         and retained_until is not None
         and retained_until > timezone.now() + timedelta(days=target.retention - 1)
         and (
-            not written_version
-            or (
-                stored_digest == hex_digest
-                and stored_size == size
-                and version == written_version
-            )
+            not written_version or (stored_digest == hex_digest and stored_size == size and version == written_version)
         )
     ):
         raise BackupError("backup_object_controls_unverified")
@@ -288,17 +273,14 @@ def claim(operation, day):
         )
         if not created:
             if row.status == BackupLog.Status.SUCCEEDED or (
-                row.status == BackupLog.Status.RUNNING
-                and now - row.started_at <= RUN_LEASE
+                row.status == BackupLog.Status.RUNNING and now - row.started_at <= RUN_LEASE
             ):
                 return None
             row.started_at = now
             row.finished_at = None
             row.status = BackupLog.Status.RUNNING
             row.failure_code = ""
-            row.save(
-                update_fields=("started_at", "finished_at", "status", "failure_code")
-            )
+            row.save(update_fields=("started_at", "finished_at", "status", "failure_code"))
         return row
 
 
@@ -323,15 +305,9 @@ def finish(attempt, *, key="", version="", sha="", size=0, failure=""):
 def warn_admins(day, operation):
     if not yes("SCHOOL_BACKUP_ALERTS_ENABLED"):
         return
-    active = (
-        get_user_model()
-        .objects.filter(is_active=True, is_superuser=True)
-        .exclude(email="")
-    )
+    active = get_user_model().objects.filter(is_active=True, is_superuser=True).exclude(email="")
     override = env("SCHOOL_BACKUP_ALERT_EMAILS")
-    opted = {
-        address.strip().casefold() for address in override.split(",") if address.strip()
-    }
+    opted = {address.strip().casefold() for address in override.split(",") if address.strip()}
     seen = set()
     for address in active.values_list("email", flat=True):
         address = address.strip()
@@ -357,9 +333,7 @@ def warn_admins(day, operation):
 
 
 def nightly_backup(*, client_factory=None, make_dump=None):
-    target = (
-        Target.checked()
-    )  # Never access storage, database or a subprocess when disabled.
+    target = Target.checked()  # Never access storage, database or a subprocess when disabled.
     day = timezone.localtime(timezone.now(), SAST).date()
     attempt = claim(BackupLog.Operation.BACKUP, day)
     if attempt is None:
@@ -371,9 +345,7 @@ def nightly_backup(*, client_factory=None, make_dump=None):
             path = Path(work) / "archive.dump"
             path.touch(mode=0o600, exist_ok=False)
             (make_dump or create_dump)(path)
-            key, version, sha, size = staged_object(
-                path, client=client, target=target, day=day
-            )
+            key, version, sha, size = staged_object(path, client=client, target=target, day=day)
         finish(attempt, key=key, version=version, sha=sha, size=size)
     except Exception as exc:  # noqa: BLE001 - Never emit driver or provider details.
         code = str(exc) if isinstance(exc, BackupError) else "backup_operation_failed"

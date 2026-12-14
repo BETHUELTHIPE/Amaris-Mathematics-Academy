@@ -6,8 +6,10 @@ from urllib.parse import urlsplit
 ACADEMY = "Amaris Mathematics Academy"
 CONTACT = "071 415 6665 · bethuelmoukangwe8@gmail.com"
 ADDRESS = "27 Tshivhase Street, Atteridgeville, Pretoria, 0008"
-LOGO = ("https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/"
-        "e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png")
+LOGO = (
+    "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/"
+    "e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png"
+)
 
 
 def letterhead_text(body):
@@ -19,16 +21,24 @@ def letterhead_html(heading, body, *, action_url="", action_label="Open Amaris")
     if action_url:
         try:
             url = urlsplit(action_url)
-            valid = (url.scheme == "https" and url.hostname and not url.username
-                     and not url.password and not any(ord(c) < 33 for c in action_url))
+            valid = (
+                url.scheme == "https"
+                and url.hostname
+                and not url.username
+                and not url.password
+                and not any(ord(c) < 33 for c in action_url)
+            )
         except ValueError:
             valid = False
         if valid:
-            link = (f'<p><a style="color:#1f5bbd" href="{escape(action_url, quote=True)}">'
-                    f'{escape(action_label)}</a></p>')
+            link = (
+                f'<p><a style="color:#1f5bbd" href="{escape(action_url, quote=True)}">'
+                f"{escape(action_label)}</a></p>"
+            )
     paragraphs = "".join(
         f'<p style="margin:0 0 14px;overflow-wrap:anywhere">{escape(line)}</p>'
-        for line in body.splitlines() if line.strip()
+        for line in body.splitlines()
+        if line.strip()
     )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"></head>'
@@ -40,5 +50,5 @@ def letterhead_html(heading, body, *, action_url="", action_label="Open Amaris")
         '<p style="color:#1f5bbd;font-size:12px">MATHEMATICS · LEARNING · PROGRESS</p>'
         f'<p style="font-size:12px">{CONTACT}<br>{ADDRESS}</p><hr style="border:0;border-top:1px solid #dce4ef">'
         f'<h1 style="font-size:22px;color:#07152d">{escape(heading)}</h1>'
-        f'{paragraphs}{link}</td></tr></table></body></html>'
+        f"{paragraphs}{link}</td></tr></table></body></html>"
     )

@@ -18,13 +18,13 @@ class TutorOperationsTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="tutor-test", email="fixture@example.test")
         self.user.groups.add(Group.objects.create(name="Tutors"))
-        self.profile = TutorProfile.objects.create(user=self.user, name="Test", surname="Tutor",
-                                                  cell="0710000000", email=self.user.email)
+        self.profile = TutorProfile.objects.create(
+            user=self.user, name="Test", surname="Tutor", cell="0710000000", email=self.user.email
+        )
         self.now = timezone.now()
 
     def test_signed_access_replays_safely_without_storing_ip(self):
-        event = ActivityEvent.objects.create(user=self.user, role="TUTOR", event_type="login",
-                                             occurred_at=self.now)
+        event = ActivityEvent.objects.create(user=self.user, role="TUTOR", event_type="login", occurred_at=self.now)
         first = record_verified_access(event)
         self.assertIsNotNone(first)
         self.assertEqual(first.pk, record_verified_access(event).pk)
@@ -42,16 +42,22 @@ class TutorOperationsTests(TestCase):
         self.assertIsNotNone(self.profile.deleted_at)
         self.assertFalse(TutorProfile.objects.active().filter(pk=opaque).exists())
         with self.assertRaises(IntegrityError), transaction.atomic():
-            TutorProfile.objects.create(user=self.user, name="Duplicate", surname="Tutor",
-                                        cell="0710000000", email=self.user.email)
+            TutorProfile.objects.create(
+                user=self.user, name="Duplicate", surname="Tutor", cell="0710000000", email=self.user.email
+            )
 
     def test_reject_bad_session_order_and_unaudited_hours(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
-            TutorSession.objects.create(tutor=self.profile, subject="Maths",
-                                        scheduled_start=self.now, scheduled_end=self.now - timedelta(minutes=1))
+            TutorSession.objects.create(
+                tutor=self.profile,
+                subject="Maths",
+                scheduled_start=self.now,
+                scheduled_end=self.now - timedelta(minutes=1),
+            )
         with self.assertRaises(IntegrityError), transaction.atomic():
-            TutorHours.objects.create(tutor=self.profile, date=self.now.date(), minutes=30,
-                                     source="manual", approval_status="approved")
+            TutorHours.objects.create(
+                tutor=self.profile, date=self.now.date(), minutes=30, source="manual", approval_status="approved"
+            )
 
     def test_no_view_count_field_and_signed_video_url_rejected(self):
         video = TutorVideo(tutor=self.profile, s3_key="https://example.test/video?signature=bad")
@@ -75,6 +81,7 @@ class TutorOperationsTests(TestCase):
         self.assertTrue(my_admin.has_view_permission(request))
         if connection.vendor == "postgresql":
             with connection.cursor() as cur:
-                cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(%s)",
-                            [TutorProfile._meta.db_table])
+                cur.execute(
+                    "SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(%s)", [TutorProfile._meta.db_table]
+                )
                 self.assertEqual(cur.fetchone(), (True,))

@@ -1,8 +1,9 @@
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from amaris_cms.email_letterhead import send_mail
 from django.db import transaction
 from django.urls import reverse
+
+from amaris_cms.email_letterhead import send_mail
 
 from .models import NotificationLog, UploadJob
 

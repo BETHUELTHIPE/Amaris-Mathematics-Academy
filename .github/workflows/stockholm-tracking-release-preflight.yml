@@ -46,3 +46,22 @@ jobs:
           aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].{Status:status,TaskDefinition:taskDefinition,Desired:desiredCount,Running:runningCount,Pending:pendingCount,Deployments:deployments[*].status,LBCount:length(loadBalancers)}' --output json
           td="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].taskDefinition' --output text)"
           aws ecs describe-task-definition --task-definition "$td" --query 'taskDefinition.containerDefinitions[?name==`backend`].{Image:image,Logging:logConfiguration.logDriver,Portal:environment[?name==`SCHOOLS_PORTAL_ENABLED`].value,Synthetic:environment[?name==`SCHOOLS_SYNTHETIC_ACTIVITY_ONLY`].value}' --output json
+      - name: Verify staging rollback and previously verified school image manifests
+        run: |
+          set -euo pipefail
+          repo="amaris-staging-frontend"
+          for item in "current:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd" "previous-school:0344b81f2838ae43b00f8b8c974830c15c6ad83cfc231707ecb0091c653874c6"; do
+            label="${item%%:*}"
+            digest="sha256:${item#*:}"
+            if aws ecr describe-images --repository-name "$repo" --image-ids imageDigest="$digest" --output json >/dev/null 2>/tmp/rollback-manifest-error; then
+              echo "MANIFEST_AVAILABLE=$label"
+            elif grep -qi ImageNotFound /tmp/rollback-manifest-error; then
+              echo "MANIFEST_ABSENT=$label"
+            else
+              echo "MANIFEST_LOOKUP_FAILED=$label"; exit 1
+            fi
+          done
+          mapfile -t tasks < <(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless --desired-status RUNNING --query taskArns --output json | jq -r '.[]')
+          if (( ${#tasks[@]} )); then
+            aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${tasks[@]}" --query 'tasks[*].containers[?name==`backend`].{Status:lastStatus,Digest:imageDigest}' --output json
+          fi

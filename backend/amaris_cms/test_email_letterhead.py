@@ -8,8 +8,7 @@ from .email_letterhead import build_email, send_mail
 class TransactionalLetterheadTests(SimpleTestCase):
     def test_student_and_sponsor_fixtures_get_multipart_letterhead(self):
         for to in ("student@example.test", "sponsor@example.test"):
-            self.assertEqual(send_mail("Account update", "Your account is ready.",
-                                       None, [to]), 1)
+            self.assertEqual(send_mail("Account update", "Your account is ready.", None, [to]), 1)
         self.assertEqual(len(mail.outbox), 2)
         for message in mail.outbox:
             plain = message.body
@@ -22,11 +21,11 @@ class TransactionalLetterheadTests(SimpleTestCase):
 
     def test_setup_link_and_untrusted_content_are_treated_safely(self):
         url = "https://staging.example.test/schools/setup/?a=1&b=2#fixture"
-        message = build_email("Verify <school>", "Name <script>bad()</script>", None,
-                              ["student@example.test"], action_url=url)
+        message = build_email(
+            "Verify <school>", "Name <script>bad()</script>", None, ["student@example.test"], action_url=url
+        )
         html = message.alternatives[0].content
         self.assertIn("a=1&amp;b=2#fixture", html)
         self.assertNotIn("<script>", html)
-        unsafe = build_email("Verify", "Hello", None, ["student@example.test"],
-                             action_url="javascript:alert(1)")
+        unsafe = build_email("Verify", "Hello", None, ["student@example.test"], action_url="javascript:alert(1)")
         self.assertNotIn("javascript:", unsafe.alternatives[0].content)

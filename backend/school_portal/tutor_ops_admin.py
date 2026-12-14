@@ -1,10 +1,20 @@
 """Read-only operations records outside the verified-superuser profile editor."""
+
 from django.contrib import admin
 
 from .reports_admin import _authorized
 from .tutor_ops_models import (
-    TutorAccessEvent, TutorAssignment, TutorAttendance, TutorClassActivity, TutorHours,
-    TutorLesson, TutorMarkedWork, TutorProfile, TutorSession, TutorStudentProgress, TutorVideo,
+    TutorAccessEvent,
+    TutorAssignment,
+    TutorAttendance,
+    TutorClassActivity,
+    TutorHours,
+    TutorLesson,
+    TutorMarkedWork,
+    TutorProfile,
+    TutorSession,
+    TutorStudentProgress,
+    TutorVideo,
 )
 from .tutor_ops_services import video_view_count
 

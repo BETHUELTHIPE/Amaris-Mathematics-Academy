@@ -54,7 +54,9 @@ def autocomplete(term):
                         TrigramWordSimilarity(term, "town"),
                     )
                 ).filter(literal | Q(name__trigram_word_similar=term) | Q(town__trigram_word_similar=term))
-                return [display_result(row) for row in matched.order_by("-code_rank", "-score", "name", "source_key")[:20]]
+                return [
+                    display_result(row) for row in matched.order_by("-code_rank", "-score", "name", "source_key")[:20]
+                ]
     return [display_result(row) for row in rows.filter(literal).order_by("-code_rank", "name", "source_key")[:20]]
 
 

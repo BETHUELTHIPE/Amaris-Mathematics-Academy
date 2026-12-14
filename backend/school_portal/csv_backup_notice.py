@@ -1,4 +1,5 @@
 """Report a failed CSV upload without including the filename, address or row contents."""
+
 import json
 import logging
 import os
@@ -22,10 +23,17 @@ def report_csv_upload_failure(job, reason):
     try:
         import boto3
         from botocore.config import Config
+
         event = {"kind": "django-csv-upload-failed", "reference": job.pk.hex, "reason": reason}
-        response = boto3.client("lambda", region_name="eu-north-1", config=Config(
-            connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1},
-        )).invoke(FunctionName=target, InvocationType="Event", Payload=json.dumps(event).encode())
+        response = boto3.client(
+            "lambda",
+            region_name="eu-north-1",
+            config=Config(
+                connect_timeout=2,
+                read_timeout=3,
+                retries={"total_max_attempts": 1},
+            ),
+        ).invoke(FunctionName=target, InvocationType="Event", Payload=json.dumps(event).encode())
         if response.get("StatusCode") != 202:
             raise RuntimeError("Failed to queue CSV alert")
     except Exception:

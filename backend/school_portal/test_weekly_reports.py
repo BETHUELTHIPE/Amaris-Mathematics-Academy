@@ -15,8 +15,8 @@ from openpyxl import load_workbook
 
 from .models import ActivityEvent, SchoolArtifactDownload
 from .report_workbooks import FILENAMES, ReportEvent, build_workbooks, weekly_period
-from .tutor_csv import TUTOR_CSV_HEADERS, csv_cell, normalized_cell
 from .reports_models import ReportNotificationLog, ReportRun
+from .tutor_csv import TUTOR_CSV_HEADERS, csv_cell, normalized_cell
 from .weekly_reports import (
     ReportUnavailable,
     dispatch_report_notices,

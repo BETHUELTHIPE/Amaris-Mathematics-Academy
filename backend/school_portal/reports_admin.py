@@ -100,7 +100,8 @@ class ReportRunAdmin(_Restricted):
             '<a href="{}">Download {}</a>',
             (
                 (reverse("admin:school_portal_reportrun_download", args=[obj.pk, kind]), name)
-                for kind, name in FILENAMES.items() if kind in obj.artifacts
+                for kind, name in FILENAMES.items()
+                if kind in obj.artifacts
             ),
         )
 

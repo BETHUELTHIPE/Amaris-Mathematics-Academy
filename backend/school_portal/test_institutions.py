@@ -82,9 +82,13 @@ class InstitutionDirectoryTests(TestCase):
         self.assertEqual(autocomplete("10"), [])
 
     def test_reported_emis_is_unverified_even_if_it_matches_a_directory_record(self):
-        form = SchoolRegistrationForm(registration(
-            sector=Sector.PUBLIC, exam_body=ExamBody.CAPS, reported_identifier="100200300",
-        ))
+        form = SchoolRegistrationForm(
+            registration(
+                sector=Sector.PUBLIC,
+                exam_body=ExamBody.CAPS,
+                reported_identifier="100200300",
+            )
+        )
         self.assertTrue(form.is_valid(), form.errors)
         member = register_claim(form.cleaned_data)
         self.mark_verified(member)

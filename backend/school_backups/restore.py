@@ -65,9 +65,7 @@ def fetch_trusted_dump(path, row, *, client, target):
             and result.get("SSEKMSKeyId") == target.kms_key
             and result.get("ContentLength") == row.byte_count
             and result.get("ObjectLockMode") == "GOVERNANCE"
-            and hmac.compare_digest(
-                result.get("Metadata", {}).get("sha256", ""), expected_digest
-            )
+            and hmac.compare_digest(result.get("Metadata", {}).get("sha256", ""), expected_digest)
         ):
             raise BackupError("backup_restore_metadata_mismatch")
         with path.open("wb") as file:
@@ -80,9 +78,7 @@ def fetch_trusted_dump(path, row, *, client, target):
     finally:
         body.close()
     actual_digest, size = digest(path)
-    if size != row.byte_count or not hmac.compare_digest(
-        actual_digest, expected_digest
-    ):
+    if size != row.byte_count or not hmac.compare_digest(actual_digest, expected_digest):
         raise BackupError("backup_restore_checksum_mismatch")
 
 
@@ -215,9 +211,7 @@ def rehearsed_restore(date=None, *, client_factory=None, cluster=None):
     if not yes("SCHOOL_BACKUP_RESTORE_ISOLATED"):
         raise BackupError("restore_environment_not_approved")
     target = Target.checked()
-    backups = BackupLog.objects.filter(
-        operation=BackupLog.Operation.BACKUP, status=BackupLog.Status.SUCCEEDED
-    )
+    backups = BackupLog.objects.filter(operation=BackupLog.Operation.BACKUP, status=BackupLog.Status.SUCCEEDED)
     if date is not None:
         backups = backups.filter(local_date=date)
     source = backups.order_by("-local_date").first()

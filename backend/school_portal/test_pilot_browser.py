@@ -242,7 +242,8 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
         app.conf.result_backend = None
         # TransactionTestCase flushes migration seed rows between browser scenarios.
         GradeLevel.objects.update_or_create(
-            exam_body=ExamBody.IEB, code="12",
+            exam_body=ExamBody.IEB,
+            code="12",
             defaults={"label": "Grade 12", "sort_order": 12, "active": True},
         )
         Pricing.objects.update_or_create(exam_body=ExamBody.IEB, defaults={"active": True})

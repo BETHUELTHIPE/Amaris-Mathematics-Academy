@@ -28,8 +28,8 @@ from amaris_cms.email_letterhead import build_email
 
 from .models import ActivityEvent, UploadJob
 from .report_workbooks import FILENAMES, LOCAL, ReportEvent, build_workbooks, complete_artifact_set, weekly_period
-from .tutor_csv import normalized_cell
 from .reports_models import ReportNotificationLog, ReportRun
+from .tutor_csv import normalized_cell
 from .validation import is_minor
 
 logger = logging.getLogger(__name__)
@@ -131,7 +131,14 @@ def _events(start, end):
         tutors &= Q(user__email__iendswith="@example.test")
     events = (
         ActivityEvent.objects.filter(students | tutors, occurred_at__gte=start, occurred_at__lt=end)
-        .select_related("user", "user__tutor_report_contact", "user__amaris_tutor_profile", "learner__grade", "learner__school", "learner__upload")
+        .select_related(
+            "user",
+            "user__tutor_report_contact",
+            "user__amaris_tutor_profile",
+            "learner__grade",
+            "learner__school",
+            "learner__upload",
+        )
         .order_by("occurred_at", "pk")
     )
     today = timezone.now().astimezone(LOCAL).date()
@@ -174,16 +181,25 @@ def _events(start, end):
         contact = {}
         if not learner:
             if _setting("SYNTHETIC_ONLY", True):
-                contact = dict(first_name="Test", surname=f"Tutor {identity[:8]}",
-                               email=f"tutor-{identity[:8]}@example.test")
+                contact = dict(
+                    first_name="Test", surname=f"Tutor {identity[:8]}", email=f"tutor-{identity[:8]}@example.test"
+                )
             else:
                 linked = getattr(item.user, "tutor_report_contact", None)
                 if profile is not None:
-                    contact = dict(first_name=profile.name, surname=profile.surname,
-                                   cell=normalized_cell(profile.cell), email=profile.email)
+                    contact = dict(
+                        first_name=profile.name,
+                        surname=profile.surname,
+                        cell=normalized_cell(profile.cell),
+                        email=profile.email,
+                    )
                 else:
-                    contact = dict(first_name=item.user.first_name, surname=item.user.last_name,
-                                   cell=normalized_cell(linked.cell if linked else ""), email=item.user.email)
+                    contact = dict(
+                        first_name=item.user.first_name,
+                        surname=item.user.last_name,
+                        cell=normalized_cell(linked.cell if linked else ""),
+                        email=item.user.email,
+                    )
         yield ReportEvent(
             role=item.role,
             identity=identity,
@@ -381,12 +397,21 @@ def dispatch_report_notices(run):
                     ]
                 )
             plain = "\n".join([*lines, f"Open the private Django Admin report: {url}"])
-            mail = build_email(subject, plain, settings.DEFAULT_FROM_EMAIL, [notice.address],
-                               action_url=url, action_label="Open Django Admin report")
-            if (notice.audience == "TUTOR" and _setting("SYNTHETIC_ONLY", True)
+            mail = build_email(
+                subject,
+                plain,
+                settings.DEFAULT_FROM_EMAIL,
+                [notice.address],
+                action_url=url,
+                action_label="Open Django Admin report",
+            )
+            if (
+                notice.audience == "TUTOR"
+                and _setting("SYNTHETIC_ONLY", True)
                 and _setting("ATTACH_SYNTHETIC_TUTOR_CSV", False)
                 and notice.address.casefold().endswith("@example.test")
-                and "tutors-csv" in run.artifacts):
+                and "tutors-csv" in run.artifacts
+            ):
                 artifact = run.artifacts["tutors-csv"]
                 key = _keys(run.period_end)["tutors-csv"]
                 if key != artifact["key"] or not 0 < artifact["size_bytes"] <= 1024 * 1024:
@@ -414,7 +439,12 @@ def dispatch_report_notices(run):
 
 
 def signed_report_download(run, kind):
-    if run.status != ReportRun.Status.SUCCEEDED or not complete_artifact_set(run.artifacts) or kind not in run.artifacts or kind not in FILENAMES:
+    if (
+        run.status != ReportRun.Status.SUCCEEDED
+        or not complete_artifact_set(run.artifacts)
+        or kind not in run.artifacts
+        or kind not in FILENAMES
+    ):
         raise ReportUnavailable("This report is unavailable.")
     key = run.artifacts[kind]["key"]
     if key != _keys(run.period_end)[kind] or PurePosixPath(key).name != FILENAMES[kind]:

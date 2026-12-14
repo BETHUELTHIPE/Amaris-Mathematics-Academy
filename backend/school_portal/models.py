@@ -409,8 +409,8 @@ class SectorPricing(models.Model):
 
 
 # Register separately maintained report models under the school_portal app label.
-from .reports_models import ReportNotificationLog, ReportRun, TutorReportContact  # noqa: E402,F401
 from . import tutor_ops_models  # noqa: E402,F401
+from .reports_models import ReportNotificationLog, ReportRun, TutorReportContact  # noqa: E402,F401
 
 
 class SchoolCourseGrant(models.Model):
@@ -422,5 +422,6 @@ class SchoolCourseGrant(models.Model):
 
     def __str__(self):
         return self.course.title
+
 
 from . import student_ops_models  # noqa: E402,F401

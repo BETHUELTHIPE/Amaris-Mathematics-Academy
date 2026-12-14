@@ -7,9 +7,7 @@ from school_backups.service import BackupError
 
 
 class Command(BaseCommand):
-    help = (
-        "Restore a verified archive into a newly initialized local test cluster only."
-    )
+    help = "Restore a verified archive into a newly initialized local test cluster only."
 
     def add_arguments(self, parser):
         source = parser.add_mutually_exclusive_group(required=True)
@@ -21,11 +19,7 @@ class Command(BaseCommand):
         try:
             ran = rehearsed_restore(options["date"])
         except BackupError as exc:
-            raise CommandError(
-                f"School restore rehearsal did not complete: {exc}"
-            ) from None
+            raise CommandError(f"School restore rehearsal did not complete: {exc}") from None
         self.stdout.write(
-            "Disposable test restore verified and logged."
-            if ran
-            else "Restore already completed or is running."
+            "Disposable test restore verified and logged." if ran else "Restore already completed or is running."
         )

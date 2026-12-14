@@ -72,6 +72,7 @@ class ActivityLogger:
         )
         if event is not None:
             from .student_ops_services import project_student_activity
+
             project_student_activity(event)
         return event
 

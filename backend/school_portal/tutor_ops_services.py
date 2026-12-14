@@ -1,4 +1,5 @@
 """Trusted adapters for tutor operations; never infer attendance from a booking."""
+
 import logging
 
 from django.db import transaction
@@ -16,8 +17,9 @@ def record_verified_access(event):
         return None
     try:
         with transaction.atomic():
-            profile = (TutorProfile.objects.active().select_for_update()
-                       .filter(user_id=event.user_id, status="active").first())
+            profile = (
+                TutorProfile.objects.active().select_for_update().filter(user_id=event.user_id, status="active").first()
+            )
             if profile is None:
                 return None
             result, created = TutorAccessEvent.objects.get_or_create(
@@ -38,6 +40,8 @@ def record_verified_access(event):
 def video_view_count(video):
     """Count accepted student events bound to the exact video identifier."""
     return ActivityEvent.objects.filter(
-        role=ActivityEvent.Role.STUDENT, event_type="video_watched",
-        object_type="video", object_ref=str(video.pk),
+        role=ActivityEvent.Role.STUDENT,
+        event_type="video_watched",
+        object_type="video",
+        object_ref=str(video.pk),
     ).count()
