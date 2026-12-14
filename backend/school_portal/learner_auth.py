@@ -28,7 +28,11 @@ class SchoolLearnerBackend(BaseBackend):
     def authenticate(self, request, username=None, password=None, school_learner=False, **_):
         if school_learner is not True or not enabled() or not username or not password:
             return None
-        learner = self._query().filter(account__username__iexact=username).first()
+        if "@" in username:
+            # A guardian address is never an alias, even if it is shared among siblings.
+            learner = self._query().filter(learner_email__iexact=username, account__email__iexact=username).first()
+        else:
+            learner = self._query().filter(account__username__iexact=username).first()
         if not learner:
             # Use the default hasher even for an unknown username.
             get_user_model()().set_password(password)

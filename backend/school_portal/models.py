@@ -339,3 +339,68 @@ class DirectoryEntry(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class ActivityEvent(models.Model):
+    class Role(models.TextChoices):
+        STUDENT = "STUDENT", "Student"
+        TUTOR = "TUTOR", "Tutor"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    learner = models.ForeignKey(LearnerEnrollment, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    role = models.CharField(max_length=8, choices=Role.choices)
+    event_type = models.CharField(max_length=32)
+    object_type = models.CharField(max_length=16, blank=True)
+    object_ref = models.CharField(max_length=40, blank=True)
+    occurred_at = models.DateTimeField(auto_now_add=True)
+    duration_seconds = models.PositiveIntegerField(null=True, blank=True)
+    score = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    result = models.CharField(max_length=16, blank=True)
+    students_affected = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-occurred_at", "-pk")
+        indexes = [
+            models.Index(fields=("role", "occurred_at"), name="school_act_role_date"),
+            models.Index(fields=("user", "occurred_at"), name="school_act_user_date"),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=Q(role__in=("STUDENT", "TUTOR")), name="school_act_role_valid"),
+            models.CheckConstraint(
+                condition=Q(score__isnull=True) | Q(score__gte=0, score__lte=100), name="school_act_score_percent"
+            ),
+        ]
+
+
+class SchoolArtifactDownload(models.Model):
+    class Kind(models.TextChoices):
+        UPLOAD = "UPLOAD", "Original learner upload"
+        REPORT = "REPORT", "Activity report"
+
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    object_ref = models.CharField(max_length=40)
+    storage_key = models.CharField(max_length=255)
+    issued_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-issued_at", "-pk")
+        indexes = [models.Index(fields=("kind", "issued_at"), name="school_download_kind_date")]
+
+
+class SectorPricing(models.Model):
+    sector = models.CharField(max_length=11, choices=Sector.choices, unique=True)
+    monthly_per_learner = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("450.00"))
+    months = models.PositiveSmallIntegerField(default=12)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(months__gte=1, months__lte=60, monthly_per_learner__gt=0),
+                name="school_sector_pricing_positive",
+            )
+        ]
+
+    def __str__(self):
+        return self.get_sector_display()

@@ -1,11 +1,12 @@
 import calendar
 from decimal import Decimal, InvalidOperation
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import Institution, Pricing, SchoolInvoice, SchoolInvoiceSeat, Settlement
+from .models import Institution, Pricing, SchoolInvoice, SchoolInvoiceSeat, SectorPricing, Settlement
 
 
 def _add_months(value, months):
@@ -20,8 +21,11 @@ def issue_invoice(school):
     if not school.approved_at or not school.exam_body_verified_at:
         raise ValidationError("The school is not approved.")
     try:
-        price = Pricing.objects.select_for_update().get(exam_body=school.exam_body, active=True)
-    except Pricing.DoesNotExist as exc:
+        if settings.SCHOOLS_SECTOR_PRICING_ENABLED:
+            price = SectorPricing.objects.select_for_update().get(sector=school.sector, active=True)
+        else:
+            price = Pricing.objects.select_for_update().get(exam_body=school.exam_body, active=True)
+    except (Pricing.DoesNotExist, SectorPricing.DoesNotExist) as exc:
         raise ValidationError("Pricing is not configured for this school type.") from exc
     cohort = set(school.enrollments.values_list("pk", flat=True))
     count = len(cohort)

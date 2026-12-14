@@ -6,4 +6,4 @@ class SchoolPortalConfig(AppConfig):
     name = "school_portal"
 
     def ready(self):
-        from . import checks  # noqa: F401
+        from . import activity_signals, checks  # noqa: F401

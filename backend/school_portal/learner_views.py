@@ -9,6 +9,7 @@ from django.utils.cache import add_never_cache_headers
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 
+from .activity import ActivityLogger
 from .billing import current_paid_seat
 from .learner_setup import InvalidSetupLink, enabled, redeem
 from .models import LearnerEnrollment
@@ -35,7 +36,9 @@ class ClaimForm(forms.Form):
 
 
 class LearnerSignInForm(forms.Form):
-    username = forms.CharField(max_length=80, widget=forms.TextInput(attrs={"autocomplete": "username"}))
+    username = forms.CharField(
+        label="Learner email or username", max_length=254, widget=forms.TextInput(attrs={"autocomplete": "username"})
+    )
     password = forms.CharField(
         max_length=128, strip=False, widget=forms.PasswordInput(attrs={"autocomplete": "current-password"})
     )
@@ -113,5 +116,6 @@ def home(request):
 def sign_out(request):
     _enabled()
     if request.session.get("_auth_user_backend") == BACKEND:
+        ActivityLogger.learner_session(user=request.user, event_type="logout")
         logout(request)
     return redirect("school_portal:learner-login")

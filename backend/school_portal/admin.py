@@ -11,10 +11,12 @@ from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
 
+from .activity import record_download
 from .billing import record_manual
 from .forms import DirectorySelectionForm, InstitutionReviewForm, ManualSettlementForm
 from .institutions import verify_primary
 from .models import (
+    ActivityEvent,
     DirectoryEntry,
     GradeLevel,
     Institution,
@@ -23,8 +25,10 @@ from .models import (
     LearnerSetupInvite,
     NotificationLog,
     Pricing,
+    SchoolArtifactDownload,
     SchoolInvoice,
     SchoolMember,
+    SectorPricing,
     UploadJob,
 )
 from .tasks import notify_learner_upload
@@ -191,7 +195,7 @@ class SchoolAdmin(SchoolStaffAdmin):
 @admin.register(UploadJob)
 class UploadJobAdmin(SchoolStaffAdmin):
     list_display = ("id", "school", "status", "total_rows", "created_count", "rejected_count", "created_at", "original")
-    list_filter = ("status", "school__province", "school__exam_body")
+    list_filter = ("status", "school__province", "school__sector", "school__exam_body")
     search_fields = ("school__name", "school__identifier", "id")
     actions = ("retry_notifications",)
     readonly_fields = tuple(field.name for field in UploadJob._meta.fields)
@@ -223,7 +227,11 @@ class UploadJobAdmin(SchoolStaffAdmin):
             raise PermissionDenied
         if not job.original_key.startswith(f"school-uploads/schools/{job.school.identifier}/{job.pk}/original."):
             raise Http404
-        response = redirect(upload_storage().url(job.original_key, expire=300))
+        signed_url = upload_storage().url(job.original_key, expire=300)
+        record_download(
+            user=request.user, kind=SchoolArtifactDownload.Kind.UPLOAD, object_ref=job.pk, storage_key=job.original_key
+        )
+        response = redirect(signed_url)
         response["Cache-Control"] = "private, no-store"
         response["Referrer-Policy"] = "no-referrer"
         return response
@@ -360,7 +368,54 @@ class LearnerEnrollmentAdmin(RestrictedDataAdmin):
         )
 
 
-admin.site.register((GradeLevel, Pricing), SchoolStaffAdmin)
+admin.site.register((GradeLevel, Pricing, SectorPricing), SchoolStaffAdmin)
+
+
+@admin.register(ActivityEvent)
+class SchoolActivityAdmin(RestrictedDataAdmin):
+    list_display = ("occurred_at", "role", "event_type", "user_id", "object_type", "object_ref")
+    list_filter = ("role", "event_type", "occurred_at")
+    search_fields = ("object_ref",)
+
+    def get_readonly_fields(self, request, obj=None):
+        return (
+            "user_id",
+            "learner_id",
+            "role",
+            "event_type",
+            "object_type",
+            "object_ref",
+            "occurred_at",
+            "duration_seconds",
+            "score",
+            "result",
+            "students_affected",
+        )
+
+    fields = (
+        "user_id",
+        "learner_id",
+        "role",
+        "event_type",
+        "object_type",
+        "object_ref",
+        "occurred_at",
+        "duration_seconds",
+        "score",
+        "result",
+        "students_affected",
+    )
+
+
+@admin.register(SchoolArtifactDownload)
+class SchoolArtifactDownloadAdmin(RestrictedDataAdmin):
+    list_display = ("kind", "object_ref", "actor_id", "issued_at")
+    list_filter = ("kind", "issued_at")
+
+    def get_readonly_fields(self, request, obj=None):
+        return ("actor_id", "kind", "object_ref", "storage_key", "issued_at")
+
+    fields = ("actor_id", "kind", "object_ref", "storage_key", "issued_at")
 
 
 @admin.register(DirectoryEntry)

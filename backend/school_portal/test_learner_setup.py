@@ -169,6 +169,8 @@ class LearnerSetupTests(TestCase):
         self.assertTrue(current_paid_seat(learner))
         self.assertFalse(current_paid_seat(late))
         self.assertEqual(self.browser.post(route, creds, secure=True).status_code, 302)
+        email_creds = {**creds, "username": learner.learner_email}
+        self.assertEqual(Client().post(route, email_creds, secure=True).status_code, 302)
         self.assertContains(
             self.browser.get(reverse("school_portal:learner-home"), secure=True), "school-funded seat is active"
         )

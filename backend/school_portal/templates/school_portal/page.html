@@ -37,4 +37,5 @@
 {% if invoice %}<p>{{ invoice.school_name }} · {{ invoice.learner_count }} learners</p><p>{{ invoice.currency }} {{ invoice.total }} · {% if invoice.payment_received %}Paid{% else %}Awaiting payment{% endif %}</p><p>Reference: {{ invoice.invoice_reference }}</p>{% endif %}
 {% if sponsor_link %}<p><a href="{{ sponsor_link }}">Private sponsor link (expires in seven days)</a></p>{% endif %}
 {% if payfast %}<form method="post" action="{{ payfast.action }}">{% for k,v in payfast.fields.items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button>Pay with PayFast Sandbox</button></form>{% endif %}
+<footer><small>Source: <a href="https://www.education.gov.za/EMIS/EMISDownloads/tabid/466/Default.aspx">Department of Basic Education, Master List of Schools</a>.</small></footer>
 </main></body></html>
