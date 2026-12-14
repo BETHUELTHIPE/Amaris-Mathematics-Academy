@@ -77,14 +77,57 @@ def preflight():
         require(head.get("ChecksumSHA256")==__import__("base64").b64encode(bytes.fromhex(book["sha256"])).decode(),"Textbook checksum mismatch")
         require(head.get("ServerSideEncryption") in ("AES256","aws:kms","aws:kms:dsse"),"Textbook encryption missing")
     require(len(BOOKS)==80 and len(seen)>=28,"Student textbook catalogue changed")
-    # IAM simulation is diagnostic: an explicit deny is fatal; live signed GET below is definitive.
+    role_name=td["taskRoleArn"].rsplit("/",1)[-1]
+    role=iam.get_role(RoleName=role_name)["Role"]
+    attached=iam.list_attached_role_policies(RoleName=role_name)["AttachedPolicies"]
+    inline=iam.list_role_policies(RoleName=role_name)["PolicyNames"]
+    print("TASK_ROLE_POLICY_INVENTORY:",json.dumps({"role":role_name,
+        "permissions_boundary":role.get("PermissionsBoundary",{}).get("PermissionsBoundaryArn"),
+        "attached":[p["PolicyName"] for p in attached],"inline":inline},sort_keys=True),flush=True)
+    policy_statements=[]
+    for name in inline:
+        doc=iam.get_role_policy(RoleName=role_name,PolicyName=name)["PolicyDocument"]
+        policy_statements.extend(doc.get("Statement",[]))
+    for p in attached:
+        meta=iam.get_policy(PolicyArn=p["PolicyArn"])["Policy"]
+        doc=iam.get_policy_version(PolicyArn=p["PolicyArn"],VersionId=meta["DefaultVersionId"])["PolicyVersion"]["Document"]
+        policy_statements.extend(doc.get("Statement",[]))
+    relevant=[]
+    for statement in policy_statements:
+        actions=statement.get("Action",[])
+        actions=[actions] if isinstance(actions,str) else actions
+        resources=statement.get("Resource",[])
+        resources=[resources] if isinstance(resources,str) else resources
+        if any("s3:" in str(x).lower() for x in actions) or statement.get("Effect")=="Deny":
+            relevant.append({"sid":statement.get("Sid"),"effect":statement.get("Effect"),
+                "actions":actions,"resources":resources,"conditions":statement.get("Condition",{})})
+    print("TASK_ROLE_S3_POLICY_STATEMENTS:",json.dumps(relevant,default=str),flush=True)
+    try:
+        bucket_policy=json.loads(s3.get_bucket_policy(Bucket=bucket,ExpectedBucketOwner=ACCOUNT)["Policy"])
+        print("BUCKET_POLICY_STATEMENTS:",json.dumps([{"sid":st.get("Sid"),"effect":st.get("Effect"),
+            "principal":st.get("Principal"),"actions":st.get("Action"),"resources":st.get("Resource"),
+            "conditions":st.get("Condition",{})} for st in bucket_policy.get("Statement",[])],default=str),flush=True)
+    except ClientError as exc:
+        print("BUCKET_POLICY_READBACK:",exc.response["Error"]["Code"],flush=True)
+    # IAM simulation includes the network and TLS context used by the private ECS subnets.
     sim="not-authorized"
     try:
+        context=[{"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"}]
+        endpoints=ec2.describe_vpc_endpoints(Filters=[{"Name":"service-name","Values":[f"com.amazonaws.{REGION}.s3"]}])["VpcEndpoints"]
+        vpcs={i["VpcId"] for i in instances.values()}
+        matching=[e for e in endpoints if e["VpcId"] in vpcs and e["State"]=="available"]
+        if matching:
+            context.extend([
+              {"ContextKeyName":"aws:SourceVpce","ContextKeyValues":[matching[0]["VpcEndpointId"]],"ContextKeyType":"string"},
+              {"ContextKeyName":"aws:SourceVpc","ContextKeyValues":[matching[0]["VpcId"]],"ContextKeyType":"string"}])
         response=iam.simulate_principal_policy(PolicySourceArn=td["taskRoleArn"],
-            ActionNames=["s3:GetObject"],ResourceArns=[f"arn:aws:s3:::{bucket}/curriculum/v1/caps/grade-12/mathematics/en/textbooks/*"])
+            ActionNames=["s3:GetObject"],ResourceArns=[f"arn:aws:s3:::{bucket}/curriculum/v1/caps/grade-12/mathematics/en/textbooks/*"],
+            ContextEntries=context)
         decisions={x["EvalDecision"] for x in response["EvaluationResults"]}
         sim=",".join(sorted(decisions))
-        require("explicitDeny" not in decisions,"ECS task role explicitly denied textbook reads")
+        print("IAM_SIMULATION_DETAIL:",json.dumps([{"decision":x["EvalDecision"],"missing_context":x.get("MissingContextValues"),
+            "matched":[{"source":m.get("SourcePolicyType"),"name":m.get("SourcePolicyId"),"sid":m.get("StartPosition",{}).get("Line")} for m in x.get("MatchedStatements",[])]} for x in response["EvaluationResults"]],default=str),flush=True)
+        require("explicitDeny" not in decisions,"ECS task role explicitly denied textbook reads after applying staging TLS/VPC context")
     except ClientError as exc:
         if exc.response["Error"]["Code"] not in ("AccessDenied","AccessDeniedException"):
             raise
