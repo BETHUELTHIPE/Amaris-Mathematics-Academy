@@ -42,4 +42,4 @@ jobs:
           python manage.py check
           python manage.py shell -c "from content.math_correction_quality import render_available; assert render_available()"
           python manage.py makemigrations --check --dry-run
-          python manage.py test content.test_math_topic_integration content.test_math_topic_lesson content.test_math_topic_board content.test_math_required_curriculum content.test_math_tutor content.test_math_tutor_vault content.test_math_tutor_quota content.test_math_correction_worker_integration content.test_math_exam_activity content.test_math_correction_quality -v 2
+          python manage.py test content.test_math_topic_integration content.test_math_topic_lesson content.test_math_topic_board content.test_math_required_curriculum content.test_math_tutor content.test_math_tutor_vault content.test_math_tutor_quota content.test_math_correction_worker_integration content.test_math_exam_activity content.test_math_correction_quality content.test_exam_preparation -v 2
