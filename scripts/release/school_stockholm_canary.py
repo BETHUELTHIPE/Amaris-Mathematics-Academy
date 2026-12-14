@@ -161,6 +161,7 @@ import base64
 import io
 import json
 import os
+import tempfile
 from urllib.parse import unquote, urlsplit
 
 import psycopg
@@ -188,28 +189,45 @@ try:
         and unquote(p.username or "").endswith(f".{ref}")
     )
     phase = "verified_tls"
-    with psycopg.connect(
-        host=p.hostname, port=p.port or 5432, dbname=p.path.strip("/"),
-        user=unquote(p.username), password=unquote(p.password), sslmode="verify-full",
-        sslrootcert="system", connect_timeout=8,
-        options="-c default_transaction_read_only=on -c statement_timeout=4000",
-    ) as conn:
-        phase = "readonly_schema"
-        with conn.cursor() as cursor:
-            cursor.execute("""
-                SELECT
-                    current_setting('transaction_read_only') = 'on',
-                    to_regclass('public.content_studentrecord') IS NOT NULL,
-                    to_regclass('public.school_portal_learnerenrollment') IS NOT NULL,
-                    to_regclass('public.school_portal_uploadjob') IS NOT NULL,
-                    EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')
-            """)
-            readonly, student_table, learners, uploads, trigram = cursor.fetchone()
-            assert readonly and student_table
-            print("SCHOOL_DB_SCHEMA_PRESENT=" + str(learners and uploads).lower(), flush=True)
-            print("SCHOOL_DB_TRIGRAM_PRESENT=" + str(trigram).lower(), flush=True)
+    # Supabase Root 2021 CA. Do not downgrade hostname/certificate validation.
+    provider_ca = "-----BEGIN CERTIFICATE-----\nMIIDxDCCAqygAwIBAgIUbLxMod62P2ktCiAkxnKJwtE9VPYwDQYJKoZIhvcNAQEL\nBQAwazELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5l\ndyBDYXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJh\nc2UgUm9vdCAyMDIxIENBMB4XDTIxMDQyODEwNTY1M1oXDTMxMDQyNjEwNTY1M1ow\nazELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5ldyBD\nYXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJhc2Ug\nUm9vdCAyMDIxIENBMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqQXW\nQyHOB+qR2GJobCq/CBmQ40G0oDmCC3mzVnn8sv4XNeWtE5XcEL0uVih7Jo4Dkx1Q\nDmGHBH1zDfgs2qXiLb6xpw/CKQPypZW1JssOTMIfQppNQ87K75Ya0p25Y3ePS2t2\nGtvHxNjUV6kjOZjEn2yWEcBdpOVCUYBVFBNMB4YBHkNRDa/+S4uywAoaTWnCJLUi\ncvTlHmMw6xSQQn1UfRQHk50DMCEJ7Cy1RxrZJrkXXRP3LqQL2ijJ6F4yMfh+Gyb4\nO4XajoVj/+R4GwywKYrrS8PrSNtwxr5StlQO8zIQUSMiq26wM8mgELFlS/32Uclt\nNaQ1xBRizkzpZct9DwIDAQABo2AwXjALBgNVHQ8EBAMCAQYwHQYDVR0OBBYEFKjX\nuXY32CztkhImng4yJNUtaUYsMB8GA1UdIwQYMBaAFKjXuXY32CztkhImng4yJNUt\naUYsMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAB8spzNn+4VU\ntVxbdMaX+39Z50sc7uATmus16jmmHjhIHz+l/9GlJ5KqAMOx26mPZgfzG7oneL2b\nVW+WgYUkTT3XEPFWnTp2RJwQao8/tYPXWEJDc0WVQHrpmnWOFKU/d3MqBgBm5y+6\njB81TU/RG2rVerPDWP+1MMcNNy0491CTL5XQZ7JfDJJ9CCmXSdtTl4uUQnSuv/Qx\nCea13BX2ZgJc7Au30vihLhub52De4P/4gonKsNHYdbWjg7OWKwNv/zitGDVDB9Y2\nCMTyZKG3XEu5Ghl1LEnI3QmEKsqaCLv12BnVjbkSeZsMnevJPs1Ye6TjjJwdik5P\no/bKiIz+Fq8=\n-----END CERTIFICATE-----\n"
+    import hashlib
+    assert hashlib.sha256(provider_ca.encode()).hexdigest() == "700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7"
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".pem") as ca:
+        ca.write(provider_ca)
+        ca.flush()
+        with psycopg.connect(
+            host=p.hostname, port=p.port or 5432, dbname=p.path.strip("/"),
+            user=unquote(p.username), password=unquote(p.password), sslmode="verify-full",
+            sslrootcert=ca.name, connect_timeout=8,
+        ) as conn:
+            phase = "readonly_schema"
+            with conn.cursor() as cursor:
+                cursor.execute("SET TRANSACTION READ ONLY")
+                cursor.execute("SET LOCAL statement_timeout = 4000")
+                cursor.execute("""
+                    SELECT
+                        current_setting('transaction_read_only') = 'on',
+                        to_regclass('public.content_studentrecord') IS NOT NULL,
+                        to_regclass('public.school_portal_learnerenrollment') IS NOT NULL,
+                        to_regclass('public.school_portal_uploadjob') IS NOT NULL,
+                        EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')
+                """)
+                readonly, student_table, learners, uploads, trigram = cursor.fetchone()
+                assert readonly and student_table
+                print("SCHOOL_DB_SCHEMA_PRESENT=" + str(learners and uploads).lower(), flush=True)
+                print("SCHOOL_DB_TRIGRAM_PRESENT=" + str(trigram).lower(), flush=True)
 except Exception as exc:
-    print("SCHOOL_DB_PREFLIGHT_FAILED_" + phase + "_" + type(exc).__name__, flush=True)
+    detail = str(exc).casefold()
+    families = {
+        "certificate": ("certificate verify", "root certificate", "does not match host"),
+        "auth": ("password authentication failed", "tenant or user not found"),
+        "timeout": ("timeout expired", "connection timed out"),
+        "pooler": ("unsupported startup parameter", "max clients"),
+        "dns": ("could not translate host", "name or service not known"),
+    }
+    reason = next((name for name, terms in families.items() if any(term in detail for term in terms)), "unclassified")
+    print("SCHOOL_DB_PREFLIGHT_FAILED_" + phase + "_" + type(exc).__name__ + "_" + reason, flush=True)
     raise SystemExit(7) from None
 print("SCHOOL_STAGING_DATABASE_TLS_AND_READONLY_VERIFIED", flush=True)
 '''
