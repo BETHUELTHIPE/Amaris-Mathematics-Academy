@@ -6,6 +6,7 @@ import {
   BookOpen,
   CalendarDays,
   CheckCircle2,
+  FileText,
   ShieldCheck,
   Video,
 } from "lucide-react";
@@ -278,6 +279,15 @@ export default async function DashboardPage({ searchParams }: {
       </div>
     }
   >
+    <section aria-labelledby="dashboard-exam-papers" className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-5">
+      <div className="min-w-0">
+        <h2 id="dashboard-exam-papers" className="font-semibold text-[#0b2347]">Past papers &amp; memos</h2>
+        <p className="mt-1 text-sm leading-6 text-[#465e7d]">Practise with official question papers, then check your answers against the marking guidelines.</p>
+      </div>
+      <Link href="/dashboard/exam-papers" prefetch={false} className={`${styles.action} inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#cbd7e7] px-4 py-2.5 text-sm font-bold text-[#0d2f61] hover:bg-[#edf4ff]`}>
+        <FileText aria-hidden="true" className="size-4 shrink-0" />Browse exam papers
+      </Link>
+    </section>
     <Suspense fallback={<StudentDashboardSkeleton />}>
       <StudentDashboardContent coursesPage={courses_page} videosPage={videos_page} />
     </Suspense>
