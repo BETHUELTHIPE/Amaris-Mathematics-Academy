@@ -1,0 +1,9 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p>Creates the three private workbooks for the seven days before the selected Friday. This can also send the Friday report emails.</p>
+<form method="post">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <button type="submit">Queue weekly report</button>
+</form>
+{% endblock %}

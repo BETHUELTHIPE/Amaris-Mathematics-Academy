@@ -524,3 +524,57 @@ SCHOOLS_SETUP_LINKS_ENABLED = env_bool("SCHOOLS_SETUP_LINKS_ENABLED", False)
 SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED = env_bool("SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED", False)
 SCHOOLS_LEARNER_PAYMENT_GATE = env_bool("SCHOOLS_LEARNER_PAYMENT_GATE", True)
 SCHOOLS_SETUP_LINK_HOURS = max(1, min(72, int(os.getenv("SCHOOLS_SETUP_LINK_HOURS", "24"))))
+
+
+# Report and notification jobs are opt-in. No real-data report leaves South Africa.
+SCHOOLS_REPORTS_ENABLED = env_bool("SCHOOLS_REPORTS_ENABLED", False)
+SCHOOLS_REPORTS_EMAIL_ENABLED = env_bool("SCHOOLS_REPORTS_EMAIL_ENABLED", False)
+SCHOOLS_REPORTS_SYNTHETIC_ONLY = env_bool("SCHOOLS_REPORTS_SYNTHETIC_ONLY", True)
+SCHOOLS_REPORTS_RESIDENCY_VERIFIED = env_bool("SCHOOLS_REPORTS_RESIDENCY_VERIFIED", False)
+SCHOOLS_REPORTS_ALLOW_TEST_STORAGE = False
+SCHOOLS_REPORTS_REGION = os.getenv("SCHOOLS_REPORTS_REGION", "")
+SCHOOLS_REPORTS_ADMIN_ORIGIN = os.getenv("SCHOOLS_REPORTS_ADMIN_ORIGIN", SCHOOLS_PORTAL_ORIGIN)
+SCHOOLS_REPORTS_RECIPIENTS = env_list("SCHOOLS_REPORTS_RECIPIENTS")
+SCHOOLS_REPORTS_MAX_ROWS = int(os.getenv("SCHOOLS_REPORTS_MAX_ROWS", "100000"))
+SCHOOLS_REPORTS_MAX_FILE_BYTES = int(os.getenv("SCHOOLS_REPORTS_MAX_FILE_BYTES", str(100 * 1024 * 1024)))
+SCHOOLS_REPORTS_SCHEDULER_ENABLED = env_bool("SCHOOLS_REPORTS_SCHEDULER_ENABLED", False)
+
+_reports_bucket = os.getenv("SCHOOLS_REPORTS_BUCKET", "")
+_reports_key = os.getenv("SCHOOLS_REPORTS_KMS_KEY", "")
+if _reports_bucket and _reports_key and SCHOOLS_REPORTS_REGION in ("af-south-1", "eu-north-1"):
+    STORAGES["school_reports"] = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": _reports_bucket,
+            "region_name": SCHOOLS_REPORTS_REGION,
+            "endpoint_url": f"https://s3.{SCHOOLS_REPORTS_REGION}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "location": "",
+            "custom_domain": None,
+            "cloudfront_signer": None,
+            "access_key": None,
+            "secret_key": None,
+            "security_token": None,
+            "session_profile": None,
+            "file_overwrite": True,
+            "querystring_auth": True,
+            "querystring_expire": 300,
+            "object_parameters": {
+                "ServerSideEncryption": "aws:kms",
+                "SSEKMSKeyId": _reports_key,
+                "CacheControl": "private, no-store",
+            },
+        },
+    }
+
+
+if SCHOOLS_REPORTS_ENABLED and SCHOOLS_REPORTS_SCHEDULER_ENABLED:
+    from celery.schedules import crontab
+
+    CELERY_BEAT_SCHEDULE["weekly-school-activity-friday"] = {
+        "task": "school_portal.generate_weekly_activity_report",
+        "schedule": crontab(hour=7, minute=0, day_of_week="fri"),
+        "options": {"queue": "school_reports"},
+    }

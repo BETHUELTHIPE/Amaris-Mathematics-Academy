@@ -404,3 +404,7 @@ class SectorPricing(models.Model):
 
     def __str__(self):
         return self.get_sector_display()
+
+
+# Register separately maintained report models under the school_portal app label.
+from .reports_models import ReportNotificationLog, ReportRun  # noqa: E402,F401

@@ -44,3 +44,6 @@ def deliver_learner_setup(learner_id, *, reissue=False):
 @shared_task(name="school_portal.deliver_setup_admin_alert", ignore_result=True, queue=SCHOOL_UPLOAD_QUEUE)
 def deliver_setup_admin_alert(notice_id):
     send_admin_alert(notice_id)
+
+
+from . import report_tasks  # noqa: E402,F401

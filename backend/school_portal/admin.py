@@ -427,3 +427,6 @@ class InstitutionDirectoryAdmin(SchoolStaffAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+from . import reports_admin  # noqa: E402,F401
