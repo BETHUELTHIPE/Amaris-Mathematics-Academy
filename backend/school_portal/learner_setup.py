@@ -11,7 +11,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
-from django.core.mail import send_mail
+from amaris_cms.email_letterhead import send_mail
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
@@ -135,6 +135,8 @@ def send_setup_invite(learner_id, *, reissue=False):
             settings.DEFAULT_FROM_EMAIL,
             [address],
             fail_silently=False,
+            action_url=link,
+            action_label="Set up your learner account",
         )
     except Exception:
         # The provider might have accepted it. A still-valid token avoids an ambiguous double-send.

@@ -1,0 +1,62 @@
+name: Audit Amaris staging email branding and SES identity readiness
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stockholm-amaris-email-delivery-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: amaris-stockholm-amaris-email-delivery-audit
+  cancel-in-progress: false
+jobs:
+  private-storage-canary:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 609 && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Require explicit acceptance workflow change on the reviewed head
+        env:
+          APPROVED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git diff-tree --root --no-commit-id --name-only -r "$APPROVED_HEAD" | grep -Fx '.github/workflows/stockholm-amaris-email-delivery-audit.yml'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify SES and SNS branding without sending
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s deploy/ecs/csv-staging-archive
+          python deploy/ecs/csv-staging-archive/build_template.py /tmp/amaris-email-audit.yml
+          aws cloudformation validate-template --template-body file:///tmp/amaris-email-audit.yml --query Capabilities --output json
+      - name: Inspect only SES mode and readiness of domain identities (no names or sends)
+        run: |
+          set -euo pipefail
+          aws sesv2 get-account --query '{SendingEnabled:SendingEnabled,ProductionAccessEnabled:ProductionAccessEnabled}' --output json
+          aws sesv2 list-email-identities --output json | python -c '
+          import json, sys
+          records=json.load(sys.stdin)["EmailIdentities"]
+          print({"verified_domains":sum(r["IdentityType"]=="DOMAIN" and r["SendingEnabled"] for r in records)})
+          '

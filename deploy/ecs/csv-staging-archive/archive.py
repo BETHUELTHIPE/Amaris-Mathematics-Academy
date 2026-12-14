@@ -6,6 +6,15 @@ import os
 import re
 from urllib.parse import unquote_plus
 
+# CloudFormation prepends the shared, dependency-free layout to index.py.
+# The same module is imported from source for repository tests and tools.
+if "letterhead_html" not in globals():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "backend"))
+    from amaris_cms.letterhead_layout import letterhead_html, letterhead_text
+
 SES_PREFIX = "csv-ses-canary/"
 SES_FIXTURE_SHA = "ad561813dab3af3c88518bade94d335ca78c215b2f9abf2790a5d2f56af376c1"
 SES_ADMIN = "bethuelmoukangwe8@gmail.com"
@@ -39,7 +48,7 @@ class BackupError(RuntimeError):
 def notify(sns, cfg, outcome, ref, reason):
     subject = f"[STAGING] Amaris CSV backup: {outcome}"
     message = f"Status: {outcome}\nReference: {ref}\n{reason}\nNo learner data is included."
-    sns.publish(TopicArn=cfg["TOPIC"], Subject=subject, Message=message)
+    sns.publish(TopicArn=cfg["TOPIC"], Subject=subject, Message=letterhead_text(message))
 
 
 def checked_record(record, cfg):
@@ -139,7 +148,11 @@ def ses_attachment(s3, ses, cfg, ref, raw):
             Destination={"ToAddresses": [recipient]},
             Content={"Simple": {
                 "Subject": {"Data": SES_SUBJECT, "Charset": "UTF-8"},
-                "Body": {"Text": {"Data": SES_BODY, "Charset": "UTF-8"}},
+                "Body": {
+                    "Text": {"Data": letterhead_text(SES_BODY), "Charset": "UTF-8"},
+                    "Html": {"Data": letterhead_html("Tutor activities CSV backed up to S3", SES_BODY),
+                             "Charset": "UTF-8"},
+                },
                 "Attachments": [{"FileName": SES_FILENAME, "RawContent": archived,
                                  "ContentType": "text/csv", "ContentDisposition": "ATTACHMENT",
                                  "ContentTransferEncoding": "BASE64"}],

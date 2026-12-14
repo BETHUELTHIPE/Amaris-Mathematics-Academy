@@ -39,6 +39,10 @@ class SesTests(unittest.TestCase):
         (attachment,) = args["Content"]["Simple"]["Attachments"]
         self.assertEqual(attachment["FileName"], archive.SES_FILENAME)
         self.assertEqual(attachment["RawContent"], DATA)
+        body = args["Content"]["Simple"]["Body"]
+        self.assertIn("Amaris Mathematics Academy", body["Text"]["Data"])
+        self.assertIn('alt="Amaris Mathematics Academy logo"', body["Html"]["Data"])
+        self.assertIn("27 Tshivhase Street", body["Html"]["Data"])
         self.sns.publish.assert_not_called()
         self.assertTrue(self.s3.put_object.call_args.kwargs["Key"].startswith("ses-claims/"))
 

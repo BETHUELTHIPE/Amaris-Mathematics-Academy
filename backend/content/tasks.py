@@ -3,7 +3,9 @@ from html import escape
 
 from celery import shared_task
 from django.apps import apps
-from django.core.mail import EmailMultiAlternatives, send_mail
+from django.core.mail import EmailMultiAlternatives
+
+from amaris_cms.email_letterhead import send_mail
 from django.db import transaction
 from django.db.utils import InterfaceError, OperationalError
 from django.utils import timezone

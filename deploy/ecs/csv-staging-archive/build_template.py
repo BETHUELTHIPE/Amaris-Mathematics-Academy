@@ -12,4 +12,6 @@ if __name__ == "__main__":
     marker = "          __HANDLER__"
     if template.count(marker) != 1:
         raise ValueError("Expected one verified Lambda insertion point")
-    output.write_text(template.replace(marker, textwrap.indent((here / "archive.py").read_text(), "          ").rstrip()))
+    layout = here.parents[2] / "backend" / "amaris_cms" / "letterhead_layout.py"
+    code = layout.read_text() + "\n\n" + (here / "archive.py").read_text()
+    output.write_text(template.replace(marker, textwrap.indent(code, "          ").rstrip()))

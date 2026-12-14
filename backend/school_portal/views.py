@@ -8,7 +8,7 @@ from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.core.mail import send_mail
+from amaris_cms.email_letterhead import send_mail
 from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -323,6 +323,8 @@ def _registration_mail(member, link, unlisted):
             settings.DEFAULT_FROM_EMAIL,
             [member.email],
             fail_silently=False,
+            action_url=link,
+            action_label="Verify your institution email",
         )
     except Exception:
         pass  # Registration remains pending; do not log mail addresses or tokens.
@@ -341,6 +343,8 @@ def _registration_mail(member, link, unlisted):
                     settings.DEFAULT_FROM_EMAIL,
                     emails,
                     fail_silently=False,
+                    action_url=review_url,
+                    action_label="Review in Django Admin",
                 )
             except Exception:
                 pass
