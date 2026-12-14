@@ -95,6 +95,20 @@ jobs:
           print("GITHUB_IAM_PDF_GET_AND_SHA256=pass")
 
           ecr = boto3.client("ecr", region_name=region)
+          staging_registry = f"{account}.dkr.ecr.{region}.amazonaws.com/"
+          for container in task["containerDefinitions"]:
+              image = container["image"]
+              name = container["name"]
+              if not image.startswith(staging_registry) or "@sha256:" not in image:
+                  print(f"STAGING_ROLLBACK_IMAGE {name}=outside_pinned_staging_registry")
+                  continue
+              repository, digest = image.removeprefix(staging_registry).rsplit("@", 1)
+              try:
+                  candidate = ecr.describe_images(repositoryName=repository, imageIds=[{"imageDigest": digest}])
+                  status = "present" if candidate.get("imageDetails") else "missing"
+              except ClientError as exc:
+                  status = exc.response["Error"]["Code"]
+              print(f"STAGING_ROLLBACK_IMAGE {name}={status}")
           try:
               lifecycle = ecr.get_lifecycle_policy(repositoryName="amaris-staging-frontend")
               rules = json.loads(lifecycle["lifecyclePolicyText"])["rules"]
