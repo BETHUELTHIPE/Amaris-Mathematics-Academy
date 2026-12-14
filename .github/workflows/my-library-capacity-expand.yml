@@ -1,4 +1,4 @@
-name: Approved temporary two-host ECS staging capacity expansion
+name: Approved quota-conscious two-host ECS staging capacity expansion
 on:
   push:
     branches: [ops/my-library-ecs-staging-20261214]
