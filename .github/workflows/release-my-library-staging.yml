@@ -60,7 +60,7 @@ jobs:
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
           aws-region: eu-north-1
-      - name: Require live rollback and private paid-student gates before traffic moves
+      - name: Require retained rollback images and verified signed S3 downloads before moving traffic
         run: |
           set -euo pipefail
           python -m pip install --quiet boto3 defusedxml
