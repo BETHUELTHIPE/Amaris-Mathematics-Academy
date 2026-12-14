@@ -18,10 +18,10 @@ from .billing import issue_invoice, record_manual, record_payfast
 from .forms import SchoolRegistrationForm
 from .models import (
     GradeLevel,
+    Institution,
     LearnerEnrollment,
     Pricing,
     Province,
-    School,
     SchoolInvoice,
     SchoolMember,
     Settlement,
@@ -54,16 +54,17 @@ def minor(email="", grade="CET Grade 12"):
 )
 class SchoolPortalTests(TestCase):
     def setUp(self):
-        self.school = School.objects.create(
+        self.school = Institution.objects.create(
             name="Example CET",
-            emis="123456789",
-            school_type="CET",
+            identifier="123456789",
+            exam_body="CET",
             province="GP",
             address="Example street",
-            admin_name="School Office",
+            admin_name="Institution Office",
             admin_email="office@example.test",
             admin_cell="+27712345678",
             approved_at=timezone.now(),
+            exam_body_verified_at=timezone.now(),
         )
         self.user = get_user_model().objects.create_user(username="school-test", email="office@example.test")
         self.member = SchoolMember.objects.create(
@@ -86,8 +87,10 @@ class SchoolPortalTests(TestCase):
             with self.subTest(province=p):
                 data = dict(
                     name="Test",
-                    emis="123499900",
-                    school_type="CAPS",
+                    unlisted=True,
+                    town="Example town",
+                    sector="PUBLIC",
+                    exam_body="CAPS",
                     province=p,
                     address="Placeholder",
                     admin_name="Office",
@@ -105,19 +108,19 @@ class SchoolPortalTests(TestCase):
         data = file_rows(adult(), adult(first="C", email="c@example.test", grade="CET Grade 12")).read()
         self.assertFalse(
             validate_csv(
-                data, levels=GradeLevel.objects.filter(school_type="CET", active=True), as_of=date(2026, 12, 14)
+                data, levels=GradeLevel.objects.filter(exam_body="CET", active=True), as_of=date(2026, 12, 14)
             ).errors
         )
         self.assertEqual(
             {
                 e["code"]
                 for e in validate_csv(
-                    data, levels=GradeLevel.objects.filter(school_type="CAPS", active=True), as_of=date(2026, 12, 14)
+                    data, levels=GradeLevel.objects.filter(exam_body="CAPS", active=True), as_of=date(2026, 12, 14)
                 ).errors
             },
             {"grade_not_active_for_school"},
         )
-        GradeLevel.objects.filter(school_type="CET", code="CET-L4").update(active=False)
+        GradeLevel.objects.filter(exam_body="CET", code="CET-L4").update(active=False)
         self.assertEqual(self.upload(adult()).status, UploadJob.Status.FAILED)
 
     def test_minor_parent_details_and_adult_without_parent_details(self):
@@ -255,7 +258,7 @@ class SchoolPortalTests(TestCase):
             username="staff-test", email="staff@example.test", password="z"
         )
         self.client.force_login(user)
-        self.assertEqual(self.client.get(reverse("admin:school_portal_school_changelist")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("admin:school_portal_institution_changelist")).status_code, 403)
 
     def test_signed_in_upload_preview_confirm_and_worker(self):
         from unittest.mock import patch

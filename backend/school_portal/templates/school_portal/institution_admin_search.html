@@ -1,0 +1,9 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<form method="post">
+  {% csrf_token %}
+  {% include "school_portal/directory_widget.html" %}
+  {{ form.errors }}
+  <button type="submit">Open campus or institution upload</button>
+</form>
+{% endblock %}

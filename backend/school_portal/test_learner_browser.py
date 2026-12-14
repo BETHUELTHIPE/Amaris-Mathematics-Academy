@@ -13,9 +13,9 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .learner_setup import send_setup_invite
-from .models import GradeLevel, LearnerEnrollment, School, UploadJob
+from .models import GradeLevel, Institution, LearnerEnrollment, UploadJob
 
-PASSWORD = "School-setup-synthetic-xyz-7481!"
+PASSWORD = "Institution-setup-synthetic-xyz-7481!"
 
 
 @skipUnless(os.getenv("RUN_SCHOOL_BROWSER_QA") == "1", "Set RUN_SCHOOL_BROWSER_QA=1 for a local Chromium smoke.")
@@ -39,16 +39,17 @@ class LearnerBrowserTest(StaticLiveServerTestCase):
     def test_fragment_form_creates_account_without_sending_fragment_in_any_url(self):
         from playwright.sync_api import expect, sync_playwright
 
-        school = School.objects.create(
+        school = Institution.objects.create(
             name="Browser QA CET",
-            emis="124456789",
+            identifier="124456789",
             province="GP",
-            school_type="CET",
+            exam_body="CET",
             address="Synthetic",
             admin_name="QA",
             admin_email="qa@example.test",
             admin_cell="+27712345678",
             approved_at=timezone.now(),
+            exam_body_verified_at=timezone.now(),
         )
         uploader = get_user_model().objects.create_user(username="browser-qa-staff")
         job = UploadJob.objects.create(
@@ -70,7 +71,7 @@ class LearnerBrowserTest(StaticLiveServerTestCase):
             last_name="Fixture",
             date_of_birth=date(2000, 1, 1),
             learner_email="learner-browser@example.test",
-            grade=GradeLevel.objects.get(school_type="CET", code="CET-L4"),
+            grade=GradeLevel.objects.get(exam_body="CET", code="CET-L4"),
             minor_on_upload=False,
         )
         self.assertTrue(send_setup_invite(learner.pk))

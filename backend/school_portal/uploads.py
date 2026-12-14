@@ -23,6 +23,8 @@ SAST = ZoneInfo("Africa/Johannesburg")
 def require_access(user, school):
     if not user.is_authenticated or not user.is_active:
         raise PermissionDenied
+    if not school.approved_at or not school.exam_body_verified_at:
+        raise PermissionDenied
     if user.is_staff and user.has_perm("school_portal.add_uploadjob"):
         return True
     membership = SchoolMember.objects.filter(
@@ -55,7 +57,7 @@ def _terminal(job, *, status, errors=(), total=0, created=0):
 
 
 def _data_for_validation(job, blob):
-    levels = GradeLevel.objects.filter(school_type=job.school.school_type, active=True)
+    levels = GradeLevel.objects.filter(exam_body=job.school.exam_body, active=True)
     result = validate_csv(blob, levels=levels, as_of=job.created_at.astimezone(SAST).date())
     emails = [row["learner_email"] for row in result.rows if row["learner_email"]]
     existing = set(
@@ -99,7 +101,7 @@ def intake(*, school, uploader, file, consent, storage=None):
     blob = file.read(MAX_BYTES + 1)
     if len(blob) > MAX_BYTES:
         raise UploadFormatError("unsupported_file_or_size")
-    if not re.fullmatch(r"[0-9]{5,16}", school.emis):
+    if not re.fullmatch(r"[0-9A-Za-z_-]{3,48}", school.identifier):
         raise UploadFormatError("invalid_school_storage_identifier")
     job = UploadJob.objects.create(
         school=school,
@@ -110,7 +112,7 @@ def intake(*, school, uploader, file, consent, storage=None):
         consent_at=timezone.now(),
         sha256=hashlib.sha256(blob).hexdigest(),
     )
-    stem = f"school-uploads/schools/{school.emis}/{job.id}"
+    stem = f"school-uploads/schools/{school.identifier}/{job.id}"
     try:
         storage = storage if storage is not None else upload_storage()
         key = f"{stem}/original{ext}"
@@ -166,7 +168,7 @@ def process(job_id, *, storage=None):
         return job
     key, digest = (job.converted_key, job.converted_sha256) if job.converted_key else (job.original_key, job.sha256)
     try:
-        if not key.startswith(f"school-uploads/schools/{job.school.emis}/{job.pk}/"):
+        if not key.startswith(f"school-uploads/schools/{job.school.identifier}/{job.pk}/"):
             raise UploadFormatError("invalid_object_key")
         storage = storage if storage is not None else upload_storage()
         with storage.open(key, "rb") as f:

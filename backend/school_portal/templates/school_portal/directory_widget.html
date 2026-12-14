@@ -1,0 +1,10 @@
+{% load static %}
+<div data-institution-directory="{% url 'school_portal:directory-search' %}">
+  <label>Find an institution or campus
+    <input type="search" autocomplete="off" placeholder="Enter at least 3 characters" data-directory-query>
+  </label>
+  <input type="hidden" name="directory_entry" data-directory-selection value="{{ selected_entry|default:'' }}">
+  <p data-directory-feedback aria-live="polite"></p>
+  <ul data-directory-results></ul>
+</div>
+<script src="{% static 'school_portal/institution_directory.js' %}" defer></script>

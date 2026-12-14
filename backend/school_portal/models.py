@@ -7,15 +7,22 @@ from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
 
-digits = RegexValidator(r"^[0-9]{5,16}$", "Enter the school's numeric registration identifier.")
+identifier_validator = RegexValidator(r"^[0-9A-Za-z_-]{3,48}$", "Enter a recognized institution identifier.")
 cell = RegexValidator(r"^\+27[1-9][0-9]{8}$", "Enter a South African cell number.")
 
 
-class SchoolType(models.TextChoices):
-    CAPS = "CAPS", "CAPS"
+class ExamBody(models.TextChoices):
+    CAPS = "CAPS", "CAPS/NSC"
     IEB = "IEB", "IEB"
-    TVET = "TVET", "TVET"
+    NCV = "NCV", "NCV"
     CET = "CET", "CET"
+
+
+class Sector(models.TextChoices):
+    PUBLIC = "PUBLIC", "Public school"
+    INDEPENDENT = "INDEPENDENT", "Independent school"
+    TVET = "TVET", "TVET college"
+    CET = "CET", "CET college"
 
 
 class Province(models.TextChoices):
@@ -30,12 +37,20 @@ class Province(models.TextChoices):
     WESTERN_CAPE = "WC", "Western Cape"
 
 
-class School(models.Model):
+class Institution(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=180)
-    emis = models.CharField(max_length=16, unique=True, validators=[digits])
+    identifier = models.CharField(max_length=48, unique=True, validators=[identifier_validator])
     province = models.CharField(max_length=3, choices=Province.choices)
-    school_type = models.CharField(max_length=4, choices=SchoolType.choices)
+    exam_body = models.CharField(max_length=4, choices=ExamBody.choices)
+    sector = models.CharField(max_length=11, choices=Sector.choices, default=Sector.PUBLIC)
+    town = models.CharField(max_length=150, blank=True)
+    directory_entry = models.OneToOneField("DirectoryEntry", null=True, blank=True, on_delete=models.PROTECT)
+    primary_claimant = models.OneToOneField(
+        "SchoolMember", null=True, blank=True, on_delete=models.PROTECT, related_name="owned_institution"
+    )
+    exam_body_verified_at = models.DateTimeField(null=True, blank=True)
+    needs_exam_review = models.BooleanField(default=False)
     address = models.TextField(max_length=600)
     admin_name = models.CharField(max_length=160)
     admin_email = models.EmailField()
@@ -46,7 +61,8 @@ class School(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(condition=Q(province__in=Province.values), name="schools_valid_province"),
-            models.CheckConstraint(condition=Q(school_type__in=SchoolType.values), name="schools_valid_type"),
+            models.CheckConstraint(condition=Q(exam_body__in=ExamBody.values), name="institutions_valid_exam"),
+            models.CheckConstraint(condition=Q(sector__in=Sector.values), name="institutions_valid_sector"),
         ]
 
     def __str__(self):
@@ -54,9 +70,10 @@ class School(models.Model):
 
 
 class SchoolMember(models.Model):
-    school = models.ForeignKey(School, on_delete=models.PROTECT, related_name="members")
+    school = models.ForeignKey(Institution, on_delete=models.PROTECT, related_name="members")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     email = models.EmailField()
+    requested_exam_body = models.CharField(max_length=4, choices=ExamBody.choices, blank=True)
     verified_at = models.DateTimeField(null=True, blank=True)
     active = models.BooleanField(default=True)
 
@@ -65,17 +82,17 @@ class SchoolMember(models.Model):
 
 
 class GradeLevel(models.Model):
-    school_type = models.CharField(max_length=4, choices=SchoolType.choices)
+    exam_body = models.CharField(max_length=4, choices=ExamBody.choices)
     code = models.CharField(max_length=24)
     label = models.CharField(max_length=80)
     sort_order = models.PositiveSmallIntegerField()
     active = models.BooleanField(default=True)
 
     class Meta:
-        ordering = ("school_type", "sort_order", "code")
+        ordering = ("exam_body", "sort_order", "code")
         constraints = [
-            models.UniqueConstraint(fields=("school_type", "code"), name="grade_unique_school_type_code"),
-            models.UniqueConstraint(Lower("label"), "school_type", name="grade_unique_school_type_label"),
+            models.UniqueConstraint(fields=("exam_body", "code"), name="grade_unique_exam_body_code"),
+            models.UniqueConstraint(Lower("label"), "exam_body", name="grade_unique_exam_body_label"),
         ]
 
     def __str__(self):
@@ -83,7 +100,7 @@ class GradeLevel(models.Model):
 
 
 class Pricing(models.Model):
-    school_type = models.CharField(max_length=4, choices=SchoolType.choices, unique=True)
+    exam_body = models.CharField(max_length=4, choices=ExamBody.choices, unique=True)
     monthly_per_learner = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("450.00"))
     months = models.PositiveSmallIntegerField(default=12)
     active = models.BooleanField(default=True)
@@ -106,7 +123,7 @@ class UploadJob(models.Model):
         FAILED = "FAILED", "Failed"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    school = models.ForeignKey(School, on_delete=models.PROTECT, related_name="uploads")
+    school = models.ForeignKey(Institution, on_delete=models.PROTECT, related_name="uploads")
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="school_uploads")
     on_behalf = models.BooleanField(default=False)
     original_filename = models.CharField(max_length=255)
@@ -139,7 +156,7 @@ class UploadJob(models.Model):
 
 class LearnerEnrollment(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    school = models.ForeignKey(School, on_delete=models.PROTECT, related_name="enrollments")
+    school = models.ForeignKey(Institution, on_delete=models.PROTECT, related_name="enrollments")
     upload = models.ForeignKey(UploadJob, on_delete=models.PROTECT)
     grade = models.ForeignKey(GradeLevel, on_delete=models.PROTECT)
     account = models.OneToOneField(
@@ -175,7 +192,7 @@ class LearnerEnrollment(models.Model):
 
 class SchoolInvoice(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    school = models.ForeignKey(School, on_delete=models.PROTECT, related_name="invoices")
+    school = models.ForeignKey(Institution, on_delete=models.PROTECT, related_name="invoices")
     learner_count = models.PositiveIntegerField()
     months = models.PositiveSmallIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
@@ -260,3 +277,44 @@ class LearnerSetupInvite(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=("learner", "-created_at"))]
+
+
+class DirectoryEntry(models.Model):
+    class Kind(models.TextChoices):
+        SCHOOL = "SCHOOL", "School"
+        COLLEGE = "COLLEGE", "College"
+        CAMPUS = "CAMPUS", "Campus"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    source = models.CharField(max_length=24)
+    source_key = models.CharField(max_length=96)
+    official_identifier = models.CharField(max_length=48, blank=True)
+    name = models.CharField(max_length=220)
+    town = models.CharField(max_length=150, blank=True)
+    suburb = models.CharField(max_length=150, blank=True)
+    province = models.CharField(max_length=3, choices=Province.choices)
+    sector = models.CharField(max_length=11, choices=Sector.choices)
+    exam_body = models.CharField(max_length=4, choices=ExamBody.choices, blank=True)
+    exam_source = models.CharField(max_length=12, blank=True)
+    phase = models.CharField(max_length=80, blank=True)
+    status = models.CharField(max_length=40)
+    kind = models.CharField(max_length=7, choices=Kind.choices)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="campuses")
+    claimable = models.BooleanField(default=False)
+    present = models.BooleanField(default=True)
+    source_url = models.URLField(max_length=600)
+    source_period = models.CharField(max_length=24)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("source", "source_key"), name="institution_directory_source_key"),
+            models.CheckConstraint(
+                condition=Q(kind="CAMPUS", parent__isnull=False) | (~Q(kind="CAMPUS") & Q(parent__isnull=True)),
+                name="directory_campus_requires_parent",
+            ),
+        ]
+        indexes = [models.Index(fields=("source", "present"))]
+
+    def __str__(self):
+        return self.name

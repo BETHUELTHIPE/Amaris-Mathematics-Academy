@@ -58,6 +58,7 @@ def _lock_learner(learner_id):
 def _ready(learner):
     return (
         learner.school.approved_at
+        and learner.school.exam_body_verified_at
         and learner.upload.school_id == learner.school_id
         and learner.upload.status == UploadJob.Status.SUCCEEDED
         and learner.upload.confirmed_at

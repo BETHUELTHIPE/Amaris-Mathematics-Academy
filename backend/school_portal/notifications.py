@@ -29,8 +29,9 @@ def message(job, audience):
     subject = "Amaris learner upload processed" if success else "Amaris learner upload needs attention"
     if audience == "admin":
         body = (
-            f"School: {job.school.name}\nEMIS: {job.school.emis}\n"
-            f"Province: {job.school.get_province_display()}\nType: {job.school.school_type}\n"
+            f"School: {job.school.name}\nIdentifier: {job.school.identifier}\n"
+            f"Province: {job.school.get_province_display()}\n"
+            f"Sector: {job.school.get_sector_display()} / {job.school.get_exam_body_display()}\n"
             f"Uploaded by: {job.uploaded_by.get_username()}\n"
             f"Stored filename: {job.original_key.rsplit('/', 1)[-1] or 'not stored'}\n"
             f"Rows: {job.total_rows}; created: {job.created_count}; rejected: {job.rejected_count}.\n"

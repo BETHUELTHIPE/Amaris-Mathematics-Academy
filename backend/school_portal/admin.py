@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
@@ -8,13 +9,15 @@ from django.utils import timezone
 from django.utils.html import format_html
 
 from .billing import record_manual
-from .forms import ManualSettlementForm
+from .forms import DirectorySelectionForm, InstitutionReviewForm, ManualSettlementForm
+from .institutions import verify_primary
 from .models import (
+    DirectoryEntry,
     GradeLevel,
+    Institution,
     LearnerEnrollment,
     NotificationLog,
     Pricing,
-    School,
     SchoolInvoice,
     SchoolMember,
     UploadJob,
@@ -50,22 +53,100 @@ class SchoolStaffAdmin(admin.ModelAdmin):
         return False
 
 
-@admin.register(School)
+@admin.register(Institution)
 class SchoolAdmin(SchoolStaffAdmin):
     list_display = (
         "name",
-        "emis",
+        "identifier",
         "province",
-        "school_type",
+        "sector",
+        "exam_body",
+        "needs_exam_review",
         "approved_at",
         "learner_count",
         "payment_status",
         "upload",
+        "claim_review",
     )
-    list_filter = ("province", "school_type")
-    search_fields = ("name", "emis")
-    readonly_fields = ("approved_at",)
-    actions = ("approve_school",)
+    list_filter = ("province", "sector", "exam_body", "needs_exam_review")
+    search_fields = ("name", "identifier")
+    readonly_fields = (
+        "approved_at",
+        "exam_body_verified_at",
+        "exam_body",
+        "sector",
+        "identifier",
+        "directory_entry",
+        "primary_claimant",
+        "needs_exam_review",
+    )
+    change_list_template = "school_portal/institution_changelist.html"
+
+    def has_add_permission(self, request):
+        return False
+
+    def get_urls(self):
+        return [
+            path(
+                "find-for-upload/",
+                self.admin_site.admin_view(self.find_for_upload),
+                name="school_portal_institution_upload_search",
+            ),
+            path(
+                "<uuid:institution_id>/verify-claim/",
+                self.admin_site.admin_view(self.review),
+                name="school_portal_institution_claim",
+            ),
+            *super().get_urls(),
+        ]
+
+    def find_for_upload(self, request):
+        if not _mfa(request) or not request.user.has_perm("school_portal.add_uploadjob"):
+            raise PermissionDenied
+        form = DirectorySelectionForm(request.POST or None)
+        if request.method == "POST" and form.is_valid():
+            institution = get_object_or_404(
+                Institution,
+                directory_entry=form.cleaned_data["directory_entry"],
+                approved_at__isnull=False,
+                exam_body_verified_at__isnull=False,
+            )
+            return redirect("school_portal:dashboard", institution.pk)
+        return render(request, "school_portal/institution_admin_search.html", {"form": form})
+
+    def review(self, request, institution_id):
+        institution = get_object_or_404(Institution, pk=institution_id)
+        if not self.has_change_permission(request, institution):
+            raise PermissionDenied
+        form = InstitutionReviewForm(
+            request.POST or None, institution=institution, initial={"exam_body": institution.exam_body}
+        )
+        if request.method == "POST" and form.is_valid():
+            try:
+                verify_primary(
+                    institution.pk,
+                    member_id=form.cleaned_data["member"].pk,
+                    exam_body=form.cleaned_data["exam_body"],
+                    directory_entry=form.cleaned_data["directory_entry"],
+                    official_identifier=form.cleaned_data["official_identifier"],
+                    official_evidence=form.cleaned_data["official_evidence"],
+                    campus_parent=form.cleaned_data["campus_parent"],
+                )
+            except ValidationError as exc:
+                form.add_error(None, exc)
+            except IntegrityError:
+                form.add_error(None, "This identifier is already under a verified or concurrent review.")
+            else:
+                return redirect("admin:school_portal_institution_change", institution.pk)
+        return render(
+            request,
+            "school_portal/institution_review.html",
+            {
+                "form": form,
+                "offer_directory_picker": not institution.directory_entry_id,
+                "entry": institution.directory_entry,
+            },
+        )
 
     def get_queryset(self, request):
         from django.db.models import Count, Exists, OuterRef
@@ -95,20 +176,18 @@ class SchoolAdmin(SchoolStaffAdmin):
     def upload(self, school):
         return format_html('<a href="{}">Upload learners</a>', reverse("school_portal:dashboard", args=[school.pk]))
 
-    @admin.action(
-        description="Approve selected schools after verifying EMIS and school authority", permissions=["change"]
-    )
-    def approve_school(self, request, queryset):
-        ready = queryset.filter(members__verified_at__isnull=False, members__active=True, approved_at__isnull=True)
-        count = ready.update(approved_at=timezone.now())
-        self.message_user(request, f"{count} verified school(s) approved.")
+    @admin.display(description="Claim review")
+    def claim_review(self, institution):
+        return format_html(
+            '<a href="{}">Verify claim</a>', reverse("admin:school_portal_institution_claim", args=[institution.pk])
+        )
 
 
 @admin.register(UploadJob)
 class UploadJobAdmin(SchoolStaffAdmin):
     list_display = ("id", "school", "status", "total_rows", "created_count", "rejected_count", "created_at", "original")
-    list_filter = ("status", "school__province", "school__school_type")
-    search_fields = ("school__name", "school__emis", "id")
+    list_filter = ("status", "school__province", "school__exam_body")
+    search_fields = ("school__name", "school__identifier", "id")
     actions = ("retry_notifications",)
     readonly_fields = tuple(field.name for field in UploadJob._meta.fields)
 
@@ -137,7 +216,7 @@ class UploadJobAdmin(SchoolStaffAdmin):
         job = get_object_or_404(UploadJob.objects.select_related("school"), pk=job_id)
         if not self.has_view_permission(request, job):
             raise PermissionDenied
-        if not job.original_key.startswith(f"school-uploads/schools/{job.school.emis}/{job.pk}/original."):
+        if not job.original_key.startswith(f"school-uploads/schools/{job.school.identifier}/{job.pk}/original."):
             raise Http404
         response = redirect(upload_storage().url(job.original_key, expire=300))
         response["Cache-Control"] = "private, no-store"
@@ -154,7 +233,7 @@ class UploadJobAdmin(SchoolStaffAdmin):
 @admin.register(SchoolInvoice)
 class SchoolInvoiceAdmin(SchoolStaffAdmin):
     list_display = ("id", "school", "learner_count", "total", "paid_at", "coverage_until", "record_link")
-    list_filter = ("school__province", "school__school_type")
+    list_filter = ("school__province", "school__exam_body")
     readonly_fields = tuple(field.name for field in SchoolInvoice._meta.fields)
 
     def has_add_permission(self, request):
@@ -217,3 +296,14 @@ class RestrictedDataAdmin(SchoolStaffAdmin):
 
 
 admin.site.register((GradeLevel, Pricing), SchoolStaffAdmin)
+
+
+@admin.register(DirectoryEntry)
+class InstitutionDirectoryAdmin(SchoolStaffAdmin):
+    list_display = ("name", "town", "province", "sector", "exam_body", "source_period", "claimable", "present")
+    list_filter = ("source", "province", "sector", "kind", "exam_body", "present")
+    search_fields = ("name", "town", "official_identifier")
+    readonly_fields = tuple(field.name for field in DirectoryEntry._meta.fields)
+
+    def has_add_permission(self, request):
+        return False

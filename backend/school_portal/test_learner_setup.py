@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from .billing import current_paid_seat, issue_invoice, record_payfast
 from .learner_setup import send_setup_invite
-from .models import LearnerEnrollment, LearnerSetupInvite, School, SchoolMember
+from .models import Institution, LearnerEnrollment, LearnerSetupInvite, SchoolMember
 from .tests import adult, file_rows, minor
 from .uploads import confirm, intake, process
 
@@ -30,16 +30,17 @@ PASSWORD = "A-made-up-learner-passphrase-38!"
 )
 class LearnerSetupTests(TestCase):
     def setUp(self):
-        self.school = School.objects.create(
+        self.school = Institution.objects.create(
             name="Synthetic CET",
-            emis="123456780",
-            school_type="CET",
+            identifier="123456780",
+            exam_body="CET",
             province="GP",
             address="Test address",
             admin_name="Office",
             admin_email="office@example.test",
             admin_cell="+27712345678",
             approved_at=timezone.now(),
+            exam_body_verified_at=timezone.now(),
         )
         self.uploader = get_user_model().objects.create_user(username="test-office", email="office@example.test")
         SchoolMember.objects.create(

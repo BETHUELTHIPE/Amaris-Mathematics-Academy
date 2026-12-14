@@ -10,7 +10,7 @@ from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -18,8 +18,10 @@ from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_http_methods
 
 from .billing import issue_invoice, paid_school_summary
+from .directory import autocomplete
 from .forms import LearnerUploadForm, SchoolRegistrationForm
-from .models import LearnerEnrollment, School, SchoolInvoice, SchoolMember, UploadJob
+from .institutions import grant_member_access, register_claim, request_access
+from .models import DirectoryEntry, Institution, LearnerEnrollment, SchoolInvoice, SchoolMember, UploadJob
 from .tasks import deliver_learner_setup, notify_learner_upload, process_learner_upload
 from .uploads import confirm, intake, require_access
 from .validation import COLUMNS, UploadFormatError
@@ -48,7 +50,7 @@ def _limit(request, label, limit):
 def _page(request, **context):
     response = render(request, "school_portal/page.html", context)
     add_never_cache_headers(response)
-    response["Referrer-Policy"] = "no-referrer"
+    response["Referrer-Policy"] = "same-origin"
     return response
 
 
@@ -74,35 +76,30 @@ def register(request):
     form = SchoolRegistrationForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         if not settings.SCHOOLS_PORTAL_EMAIL_ENABLED:
-            form.add_error(None, "School email verification is not available yet.")
+            form.add_error(None, "Institution email verification is not available yet.")
         else:
             try:
                 with transaction.atomic():
-                    school = form.save()
-                    user = get_user_model().objects.create_user(
-                        username=school.admin_email, email=school.admin_email, password=form.cleaned_data["password"]
-                    )
-                    member = SchoolMember.objects.create(school=school, user=user, email=school.admin_email)
+                    member = register_claim(form.cleaned_data)
                     digest = hashlib.sha256(member.email.encode()).hexdigest()
                     token = signing.dumps({"member": member.pk, "email": digest}, salt=VERIFY_SALT)
                     link = settings.SCHOOLS_PORTAL_ORIGIN.rstrip("/") + reverse("school_portal:verify", args=[token])
-                    transaction.on_commit(
-                        lambda: send_mail(
-                            "Verify your Amaris school email",
-                            "Open this link to verify your school email: " + link,
-                            settings.DEFAULT_FROM_EMAIL,
-                            [member.email],
-                            fail_silently=False,
-                        )
-                    )
+                    transaction.on_commit(lambda: _registration_mail(member, link, form.cleaned_data["unlisted"]))
                 return _page(
                     request,
                     title="Check your school email",
-                    detail="After verification, Amaris checks school ownership before enabling uploads.",
+                    detail="After verification, an authorized administrator must approve access.",
                 )
-            except IntegrityError:
-                form.add_error(None, "The school or contact already has a pending registration.")
-    return _page(request, title="Register a school or college", form=form)
+            except (IntegrityError, ValidationError) as exc:
+                form.add_error(
+                    None,
+                    (
+                        exc.messages[0]
+                        if isinstance(exc, ValidationError)
+                        else "The institution or contact already has a pending registration."
+                    ),
+                )
+    return _page(request, title="Register a school or college", registration_form=form)
 
 
 @require_http_methods(["GET", "POST"])
@@ -110,7 +107,7 @@ def verify(request, token):
     _enabled()
     try:
         data = signing.loads(token, salt=VERIFY_SALT, max_age=24 * 60 * 60)
-        member = SchoolMember.objects.get(pk=data["member"], active=True, user__is_active=True)
+        member = SchoolMember.objects.get(pk=data["member"], user__is_active=True)
         if data["email"] != hashlib.sha256(member.email.encode()).hexdigest() or member.email != member.user.email:
             raise Http404
     except (signing.BadSignature, KeyError, ValueError, SchoolMember.DoesNotExist) as exc:
@@ -119,8 +116,8 @@ def verify(request, token):
         SchoolMember.objects.filter(pk=member.pk, verified_at__isnull=True).update(verified_at=timezone.now())
         return _page(
             request,
-            title="School email verified",
-            detail="Amaris will check school ownership before enabling uploads.",
+            title="Institution email verified",
+            detail="An Amaris administrator checks first claims. The verified owner reviews requests to join.",
             login=True,
         )
     return _page(request, title="Verify this school email", verify_action=True)
@@ -130,14 +127,14 @@ def verify(request, token):
 @login_required(login_url="school_portal:login")
 def home(request):
     _enabled()
-    schools = School.objects.filter(members__user=request.user, members__active=True).distinct()
-    return _page(request, title="Your schools", schools=schools)
+    memberships = SchoolMember.objects.filter(user=request.user).select_related("school").order_by("school__name")
+    return _page(request, title="Your institutions", memberships=memberships, access_picker=True)
 
 
 def _school(request, pk):
     if request.user.is_staff and not getattr(request.user, "is_verified", lambda: False)():
         raise PermissionDenied
-    school = get_object_or_404(School, pk=pk)
+    school = get_object_or_404(Institution, pk=pk)
     try:
         require_access(request.user, school)
     except PermissionDenied as exc:
@@ -169,6 +166,11 @@ def dashboard(request, pk):
         learner_count=school.enrollments.count(),
         learners=school.enrollments.select_related("grade").order_by("last_name", "first_name")[:30],
         offer_setup=settings.SCHOOLS_SETUP_LINKS_ENABLED and settings.SCHOOLS_PORTAL_EMAIL_ENABLED,
+        access_requests=(
+            school.members.filter(active=False, verified_at__isnull=False)
+            if school.primary_claimant_id and school.primary_claimant.user_id == request.user.pk
+            else ()
+        ),
     )
 
 
@@ -225,7 +227,7 @@ def payments(request, pk):
             return redirect("school_portal:invoice", school.pk, invoice.pk)
     return _page(
         request,
-        title="School billing",
+        title="Institution billing",
         school=school,
         billing=True,
         detail=detail,
@@ -242,7 +244,7 @@ def invoice(request, pk, invoice_id):
     token = signing.dumps({"invoice": str(record.pk)}, salt=SPONSOR_SALT)
     return _page(
         request,
-        title="School invoice",
+        title="Institution invoice",
         invoice=paid_school_summary(record),
         sponsor_link=settings.SCHOOLS_PORTAL_ORIGIN.rstrip("/") + reverse("school_portal:sponsor", args=[token]),
         payfast=_checkout_fields(record),
@@ -283,7 +285,7 @@ def staff_mfa(request):
     form = OTPTokenForm(request.user, request=request, data=request.POST or None)
     if request.method == "POST" and form.is_valid():
         otp_login(request, form.get_user().otp_device)
-        return redirect("admin:school_portal_school_changelist")
+        return redirect("admin:school_portal_institution_changelist")
     return _page(request, title="Verify school administration access", form=form)
 
 
@@ -305,3 +307,70 @@ def learner_reissue(request, pk, learner_id):
         title="Setup link requested",
         detail="If the learner is eligible, Amaris will email a new link. Recent requests are not duplicated.",
     )
+
+
+def _registration_mail(member, link, unlisted):
+    try:
+        send_mail(
+            "Verify your Amaris institution email",
+            "Verify your institution email: " + link,
+            settings.DEFAULT_FROM_EMAIL,
+            [member.email],
+            fail_silently=False,
+        )
+    except Exception:
+        pass  # Registration remains pending; do not log mail addresses or tokens.
+    if unlisted:
+        contacts = get_user_model().objects.filter(is_active=True, is_staff=True, groups__name="Upload alerts")
+        emails = sorted(set(contacts.exclude(email="").values_list("email", flat=True)))
+        if emails:
+            review_url = settings.SCHOOLS_PORTAL_ORIGIN.rstrip("/") + reverse(
+                "admin:school_portal_institution_claim",
+                args=[member.school_id],
+            )
+            try:
+                send_mail(
+                    "Unlisted Amaris institution to verify",
+                    "Review the pending institution: " + review_url,
+                    settings.DEFAULT_FROM_EMAIL,
+                    emails,
+                    fail_silently=False,
+                )
+            except Exception:
+                pass
+
+
+@require_http_methods(["GET"])
+def directory_search(request):
+    _enabled()
+    term = request.GET.get("q", "")
+    if len(term.strip()) < 3:
+        return JsonResponse({"results": []})
+    if not _limit(request, "directory-search", 90):
+        return JsonResponse({"results": []}, status=429)
+    return JsonResponse({"results": autocomplete(term)})
+
+
+@require_http_methods(["POST"])
+@login_required(login_url="school_portal:login")
+def member_request(request):
+    _enabled()
+    try:
+        request_access(request.POST.get("directory_entry", ""), request.user)
+    except (DirectoryEntry.DoesNotExist, Institution.DoesNotExist, ValidationError, PermissionDenied) as exc:
+        raise Http404 from exc
+    return _page(
+        request, title="Access requested", detail="The verified institution administrator can approve your request."
+    )
+
+
+@require_http_methods(["POST"])
+@login_required(login_url="school_portal:login")
+def member_approve(request, pk, member_id):
+    _enabled()
+    _school(request, pk)
+    try:
+        grant_member_access(pk, request.user, member_id)
+    except (SchoolMember.DoesNotExist, ValidationError, PermissionDenied) as exc:
+        raise Http404 from exc
+    return redirect("school_portal:dashboard", pk)

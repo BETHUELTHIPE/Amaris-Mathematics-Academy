@@ -120,3 +120,68 @@ For the disposable Chromium test, install the stated Playwright test dependency
 from the backend folder. This never calls an external mail or payment provider.
 Keep click-tracking URL rewriting disabled on learner setup email. The setup page uses
 same-origin referrers for Django CSRF; the fragment remains absent from every HTTP request.
+
+## Institution directory and verified claims
+
+Sector and exam body are independent. Grade levels and pricing are keyed by exam body.
+Public IEB requests are flagged rather than refused. An independent school is not marked
+IEB based on its sector or on the DBE exam-centre number. The importer preserves
+previous admin-verified IEB decisions. The old draft school rows retain their primary keys
+and relationships, but staff must re-verify their classification before uploads resume.
+Review Django's institution model permissions after the rename.
+
+Use `/schools/directory/?q=...` (three characters minimum, at most 20 names). PostgreSQL's
+`pg_trgm` extension and GIN indexes support typo matching. The migration role must be
+allowed to install the extension. The production-shaped endpoint returns only an opaque
+selection key and display fields; there are no personal contacts in the directory. Use
+the same picker on registration and from Django Admin → Institutions → Find institution
+for learner upload. A parent TVET college is searchable, but only a verified campus with
+an official provider code can be claimed and used for uploads.
+
+The staff claim-review screen requires the supplied email already to be verified. Staff
+must independently verify the primary claimant’s authority and the exam body. One
+institution has one verified primary claimant, and one user may be primary for only one
+identifier. Other verified applicants remain inactive until that primary claimant
+approves them. Unlisted claims stay private; an alert is sent to authorized staging
+staff when mail is enabled. Staff must link a verified official entry or record an authoritative identifier and
+evidence URL before making an unlisted institution eligible. Manual TVET reviews must
+also link the official parent college. The scheme does not invent official identifiers.
+
+### Reproducible official imports
+
+Run these against an isolated or approved staging database only. The command defaults
+to a dry run. Compare its counts against the release inventory below before adding
+`--apply`. It upserts by immutable source key and prints rows missing from a later
+snapshot; those rows are marked absent, not deleted. No files containing staff contacts
+are committed to the repository.
+
+- **DBE schools**: [official EMIS downloads](https://www.education.gov.za/EMIS/EMISDownloads/tabid/466/Default.aspx);
+  the pinned Q3 2025 *National* XLSX has 25,527 EMIS rows (22,779 public, 2,748 independent).
+  Run `python manage.py import_institution_directory DBE path/to/national.xlsx`. Literal
+  `99` means an absent location and remains blank rather than guessed. Only the public
+  listing projection and operational status are imported, not principal details or contacts.
+- **Public TVET colleges**: [DHET current public roster](https://www.dhet.gov.za/regionaloffices/educational-institutions/technical-vocational-education-and-training-colleges-tvet-colleges.html)
+  joined to [DHET TVETMIS register](https://dhetwebapps.dhet.gov.za/TECHNICA%20Documents/TVETMISProviderCodeList20230324.pdf).
+  Run `python manage.py import_institution_directory DHET-TVET path/to/roster.html --provider-register path/to/codes.pdf`.
+  All 50 college identities reconcile, including Coastal KwaZulu-Natal provider 506.
+  The 2023 register's 289 child codes do not prove current campus coverage. The DHET master
+  workbook could not be retrieved in this session. No campus rows are promoted from it or
+  from the historical HTML campus list. Service staff can run `DHET-CAMPUS` later with a
+  reconciled current official structured export (headers: provider_code, parent_provider_code,
+  name, town, province, status), provider register, download SHA-256, official publication URL,
+  and reviewed publication date. Claimable campus status must be OPEN or ACTIVE.
+- **Public CET colleges**: [Government Gazette 53766, Notice 6895](https://www.gov.za/sites/default/files/gcis_document/202512/53766gon6895.pdf)
+  identifies all nine institutions. Run `python manage.py import_institution_directory DHET-CET path/to/gazette.pdf`.
+  The notice does not supply college-level EMIS identifiers or towns. It does not make
+  CET college rows self-claimable; community learning centre IDs cannot stand in for college IDs.
+  The official reference workbook required authentication. `CET Level 4` stays configurable.
+- **IEB**: no client-school list was supplied. Independent DBE schools remain searchable.
+  `IEB` imports an audited export containing a NatEmis column and a verified IEB publication
+  URL and SHA-256; unmatched identifiers block the update, and former members are flagged
+  for review rather than silently reclassified.
+
+The PDF-based import commands require `pdftotext` from Poppler in the one-time importer
+environment. It is not needed by ECS web or Celery. The existing learner CSV/XLSX intake,
+guardian attestation, transactional Celery confirmation, and one-time learner links are
+preserved. Do not deploy or use real learner data until the directory/claim and actual
+storage, email and worker workflows pass staging.

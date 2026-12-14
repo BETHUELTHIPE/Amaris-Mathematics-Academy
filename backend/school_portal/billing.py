@@ -5,7 +5,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import Pricing, School, SchoolInvoice, SchoolInvoiceSeat, Settlement
+from .models import Institution, Pricing, SchoolInvoice, SchoolInvoiceSeat, Settlement
 
 
 def _add_months(value, months):
@@ -16,11 +16,11 @@ def _add_months(value, months):
 
 @transaction.atomic
 def issue_invoice(school):
-    school = School.objects.select_for_update().get(pk=school.pk)
-    if not school.approved_at:
+    school = Institution.objects.select_for_update().get(pk=school.pk)
+    if not school.approved_at or not school.exam_body_verified_at:
         raise ValidationError("The school is not approved.")
     try:
-        price = Pricing.objects.select_for_update().get(school_type=school.school_type, active=True)
+        price = Pricing.objects.select_for_update().get(exam_body=school.exam_body, active=True)
     except Pricing.DoesNotExist as exc:
         raise ValidationError("Pricing is not configured for this school type.") from exc
     cohort = set(school.enrollments.values_list("pk", flat=True))

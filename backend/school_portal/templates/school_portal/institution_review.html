@@ -1,0 +1,19 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p>Check the claimant’s connection to this institution before approval. Public schooling with IEB is permitted after review.</p>
+<form method="post">
+  {% csrf_token %}
+  {% if offer_directory_picker %}{% include "school_portal/directory_widget.html" %}{% else %}<p>Directory: {{ entry }}</p>{% endif %}
+  <p>{{ form.member.label_tag }} {{ form.member }}</p>
+  <p>{{ form.exam_body.label_tag }} {{ form.exam_body }}</p>
+  {% if offer_directory_picker %}
+  <details><summary>Verified institution not in a published import</summary>
+    <p>{{ form.official_identifier.label_tag }} {{ form.official_identifier }}</p>
+    <p>{{ form.official_evidence.label_tag }} {{ form.official_evidence }}</p>
+    <p>{{ form.campus_parent.label_tag }} {{ form.campus_parent }}</p>
+  </details>
+  {% endif %}
+  {{ form.errors }}
+  <button type="submit">Verify classification and primary claim</button>
+</form>
+{% endblock %}
