@@ -20,6 +20,11 @@ LEASE = timedelta(minutes=65)
 MAX_BYTES = 180 * 1024 * 1024
 
 
+def topic_grade(request):
+    prefix = "ncv-level-" if request.get("curriculum") == "ncv" else "grade-"
+    return prefix + str(request["grade"])
+
+
 def enqueue_topic(pk):
     try:
         render_topic_lesson.apply_async(args=[str(pk)], queue="math-topic", retry=False)
@@ -77,7 +82,7 @@ def publish(row, asset_id, key, digest, size):
     # Recheck access and release before exposing any object.
     sources(locked)
     Asset.objects.create(id=asset_id, student=locked.student, generation=locked, kind=Asset.Kind.LESSON,
-                         status=Asset.Status.READY, grade=f"grade-{locked.topic_request['grade']}",
+                         status=Asset.Status.READY, grade=topic_grade(locked.topic_request),
                          topic=locked.topic_request["topic"], key=key, mime="video/mp4", byte_count=size)
     locked.stage = Generation.Stage.READY
     locked.verification_digest = digest
@@ -102,7 +107,7 @@ def build_and_publish(row):
         sources(row)
         advance(row, Generation.Stage.SAVING)
         asset_id = uuid.uuid4()
-        key = build_key(row.student, f"grade-{row.topic_request['grade']}", row.topic_request["topic"], asset_id)
+        key = build_key(row.student, topic_grade(row.topic_request), row.topic_request["topic"], asset_id)
         bucket, client = assets_bucket(), s3()
         attempted = False
         try:
