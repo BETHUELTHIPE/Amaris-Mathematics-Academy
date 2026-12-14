@@ -272,3 +272,64 @@ jobs:
           if decision != "allowed" or org_allows is False:
               print("The IAM simulation differs from the direct staging textbook requests")
           PY
+
+      - name: Inspect the existing Library rollout capacity and unauthenticated staging routes
+        if: always()
+        run: |
+          set -euo pipefail
+          .readback-venv/bin/python - <<'PY'
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, build_opener
+          import boto3
+
+          account = "110156539003"
+          cluster = "amaris-ecs-staging"
+          region = "eu-north-1"
+          if boto3.client("sts", region_name=region).get_caller_identity()["Account"] != account:
+              raise SystemExit("Unexpected AWS account")
+          ecs = boto3.client("ecs", region_name=region)
+          ec2 = boto3.client("ec2", region_name=region)
+          instances = ecs.list_container_instances(cluster=cluster, status="ACTIVE")["containerInstanceArns"]
+          detail = ecs.describe_container_instances(cluster=cluster, containerInstances=instances)["containerInstances"]
+          host_ids = [host["ec2InstanceId"] for host in detail]
+          inventory = {entry["InstanceId"]: entry for group in ec2.describe_instances(InstanceIds=host_ids)["Reservations"]
+                       for entry in group["Instances"]}
+          count = 0
+          for host in detail:
+              record = inventory[host["ec2InstanceId"]]
+              tags = {tag["Key"]: tag["Value"] for tag in record.get("Tags", [])}
+              free = {resource["name"]: resource.get("integerValue", 0) for resource in host["remainingResources"]}
+              if (tags.get("AmarisTemporaryRelease") == "my-library-blue-green-r7g-20261214"
+                  and record["InstanceType"] == "r7g.large" and host["agentConnected"]
+                  and host["runningTasksCount"] == host["pendingTasksCount"] == 0
+                  and free.get("MEMORY", 0) >= 12352 and free.get("CPU", 0) >= 416):
+                  count += 1
+          print(f"LIBRARY_ROLLOUT_EXISTING_HOSTS_READY={count}")
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *_args, **_kwargs):
+                  return None
+
+          client = build_opener(NoRedirect())
+          for origin in ("https://51.20.206.175", "https://16.171.164.5"):
+              try:
+                  with client.open(origin + "/login", timeout=8) as response:
+                      if response.status != 200:
+                          continue
+                  break
+              except (OSError, URLError):
+                  continue
+          else:
+              print("STAGING_BROWSER_ORIGIN=unavailable")
+              raise SystemExit(0)
+          for route, name in (
+              ("/dashboard/library/textbooks", "LIBRARY_TEXTBOOK_CATALOGUE"),
+              ("/dashboard/exam-preparations", "EXAM_PREPARATIONS"),
+          ):
+              try:
+                  with client.open(origin + route, timeout=10) as response:
+                      status = response.status
+              except HTTPError as response:
+                  status = response.code
+              print(f"STAGING_ANONYMOUS_{name}={status}")
+          PY
