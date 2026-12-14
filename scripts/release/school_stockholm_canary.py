@@ -473,6 +473,13 @@ def main():
                             continue
                         notices = [e["message"] for e in log["events"] if e["message"].startswith(("STOCKHOLM_SCHOOL_WORKER_FAILED_", "SCHOOL_DB_PREFLIGHT_FAILED_", "SCHOOL_RUNTIME_FAILED_"))]
                         if notices:
+                            if smoke_mode:
+                                for event in log["events"]:
+                                    message = event["message"]
+                                    if message.startswith("SCHOOL_SMOKE_STEP_") or message in {
+                                        "SCHOOL_SYNTHETIC_DATABASE_RECORDS_REMOVED", "SCHOOL_SYNTHETIC_JOB_STILL_PENDING_NOT_DELETED",
+                                    }:
+                                        print(message)
                             print(notices[-1])
                             break
                         time.sleep(4)
