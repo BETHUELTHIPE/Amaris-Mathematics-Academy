@@ -11,7 +11,7 @@ from botocore.exceptions import ClientError
 REGION = "eu-north-1"
 ACCOUNT = "110156539003"
 SUFFIXES = {".pdf", ".epub"}
-BUCKET_RE = re.compile(r"(?:library|curricul|knowledge|caps|academic|student|public|cms|content|asset|math.?tutor)")
+BUCKET_RE = re.compile(r"(?:library|curricul|knowledge|caps|academic|student|public|cms|content|asset|media|math.?tutor)")
 DEDICATED_RE = re.compile(r"(?:curricul|knowledge|textbook|exam-paper|library)")
 STAGING_RE = re.compile(r"(?:^|[-_])stag(?:e|ing)(?:$|[-_])")
 PROD_RE = re.compile(r"(?:^|[-_])prod(?:uction)?(?:$|[-_])")
