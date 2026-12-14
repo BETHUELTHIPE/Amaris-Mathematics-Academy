@@ -60,3 +60,5 @@ jobs:
           records=json.load(sys.stdin)["EmailIdentities"]
           print({"verified_domains":sum(r["IdentityType"]=="DOMAIN" and r["SendingEnabled"] for r in records)})
           '
+
+# Run on the exact branding candidate; do not send or change live identities.

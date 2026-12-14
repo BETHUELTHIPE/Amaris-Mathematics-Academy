@@ -47,6 +47,9 @@ jobs:
           for p in Path("frontend/email-templates").glob("*.html"):
               html = p.read_text(encoding="utf-8")
               assert "{{ .Token }}" in html, f"{p.name} is missing its OTP variable"
+              assert "{{ .ConfirmationURL }}" in html, f"{p.name} is missing its confirmation URL"
+              assert "Amaris Mathematics Academy logo" in html, f"{p.name} is missing its logo"
+              assert "27 Tshivhase Street" in html, f"{p.name} is missing its letterhead"
           print("Templates contain Supabase-issued token placeholders.")
           PY
 
