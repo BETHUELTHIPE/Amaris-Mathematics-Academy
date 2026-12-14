@@ -6,6 +6,17 @@ import os
 import re
 from urllib.parse import unquote_plus
 
+SES_PREFIX = "csv-ses-canary/"
+SES_FIXTURE_SHA = "ad561813dab3af3c88518bade94d335ca78c215b2f9abf2790a5d2f56af376c1"
+SES_ADMIN = "bethuelmoukangwe8@gmail.com"
+SES_SIMULATOR = "success@simulator.amazonses.com"
+SES_FILENAME = "Tutor_Activities_Stockholm_Staging.csv"
+SES_SUBJECT = "[STAGING SES] Tutor activities CSV backed up to S3"
+SES_BODY = (
+    "The tutor activities CSV was saved to private AWS S3 in Stockholm. "
+    "The attached CSV is an exact copy and contains seven synthetic activity records. "
+    "No live tutor data is included."
+)
 MAX_BYTES = 32 * 1024 * 1024
 UPLOAD_REASONS = {
     "storage_unavailable": "The application could not save the CSV to S3.",
@@ -16,6 +27,7 @@ ARCHIVE_REASONS = {
     "source_unavailable": "S3 did not return the original object version.",
     "file_too_large": "The object exceeded this staging workflow’s 32 MiB test limit.",
     "archive_unavailable": "S3 did not confirm the private backup copy.",
+    "not_synthetic_fixture": "The upload did not match the approved synthetic CSV.",
     "checksum_mismatch": "The private backup could not be verified against the original.",
 }
 
@@ -42,10 +54,11 @@ def checked_record(record, cfg):
         version = obj["versionId"]
     except (KeyError, TypeError, UnicodeError, AttributeError):
         return None
+    is_standard = re.fullmatch(r"csv-canary/[A-Za-z0-9/_-]{1,950}\.csv", key)
+    is_ses = cfg.get("SES_RECIPIENT") and re.fullmatch(r"csv-ses-canary/[a-f0-9]{32}\.csv", key)
     if (
         bucket != cfg["SOURCE"] or bucket == cfg["ARCHIVE"]
-        or not key.startswith("csv-canary/") or not key.endswith(".csv")
-        or not re.fullmatch(r"csv-canary/[A-Za-z0-9/_-]{1,950}\.csv", key)
+        or not (is_standard or is_ses)
         or not isinstance(version, str) or version in {"", "null"} or len(version) > 1024
     ):
         return None
@@ -97,7 +110,50 @@ def archive(s3, cfg, ref, raw):
         raise BackupError("checksum_mismatch")
 
 
-def process(event, s3, sns, cfg):
+def ses_attachment(s3, ses, cfg, ref, raw):
+    recipient = cfg["SES_RECIPIENT"]
+    if recipient not in {SES_ADMIN, SES_SIMULATOR} or ses is None:
+        raise BackupError("SES destination is not approved")
+    if hashlib.sha256(raw).hexdigest() != SES_FIXTURE_SHA:
+        raise BackupError("Only the approved synthetic tutor CSV can be attached")
+    args = {"Bucket": cfg["ARCHIVE"], "ExpectedBucketOwner": cfg["ACCOUNT"]}
+    try:
+        saved = s3.get_object(**args, Key=f"csv-backups/{ref}.csv", ChecksumMode="ENABLED")
+        with saved["Body"] as body:
+            archived = body.read(len(raw) + 1)
+        if archived != raw or saved.get("ServerSideEncryption") != "AES256":
+            raise BackupError("Archived attachment differs from the approved fixture")
+        # Claim before SES. SendEmail has no idempotency token; never automatically
+        # resend after an ambiguous response. A failed attempt requires reconciliation.
+        s3.put_object(**args, Key=f"ses-claims/{ref}", Body=b"attempted",
+                      ServerSideEncryption="AES256", IfNoneMatch="*")
+    except BackupError:
+        raise
+    except Exception as exc:
+        if str(getattr(exc, "response", {}).get("Error", {}).get("Code")) in {"412", "PreconditionFailed"}:
+            return False
+        raise BackupError("Could not verify or claim the SES attachment") from None
+    try:
+        result = ses.send_email(
+            FromEmailAddress=SES_ADMIN,
+            Destination={"ToAddresses": [recipient]},
+            Content={"Simple": {
+                "Subject": {"Data": SES_SUBJECT, "Charset": "UTF-8"},
+                "Body": {"Text": {"Data": SES_BODY, "Charset": "UTF-8"}},
+                "Attachments": [{"FileName": SES_FILENAME, "RawContent": archived,
+                                 "ContentType": "text/csv", "ContentDisposition": "ATTACHMENT",
+                                 "ContentTransferEncoding": "BASE64"}],
+            }},
+        )
+        if not result.get("MessageId"):
+            raise ValueError("SES acceptance not confirmed")
+    except Exception:
+        raise BackupError("SES acceptance not confirmed; reconcile before resending") from None
+    print(f"STAGING_SES_ATTACHMENT_ACCEPTED reference={ref}")
+    return True
+
+
+def process(event, s3, sns, cfg, ses=None):
     if event.get("kind") == "django-csv-upload-failed":
         # Only an explicitly authorised AWS IAM caller can invoke this branch.
         ref, reason = event.get("reference"), event.get("reason")
@@ -119,13 +175,22 @@ def process(event, s3, sns, cfg):
         ref = hashlib.sha256(json.dumps([cfg["SOURCE"], key, version]).encode()).hexdigest()
         try:
             raw = content(s3, cfg, key, version)
+            if key.startswith(SES_PREFIX) and hashlib.sha256(raw).hexdigest() != SES_FIXTURE_SHA:
+                raise BackupError("not_synthetic_fixture")
             archive(s3, cfg, ref, raw)
         except BackupError as exc:
             reason = str(exc)
             notify(sns, cfg, "backup failed", ref, ARCHIVE_REASONS[reason])
-            retry = retry or reason != "file_too_large"
+            retry = retry or reason not in {"file_too_large", "not_synthetic_fixture"}
         else:
-            notify(sns, cfg, "backed up", ref, "S3 accepted the upload and the encrypted copy passed checksum verification.")
+            if key.startswith(SES_PREFIX):
+                try:
+                    ses_attachment(s3, ses, cfg, ref, raw)
+                except BackupError as exc:
+                    notify(sns, cfg, "attachment failed", ref, str(exc))
+                    raise
+            else:
+                notify(sns, cfg, "backed up", ref, "S3 accepted the upload and the encrypted copy passed checksum verification.")
             backed_up += 1
     if retry:
         raise BackupError("One or more CSV objects must be retried")
@@ -139,4 +204,10 @@ def handler(event, _context):
     if cfg["ACCOUNT"] != "110156539003":
         raise ValueError("Unexpected AWS account")
     import boto3
-    return process(event, boto3.client("s3"), boto3.client("sns"), cfg)
+    cfg["SES_RECIPIENT"] = os.environ.get("SES_RECIPIENT", "")
+    if cfg["SES_RECIPIENT"]:
+        from botocore.config import Config
+        ses = boto3.client("sesv2", config=Config(retries={"total_max_attempts": 1}))
+    else:
+        ses = None
+    return process(event, boto3.client("s3"), boto3.client("sns"), cfg, ses)

@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           cd deploy/ecs/csv-staging-archive
-          python -m unittest -v test_archive
+          python -m unittest -v test_archive test_ses_attachment
           python build_template.py /tmp/amaris-staging-csv-archive.yml
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
         if: env.AWS_ROLE != ''

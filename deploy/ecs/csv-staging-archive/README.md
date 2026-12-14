@@ -28,3 +28,22 @@
   and verify both notices. Test unrelated inputs cause no backup or email. Do not use the preview
   for sensitive records. Live-source integration needs a reviewed allowed prefix, preserved notification
   configuration, corresponding narrowly scoped role and data-residency verification.
+
+### Optional Amazon SES attachment canary
+
+The existing SNS notices are unchanged. Set `SesRecipient` only in Stockholm
+staging, and only after verifying the sender identity and the intended real
+recipient when in the SES sandbox. The stack defaults to no SES permissions
+or S3 event subscription. When enabled, upload only the approved synthetic
+tutor fixture to `csv-ses-canary/<32-lowercase-hex>.csv`. This isolated prefix
+archives the exact version to private encrypted S3, rereads the saved bytes,
+and sends a single CSV attachment through SES v2. A successful SES attachment
+does not also produce an SNS success email.
+
+The content SHA-256 and sender/destination are pinned. No other data is allowed
+in this attachment path. A conditional private S3 claim prevents duplicate
+dispatch on event replay. SES transport retries are disabled: after an
+uncertain SES result, reconcile the inbox and logs before authorizing a fresh
+upload. Failures notify SNS with a safe reason, never a CSV. SES acceptance is
+not proof of inbox delivery; inspect the received attachment and compare its
+SHA-256 with the archive. No production or bulk learner data is supported.

@@ -13,7 +13,13 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[^\s@,]+@[^\s@,]+\.[^\s@,]+$'
     Description: Optional, separately approved staging recipient. Requires SNS confirmation.
+  SesRecipient:
+    Type: String
+    Default: ''
+    AllowedValues: ['', 'success@simulator.amazonses.com', 'bethuelmoukangwe8@gmail.com']
+    Description: Opt-in test destination for the fixed synthetic CSV only.
 Conditions:
+  EnableSes: !Not [!Equals [!Ref SesRecipient, '']]
   SubscribeAdmin: !Not [!Equals [!Ref AdminEmail, '']]
 Resources:
   Source:
@@ -40,6 +46,16 @@ Resources:
                 Rules:
                   - {Name: prefix, Value: csv-canary/}
                   - {Name: suffix, Value: '.csv'}
+          - !If
+            - EnableSes
+            - Event: 's3:ObjectCreated:*'
+              Function: !GetAtt BackupFunction.Arn
+              Filter:
+                S3Key:
+                  Rules:
+                    - {Name: prefix, Value: csv-ses-canary/}
+                    - {Name: suffix, Value: '.csv'}
+            - !Ref 'AWS::NoValue'
   RequireSourceTLS:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -143,6 +159,30 @@ Resources:
               - Effect: Allow
                 Action: ['s3:PutObject', 's3:GetObject']
                 Resource: !Sub '${BackupBucket.Arn}/csv-backups/*'
+              - !If
+                - EnableSes
+                - Effect: Allow
+                  Action: 's3:GetObjectVersion'
+                  Resource: !Sub arn:${AWS::Partition}:s3:::amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}/csv-ses-canary/*
+                - !Ref 'AWS::NoValue'
+              - !If
+                - EnableSes
+                - Effect: Allow
+                  Action: 's3:PutObject'
+                  Resource: !Sub '${BackupBucket.Arn}/ses-claims/*'
+                - !Ref 'AWS::NoValue'
+              - !If
+                - EnableSes
+                - Effect: Allow
+                  Action: 'ses:SendEmail'
+                  Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/bethuelmoukangwe8@gmail.com
+                  Condition:
+                    StringEquals:
+                      'ses:FromAddress': bethuelmoukangwe8@gmail.com
+                    ForAllValues:StringEquals:
+                      'ses:Recipients': [!Ref SesRecipient]
+                    'Null': {'ses:Recipients': 'false'}
+                - !Ref 'AWS::NoValue'
               - Effect: Allow
                 Action: 'sns:Publish'
                 Resource: !Ref Topic
@@ -171,6 +211,7 @@ Resources:
           SOURCE: !Sub amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}
           ARCHIVE: !Ref BackupBucket
           TOPIC: !Ref Topic
+          SES_RECIPIENT: !Ref SesRecipient
       Code:
         ZipFile: |
           __HANDLER__
