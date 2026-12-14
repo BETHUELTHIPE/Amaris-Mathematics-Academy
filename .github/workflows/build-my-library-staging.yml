@@ -2,7 +2,7 @@ name: Build and scan the My Library staging images
 on:
   push:
     branches: [ops/my-library-ecs-staging-20261214]
-    paths: [.github/workflows/build-my-library-staging.yml]
+    paths: [.github/workflows/build-my-library-staging.yml, deploy/my-library-stage/recover_backend.py, deploy/my-library-stage/build.sh]
 permissions: {}
 concurrency:
   group: amaris-staging-my-library-image-build
@@ -13,7 +13,8 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: {component: [backend, frontend]}
+      matrix:
+        component: ${{ fromJSON(contains(github.event.head_commit.message, '[backend-only]') && '["backend"]' || '["backend","frontend"]') }}
     environment:
       name: staging
       deployment: false
