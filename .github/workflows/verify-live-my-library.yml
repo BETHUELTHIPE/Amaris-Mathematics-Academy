@@ -1,0 +1,56 @@
+name: Verify live staging textbook viewing and downloading as a paid student
+on:
+  push:
+    branches: [ops/my-library-ecs-staging-20261214]
+    paths: [.github/workflows/verify-live-my-library.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Wait for both current staging replicas to pass the guarded rollout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 190); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49322824010/attempts/2")
+            jq -e '.head_sha == "a9b84679dfb4cd375b2de81d3592ba92bcc42022" and .run_attempt == 2' <<< "$result" >/dev/null
+            case "$(jq -r .conclusion <<< "$result")" in
+              success) exit 0 ;;
+              null) sleep 8 ;;
+              *) echo "The guarded staging rollout did not pass"; exit 1 ;;
+            esac
+          done
+          exit 1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+          aws-region: eu-north-1
+      - name: Sign in as a synthetic paid student and verify real private textbook bytes
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet boto3==1.40.43 playwright==1.60.0 pypdf==7.2.0
+          CHROME="$(command -v google-chrome || command -v chromium)"
+          export CHROME
+          python -u deploy/my-library-stage/browser.py
