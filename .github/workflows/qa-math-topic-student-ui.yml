@@ -1,0 +1,22 @@
+name: AI Tutor topic student UI checks
+on:
+  pull_request:
+    branches: [qa/ai-tutor-ecs-release-gate-20261212]
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - working-directory: frontend
+        run: |
+          npm ci --include=dev
+          npm run typecheck
+          npm test

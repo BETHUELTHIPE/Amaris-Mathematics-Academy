@@ -434,3 +434,19 @@ export async function requestStudentMathActivity(path: string, method: "GET" | "
     body, cache: "no-store", signal: AbortSignal.timeout(90_000),
   });
 }
+
+
+export async function requestStudentMathTopic(path: string, method: "GET" | "POST", body: Blob | undefined, token: string) {
+  return fetchPrivateUpstream(cmsBaseUrl() + "/student/math-tutor/topics/" + (path ? path + "/" : ""), {
+    method, headers: { Authorization: "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body, cache: "no-store", signal: AbortSignal.timeout(90_000),
+  });
+}
+
+
+export async function requestExamPreparations(query: string, token: string) {
+  return fetchPrivateUpstream(cmsBaseUrl() + "/student/exam-preparations/?" + query, {
+    method: "GET", headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+    cache: "no-store", signal: AbortSignal.timeout(45_000),
+  });
+}

@@ -106,9 +106,12 @@ export async function createWhiteboardVideo(
       };
     });
     void finished.catch(() => undefined);
+    if (buffers.reduce((sum, buffer) => sum + buffer.duration, 0) + steps.length > 895) throw new Error("This lesson would exceed 15 minutes.");
+    const recordingStart = performance.now();
     capture.start(500);
     for (let index = 0; index < steps.length; index++) {
       playback.signal.throwIfAborted();
+      if (performance.now() - recordingStart > 895000) throw new Error("This lesson would exceed 15 minutes.");
       onProgress(`Recording step ${index + 1} of ${steps.length}. Keep this tab open.`);
       draw(canvas, steps[index], index, steps.length);
       // Redraw once per step and request a capture frame periodically so the
@@ -135,6 +138,7 @@ export async function createWhiteboardVideo(
         source.disconnect();
       }
     }
+    if (performance.now() - recordingStart > 900000) throw new Error("This lesson exceeds 15 minutes.");
     capture.stop();
     const blob = await finished;
     if (!blob.size) throw new Error("No video was recorded. Please try again.");

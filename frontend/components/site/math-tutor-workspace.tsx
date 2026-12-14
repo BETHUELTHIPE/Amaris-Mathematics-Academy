@@ -7,16 +7,18 @@ import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
 import { grades, uploadVaultFile, vaultWatchUrl, type VaultItem } from "@/lib/math-tutor-vault";
 
-type Reference = { edition: string; title: string; url: string; license_url: string; section: string };
+type Reference = { id?: string; edition?: string; title: string; url?: string; license_url?: string; section?: string; locator?: string; rights?: string; kind?: string };
 
 function publisherSources(values: Reference[] | undefined) {
   if (!Array.isArray(values)) return [];
   const seen = new Set<string>();
-  return values.slice(0, 3).filter(item => {
-    if (!item || typeof item.title !== "string" || typeof item.url !== "string"
-      || !/^https:\/\/www\.siyavula\.com\/downloads\/books\/[a-z-]+\/[A-Za-z0-9_-]+_CC-BY\.epub(?:\?download=1)?$/.test(item.url)
-      || seen.has(item.url)) return false;
-    seen.add(item.url);
+  return values.slice(0, 12).filter(item => {
+    if (!item || typeof item.title !== "string") return false;
+    const approved = typeof item.id === "string" && typeof item.locator === "string" && typeof item.rights === "string";
+    const legacy = typeof item.url === "string" && /^https:\/\/www\.siyavula\.com\/downloads\/books\/[a-z-]+\/[A-Za-z0-9_-]+_CC-BY\.epub(?:\?download=1)?$/.test(item.url);
+    const identity = approved ? item.id : legacy ? item.url : undefined;
+    if (!identity || seen.has(identity)) return false;
+    seen.add(identity);
     return true;
   });
 }
@@ -66,6 +68,8 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [answer, setAnswer] = useState<Answer | null>(null);
+  const [visibleStep, setVisibleStep] = useState(0);
+  useEffect(() => setVisibleStep(0), [answer]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"solve" | "video" | null>(null);
@@ -115,7 +119,6 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
     const question = String(form.get("question") || "").trim();
     const referenceSubject = String(form.get("reference_subject") || "");
     if (!grade || !topic.trim()) { setError("Choose the grade and enter a topic."); return; }
-    if (!selectedFile && !source && !question) { setError("Type a question or choose your work first."); return; }
     const controller = new AbortController();
     action.current = controller;
     attempt.current = null; setCanRetry(false);
@@ -132,11 +135,11 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         setSource(asset);
         setArchive(old => [asset!, ...old.filter(item => item.id !== asset!.id)]);
       }
-      setNotice("Reading your question and checking the solution…");
+      setNotice("Retrieving approved curriculum materials and preparing your explanation…");
       const response = await fetch("/dashboard/ai-math-tutor/solve", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, grade, topic: topic.trim(), ...(asset ? { asset: asset.id } : {}),
-          ...(referenceSubject ? { reference_subject: referenceSubject, reference_language: String(form.get("reference_language") || "en") } : {}),
+          ...(referenceSubject ? { reference_subject: referenceSubject, reference_language: String(form.get("reference_language") || "en"), reference_curriculum: String(form.get("reference_curriculum") || "caps") } : {}),
           ...(form.get("page_from") ? { page_from: Number(form.get("page_from")) } : {}),
           ...(form.get("page_to") ? { page_to: Number(form.get("page_to")) } : {}),
         }), signal: controller.signal, cache: "no-store",
@@ -238,7 +241,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
   const pdf = source ? source.mime === "application/pdf" : file?.name.toLowerCase().endsWith(".pdf");
   return <div ref={workspace} className="space-y-5">
     <section className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-input">
-      <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">01 · Your question</p>
+      <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">01 · Choose what to learn</p>
       <h2 id="math-input" className="mt-2 text-2xl font-bold text-[#0b2347]">What are you working on?</h2>
       <form onSubmit={solve} className="mt-4 space-y-4">
         <fieldset disabled={Boolean(busy)} className="space-y-4">
@@ -246,19 +249,23 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
             <label className="font-semibold">Grade or level
               <select required value={grade} onChange={event => { setGrade(event.target.value); setSource(null); }} className={input}>
                 <option value="">Choose a grade or level</option>
-                {grades.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {grades.filter(([value]) => /^(?:grade-(?:[789]|1[012])|ncv-level-[234])$/.test(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
             <label className="font-semibold">Topic
               <input required maxLength={100} value={topic} onChange={event => { setTopic(event.target.value); setSource(null); }} placeholder="e.g. Quadratic equations" className={input} />
             </label>
           </div>
-          {["grade-10", "grade-11", "grade-12"].includes(grade) && <div className="grid gap-3 sm:grid-cols-2">
-            <label className="font-semibold">CAPS textbook references <span className="font-normal">(optional)</span>
-              <select name="reference_subject" className={input}>
-                <option value="">No textbook references</option>
+          {/^(?:grade-(?:[789]|1[012])|ncv-level-[234])$/.test(grade) && <div className="grid gap-3 sm:grid-cols-2">
+            <label className="font-semibold">Curriculum
+              <select name="reference_curriculum" required className={input}>
+                {/^(?:ncv-level-[234])$/.test(grade) ? <option value="ncv">NC(V)</option> : <><option value="caps">CAPS / DBE</option><option value="ieb">IEB</option></>}
+              </select>
+            </label>
+            <label className="font-semibold">Subject (required)
+              <select name="reference_subject" required className={input}>
                 <option value="mathematics">Mathematics</option>
-                {grade === "grade-10" && <option value="mathematical-literacy">Mathematical Literacy</option>}
+                {/^(?:ncv-level-[234]|grade-(?:10|11|12))$/.test(grade) && <option value="mathematical-literacy">Mathematical Literacy</option>}
               </select>
             </label>
             <label className="font-semibold">Reference language
@@ -267,7 +274,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
                 <option value="af">Afrikaans</option>
               </select>
             </label>
-            <p className="text-sm text-[#455775] sm:col-span-2">The tutor looks for related topics in verified books when available.</p>
+            <p className="text-sm text-[#455775] sm:col-span-2">Choose the exact grade or NC(V) level, subject and topic. The tutor uses only approved material from the matching private AWS S3 curriculum. A question or upload is optional.</p>
           </div>}
           {archive.some(item => item.kind === "source") && <label className="block font-semibold">Use work from my private library
             <select value={source?.id ?? ""} className={input} onChange={event => {
@@ -280,7 +287,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
                 <option value={item.id} key={item.id}>{item.topic} · {new Date(item.created_at).toLocaleDateString("en-ZA")}</option>)}
             </select>
           </label>}
-          <label className="block font-semibold">Question or instructions
+          <label className="block font-semibold">Question or instructions (optional)
             <textarea name="question" maxLength={1400} rows={4} className={input} placeholder="Example: On page 12, explain where I went wrong in question 4." />
           </label>
           <label className="block font-semibold">Upload handwritten work, a photo or a PDF
@@ -292,21 +299,20 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
             <label className="font-semibold">Last page<input type="number" name="page_to" min={1} max={2000} placeholder="Up to six pages" className={input} /></label>
           </div>}
           <p className="text-xs leading-5 text-[#455775]">Send only work you have permission to share. Cover names, learner numbers, and identifying details. Selected pages or the image are sent to an AI provider to answer the question.</p>
-          <button className={button} type="submit">Solve step by step</button>
+          <button className={button} type="submit">Teach or solve step by step</button>
         </fieldset>
       </form>
     </section>
     {canPractise && <MathActivityPanel videoRevision={videoRevision} savedCorrectionActivity={savedCorrectionActivity} onExplain={canNarrate ? (item, result) => {
       if (action.current) return;
       attempt.current = null; setCanRetry(false); setError(""); setVideo(null);
-      setGrade(item.track.startsWith("caps") ? "grade-" + item.level : "tvet");
+      setGrade(item.track.startsWith("ncv-") ? "ncv-level-" + item.level : /^(caps|ieb)-/.test(item.track) ? "grade-" + item.level : "tvet");
       setTopic(item.topic);
       setAnswer({ status: "solved", corrections: true, correctionActivityId: item.id, question: "Let’s clear up these mistakes",
         answer: "Try a new question on the same topic when you’re ready.", check: "Review the method before starting your next activity.",
-        steps: result.mistakes.map(mistake => ({
-          title: "Question " + mistake.number, explanation: mistake.steps.join(" "), board: "Correct answer: " + mistake.answer,
-          narration: "", latex: "",
-        })), solution_token: result.solution_token ?? undefined });
+        steps: result.mistakes.flatMap(mistake => [...mistake.steps.map((step, index) => ({
+          title: `Question ${mistake.number} — Step ${index + 1}`, explanation: step, board: step, narration: "", latex: "",
+        })), { title: `Question ${mistake.number} — Final answer`, explanation: String(mistake.answer), board: String(mistake.answer), narration: "", latex: "" }]), solution_token: result.solution_token ?? undefined });
     } : undefined} />}
     {notice && <p role="status" className="rounded-xl bg-[#eaf3ff] p-4 text-[#0b2347]">{notice}</p>}
     {error && <p role="alert" className="rounded-xl bg-[#fff1ee] p-4 text-[#812416]">{error}</p>}
@@ -315,21 +321,22 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
       <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">02 · Step-by-step solution</p>
       <h2 id="math-output" className="mt-2 text-2xl font-bold text-[#0b2347]">{answer.question}</h2>
       {answer.pages && <p className="mt-2 text-sm text-[#455775]">PDF pages {answer.pages[0]} to {answer.pages[1]} of {answer.pages[2]}.</p>}
-      <ol className="mt-5 space-y-3">{answer.steps?.map((step, index) => <li key={index} className="space-y-2 rounded-xl border border-[#dbe4f2] p-4">
-        <h3 className="font-bold text-[#0b2347]">{index + 1}. {step.title}</h3>
+      <ol className="mt-5 space-y-3">{answer.steps?.slice(visibleStep, visibleStep + 1).map((step, index) => <li key={visibleStep + index} className="space-y-2 rounded-xl border border-[#dbe4f2] p-4">
+        <h3 className="font-bold text-[#0b2347]">{visibleStep + index + 1}. {step.title}</h3>
         <p className="leading-7 text-[#344764]">{step.explanation}</p>
         <Formula latex={step.latex} />
       </li>)}</ol>
-      <div className="mt-4 space-y-2 rounded-xl bg-[#eaf6ee] p-4 text-[#173d2a]">
+      <div className="mt-3 flex flex-wrap items-center gap-3"><button type="button" className={button} disabled={visibleStep === 0} onClick={() => setVisibleStep(v => v - 1)}>Previous step</button><button type="button" className={button} disabled={visibleStep >= (answer.steps?.length ?? 0)} onClick={() => setVisibleStep(v => v + 1)}>{visibleStep + 1 === (answer.steps?.length ?? 0) ? "Show final answer" : "Next step"}</button></div>
+      {visibleStep >= (answer.steps?.length ?? 0) && <div className="mt-4 space-y-2 rounded-xl bg-[#eaf6ee] p-4 text-[#173d2a]">
         <h3 className="font-bold">Final answer</h3><p>{answer.answer}</p><Formula latex={answer.answer_latex} />
         <p><strong>Check:</strong> {answer.check}</p>
-      </div>
+      </div>}
       {references.length > 0 && <aside className="mt-4 rounded-xl border border-[#dbe4f2] p-4 text-sm" aria-label="Related textbook references">
         <p className="font-bold">Related textbook references</p>
-        <ul className="mt-2 space-y-1">{references.map(source => <li key={source.url}>
-          <a className="text-[#245aab] underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+        <ul className="mt-2 space-y-1">{references.map(source => <li key={source.id ?? source.url}>
+          {source.id ? <>{source.title} · {source.locator}<span className="block text-xs">{source.rights}</span></> : <a className="text-[#245aab] underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>}
         </li>)}</ul>
-        <p className="mt-2 text-[#455775]">Source editions by Siyavula, <a className="underline" href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noreferrer">CC BY 3.0</a>.</p>
+        <p className="mt-2 text-[#455775]">Approved academic material retrieved for this answer. Check the source and its stated usage rights.</p>
       </aside>}
       <p className="mt-3 text-sm text-[#455775]">AI can misread handwriting or make mathematical mistakes. Compare the question and check each step.</p>
       {canNarrate && answer.solution_token && <section aria-labelledby="math-video-title" className="mt-6 border-t border-[#dce4ef] pt-5">
