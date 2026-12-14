@@ -78,6 +78,19 @@ def preflight():
         require(head.get("ServerSideEncryption") in ("AES256","aws:kms","aws:kms:dsse"),"Textbook encryption missing")
     require(len(BOOKS)==80 and len(seen)>=28,"Student textbook catalogue changed")
     role_name=td["taskRoleArn"].rsplit("/",1)[-1]
+    cfn=boto3.client("cloudformation",region_name=REGION)
+    stack_name="amaris-staging-course-media"
+    stack=cfn.describe_stacks(StackName=stack_name)["Stacks"][0]
+    require(stack["StackStatus"] in ("CREATE_COMPLETE","UPDATE_COMPLETE"),"Course-media CloudFormation stack is not stable")
+    resources=cfn.describe_stack_resources(StackName=stack_name)["StackResources"]
+    physical={x["LogicalResourceId"]:x["PhysicalResourceId"] for x in resources}
+    require(physical.get("MediaBucket")==bucket,"Curriculum bucket is not owned by the expected staging CloudFormation stack")
+    require(physical.get("MediaTaskRole")==role_name,"ECS task role is not owned by the expected staging CloudFormation stack")
+    deployed_template=cfn.get_template(StackName=stack_name,TemplateStage="Original")["TemplateBody"]
+    print("CLOUDFORMATION_OWNER:",json.dumps({"stack":stack_name,"status":stack["StackStatus"],
+        "bucket_resource_matches":physical.get("MediaBucket")==bucket,
+        "task_role_resource_matches":physical.get("MediaTaskRole")==role_name,
+        "template_has_curriculum_read": "curriculum/v1/*" in json.dumps(deployed_template)},default=str),flush=True)
     role=iam.get_role(RoleName=role_name)["Role"]
     attached=iam.list_attached_role_policies(RoleName=role_name)["AttachedPolicies"]
     inline=iam.list_role_policies(RoleName=role_name)["PolicyNames"]
@@ -127,7 +140,8 @@ def preflight():
         decisions={x["EvalDecision"] for x in response["EvaluationResults"]}
         sim=",".join(sorted(decisions))
         print("IAM_SIMULATION_DETAIL:",json.dumps([{"decision":x["EvalDecision"],"missing_context":x.get("MissingContextValues"),
-            "matched":[{"source":m.get("SourcePolicyType"),"name":m.get("SourcePolicyId"),"sid":m.get("StartPosition",{}).get("Line")} for m in x.get("MatchedStatements",[])]} for x in response["EvaluationResults"]],default=str),flush=True)
+            "decision_details":x.get("EvalDecisionDetails"),"organizations":x.get("OrganizationsDecisionDetail"),
+            "boundary":x.get("PermissionsBoundaryDecisionDetail"),"matched":x.get("MatchedStatements",[])} for x in response["EvaluationResults"]],default=str),flush=True)
         require("explicitDeny" not in decisions,"ECS task role explicitly denied textbook reads after applying staging TLS/VPC context")
     except ClientError as exc:
         if exc.response["Error"]["Code"] not in ("AccessDenied","AccessDeniedException"):
