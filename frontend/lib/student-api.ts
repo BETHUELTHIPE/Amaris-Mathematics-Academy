@@ -442,3 +442,11 @@ export async function requestStudentMathTopic(path: string, method: "GET" | "POS
     body, cache: "no-store", signal: AbortSignal.timeout(90_000),
   });
 }
+
+
+export async function requestExamPreparations(query: string, token: string) {
+  return fetchPrivateUpstream(cmsBaseUrl() + "/student/exam-preparations/?" + query, {
+    method: "GET", headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+    cache: "no-store", signal: AbortSignal.timeout(45_000),
+  });
+}
