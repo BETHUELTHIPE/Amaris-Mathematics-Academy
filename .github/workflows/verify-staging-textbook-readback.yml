@@ -299,10 +299,18 @@ jobs:
               record = inventory[host["ec2InstanceId"]]
               tags = {tag["Key"]: tag["Value"] for tag in record.get("Tags", [])}
               free = {resource["name"]: resource.get("integerValue", 0) for resource in host["remainingResources"]}
-              if (tags.get("AmarisTemporaryRelease") == "my-library-blue-green-r7g-20261214"
-                  and record["InstanceType"] == "r7g.large" and host["agentConnected"]
-                  and host["runningTasksCount"] == host["pendingTasksCount"] == 0
-                  and free.get("MEMORY", 0) >= 12352 and free.get("CPU", 0) >= 416):
+              if tags.get("AmarisTemporaryRelease") != "my-library-blue-green-r7g-20261214":
+                  continue
+              arns = ecs.list_tasks(cluster=cluster, containerInstance=host["containerInstanceArn"],
+                                    desiredStatus="RUNNING")["taskArns"]
+              tasks = ecs.describe_tasks(cluster=cluster, tasks=arns)["tasks"] if arns else []
+              groups = sorted(task["group"] for task in tasks)
+              memory = free.get("MEMORY", 0)
+              cpu = free.get("CPU", 0)
+              print(f"LIBRARY_RESERVED_HOST running={host['runningTasksCount']} pending={host['pendingTasksCount']} "
+                    f"free_mib={memory} free_cpu={cpu} tasks={groups}")
+              if (record["InstanceType"] == "r7g.large" and host["agentConnected"]
+                  and host["status"] == "ACTIVE" and memory >= 12352 and cpu >= 416):
                   count += 1
           print(f"LIBRARY_ROLLOUT_EXISTING_HOSTS_READY={count}")
 
