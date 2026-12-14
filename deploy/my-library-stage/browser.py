@@ -74,16 +74,25 @@ def modify_fixture(user_id, tag, action):
     ecs = boto3.client("ecs", region_name=REGION)
     ssm = boto3.client("ssm", region_name=REGION)
     service, = ecs.describe_services(cluster=CLUSTER, services=[SERVICE])["services"]
+    history = ecs.list_service_deployments(cluster=CLUSTER, service=SERVICE, maxResults=1)["serviceDeployments"]
+    if len(history) != 1 or history[0]["status"] != "SUCCESSFUL":
+        raise RuntimeError("ECS has not completed the native staging release")
     arns = ecs.list_tasks(cluster=CLUSTER, serviceName=SERVICE, desiredStatus="RUNNING")["taskArns"]
     replicas = ecs.describe_tasks(cluster=CLUSTER, tasks=arns)["tasks"]
     tasks = [row for row in replicas if row["taskDefinitionArn"] == service["taskDefinition"] and row["healthStatus"] == "HEALTHY"]
-    if len(tasks) != 2:
+    if len(replicas) != 2 or len(tasks) != 2:
         raise RuntimeError("The paid fixture requires two healthy sole-revision staging replicas")
+    expected = {
+        "backend": os.environ["EXPECTED_LIBRARY_BACKEND_DIGEST"],
+        "frontend": os.environ["EXPECTED_LIBRARY_FRONTEND_DIGEST"],
+    }
+    for task in tasks:
+        image_digests = {row["name"]: row["imageDigest"] for row in task["containers"]}
+        if any(not re.fullmatch(r"sha256:[a-f0-9]{64}", digest) or image_digests.get(name) != digest
+               for name, digest in expected.items()):
+            raise RuntimeError("The verified Library candidate is not on both staging replicas")
     target = tasks[0]
     backend, = [row for row in target["containers"] if row["name"] == "backend"]
-    candidate = os.environ["EXPECTED_LIBRARY_BACKEND_DIGEST"]
-    if not re.fullmatch(r"sha256:[a-f0-9]{64}", candidate) or backend["imageDigest"] != candidate:
-        raise RuntimeError("The verified Library image is not the active staging backend")
     runtime = backend["runtimeId"]
     if not re.fullmatch(r"[0-9a-f]{64}", runtime):
         raise RuntimeError("Unexpected staging backend identifier")
