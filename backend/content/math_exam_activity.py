@@ -70,7 +70,7 @@ def load_pairs(client, track, level, topic):
             valid_paper = (type(paper_number) is int and paper_number in (1, 2)) or (
                 track.startswith("ncv-") and level in ("3", "4") and paper_number in ("X", "Y")
             )
-            if (pair["sitting"] not in ("main", "supplementary") or not valid_paper
+            if (pair["sitting"] not in ("main", "supplementary", "november", "oct-nov", "may-june", "may", "june", "feb-march", "february", "march", "april", "other") or not valid_paper
                     or not isinstance(pair["question_number"], str)
                     or not re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,2}){0,3}", pair["question_number"])
                     or identity in identities):
