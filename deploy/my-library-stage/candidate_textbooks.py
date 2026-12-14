@@ -1,7 +1,7 @@
 """Check the actual staged Django/S3 download path with an isolated paid fixture."""
 
 import hashlib
-import os
+import re
 from decimal import Decimal
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import django
 
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+inherit_staging_gunicorn()
 django.setup()
 
 from django.db import transaction
@@ -22,6 +22,8 @@ from rest_framework.test import APIClient
 from content.authentication import SupabaseStudentPrincipal
 from content.models import Course, CourseCategory, Enrollment, Payment, StudentRecord
 from content.student_textbook_views import BY_ID
+
+phase = "frontend"
 
 
 def get_pdf(location, metadata):
@@ -65,6 +67,8 @@ def frontend_anonymous():
 
 @override_settings(ALLOWED_HOSTS=["testserver"])
 def check_paid_fixture():
+    global phase
+    phase = "anonymous_routes"
     sample = "caps-caps-mathematics-10-en-learner-pdf"
     catalog = reverse("student-textbooks")
     download = reverse("student-textbook-file", kwargs={"book_id": sample}) + "?mode=download"
@@ -74,12 +78,13 @@ def check_paid_fixture():
             raise RuntimeError("A private textbook URL did not deny anonymous access")
 
     tag = uuid4().hex
+    phase = "create_private_paid_fixture"
     with transaction.atomic():
         student = StudentRecord.objects.create(
             supabase_user_id=uuid4(), email=f"library-release-{tag}@example.test",
             first_name="Library", last_name="Staging Fixture",
         )
-        category = CourseCategory.objects.create(name="Private QA", slug="library-qa-" + tag)
+        category = CourseCategory.objects.create(name="Private QA " + tag, slug="library-qa-" + tag)
         course = Course.objects.create(
             category=category, title="Private QA", slug="library-qa-" + tag,
             short_description="Rollback-only fixture", description="Staging release QA",
@@ -98,21 +103,26 @@ def check_paid_fixture():
                 student=student, supabase_user_id=str(student.supabase_user_id), email=student.email,
             ),
         )
+        phase = "private_paid_order"
         orders = client.get(reverse("student-orders"), secure=True)
         if orders.status_code != 200 or not any(
             row.get("reference") == "LIBRARY-QA-" + tag for row in orders.data
         ):
             raise RuntimeError("The private QA payment was not visible to its own student")
+        phase = "textbook_catalogue"
         listing = client.get(catalog, secure=True)
         if listing.status_code != 200 or len(listing.data["books"]) != 80:
             raise RuntimeError("The paid fixture did not receive the staged textbook catalogue")
         if any("key" in book or "sha256" in book for book in listing.data["books"]):
             raise RuntimeError("Private textbook storage metadata was disclosed")
+        phase = "signed_textbook_redirect"
         response = client.get(download, secure=True)
         if response.status_code != 302 or "no-store" not in response.headers.get("Cache-Control", ""):
             raise RuntimeError("The paid fixture did not receive a private textbook redirect")
+        phase = "signed_pdf_bytes"
         get_pdf(response.headers["Location"], BY_ID[sample])
 
+        phase = "number_patterns_search"
         resources = client.get(reverse("student-library"), {"q": "Number Patterns"}, secure=True)
         if resources.status_code != 200:
             raise RuntimeError("The Library resource search failed for the paid fixture")
@@ -126,4 +136,7 @@ try:
     check_paid_fixture()
 except Exception as error:
     # Request exceptions can contain temporary signed URLs. Only the error class is safe for release logs.
-    raise SystemExit(f"Candidate Library verification failed ({type(error).__name__})") from None
+    cause = error.__cause__
+    state = getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)
+    code = f" SQLSTATE={state}" if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state) else ""
+    raise SystemExit(f"Candidate Library verification failed phase={phase} error={type(error).__name__}{code}") from None
