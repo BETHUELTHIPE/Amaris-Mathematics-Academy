@@ -19,6 +19,7 @@ ROLLBACK_TAGS = {
 }
 ORIGINS = ("https://51.20.206.175", "https://16.171.164.5")
 PROBE = Path(__file__).with_name("candidate_textbooks.py")
+ENV_PROBE = Path(__file__).with_name("staging_runtime_env.py")
 PENDING = {"PENDING", "IN_PROGRESS", "ROLLBACK_REQUESTED", "ROLLBACK_IN_PROGRESS"}
 
 
@@ -80,7 +81,7 @@ def candidate_probe(ecs, ssm, row, deadline):
     )["containerInstances"]
     require(host["agentConnected"], "Candidate host is disconnected")
     instance = host["ec2InstanceId"]
-    source = PROBE.read_text()
+    source = ENV_PROBE.read_text() + "\n" + PROBE.read_text()
     command = f"timeout --kill-after=2 85 docker exec -i {container} python - <<'LIBRARY_PROBE'\n{source}\nLIBRARY_PROBE"
     request = ssm.send_command(
         InstanceIds=[instance], DocumentName="AWS-RunShellScript", TimeoutSeconds=90,
@@ -102,8 +103,10 @@ def candidate_probe(ecs, ssm, row, deadline):
         output = invocation.get("StandardOutputContent", "").splitlines()
         if result != "Success" or "STAGING_PAID_FIXTURE_TEXTBOOK_DOWNLOAD_SHA256_VERIFIED" not in output:
             lines = invocation.get("StandardErrorContent", "").splitlines()
-            diagnosis = next((line for line in lines
-                              if re.fullmatch(r"Candidate Library verification failed \([A-Za-z0-9_]+\)", line)), "")
+            diagnosis = next((line for line in lines if re.fullmatch(
+                r"Candidate Library verification failed phase=[a-z_]+ error=[A-Za-z0-9_]+(?: SQLSTATE=[0-9A-Z]{5})?",
+                line,
+            )), "")
             raise RuntimeError(f"The private Library candidate check failed ({result}) {diagnosis}")
         for line in output:
             if re.fullmatch(r"STAGING_PUBLISHED_NUMBER_PATTERNS_MATCHES=[0-9]+", line):
