@@ -68,3 +68,7 @@ jobs:
           [[ "$group" == *staging* && "$group" != *production* ]]
           aws logs describe-log-streams --log-group-name "$group" --log-stream-name-prefix amaris-staging-school-s3-canary \
             --query 'length(logStreams)' --output text | awk '{print "CANARY_STREAM_COUNT=" $1}'
+          prefix="$(aws ecs describe-task-definition --task-definition "$taskdef" --query 'taskDefinition.containerDefinitions[?name==`backend`].logConfiguration.options."awslogs-stream-prefix" | [0]' --output text)"
+          [[ -n "$prefix" && "$prefix" != None && "$prefix" != */* ]]
+          aws logs get-log-events --log-group-name "$group" --log-stream-name "$prefix/backend/13352ea524904b54b15146eb5392db27" \
+            --output json | jq -r '[.events[].message | select(test("^STOCKHOLM_SCHOOL_WORKER_(FAILED_[A-Za-z0-9_]+|BROKER_VERIFIED)$"))] | unique[]'
