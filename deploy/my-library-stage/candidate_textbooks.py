@@ -1,6 +1,7 @@
 """Check the actual staged Django/S3 download path with an isolated paid fixture."""
 
 import hashlib
+import os
 import re
 from decimal import Decimal
 from urllib.error import HTTPError
@@ -30,11 +31,14 @@ phase = "frontend"
 
 
 def get_pdf(location, metadata):
+    global phase
+    phase = "signed_pdf_host"
     host = urlsplit(location)
+    bucket = os.environ["AMARIS_MATH_CURRICULUM_BUCKET"]
+    bucket_endpoints = {f"{bucket}.s3.amazonaws.com", f"{bucket}.s3.eu-north-1.amazonaws.com"}
     if (
         host.scheme != "https"
-        or host.hostname is None
-        or not host.hostname.endswith(".s3.eu-north-1.amazonaws.com")
+        or host.hostname not in bucket_endpoints
         or host.username
         or host.password
         or host.port
@@ -42,9 +46,12 @@ def get_pdf(location, metadata):
         raise RuntimeError("Unexpected textbook download host")
     digest = hashlib.sha256()
     length = 0
+    phase = "signed_pdf_headers"
     with urlopen(location, timeout=16) as response:
-        if response.status != 200 or response.headers.get_content_type() != "application/pdf":
+        if (urlsplit(response.url).hostname not in bucket_endpoints or response.status != 200
+                or response.headers.get_content_type() != "application/pdf"):
             raise RuntimeError("The signed textbook did not return a PDF")
+        phase = "signed_pdf_bytes"
         if response.read(5) != b"%PDF-":
             raise RuntimeError("The signed textbook has an invalid PDF header")
         length = 5
