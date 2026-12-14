@@ -1,9 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Private KMS-encrypted storage for the Amaris ECS staging school pilot (eu-north-1 only).
-Parameters:
-  StagingConsumerRoleArn:
-    Type: String
-    AllowedPattern: 'arn:aws:iam::110156539003:role/amaris-staging-school-pilot-runtime'
 Rules:
   StockholmOnly:
     Assertions:
@@ -14,6 +10,28 @@ Rules:
       - Assert: !Equals [!Ref AWS::AccountId, '110156539003']
         AssertDescription: Use the established Amaris staging account.
 Resources:
+  RuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: amaris-staging-school-pilot-runtime
+      Description: School upload access for Stockholm staging ECS tasks only.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:*
+      Tags:
+        - Key: Environment
+          Value: staging
+        - Key: Feature
+          Value: school-pilot
   Key:
     Type: AWS::KMS::Key
     DeletionPolicy: Retain
@@ -33,7 +51,7 @@ Resources:
           - Sid: PermitOnlyStagingSchoolRuntimeS3Keys
             Effect: Allow
             Principal:
-              AWS: !Ref StagingConsumerRoleArn
+              AWS: !GetAtt RuntimeRole.Arn
             Action: [kms:Decrypt, kms:GenerateDataKey]
             Resource: '*'
             Condition:
@@ -94,7 +112,7 @@ Resources:
           - Sid: AllowOnlyPilotRuntimeObjectMethods
             Effect: Allow
             Principal:
-              AWS: !Ref StagingConsumerRoleArn
+              AWS: !GetAtt RuntimeRole.Arn
             Action: [s3:GetObject, s3:PutObject]
             Resource: !Sub '${Bucket.Arn}/school-uploads/schools/*'
 Outputs:
@@ -102,3 +120,5 @@ Outputs:
     Value: !Ref Bucket
   KeyArn:
     Value: !GetAtt Key.Arn
+  RuntimeRoleArn:
+    Value: !GetAtt RuntimeRole.Arn
