@@ -1,4 +1,4 @@
-name: My Library ECS deployment preflight (policy diagnosis)
+name: My Library ECS deployment preflight (CloudFormation policy ownership)
 on:
   push:
     branches: [ops/my-library-ecs-staging-20261214]
