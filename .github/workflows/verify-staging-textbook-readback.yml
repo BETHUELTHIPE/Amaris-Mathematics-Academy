@@ -159,6 +159,9 @@ jobs:
               "print('RUNTIME_TASK_ROLE_CONFIRMED')",
               "try:",
               f"    client = boto3.client('s3', region_name={region!r})",
+              f"    metadata = client.head_object(Bucket={bucket!r}, Key={sample['key']!r}, ExpectedBucketOwner={account!r}, ChecksumMode='ENABLED')",
+              f"    if metadata.get('ChecksumSHA256') != {base64Marker()}:",
+              "        raise SystemExit('RUNTIME_TEXTBOOK_HEAD=checksum_mismatch')",
               f"    response = client.get_object(Bucket={bucket!r}, Key={sample['key']!r}, ExpectedBucketOwner={account!r}, Range='bytes=0-4')",
               "    content = response['Body']",
               "    try:",
@@ -169,6 +172,7 @@ jobs:
               "except ClientError as error:",
               "    print('RUNTIME_TEXTBOOK_GET=' + error.response['Error']['Code'])",
           ]
+          confirmed_replicas = 0
           for index, row in enumerate(replicas, start=1):
               backend, = [item for item in row["containers"] if item["name"] == "backend"]
               container = backend["runtimeId"]
@@ -203,7 +207,12 @@ jobs:
                       if invocation["Status"] in {"Pending", "InProgress", "Delayed"}:
                           continue
                       print(f"REPLICA_{index}_RUNTIME_PROBE={invocation['Status']}")
-                      for line in invocation.get("StandardOutputContent", "").splitlines():
+                      output = invocation.get("StandardOutputContent", "").splitlines()
+                      if invocation["Status"] == "Success" and {
+                          "RUNTIME_TASK_ROLE_CONFIRMED", "RUNTIME_TEXTBOOK_GET=pass"
+                      }.issubset(output):
+                          confirmed_replicas += 1
+                      for line in output:
                           if re.fullmatch(r"(BACKEND_BASE_CACHE=[a-z]+|RUNTIME_TASK_ROLE_CONFIRMED|RUNTIME_TEXTBOOK_GET=[a-zA-Z0-9_]+)", line):
                               print(f"REPLICA_{index}_{line}")
                       break
@@ -238,6 +247,9 @@ jobs:
           decision = result["EvalDecision"]
           org_allows = result.get("OrganizationsDecisionDetail", {}).get("AllowedByOrganizations")
           print(f"ECS_ROLE_SIMULATION={decision} ORGANIZATION_ALLOWED={org_allows}")
+          if confirmed_replicas != 2:
+              raise SystemExit("The live textbook probe did not pass on both staging ECS replicas")
+          print("ECS_AUTHENTICATED_S3_RUNTIME=pass")
           if decision != "allowed" or org_allows is False:
-              raise SystemExit("The staging ECS role failed the textbook permission simulation")
+              print("The IAM simulation differs from the direct staging textbook requests")
           PY
