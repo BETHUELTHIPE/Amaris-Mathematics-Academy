@@ -16,6 +16,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from . import tutor_textbook_archive
 from .authentication import SupabaseStudentAuthentication
 from .library_models import LibraryResource, validate_library_file
 from .tutor_views import SupabaseTutorAuthentication
@@ -84,6 +85,21 @@ class LibraryListResponseSerializer(serializers.Serializer):
     count = serializers.IntegerField()
     page = serializers.IntegerField()
     page_size = serializers.IntegerField()
+
+
+class TutorArchiveBookSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    title = serializers.CharField()
+    grade = serializers.IntegerField()
+    language = serializers.CharField()
+    format = serializers.CharField()
+    license = serializers.CharField()
+    license_url = serializers.URLField()
+    bytes = serializers.IntegerField()
+
+
+class TutorLibraryListResponseSerializer(LibraryListResponseSerializer):
+    archive_textbooks = TutorArchiveBookSerializer(many=True)
 
 
 class LibraryPublicationSerializer(serializers.Serializer):
@@ -194,6 +210,12 @@ class TutorLibraryMixin:
 class TutorLibraryView(TutorLibraryMixin, LibraryListView):
     parser_classes = (MultiPartParser, FormParser)
 
+    @extend_schema(responses=TutorLibraryListResponseSerializer)
+    def get(self, request):
+        response = super().get(request)
+        response.data["archive_textbooks"] = tutor_textbook_archive.summaries()
+        return response
+
     @extend_schema(request=LibraryWriteSerializer, responses={201: LibraryReadSerializer})
     def post(self, request):
         serializer = LibraryWriteSerializer(data=request.data)
@@ -207,7 +229,18 @@ class TutorLibraryView(TutorLibraryMixin, LibraryListView):
 
 
 class TutorLibraryDownloadView(TutorLibraryMixin, LibraryDownloadView):
-    pass
+    def get(self, request, resource_id):
+        book = tutor_textbook_archive.books().get(resource_id) if tutor_textbook_archive.enabled() else None
+        if book is None:
+            return super().get(request, resource_id)
+        inline = request.query_params.get("view") == "inline"
+        if inline and book["format"] != "pdf":
+            raise ValidationError({"detail": "Download this EPUB to open it with an ebook reader."})
+        try:
+            url = tutor_textbook_archive.signed_book_url(book, inline=inline)
+        except (OSError, ValueError, BotoCoreError, ClientError) as exc:
+            raise LibraryStorageUnavailable from exc
+        return HttpResponseRedirect(url)
 
 
 class TutorLibraryUpdateView(TutorLibraryMixin, PrivateLibraryView):

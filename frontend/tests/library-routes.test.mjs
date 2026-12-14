@@ -43,6 +43,7 @@ const download = await vite.ssrLoadModule("/app/api/library/[id]/download/route.
 const { boundedBody } = await vite.ssrLoadModule("/lib/library-http.ts");
 const { LibraryShelf } = await vite.ssrLoadModule("/components/library/library-shelf.tsx");
 const { OfficialLibrarySources } = await vite.ssrLoadModule("/components/library/official-library-sources.tsx");
+const { TutorTextbookArchive } = await vite.ssrLoadModule("/components/library/tutor-textbook-archive.tsx");
 const { LibraryUpload } = await vite.ssrLoadModule("/components/library/library-controls.tsx");
 const id = "b692f777-c486-4543-8d31-0d9b693e1e4a";
 const context = { params: Promise.resolve({ id }) };
@@ -206,4 +207,20 @@ test("official resources are explicitly external and offer both question paper a
   assert.match(html, /Open question paper/);
   assert.match(html, /Open memorandum/);
   assert.match(html, /rel="noreferrer"/);
+});
+
+test("the Tutor textbook section groups labelled editions and renders authenticated actions", () => {
+  const book = { id, title: "Mathematics Grade 10", grade: 10, language: "en", format: "pdf",
+    license: "CC-BY-ND-3.0", license_url: "https://creativecommons.org/licenses/by-nd/3.0/", bytes: 1024 };
+  const html = renderToStaticMarkup(createElement(TutorTextbookArchive, { books: [
+    book, { ...book, id: "b692f777-c486-4543-8d31-0d9b693e1e4b", grade: 12, format: "epub" },
+  ] }));
+  assert.match(html, /Siyavula textbooks/);
+  assert.match(html, /Grade 10/);
+  assert.match(html, /Grade 12/);
+  assert.match(html, /role=tutor&amp;view=inline/);
+  assert.equal((html.match(/view=inline/g) ?? []).length, 1);
+  assert.match(html, /EPUB/);
+  assert.doesNotMatch(html, /amazonaws\.com/);
+  assert.equal(renderToStaticMarkup(createElement(TutorTextbookArchive, { books: [] })), "");
 });

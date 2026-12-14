@@ -11,7 +11,14 @@ export type LibraryResource = {
   subject: string; level: string; original_name: string; size_bytes: number;
   content_type: string; is_published: boolean; created_at: string; can_manage: boolean;
 };
-export type LibraryPage = { results: LibraryResource[]; count: number; page: number; page_size: number };
+export type ArchivedTutorTextbook = {
+  id: string; title: string; grade: number; language: "en" | "af"; format: "pdf" | "epub";
+  license: string; license_url: string; bytes: number;
+};
+export type LibraryPage = {
+  results: LibraryResource[]; count: number; page: number; page_size: number;
+  archive_textbooks?: ArchivedTutorTextbook[];
+};
 export class LibraryError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
