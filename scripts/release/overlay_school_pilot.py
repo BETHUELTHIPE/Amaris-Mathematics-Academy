@@ -15,8 +15,13 @@ def insert_once(text, anchor, body):
 
 old = SETTINGS.read_text()
 routes = URLS.read_text()
-if MARKER in old or "school_portal.urls" in routes:
-    raise ValueError("The pinned backend already contains school-portal wiring; do not overlay twice.")
+rehearsed = MARKER in old
+if rehearsed != ('include("school_portal.urls")' in routes):
+    raise ValueError("School settings and URL wiring do not agree.")
+if rehearsed:
+    if old.count(MARKER) != 1:
+        raise ValueError("Cannot refresh a duplicate pilot marker.")
+    old = old.split(MARKER, 1)[0].rstrip() + "\n"
 packages = (
     "django.contrib.postgres",
     "django_otp",
@@ -40,7 +45,8 @@ extension = extension.replace(auth, '''AUTHENTICATION_BACKENDS = [
     *globals().get("AUTHENTICATION_BACKENDS", ["django.contrib.auth.backends.ModelBackend"]),
     "school_portal.learner_auth.SchoolLearnerBackend",
 ]''')
-routes = insert_once(routes, 'path("admin/", admin.site.urls),',
-                     '\n    path("schools/", include("school_portal.urls")),')
+if not rehearsed:
+    routes = insert_once(routes, 'path("admin/", admin.site.urls),',
+                         '\n    path("schools/", include("school_portal.urls")),')
 SETTINGS.write_text(settings + "\n\n" + extension)
 URLS.write_text(routes)

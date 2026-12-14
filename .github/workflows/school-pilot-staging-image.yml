@@ -31,7 +31,8 @@ jobs:
       AWS_REGION: eu-north-1
       AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
       REGISTRY: 110156539003.dkr.ecr.eu-north-1.amazonaws.com
-      EXPECTED_BASE_DIGEST: sha256:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd
+      EXPECTED_ACTIVE_DIGEST: sha256:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd
+      VERIFIED_SCHOOL_BASE: sha256:0344b81f2838ae43b00f8b8c974830c15c6ad83cfc231707ecb0091c653874c6
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -79,13 +80,15 @@ jobs:
             echo 'PILOT_ROLE=unverified'
           fi
           rm -f bucket_presence.err role_presence.err
-      - name: Build from current immutable staging source only
+      - name: Build from the verified digest of the existing school candidate
         run: |
           set -euo pipefail
           cluster=amaris-ecs-staging
           td="$(aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
           base="$(aws ecs describe-task-definition --task-definition "$td" --query 'taskDefinition.containerDefinitions[?name==`backend`].image | [0]' --output text)"
-          [[ "$base" == "$REGISTRY/"*"@$EXPECTED_BASE_DIGEST" ]]
+          [[ "$base" == "$REGISTRY/amaris-staging-frontend@$EXPECTED_ACTIVE_DIGEST" ]]
+          aws ecr describe-images --repository-name amaris-staging-frontend --image-ids imageDigest="$VERIFIED_SCHOOL_BASE" --query 'imageDetails[0].imageDigest' --output text | grep -Fx "$VERIFIED_SCHOOL_BASE"
+          base="$REGISTRY/amaris-staging-frontend@$VERIFIED_SCHOOL_BASE"
           trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
           aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
           docker build --pull -f deploy/ecs/Dockerfile.school-staging-candidate --build-arg "STAGING_BASE=$base" -t school-staging:verified .
@@ -99,6 +102,7 @@ jobs:
             -e DATABASE_URL=postgresql://school_stage_qa:disposable-fixture-only@127.0.0.1:5432/isolated_school_rehearsal \
             school-staging:verified -ec '
               test "$(id -u)" -ne 0
+              python manage.py shell -c "import django; assert django.get_version() == \"5.2.20\""
               python manage.py check
               python manage.py migrate --noinput --verbosity 0
               python manage.py collectstatic --noinput --verbosity 0
@@ -122,3 +126,4 @@ jobs:
           aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
           docker tag school-staging:verified "$REGISTRY/amaris-staging-frontend:$tag"
           docker push "$REGISTRY/amaris-staging-frontend:$tag"
+          aws ecr describe-images --repository-name amaris-staging-frontend --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text
