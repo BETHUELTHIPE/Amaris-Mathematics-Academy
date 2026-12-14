@@ -56,6 +56,69 @@ def broker(ca):
     })))
 
 
+
+def remove_synthetic_excel_fixture(school_id, tag):
+    """Delete only verified synthetic rows; PostgreSQL still enforces all real FKs."""
+    import re
+    from django.contrib.auth import get_user_model
+    from django.db import connection, transaction
+    from school_portal.models import Institution, LearnerEnrollment, SchoolMember, UploadJob
+
+    assert re.fullmatch(r"canary-[0-9a-f]{32}", tag)
+    email = tag + "@example.test"
+    with transaction.atomic():
+        school = Institution.objects.select_for_update().get(
+            pk=school_id, identifier=tag, name="Synthetic school worker check",
+            admin_email=email, address="Synthetic address", admin_name="Synthetic office",
+            admin_cell="+27000000000", primary_claimant__isnull=True,
+        )
+        member = SchoolMember.objects.get(school=school, email=email, user__username=tag, user__email=email)
+        user = get_user_model().objects.get(pk=member.user_id, username=tag, email=email)
+        assert not user.has_usable_password() and not user.is_superuser and not user.is_staff
+        assert SchoolMember.objects.filter(school=school).count() == 1
+        jobs = list(UploadJob.objects.filter(school=school))
+        assert len(jobs) <= 1 and all(
+            j.uploaded_by_id == user.pk and j.original_filename == "synthetic.xlsx"
+            and j.status in (UploadJob.Status.SUCCEEDED, UploadJob.Status.FAILED, UploadJob.Status.PREVIEW)
+            for j in jobs
+        )
+        learners = list(LearnerEnrollment.objects.filter(school=school))
+        assert len(learners) <= 1 and all(
+            learner.learner_email == "learner-" + email and learner.account_id is None
+            and learner.first_name == "Synthetic" and learner.last_name == "Learner"
+            and any(job.pk == learner.upload_id for job in jobs)
+            for learner in learners
+        )
+        # Django's Collector introspects unrelated relationship tables that might not be
+        # migrated on this staged image. Each delete below is by a locked, checked fixture ID.
+        with connection.cursor() as cursor:
+            for row in [*learners, *jobs, member, school, user]:
+                table = connection.ops.quote_name(row._meta.db_table)
+                pk = connection.ops.quote_name(row._meta.pk.column)
+                cursor.execute(f"DELETE FROM {table} WHERE {pk} = %s", (row.pk,))
+                assert cursor.rowcount == 1
+
+def remove_previous_excel_fixtures():
+    from datetime import datetime
+    from django.db.models import Q
+    from school_portal.models import Institution
+
+    windows = Q()
+    for start, end in (
+        ("2026-12-14T09:53:26+00:00", "2026-12-14T09:54:15+00:00"),
+        ("2026-12-14T09:56:15+00:00", "2026-12-14T09:57:03+00:00"),
+    ):
+        windows |= Q(created_at__gte=datetime.fromisoformat(start), created_at__lt=datetime.fromisoformat(end))
+    owned = list(Institution.objects.filter(
+        windows, name="Synthetic school worker check", identifier__startswith="canary-",
+        admin_email__endswith="@example.test", address="Synthetic address", admin_name="Synthetic office",
+        admin_cell="+27000000000", primary_claimant__isnull=True,
+    ).values_list("pk", "identifier")[:3])
+    assert len(owned) <= 2
+    for school_id, tag in owned:
+        remove_synthetic_excel_fixture(school_id, tag)
+    print(f"SCHOOL_PREVIOUS_SYNTHETIC_DATABASE_RECORDS_REMOVED={len(owned)}", flush=True)
+
 def check_live_upload(app):
     import hashlib
     import io
@@ -72,6 +135,8 @@ def check_live_upload(app):
     from school_portal.uploads import confirm, intake, require_access, upload_storage
     from school_portal.validation import COLUMNS
 
+    print("SCHOOL_SMOKE_STEP_PRIOR_CLEANUP", flush=True)
+    remove_previous_excel_fixtures()
     tag = "canary-" + uuid.uuid4().hex
     email = tag + "@example.test"
     now = timezone.now()
@@ -126,13 +191,7 @@ def check_live_upload(app):
                 print("SCHOOL_SYNTHETIC_JOB_STILL_PENDING_NOT_DELETED", flush=True)
         if school is not None and user is not None and (job is None or job.status not in (UploadJob.Status.PROCESSING, UploadJob.Status.QUEUED)):
             print("SCHOOL_SMOKE_STEP_CLEANUP", flush=True)
-            with transaction.atomic():
-                if job is not None:
-                    LearnerEnrollment.objects.filter(upload=job, school=school, learner_email="learner-" + email).delete()
-                    UploadJob.objects.filter(pk=job.pk, school=school, uploaded_by=user).delete()
-                SchoolMember.objects.filter(school=school, user=user, email=email).delete()
-                Institution.objects.filter(pk=school.pk, identifier=tag, admin_email=email).delete()
-                get_user_model().objects.filter(pk=user.pk, email=email).delete()
+            remove_synthetic_excel_fixture(school.pk, tag)
             print("SCHOOL_SYNTHETIC_DATABASE_RECORDS_REMOVED", flush=True)
 
 def main(mode):
