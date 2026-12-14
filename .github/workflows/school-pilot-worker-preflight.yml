@@ -1,0 +1,61 @@
+name: Inspect the existing ECS school-upload worker prerequisites
+on:
+  pull_request:
+    paths:
+      - .github/workflows/school-pilot-worker-preflight.yml
+permissions:
+  contents: read
+concurrency:
+  group: amaris-school-pilot-worker-preflight
+  cancel-in-progress: false
+jobs:
+  read-only:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 609 && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect staging placement and credential reference names only
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          test "$AWS_REGION" = eu-north-1
+          cluster=amaris-ecs-staging
+          echo "Staging service names and active counts:"
+          aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless amaris-staging-ecs-singleton-jobs --query 'services[].{name:serviceName,running:runningCount,pending:pendingCount,deployment:deploymentController.type}' --output json
+          web="$(aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          [[ "$web" == *"task-definition/amaris-staging-"* ]]
+          aws ecs describe-task-definition --task-definition "$web" --query 'taskDefinition.containerDefinitions[?name==`backend`].{name:name,environmentNames:environment[].name,secretNames:secrets[].name,logDriver:logConfiguration.logDriver}' --output json
+          worker="$(aws ecs describe-services --cluster "$cluster" --services amaris-staging-ecs-singleton-jobs --query 'services[0].taskDefinition' --output text)"
+          if [[ "$worker" == *"task-definition/amaris-staging-"* ]]; then
+            aws ecs describe-task-definition --task-definition "$worker" --query 'taskDefinition.containerDefinitions[].{name:name,environmentNames:environment[].name,secretNames:secrets[].name,logDriver:logConfiguration.logDriver}' --output json
+          fi
+          mapfile -t hosts < <(aws ecs list-container-instances --cluster "$cluster" --status ACTIVE --query containerInstanceArns --output json | jq -r '.[]')
+          if (("${#hosts[@]}")); then
+            aws ecs describe-container-instances --cluster "$cluster" --container-instances "${hosts[@]}" --output json |
+              jq '[.containerInstances[] | select(.agentConnected) | {runningTasksCount, remaining: [.remainingResources[] | select(.name=="CPU" or .name=="MEMORY") | {name,value:.integerValue}]}]'
+          fi
+          echo NO_BACKEND_CREDENTIAL_VALUES_OR_CHANGES
