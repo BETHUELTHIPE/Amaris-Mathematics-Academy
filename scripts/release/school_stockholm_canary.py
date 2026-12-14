@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import time
+from pathlib import Path
 
 ACCOUNT = "110156539003"
 REGION = "eu-north-1"
@@ -270,12 +271,15 @@ def main():
     mode = os.getenv("SCHOOL_CANARY_MODE")
     broker_mode = mode == "broker"
     db_mode = mode == "db"
+    migrate_mode = mode == "migrate"
     marker = "STOCKHOLM_SCHOOL_WORKER_BROKER_VERIFIED" if broker_mode else "STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED"
     if db_mode:
         marker = "SCHOOL_STAGING_DATABASE_TLS_AND_READONLY_VERIFIED"
+    if migrate_mode:
+        marker = "SCHOOL_STAGING_MIGRATIONS_APPLIED"
     injected = []
-    if broker_mode or db_mode:
-        wanted = {"AMARIS_RUNTIME_ENV"} if db_mode else {"AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
+    if broker_mode or db_mode or migrate_mode:
+        wanted = {"AMARIS_RUNTIME_ENV"} if (db_mode or migrate_mode) else {"AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
         injected = [s for s in backend.get("secrets", []) if s["name"] in wanted]
         assert {s["name"] for s in injected} == wanted
         assert all(
@@ -284,6 +288,11 @@ def main():
             and "production" not in s["valueFrom"].lower()
             for s in injected
         ), "Only explicitly staged references may be injected"
+    command = ["manage.py", "shell", "-c", DB_CHECK if db_mode else BROKER_CHECK if broker_mode else CHECK]
+    if migrate_mode:
+        script = Path(__file__).with_name("school_stockholm_worker_runtime.py").read_text(encoding="utf-8")
+        compile(script, "<school-stockholm-runtime>", "exec")
+        command = ["-c", script, "migrate"]
     revision = aws("ecs", "register-task-definition", payload={
         "family": FAMILY,
         "taskRoleArn": ROLE,
@@ -298,7 +307,7 @@ def main():
             "memory": 768,
             "essential": True,
             "entryPoint": ["python"],
-            "command": ["manage.py", "shell", "-c", DB_CHECK if db_mode else BROKER_CHECK if broker_mode else CHECK],
+            "command": command,
             "secrets": injected,
             "environment": [
                 {"name": name, "value": value} for name, value in {
@@ -307,6 +316,7 @@ def main():
                     "DATABASE_URL": "sqlite:////tmp/amaris-school-probe.sqlite3",
                     "SUPABASE_DATABASE_REQUIRED": "false",
                     "SCHOOLS_PORTAL_ENABLED": "false",
+                    "SCHOOLS_DEPLOYMENT_ENV": "staging",
                     "SCHOOLS_UPLOAD_BUCKET": values["BucketName"],
                     "SCHOOLS_UPLOAD_KMS_KEY": values["KeyArn"],
                     "AWS_REGION": REGION,
@@ -348,7 +358,7 @@ def main():
                 reason = " ".join(filter(None, (current.get("stoppedReason"), container.get("reason"))))
                 classifier = next((label for label in ("AccessDenied", "ResourceInitializationError", "CannotPullContainerError", "CannotStartContainerError") if label in reason), "other")
                 print(json.dumps({"stopCode": current.get("stopCode"), "exitCode": container.get("exitCode"), "classifier": classifier}))
-                if (broker_mode or db_mode) and container.get("exitCode") == 7:
+                if (broker_mode or db_mode or migrate_mode) and container.get("exitCode") == 7:
                     stream = f"{log_prefix}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
                     for _ in range(4):
                         try:
@@ -356,7 +366,7 @@ def main():
                         except subprocess.CalledProcessError:
                             time.sleep(4)
                             continue
-                        notices = [e["message"] for e in log["events"] if e["message"].startswith(("STOCKHOLM_SCHOOL_WORKER_FAILED_", "SCHOOL_DB_PREFLIGHT_FAILED_"))]
+                        notices = [e["message"] for e in log["events"] if e["message"].startswith(("STOCKHOLM_SCHOOL_WORKER_FAILED_", "SCHOOL_DB_PREFLIGHT_FAILED_", "SCHOOL_RUNTIME_FAILED_"))]
                         if notices:
                             print(notices[-1])
                             break
