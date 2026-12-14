@@ -177,7 +177,7 @@ def process(job_id, *, storage=None):
     except Exception:
         transport_error = "upload_unavailable_or_changed"
     with transaction.atomic():
-        job = UploadJob.objects.select_for_update().select_related("school", "confirmed_by").get(pk=job_id)
+        job = UploadJob.objects.select_for_update(of=("self",)).select_related("school", "confirmed_by").get(pk=job_id)
         if job.status != UploadJob.Status.QUEUED:
             return job
         try:
