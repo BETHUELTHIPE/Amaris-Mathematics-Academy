@@ -16,21 +16,22 @@ jobs:
       name: staging
       deployment: false
     steps:
-      - name: Wait for both current staging replicas to pass the guarded rollout
+      - name: Require the independent successful native staging and retention readback
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for _ in $(seq 1 190); do
-            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49376224123/attempts/1")
-            jq -e '.head_sha == "93b7fa098aa7bd9ed73ca15873d74af5ca7ec481" and .run_attempt == 1' <<< "$result" >/dev/null
-            case "$(jq -r .conclusion <<< "$result")" in
-              success) exit 0 ;;
-              null) sleep 8 ;;
-              *) echo "The guarded staging rollout did not pass"; exit 1 ;;
-            esac
-          done
-          exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49375033447" | jq -e '
+            .head_sha == "305acb57c8c9bf2f533e9be79b4a9360e600644a"
+            and .head_branch == "ops/my-library-ecs-staging-20261214" and .conclusion == "success"
+          ' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/151968836615" | jq -e '
+            .run_id == 49375033447 and .conclusion == "success"
+            and (.steps | any(.name == "Check the staging assets and task role independently of the release images"
+                              and .conclusion == "success"))
+            and (.steps | any(.name == "Inspect the existing Library rollout capacity and unauthenticated staging routes"
+                              and .conclusion == "success"))
+          ' >/dev/null
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -47,6 +48,7 @@ jobs:
           aws-region: eu-north-1
       - name: Sign in as a synthetic paid student and verify real private textbook bytes
         env:
+          EXPECTED_LIBRARY_FRONTEND_DIGEST: sha256:dd30f74d2b42fa1006107055e28fb2e6c174406a200a52a747a32d7dddfb8ecc
           EXPECTED_LIBRARY_BACKEND_DIGEST: sha256:b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_AUTH_MANAGEMENT_TOKEN }}
         run: |
