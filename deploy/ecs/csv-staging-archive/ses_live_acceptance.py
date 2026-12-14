@@ -83,10 +83,22 @@ def main():
     after_policy = json.loads(s3.get_bucket_policy(Bucket=SOURCE, ExpectedBucketOwner=ACCOUNT)["Policy"])
     assert before_policy == after_policy, "Existing source-bucket TLS policy changed"
     triggers = s3.get_bucket_notification_configuration(Bucket=SOURCE, ExpectedBucketOwner=ACCOUNT)
-    assert any(r["LambdaFunctionArn"] == cfg["FunctionArn"] and
-               {"prefix": "csv-ses-canary/", "suffix": ".csv"}.items() <=
-               {f["Name"]: f["Value"] for f in r["Filter"]["Key"]["FilterRules"]}.items()
-               for r in triggers.get("LambdaFunctionConfigurations", []))
+    canonical = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{FUNCTION}"
+    strip_latest = lambda arn: arn.removesuffix(":$LATEST")
+    assert strip_latest(cfg["FunctionArn"]) == canonical
+    checks = []
+    for item in triggers.get("LambdaFunctionConfigurations", []):
+        # CloudFormation's API uses S3Key and Boto3 uses Key, with lowercase
+        # filter names in normal readbacks. Normalize names, not filter values.
+        filt = item.get("Filter", {})
+        rules = filt.get("Key", filt.get("S3Key", {})).get("FilterRules", [])
+        by_name = {r["Name"].casefold(): r["Value"] for r in rules}
+        checks.append((strip_latest(item["LambdaFunctionArn"]) == canonical,
+                       "s3:ObjectCreated:*" in item.get("Events", []),
+                       by_name.get("prefix"), by_name.get("suffix")))
+    print("SES_TRIGGER_READBACK", checks, flush=True)
+    assert (True, True, "csv-ses-canary/", ".csv") in checks, "Expected staging SES S3 event missing"
+    assert (True, True, "csv-canary/", ".csv") in checks, "Legacy staging CSV event missing"
 
     raw = tutor_fixture_bytes()
     assert hashlib.sha256(raw).hexdigest() == SES_FIXTURE_SHA

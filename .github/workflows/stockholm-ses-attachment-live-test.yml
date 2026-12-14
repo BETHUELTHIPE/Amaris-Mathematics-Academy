@@ -73,3 +73,5 @@ jobs:
 # Recheck the approved, replacement-protected plan with safe diagnostics.
 
 # Allow the unchanged TLS policy to be re-evaluated without replacement.
+
+# Verify the separate SES and SNS event filters before uploading the canary.
