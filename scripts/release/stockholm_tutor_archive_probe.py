@@ -29,6 +29,7 @@ def main():
     teacher.groups.add(Group.objects.create(name="Tutors"))
     client = APIClient(HTTP_HOST="localhost")
     identity = {"id": str(uuid4()), "email": teacher.email, "email_confirmed_at": "2026-12-14T00:00:00Z"}
+    student_identity = {**identity, "id": str(uuid4()), "email": "archive-student@example.test"}
     auth = {"HTTP_AUTHORIZATION": "Bearer synthetic-archive-test", "secure": True}
     shelf = reverse("tutor-library")
 
@@ -70,7 +71,7 @@ def main():
                 print(f"PRIVATE_TUTOR_TEXTBOOK_RANGE {file_format} {mode} HTTP_206 unsigned_403", flush=True)
             assert client.get(route, secure=True).status_code == 401
             with patch.object(SupabaseStudentAuthentication, "_validate_token",
-                              return_value={**identity, "id": str(uuid4()), "email": "archive-student@example.test"}):
+                              return_value=student_identity):
                 assert client.get(route, **auth).status_code == 401
                 assert client.get(reverse("student-library-download", args=[item["id"]]), **auth).status_code == 404
 

@@ -23,7 +23,7 @@ jobs:
       - name: Install the reviewed source in a temporary Python environment
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 92d5f8a1c06367d52765dd22867ab98e08cc537f
+          test "$(git rev-parse HEAD^)" = bf30cd4c773664a6d7b067396ff0acfe1d3b14ec
           python3 -m venv "$RUNNER_TEMP/tutor-library-check"
           "$RUNNER_TEMP/tutor-library-check/bin/python" -m pip -q install -r backend/requirements.txt
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
