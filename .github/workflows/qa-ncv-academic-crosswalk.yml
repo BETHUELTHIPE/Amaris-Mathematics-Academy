@@ -1,4 +1,4 @@
-name: NC(V) academic crosswalk verification against actual private S3 textbooks
+name: CAPS IEB NC(V) academic crosswalk verification against private S3 textbooks
 on:
   push:
     branches: [feat/ai-tutor-15-minute-topic-lessons-20261213]
