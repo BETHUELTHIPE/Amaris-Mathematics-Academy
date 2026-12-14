@@ -193,7 +193,7 @@ def acceptance(origin, email, password, tag):
             with page.expect_popup(timeout=30_000) as new_tab:
                 archive.click()
             popup = new_tab.value
-            popup.wait_for_load_state("domcontentloaded", timeout=30_000)
+            popup.wait_for_url(re.compile(r"^https://www\.education\.gov\.za/"), timeout=30_000)
             if urlsplit(popup.url).hostname != "www.education.gov.za":
                 raise RuntimeError("The signed-in archive link did not open the DBE website")
             print("LIVE_STAGING_PAID_STUDENT_OFFICIAL_DBE_ARCHIVE_VERIFIED", flush=True)
