@@ -18,7 +18,10 @@ BACKEND_RUN = """python -c 'import django; assert django.get_version()=="5.2.20"
 python manage.py check --verbosity 0
 python manage.py shell -c 'from django.conf import settings; assert not settings.SCHOOLS_PORTAL_ENABLED'
 python manage.py migrate --noinput --verbosity 0
-exec python manage.py runserver 127.0.0.1:8000 --noreload
+python manage.py runserver 127.0.0.1:8000 --noreload &
+pid=$!
+trap 'kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; exit 0' TERM INT
+wait "$pid"
 """
 FRONTEND_RUN = r"""test "$(node -p 'process.arch')" = arm64
 test -r /app/.output/server/index.mjs
@@ -43,7 +46,7 @@ do{
  if(last.every(x=>x[2])){
    const r=await fetch("http://127.0.0.1:3000/",{redirect:"manual",signal:AbortSignal.timeout(15000)});
    if(r.status===200 && (await r.text()).includes("Amaris")){
-     console.log("PRIVATE_ECS_PAIRED_PARITY_READY_AND_HOME_OK",JSON.stringify(last));return;
+     console.log("PRIVATE_ECS_PAIRED_PARITY_READY_AND_HOME_OK",JSON.stringify(last));process.exitCode=42;return;
    }
    console.log("PAIR_SYNTHETIC_HOME_STATUS",r.status);process.exit(1);
  }
@@ -164,9 +167,14 @@ def main():
                         print(message,flush=True)
                     elif name=="backend" and re.match(r"^[A-Za-z]*(Error|Exception):",message):
                         print("PAIR_BACKEND_ERROR_CLASS",message.split(":",1)[0],flush=True)
-            except RuntimeError:
-                print("PAIR_EXPECTED_LOG_STREAM_NOT_READY",name,flush=True)
-        assert codes.get("frontend")==0 and any(x.startswith("PRIVATE_ECS_PAIRED_PARITY_READY_AND_HOME_OK") for x in markers)
+            except RuntimeError as exc:
+                print("PAIR_LOG_READ_UNAVAILABLE",name,str(exc),flush=True)
+        # Code 42 is reached only after both exact health responses and the
+        # rendered Amaris homepage pass. ECS reports this directly even when
+        # CloudWatch log visibility is delayed or the runner lacks read access.
+        assert codes.get("frontend")==42, "Paired HTTP checks did not return their success sentinel"
+        assert codes.get("backend")==0, "Rollback backend did not stop cleanly"
+        print("PAIR_READINESS_AND_HOME_CONFIRMED_BY_ECS_EXIT_SENTINEL", flush=True)
     finally:
         if task:
             try:

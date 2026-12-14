@@ -44,3 +44,5 @@ jobs:
           set -euo pipefail
           git diff-tree --root --no-commit-id --name-only -r "$APPROVED_HEAD" | grep -Fx '.github/workflows/stockholm-rollback-paired-ecs-check.yml'
           python scripts/release/stockholm_rollback_paired_ecs.py
+
+# Require independent ECS exit evidence and graceful backend shutdown.
