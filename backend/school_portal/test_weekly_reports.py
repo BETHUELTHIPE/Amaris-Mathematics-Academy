@@ -107,8 +107,13 @@ class ReportRunTests(TestCase):
         self.start = weekly_period(NOW)[0]
 
     def event(self, user, at=None):
-        pk = ActivityEvent.objects.create(user=user, role="TUTOR", event_type="login", duration_seconds=40).pk
-        ActivityEvent.objects.filter(pk=pk).update(occurred_at=at if at is not None else self.start)
+        ActivityEvent.objects.create(
+            user=user,
+            role="TUTOR",
+            event_type="login",
+            duration_seconds=40,
+            occurred_at=at if at is not None else self.start,
+        )
 
     def test_one_manifest_and_two_plain_aggregate_emails_for_a_repeated_run(self):
         self.event(self.tutor)

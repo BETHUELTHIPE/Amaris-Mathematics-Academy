@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 import django.db.models.deletion
+import django.utils.timezone
 from django.conf import settings
 from django.db import migrations, models
 
@@ -105,7 +106,7 @@ class Migration(migrations.Migration):
                 ("event_type", models.CharField(max_length=32)),
                 ("object_type", models.CharField(blank=True, max_length=16)),
                 ("object_ref", models.CharField(blank=True, max_length=40)),
-                ("occurred_at", models.DateTimeField(auto_now_add=True)),
+                ("occurred_at", models.DateTimeField(default=django.utils.timezone.now, editable=False)),
                 ("duration_seconds", models.PositiveIntegerField(blank=True, null=True)),
                 ("score", models.DecimalField(blank=True, decimal_places=2, max_digits=5, null=True)),
                 ("result", models.CharField(blank=True, max_length=16)),

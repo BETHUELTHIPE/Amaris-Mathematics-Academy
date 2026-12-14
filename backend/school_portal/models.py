@@ -6,6 +6,7 @@ from django.core.validators import RegexValidator
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
+from django.utils import timezone
 
 identifier_validator = RegexValidator(r"^[0-9A-Za-z_-]{3,48}$", "Enter a recognized institution identifier.")
 cell = RegexValidator(r"^\+27[1-9][0-9]{8}$", "Enter a South African cell number.")
@@ -352,7 +353,7 @@ class ActivityEvent(models.Model):
     event_type = models.CharField(max_length=32)
     object_type = models.CharField(max_length=16, blank=True)
     object_ref = models.CharField(max_length=40, blank=True)
-    occurred_at = models.DateTimeField(auto_now_add=True)
+    occurred_at = models.DateTimeField(default=timezone.now, editable=False)
     duration_seconds = models.PositiveIntegerField(null=True, blank=True)
     score = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     result = models.CharField(max_length=16, blank=True)
