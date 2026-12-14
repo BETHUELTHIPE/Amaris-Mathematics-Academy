@@ -1,0 +1,462 @@
+{
+  "schema_version": 1,
+  "status": "candidate-topic-directory",
+  "scopes": {
+    "ncv/level-2/mathematics/en": [
+      {
+        "id": "numbers",
+        "title": "Numbers"
+      },
+      {
+        "id": "functions",
+        "title": "Functions"
+      },
+      {
+        "id": "space-shape-and-orientation",
+        "title": "Space, Shape and Orientation"
+      },
+      {
+        "id": "statistical-and-probability-models",
+        "title": "Statistical and Probability Models"
+      },
+      {
+        "id": "financial-mathematics",
+        "title": "Financial Mathematics"
+      }
+    ],
+    "ncv/level-3/mathematics/en": [
+      {
+        "id": "complex-numbers",
+        "title": "Complex Numbers"
+      },
+      {
+        "id": "functions",
+        "title": "Functions"
+      },
+      {
+        "id": "space-shape-and-orientation",
+        "title": "Space, Shape and Orientation"
+      },
+      {
+        "id": "statistical-and-probability-models",
+        "title": "Statistical and Probability Models"
+      },
+      {
+        "id": "financial-mathematics",
+        "title": "Financial Mathematics"
+      }
+    ],
+    "ncv/level-4/mathematics/en": [
+      {
+        "id": "functions-and-algebra",
+        "title": "Functions and Algebra"
+      },
+      {
+        "id": "data-handling-and-probability",
+        "title": "Data Handling and Probability"
+      },
+      {
+        "id": "space-shape-and-measurement",
+        "title": "Space, Shape and Measurement"
+      },
+      {
+        "id": "complex-numbers",
+        "title": "Complex Numbers"
+      },
+      {
+        "id": "derivatives-and-integrals",
+        "title": "Derivatives and Integrals"
+      },
+      {
+        "id": "financial-mathematics",
+        "title": "Financial Mathematics"
+      }
+    ],
+    "ncv/level-2/mathematical-literacy/en": [
+      {
+        "id": "numbers",
+        "title": "Numbers"
+      },
+      {
+        "id": "space-shape-and-orientation",
+        "title": "Space, Shape and Orientation"
+      },
+      {
+        "id": "finance",
+        "title": "Finance"
+      },
+      {
+        "id": "patterns-relationships-and-representations",
+        "title": "Patterns, Relationships and Representations"
+      },
+      {
+        "id": "data-handling",
+        "title": "Data handling"
+      }
+    ],
+    "ncv/level-3/mathematical-literacy/en": [
+      {
+        "id": "numbers",
+        "title": "Numbers"
+      },
+      {
+        "id": "space-shape-and-orientation",
+        "title": "Space, Shape and Orientation"
+      },
+      {
+        "id": "finance",
+        "title": "Finance"
+      },
+      {
+        "id": "patterns-relationships-and-representations",
+        "title": "Patterns, Relationships and Representations"
+      },
+      {
+        "id": "data-handling",
+        "title": "Data handling"
+      }
+    ],
+    "ncv/level-4/mathematical-literacy/en": [
+      {
+        "id": "numbers",
+        "title": "Numbers"
+      },
+      {
+        "id": "space-shape-and-orientation",
+        "title": "Space, Shape and Orientation"
+      },
+      {
+        "id": "finance",
+        "title": "Finance"
+      },
+      {
+        "id": "patterns-relationships-and-representations",
+        "title": "Patterns, Relationships and Representations"
+      },
+      {
+        "id": "data-handling",
+        "title": "Data handling"
+      }
+    ],
+    "caps/grade-10/mathematics/en": [
+      {
+        "id": "algebraic-expressions",
+        "title": "Algebraic expressions"
+      },
+      {
+        "id": "exponents-and-equations-inequalities",
+        "title": "Exponents and equations/inequalities"
+      },
+      {
+        "id": "trigonometry",
+        "title": "Trigonometry"
+      },
+      {
+        "id": "euclidean-geometry",
+        "title": "Euclidean geometry"
+      },
+      {
+        "id": "coordinate-geometry",
+        "title": "Coordinate geometry"
+      },
+      {
+        "id": "functions-and-graphs",
+        "title": "Functions and graphs"
+      },
+      {
+        "id": "statistics",
+        "title": "Statistics"
+      },
+      {
+        "id": "probability",
+        "title": "Probability"
+      },
+      {
+        "id": "finance-and-growth",
+        "title": "Finance and growth"
+      },
+      {
+        "id": "measurement",
+        "title": "Measurement"
+      },
+      {
+        "id": "number-patterns",
+        "title": "Number patterns"
+      }
+    ],
+    "ieb/grade-10/mathematics/en": [
+      {
+        "id": "algebraic-expressions",
+        "title": "Algebraic expressions"
+      },
+      {
+        "id": "exponents-and-equations-inequalities",
+        "title": "Exponents and equations/inequalities"
+      },
+      {
+        "id": "trigonometry",
+        "title": "Trigonometry"
+      },
+      {
+        "id": "euclidean-geometry",
+        "title": "Euclidean geometry"
+      },
+      {
+        "id": "coordinate-geometry",
+        "title": "Coordinate geometry"
+      },
+      {
+        "id": "functions-and-graphs",
+        "title": "Functions and graphs"
+      },
+      {
+        "id": "statistics",
+        "title": "Statistics"
+      },
+      {
+        "id": "probability",
+        "title": "Probability"
+      },
+      {
+        "id": "finance-and-growth",
+        "title": "Finance and growth"
+      },
+      {
+        "id": "measurement",
+        "title": "Measurement"
+      },
+      {
+        "id": "number-patterns",
+        "title": "Number patterns"
+      }
+    ],
+    "caps/grade-11/mathematics/en": [
+      {
+        "id": "exponents-and-surds",
+        "title": "Exponents and surds"
+      },
+      {
+        "id": "equations-and-inequalities",
+        "title": "Equations and inequalities"
+      },
+      {
+        "id": "trigonometry",
+        "title": "Trigonometry"
+      },
+      {
+        "id": "euclidean-geometry",
+        "title": "Euclidean geometry"
+      },
+      {
+        "id": "coordinate-geometry",
+        "title": "Coordinate geometry"
+      },
+      {
+        "id": "functions-and-graphs",
+        "title": "Functions and graphs"
+      },
+      {
+        "id": "statistics",
+        "title": "Statistics"
+      },
+      {
+        "id": "probability",
+        "title": "Probability"
+      },
+      {
+        "id": "finance-growth-and-decay",
+        "title": "Finance growth and decay"
+      },
+      {
+        "id": "number-patterns",
+        "title": "Number patterns"
+      },
+      {
+        "id": "measurement",
+        "title": "Measurement"
+      }
+    ],
+    "ieb/grade-11/mathematics/en": [
+      {
+        "id": "exponents-and-surds",
+        "title": "Exponents and surds"
+      },
+      {
+        "id": "equations-and-inequalities",
+        "title": "Equations and inequalities"
+      },
+      {
+        "id": "trigonometry",
+        "title": "Trigonometry"
+      },
+      {
+        "id": "euclidean-geometry",
+        "title": "Euclidean geometry"
+      },
+      {
+        "id": "coordinate-geometry",
+        "title": "Coordinate geometry"
+      },
+      {
+        "id": "functions-and-graphs",
+        "title": "Functions and graphs"
+      },
+      {
+        "id": "statistics",
+        "title": "Statistics"
+      },
+      {
+        "id": "probability",
+        "title": "Probability"
+      },
+      {
+        "id": "finance-growth-and-decay",
+        "title": "Finance growth and decay"
+      },
+      {
+        "id": "number-patterns",
+        "title": "Number patterns"
+      },
+      {
+        "id": "measurement",
+        "title": "Measurement"
+      }
+    ],
+    "caps/grade-12/mathematics/en": [
+      {
+        "id": "sequences-and-series",
+        "title": "Sequences and series"
+      },
+      {
+        "id": "functions-inverses-and-logarithms",
+        "title": "Functions, inverses and logarithms"
+      },
+      {
+        "id": "trigonometry",
+        "title": "Trigonometry"
+      },
+      {
+        "id": "euclidean-geometry",
+        "title": "Euclidean geometry"
+      },
+      {
+        "id": "coordinate-geometry",
+        "title": "Coordinate geometry"
+      },
+      {
+        "id": "differential-calculus-and-polynomials",
+        "title": "Differential calculus and polynomials"
+      },
+      {
+        "id": "finance",
+        "title": "Finance"
+      },
+      {
+        "id": "statistics",
+        "title": "Statistics"
+      },
+      {
+        "id": "counting-and-probability",
+        "title": "Counting and probability"
+      }
+    ],
+    "ieb/grade-12/mathematics/en": [
+      {
+        "id": "sequences-and-series",
+        "title": "Sequences and series"
+      },
+      {
+        "id": "functions-inverses-and-logarithms",
+        "title": "Functions, inverses and logarithms"
+      },
+      {
+        "id": "trigonometry",
+        "title": "Trigonometry"
+      },
+      {
+        "id": "euclidean-geometry",
+        "title": "Euclidean geometry"
+      },
+      {
+        "id": "coordinate-geometry",
+        "title": "Coordinate geometry"
+      },
+      {
+        "id": "differential-calculus-and-polynomials",
+        "title": "Differential calculus and polynomials"
+      },
+      {
+        "id": "finance",
+        "title": "Finance"
+      },
+      {
+        "id": "statistics",
+        "title": "Statistics"
+      },
+      {
+        "id": "counting-and-probability",
+        "title": "Counting and probability"
+      }
+    ],
+    "caps/grade-10/mathematical-literacy/en": [
+      {
+        "id": "numbers-and-calculations",
+        "title": "Numbers and calculations"
+      },
+      {
+        "id": "patterns-and-relationships",
+        "title": "Patterns and relationships"
+      },
+      {
+        "id": "data-handling",
+        "title": "Data handling"
+      },
+      {
+        "id": "finance",
+        "title": "Finance"
+      },
+      {
+        "id": "measurement",
+        "title": "Measurement"
+      },
+      {
+        "id": "maps-plans-and-scale",
+        "title": "Maps, plans and scale"
+      },
+      {
+        "id": "probability",
+        "title": "Probability"
+      }
+    ],
+    "ieb/grade-10/mathematical-literacy/en": [
+      {
+        "id": "numbers-and-calculations",
+        "title": "Numbers and calculations"
+      },
+      {
+        "id": "patterns-and-relationships",
+        "title": "Patterns and relationships"
+      },
+      {
+        "id": "data-handling",
+        "title": "Data handling"
+      },
+      {
+        "id": "finance",
+        "title": "Finance"
+      },
+      {
+        "id": "measurement",
+        "title": "Measurement"
+      },
+      {
+        "id": "maps-plans-and-scale",
+        "title": "Maps, plans and scale"
+      },
+      {
+        "id": "probability",
+        "title": "Probability"
+      }
+    ]
+  }
+}
