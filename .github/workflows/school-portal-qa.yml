@@ -12,7 +12,7 @@ permissions:
 jobs:
   postgres:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     services:
       postgres:
         image: postgres:17
@@ -22,6 +22,10 @@ jobs:
           POSTGRES_DB: amaris_school_qa
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U school_qa -d amaris_school_qa" --health-interval 5s --health-timeout 5s --health-retries 10
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DJANGO_DEBUG: 'true'
       DATABASE_URL: postgresql://school_qa:disposable-test-only@127.0.0.1:5432/amaris_school_qa
@@ -42,3 +46,12 @@ jobs:
       - run: python manage.py makemigrations school_portal --check --dry-run
       - run: python manage.py collectstatic --noinput --verbosity 0
       - run: python manage.py test school_portal --verbosity 2
+      - name: Install browser for disposable stage acceptance
+        run: |
+          python -m pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium --only-shell
+      - name: Run true browser, PostgreSQL and Celery onboarding flow
+        env:
+          RUN_AMARIS_PILOT_E2E: '1'
+          AMARIS_PILOT_BROKER: redis://127.0.0.1:6379/4
+        run: python manage.py test school_portal.test_pilot_browser --verbosity 2
