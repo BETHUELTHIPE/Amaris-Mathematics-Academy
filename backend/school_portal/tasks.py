@@ -6,8 +6,10 @@ from .models import LearnerEnrollment, UploadJob
 from .notifications import send_upload_notifications
 from .uploads import process
 
+SCHOOL_UPLOAD_QUEUE = "school_uploads"
 
-@shared_task(name="school_portal.process_learner_upload", ignore_result=True)
+
+@shared_task(name="school_portal.process_learner_upload", ignore_result=True, queue=SCHOOL_UPLOAD_QUEUE)
 def process_learner_upload(job_id):
     if settings.SCHOOLS_PORTAL_ENABLED and settings.SCHOOLS_DEPLOYMENT_ENV == "staging":
         job = process(job_id)
@@ -25,7 +27,7 @@ def process_learner_upload(job_id):
                 deliver_learner_setup.delay(str(learner_id))
 
 
-@shared_task(name="school_portal.notify_learner_upload", ignore_result=True)
+@shared_task(name="school_portal.notify_learner_upload", ignore_result=True, queue=SCHOOL_UPLOAD_QUEUE)
 def notify_learner_upload(job_id, *, only_failed=False):
     if settings.SCHOOLS_PORTAL_ENABLED and settings.SCHOOLS_DEPLOYMENT_ENV == "staging":
         send_upload_notifications(
@@ -33,6 +35,6 @@ def notify_learner_upload(job_id, *, only_failed=False):
         )
 
 
-@shared_task(name="school_portal.deliver_learner_setup", ignore_result=True)
+@shared_task(name="school_portal.deliver_learner_setup", ignore_result=True, queue=SCHOOL_UPLOAD_QUEUE)
 def deliver_learner_setup(learner_id, *, reissue=False):
     send_setup_invite(learner_id, reissue=reissue)
