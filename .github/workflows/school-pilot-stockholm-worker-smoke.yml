@@ -52,7 +52,7 @@ jobs:
           test "$AWS_REGION" = eu-north-1
           stack=amaris-staging-school-pilot-storage
           aws cloudformation wait stack-create-complete --stack-name "$stack"
-      - name: Send one synthetic Excel workbook after the permanent school worker passed its readiness gate
+      - name: Verify the Excel workflow and report the exact failing database operation if it stops
         env:
           SCHOOL_CANARY_MODE: smoke
         run: |
