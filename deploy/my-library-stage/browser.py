@@ -88,7 +88,12 @@ def modify_fixture(user_id, tag, action):
         cluster=CLUSTER, containerInstances=[target["containerInstanceArn"]]
     )["containerInstances"]
     instance = host["ec2InstanceId"]
-    fixture_source = f"USER_ID, TAG, ACTION = {(user_id, tag, action)!r}\n" + (Path(__file__).with_name("student_fixture.py").read_text())
+    fixture_source = (
+        f"USER_ID, TAG, ACTION = {(user_id, tag, action)!r}\n"
+        + Path(__file__).with_name("staging_runtime_env.py").read_text()
+        + "\n"
+        + Path(__file__).with_name("student_fixture.py").read_text()
+    )
     command = f"timeout --kill-after=2 35 docker exec -i {runtime} python - <<'QA_FIXTURE'\n{fixture_source}\nQA_FIXTURE"
     command_id = ssm.send_command(
         InstanceIds=[instance], DocumentName="AWS-RunShellScript", TimeoutSeconds=45,
