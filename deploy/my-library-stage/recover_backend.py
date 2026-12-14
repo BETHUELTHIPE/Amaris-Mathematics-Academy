@@ -59,6 +59,7 @@ def find_running_backend():
 
 HOST_SERVER = '''
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import gzip
 import shutil
 import subprocess
 
@@ -82,13 +83,14 @@ class Export(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Type", "application/x-tar")
+        self.send_header("Content-Type", "application/gzip")
         self.send_header("X-Image-Id", cached)
         self.end_headers()
         with subprocess.Popen(["nice", "-n", "15", "docker", "image", "save", image],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as export:
             try:
-                shutil.copyfileobj(export.stdout, self.wfile, 128 * 1024)
+                with gzip.GzipFile(fileobj=self.wfile, mode="wb", compresslevel=1) as compressed:
+                    shutil.copyfileobj(export.stdout, compressed, 128 * 1024)
             except (BrokenPipeError, ConnectionResetError):
                 export.terminate()
                 return
@@ -107,14 +109,14 @@ def fetch_archive(instance_id, container_id, archive_path):
     remote_port = 35000 + secrets.randbelow(20000)
     path = "/" + secrets.token_hex(16)
     source = f"PARAMETERS = {(path, IMAGE, container_id, remote_port)!r}\n" + HOST_SERVER
-    command = "timeout --kill-after=2 300 python3 -c " + shlex.quote(source)
+    command = "nice -n 15 timeout --kill-after=2 780 python3 -c " + shlex.quote(source)
     ssm = boto3.client("ssm", region_name=REGION)
     request = ssm.send_command(
         InstanceIds=[instance_id],
         DocumentName="AWS-RunShellScript",
         Comment="Export the cached Amaris staging backend over an authenticated loopback tunnel",
         TimeoutSeconds=45,
-        Parameters={"commands": [command], "executionTimeout": ["310"]},
+        Parameters={"commands": [command], "executionTimeout": ["790"]},
     )
     command_id = request["Command"]["CommandId"]
     try:
@@ -174,14 +176,16 @@ def stream_archive(session, session_log, path, archive_path):
             if total > MAX_BYTES:
                 raise RuntimeError("Staging image archive exceeded the transfer limit")
             output.write(chunk)
+    print(f"COMPRESSED_BACKEND_CACHE_BYTES={total}", flush=True)
     return image_id
 
 
 def main():
     instance, container = find_running_backend()
     with tempfile.TemporaryDirectory() as scratch:
-        archive = Path(scratch) / "staging-backend.tar"
+        archive = Path(scratch) / "staging-backend.tar.gz"
         image_id = fetch_archive(instance, container, archive)
+        subprocess.run(["gzip", "-t", str(archive)], check=True)
         subprocess.run(["docker", "load", "--input", str(archive)], check=True, stdout=subprocess.DEVNULL)
     found = subprocess.check_output(
         ["docker", "image", "inspect", "--format", "{{.Id}} {{.Architecture}}", image_id], text=True
