@@ -289,6 +289,15 @@ jobs:
               raise SystemExit("Unexpected AWS account")
           ecs = boto3.client("ecs", region_name=region)
           ec2 = boto3.client("ec2", region_name=region)
+          history = ecs.list_service_deployments(cluster=cluster, service="amaris-web-staging-stateless", maxResults=3)
+          recent = history["serviceDeployments"]
+          if recent:
+              deployment, = ecs.describe_service_deployments(
+                  serviceDeploymentArns=[recent[0]["serviceDeploymentArn"]]
+              )["serviceDeployments"]
+              print(f"STAGING_DEPLOYMENT_STATUS={deployment['status']} PHASE={deployment.get('lifecycleStage', 'unknown')}")
+              hooks = deployment.get("lifecycleHookDetails", [])
+              print("STAGING_DEPLOYMENT_HOOKS=" + ",".join(hook["status"] for hook in hooks))
           instances = ecs.list_container_instances(cluster=cluster, status="ACTIVE")["containerInstanceArns"]
           detail = ecs.describe_container_instances(cluster=cluster, containerInstances=instances)["containerInstances"]
           host_ids = [host["ec2InstanceId"] for host in detail]
