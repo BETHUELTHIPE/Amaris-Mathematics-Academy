@@ -1,0 +1,81 @@
+name: Test student textbook downloads and official exam links
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stockholm-student-textbook-and-exam-browser.yml
+permissions: {contents: read}
+jobs:
+  student-browser:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 614 && github.head_ref == 'qa/student-s3-and-dbe-browser-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      DJANGO_SETTINGS_MODULE: amaris_cms.settings
+      DJANGO_DEBUG: 'true'
+      DJANGO_SECRET_KEY: synthetic-student-book-browser-no-secret
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DATABASE_URL: sqlite:////tmp/amaris-student-exam-browser.sqlite3
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: synthetic-dashboard-key
+      SCHOOLS_PORTAL_ENABLED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Build the exact student frontend and a disposable backend
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 107ab9b4543822b251344f923441dc3951c514ba
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-student-book-browser:qa frontend
+          python3 -m venv "$RUNNER_TEMP/student-book-browser"
+          py="$RUNNER_TEMP/student-book-browser/bin/python"
+          "$py" -m pip -q install -r backend/requirements.txt playwright==1.60.0
+          "$py" -m playwright install --with-deps chromium
+          "$py" backend/manage.py migrate --noinput --verbosity 0
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read the active staging revision without modifying ECS
+        run: |
+          set -euo pipefail
+          export AWS_PAGER=
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          state="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].{desired:desiredCount,running:runningCount,definition:taskDefinition}' --output json)"
+          def="$(jq -er .definition <<<"$state")"
+          echo "LIVE_STAGING_TASK_REVISION ${def##*/}"
+          echo "LIVE_STAGING_RUNNING_REPLICAS $(jq -er .running <<<"$state")"
+          frontend="$(aws ecs describe-task-definition --task-definition "$def" --query 'taskDefinition.containerDefinitions[?name==`frontend`].image|[0]' --output text)"
+          [[ "$frontend" == *:sha256:* || "$frontend" == *@sha256:* ]]
+          echo "LIVE_STAGING_FRONTEND_DIGEST ${frontend##*@}"
+      - name: Click and verify downloads in Chromium at mobile and desktop widths
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f amaris-student-book-browser >/dev/null 2>&1 || true' EXIT
+          docker run -d --network host --name amaris-student-book-browser \
+            -e HOST=127.0.0.1 -e SITE_URL=http://127.0.0.1:3000 \
+            -e SUPABASE_URL=http://127.0.0.1:8899 -e SUPABASE_PUBLISHABLE_KEY=synthetic-dashboard-key \
+            -e CMS_API_URL=http://127.0.0.1:8000/api/v1 amaris-student-book-browser:qa
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+          PYTHONPATH="$GITHUB_WORKSPACE/backend" "$RUNNER_TEMP/student-book-browser/bin/python" -u frontend/e2e/student_s3_and_dbe_browser.py
