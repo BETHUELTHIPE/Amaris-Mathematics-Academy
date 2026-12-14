@@ -27,16 +27,28 @@ def issue_invoice(school):
     if count == 0:
         raise ValidationError("An invoice requires at least one confirmed learner.")
     total = price.monthly_per_learner * price.months * count
-    prior = school.invoices.filter(paid_at__isnull=True, learner_count=count, months=price.months,
-                                   unit_price=price.monthly_per_learner, total=total).first()
-    return prior or SchoolInvoice.objects.create(school=school, learner_count=count, months=price.months,
-                                                unit_price=price.monthly_per_learner, total=total)
+    prior = school.invoices.filter(
+        paid_at__isnull=True,
+        learner_count=count,
+        months=price.months,
+        unit_price=price.monthly_per_learner,
+        total=total,
+    ).first()
+    return prior or SchoolInvoice.objects.create(
+        school=school, learner_count=count, months=price.months, unit_price=price.monthly_per_learner, total=total
+    )
 
 
 @transaction.atomic
 def _record(*, invoice_id, amount, method, reference, actor=None):
     invoice = SchoolInvoice.objects.select_for_update().get(pk=invoice_id)
-    if not isinstance(reference, str) or not reference.strip() or len(reference) > 120 or not amount.is_finite() or amount != invoice.total:
+    if (
+        not isinstance(reference, str)
+        or not reference.strip()
+        or len(reference) > 120
+        or not amount.is_finite()
+        or amount != invoice.total
+    ):
         raise ValidationError("The payment does not match the invoice.")
     reference = reference.strip()
     prior = Settlement.objects.filter(invoice=invoice).first()
@@ -73,8 +85,12 @@ def record_payfast(*, payload, verify):
         amount = Decimal(payload["amount_gross"])
     except (KeyError, InvalidOperation, TypeError) as exc:
         raise ValidationError("Invalid payment amount.") from exc
-    return _record(invoice_id=payload.get("m_payment_id"), amount=amount,
-                   method=Settlement.Method.PAYFAST, reference=payload.get("pf_payment_id"))
+    return _record(
+        invoice_id=payload.get("m_payment_id"),
+        amount=amount,
+        method=Settlement.Method.PAYFAST,
+        reference=payload.get("pf_payment_id"),
+    )
 
 
 def paid_school_summary(invoice):

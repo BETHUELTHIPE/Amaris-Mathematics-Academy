@@ -26,7 +26,11 @@ def require_access(user, school):
     if user.is_staff and user.has_perm("school_portal.add_uploadjob"):
         return True
     membership = SchoolMember.objects.filter(
-        school=school, user=user, active=True, verified_at__isnull=False, email__iexact=user.email,
+        school=school,
+        user=user,
+        active=True,
+        verified_at__isnull=False,
+        email__iexact=user.email,
     )
     if not school.approved_at or not membership.exists():
         raise PermissionDenied
@@ -54,20 +58,33 @@ def _data_for_validation(job, blob):
     levels = GradeLevel.objects.filter(school_type=job.school.school_type, active=True)
     result = validate_csv(blob, levels=levels, as_of=job.created_at.astimezone(SAST).date())
     emails = [row["learner_email"] for row in result.rows if row["learner_email"]]
-    existing = set(LearnerEnrollment.objects.annotate(normalized=Lower("learner_email"))
-                   .filter(normalized__in=emails).values_list("normalized", flat=True))
-    existing.update(StudentRecord.objects.annotate(normalized=Lower("email"))
-                    .filter(normalized__in=emails).values_list("normalized", flat=True))
+    existing = set(
+        LearnerEnrollment.objects.annotate(normalized=Lower("learner_email"))
+        .filter(normalized__in=emails)
+        .values_list("normalized", flat=True)
+    )
+    existing.update(
+        StudentRecord.objects.annotate(normalized=Lower("email"))
+        .filter(normalized__in=emails)
+        .values_list("normalized", flat=True)
+    )
     # The database's unique indexes are authoritative at commit. This read gives preview feedback.
     existing_ids = {
         (first.casefold(), last.casefold(), dob)
         for first, last, dob in LearnerEnrollment.objects.filter(school=job.school).values_list(
-            "first_name", "last_name", "date_of_birth",
+            "first_name",
+            "last_name",
+            "date_of_birth",
         )
     }
     if existing or existing_ids:
-        result = validate_csv(blob, levels=levels, as_of=job.created_at.astimezone(SAST).date(),
-                              existing_emails={e.casefold() for e in existing}, existing_identities=existing_ids)
+        result = validate_csv(
+            blob,
+            levels=levels,
+            as_of=job.created_at.astimezone(SAST).date(),
+            existing_emails={e.casefold() for e in existing},
+            existing_identities=existing_ids,
+        )
     return result
 
 
@@ -84,9 +101,15 @@ def intake(*, school, uploader, file, consent, storage=None):
         raise UploadFormatError("unsupported_file_or_size")
     if not re.fullmatch(r"[0-9]{5,16}", school.emis):
         raise UploadFormatError("invalid_school_storage_identifier")
-    job = UploadJob.objects.create(school=school, uploaded_by=uploader, on_behalf=on_behalf,
-                                   original_filename=filename[:255], consent_version="guardian-attestation-v1",
-                                   consent_at=timezone.now(), sha256=hashlib.sha256(blob).hexdigest())
+    job = UploadJob.objects.create(
+        school=school,
+        uploaded_by=uploader,
+        on_behalf=on_behalf,
+        original_filename=filename[:255],
+        consent_version="guardian-attestation-v1",
+        consent_at=timezone.now(),
+        sha256=hashlib.sha256(blob).hexdigest(),
+    )
     stem = f"school-uploads/schools/{school.emis}/{job.id}"
     try:
         storage = storage if storage is not None else upload_storage()
@@ -109,10 +132,16 @@ def intake(*, school, uploader, file, consent, storage=None):
             job.converted_key, job.converted_sha256 = key, hashlib.sha256(blob).hexdigest()
             job.save(update_fields=("converted_key", "converted_sha256"))
         except Exception:
-            return _terminal(job, status=UploadJob.Status.FAILED, errors=[{"row": 0, "code": "conversion_storage_failed"}])
+            return _terminal(
+                job, status=UploadJob.Status.FAILED, errors=[{"row": 0, "code": "conversion_storage_failed"}]
+            )
     result = _data_for_validation(job, blob)
-    return _terminal(job, status=UploadJob.Status.FAILED if result.errors else UploadJob.Status.PREVIEW,
-                     errors=result.errors, total=result.total)
+    return _terminal(
+        job,
+        status=UploadJob.Status.FAILED if result.errors else UploadJob.Status.PREVIEW,
+        errors=result.errors,
+        total=result.total,
+    )
 
 
 def confirm(*, job_id, confirmer, dispatch):
@@ -135,8 +164,7 @@ def process(job_id, *, storage=None):
     job = UploadJob.objects.select_related("school", "confirmed_by").get(pk=job_id)
     if job.status != UploadJob.Status.QUEUED or not job.confirmed_at:
         return job
-    key, digest = ((job.converted_key, job.converted_sha256) if job.converted_key
-                   else (job.original_key, job.sha256))
+    key, digest = (job.converted_key, job.converted_sha256) if job.converted_key else (job.original_key, job.sha256)
     try:
         if not key.startswith(f"school-uploads/schools/{job.school.emis}/{job.pk}/"):
             raise UploadFormatError("invalid_object_key")
@@ -155,11 +183,16 @@ def process(job_id, *, storage=None):
         try:
             require_access(job.confirmed_by, job.school)
         except PermissionDenied:
-            return _terminal(job, status=UploadJob.Status.FAILED, total=job.total_rows,
-                             errors=[{"row": 0, "code": "confirmation_access_revoked"}])
+            return _terminal(
+                job,
+                status=UploadJob.Status.FAILED,
+                total=job.total_rows,
+                errors=[{"row": 0, "code": "confirmation_access_revoked"}],
+            )
         if transport_error:
-            return _terminal(job, status=UploadJob.Status.FAILED, total=job.total_rows,
-                             errors=[{"row": 0, "code": transport_error}])
+            return _terminal(
+                job, status=UploadJob.Status.FAILED, total=job.total_rows, errors=[{"row": 0, "code": transport_error}]
+            )
         result = _data_for_validation(job, blob)
         if result.errors:
             return _terminal(job, status=UploadJob.Status.FAILED, total=result.total, errors=result.errors)
@@ -170,6 +203,10 @@ def process(job_id, *, storage=None):
                     batch_size=250,
                 )
         except IntegrityError:
-            return _terminal(job, status=UploadJob.Status.FAILED, total=result.total,
-                             errors=[{"row": 0, "code": "duplicate_or_changed_since_preview"}])
+            return _terminal(
+                job,
+                status=UploadJob.Status.FAILED,
+                total=result.total,
+                errors=[{"row": 0, "code": "duplicate_or_changed_since_preview"}],
+            )
         return _terminal(job, status=UploadJob.Status.SUCCEEDED, total=result.total, created=len(result.rows))

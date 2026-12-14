@@ -9,14 +9,28 @@ from django.utils.html import format_html
 
 from .billing import record_manual
 from .forms import ManualSettlementForm
-from .models import GradeLevel, LearnerEnrollment, NotificationLog, Pricing, School, SchoolInvoice, SchoolMember, UploadJob
+from .models import (
+    GradeLevel,
+    LearnerEnrollment,
+    NotificationLog,
+    Pricing,
+    School,
+    SchoolInvoice,
+    SchoolMember,
+    UploadJob,
+)
 from .tasks import notify_learner_upload
 from .uploads import upload_storage
 
 
 def _mfa(request):
-    return (settings.SCHOOLS_PORTAL_ENABLED and request.user.is_active and request.user.is_staff
-            and bool(getattr(request.user, "is_verified", lambda: False)()))
+    return (
+        settings.SCHOOLS_PORTAL_ENABLED
+        and settings.SCHOOLS_DEPLOYMENT_ENV == "staging"
+        and request.user.is_active
+        and request.user.is_staff
+        and bool(getattr(request.user, "is_verified", lambda: False)())
+    )
 
 
 class SchoolStaffAdmin(admin.ModelAdmin):
@@ -38,7 +52,16 @@ class SchoolStaffAdmin(admin.ModelAdmin):
 
 @admin.register(School)
 class SchoolAdmin(SchoolStaffAdmin):
-    list_display = ("name", "emis", "province", "school_type", "approved_at", "learner_count", "payment_status", "upload")
+    list_display = (
+        "name",
+        "emis",
+        "province",
+        "school_type",
+        "approved_at",
+        "learner_count",
+        "payment_status",
+        "upload",
+    )
     list_filter = ("province", "school_type")
     search_fields = ("name", "emis")
     readonly_fields = ("approved_at",)
@@ -46,9 +69,19 @@ class SchoolAdmin(SchoolStaffAdmin):
 
     def get_queryset(self, request):
         from django.db.models import Count, Exists, OuterRef
-        return super().get_queryset(request).annotate(_learner_count=Count("enrollments"), _paid=Exists(
-            SchoolInvoice.objects.filter(school_id=OuterRef("pk"), coverage_until__gt=timezone.now(), paid_at__isnull=False)
-        ))
+
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(
+                _learner_count=Count("enrollments"),
+                _paid=Exists(
+                    SchoolInvoice.objects.filter(
+                        school_id=OuterRef("pk"), coverage_until__gt=timezone.now(), paid_at__isnull=False
+                    )
+                ),
+            )
+        )
 
     @admin.display(description="Learners")
     def learner_count(self, school):
@@ -62,7 +95,9 @@ class SchoolAdmin(SchoolStaffAdmin):
     def upload(self, school):
         return format_html('<a href="{}">Upload learners</a>', reverse("school_portal:dashboard", args=[school.pk]))
 
-    @admin.action(description="Approve selected schools after verifying EMIS and school authority", permissions=["change"])
+    @admin.action(
+        description="Approve selected schools after verifying EMIS and school authority", permissions=["change"]
+    )
     def approve_school(self, request, queryset):
         ready = queryset.filter(members__verified_at__isnull=False, members__active=True, approved_at__isnull=True)
         count = ready.update(approved_at=timezone.now())
@@ -82,14 +117,20 @@ class UploadJobAdmin(SchoolStaffAdmin):
 
     def get_urls(self):
         return [
-            path("<uuid:job_id>/original/", self.admin_site.admin_view(self.download), name="school_portal_upload_original"),
+            path(
+                "<uuid:job_id>/original/",
+                self.admin_site.admin_view(self.download),
+                name="school_portal_upload_original",
+            ),
             *super().get_urls(),
         ]
 
     @admin.display(description="Original")
     def original(self, job):
         if job.original_key:
-            return format_html('<a href="{}">Download original</a>', reverse("admin:school_portal_upload_original", args=[job.pk]))
+            return format_html(
+                '<a href="{}">Download original</a>', reverse("admin:school_portal_upload_original", args=[job.pk])
+            )
         return "Not stored"
 
     def download(self, request, job_id):
@@ -121,14 +162,20 @@ class SchoolInvoiceAdmin(SchoolStaffAdmin):
 
     def get_urls(self):
         return [
-            path("<uuid:invoice_id>/settle/", self.admin_site.admin_view(self.settle), name="school_portal_invoice_settle"),
+            path(
+                "<uuid:invoice_id>/settle/",
+                self.admin_site.admin_view(self.settle),
+                name="school_portal_invoice_settle",
+            ),
             *super().get_urls(),
         ]
 
     @admin.display(description="Manual payment")
     def record_link(self, invoice):
         if not invoice.paid_at:
-            return format_html('<a href="{}">Record EFT or PO</a>', reverse("admin:school_portal_invoice_settle", args=[invoice.pk]))
+            return format_html(
+                '<a href="{}">Record EFT or PO</a>', reverse("admin:school_portal_invoice_settle", args=[invoice.pk])
+            )
         return "Paid"
 
     def settle(self, request, invoice_id):
@@ -139,8 +186,13 @@ class SchoolInvoiceAdmin(SchoolStaffAdmin):
         if request.method == "POST" and form.is_valid():
             values = form.cleaned_data
             try:
-                record_manual(invoice_id=invoice.pk, actor=request.user, reference=values["external_reference"],
-                              amount=values["amount"], method=values["method"])
+                record_manual(
+                    invoice_id=invoice.pk,
+                    actor=request.user,
+                    reference=values["external_reference"],
+                    amount=values["amount"],
+                    method=values["method"],
+                )
             except ValidationError as error:
                 form.add_error(None, error)
             else:

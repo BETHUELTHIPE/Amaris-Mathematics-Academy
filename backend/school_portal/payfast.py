@@ -1,4 +1,5 @@
 """School invoices use the existing sandbox verifier; never a live checkout toggle."""
+
 import ipaddress
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -11,8 +12,11 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from content.services.payfast_security import (
-    PAYFAST_SANDBOX_PROCESS_URL, PAYFAST_SANDBOX_VALIDATE_URL, PayFastSandboxConfig,
-    PayFastSandboxVerifier, build_sandbox_checkout_fields,
+    PAYFAST_SANDBOX_PROCESS_URL,
+    PAYFAST_SANDBOX_VALIDATE_URL,
+    PayFastSandboxConfig,
+    PayFastSandboxVerifier,
+    build_sandbox_checkout_fields,
 )
 
 from .billing import record_payfast
@@ -28,30 +32,57 @@ def _config():
     values = settings.SCHOOLS_PAYFAST_SANDBOX
     origin = settings.SCHOOLS_PORTAL_ORIGIN
     parsed = urlsplit(origin)
-    if (not settings.SCHOOLS_PORTAL_ENABLED or not values["enabled"]
-            or settings.SCHOOLS_DEPLOYMENT_ENV != "staging" or not all(values[k] for k in ("merchant_id", "merchant_key", "passphrase"))
-            or parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password
-            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+    if (
+        not settings.SCHOOLS_PORTAL_ENABLED
+        or not values["enabled"]
+        or settings.SCHOOLS_DEPLOYMENT_ENV != "staging"
+        or not all(values[k] for k in ("merchant_id", "merchant_key", "passphrase"))
+        or parsed.scheme != "https"
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
         return None
     destination = origin.rstrip("/") + reverse("school_portal:home")
-    return PayFastSandboxConfig(values["merchant_id"], values["merchant_key"], values["passphrase"],
-        destination, destination, origin.rstrip("/") + reverse("school_portal:payfast-itn"))
+    return PayFastSandboxConfig(
+        values["merchant_id"],
+        values["merchant_key"],
+        values["passphrase"],
+        destination,
+        destination,
+        origin.rstrip("/") + reverse("school_portal:payfast-itn"),
+    )
 
 
 def checkout(invoice):
     config = _config()
     if not config or invoice.paid_at:
         return None
-    return {"action": PAYFAST_SANDBOX_PROCESS_URL, "fields": build_sandbox_checkout_fields({
-        "m_payment_id": str(invoice.pk), "amount": format(invoice.total, ".2f"), "item_name": "Amaris school invoice",
-        "custom_str1": "amaris-school-v1", "custom_str2": str(invoice.school_id),
-    }, config=config)}
+    return {
+        "action": PAYFAST_SANDBOX_PROCESS_URL,
+        "fields": build_sandbox_checkout_fields(
+            {
+                "m_payment_id": str(invoice.pk),
+                "amount": format(invoice.total, ".2f"),
+                "item_name": "Amaris school invoice",
+                "custom_str1": "amaris-school-v1",
+                "custom_str2": str(invoice.school_id),
+            },
+            config=config,
+        ),
+    }
 
 
 def _provider_validate(payload):
-    request = Request(PAYFAST_SANDBOX_VALIDATE_URL, data=urlencode(
-        [(k, v) for k, v in payload.items() if k != "signature"]).encode("ascii"),
-        headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
+    request = Request(
+        PAYFAST_SANDBOX_VALIDATE_URL,
+        data=urlencode([(k, v) for k, v in payload.items() if k != "signature"]).encode("ascii"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
     try:
         with build_opener(NoRedirect()).open(request, timeout=6) as reply:
             return reply.status == 200 and reply.read(32).strip() == b"VALID"
@@ -93,8 +124,13 @@ def itn(request):
     payload = dict(request.POST.items())
 
     def verify(data):
-        verifier = PayFastSandboxVerifier(merchant_id=config.merchant_id, passphrase=config.passphrase,
-                                           source_ip=source, allowed_sources=allowed, valid_data_checker=_provider_validate)
+        verifier = PayFastSandboxVerifier(
+            merchant_id=config.merchant_id,
+            passphrase=config.passphrase,
+            source_ip=source,
+            allowed_sources=allowed,
+            valid_data_checker=_provider_validate,
+        )
         if not verifier.verify_notification(data):
             return False
         school = SchoolInvoice.objects.filter(pk=data.get("m_payment_id")).values_list("school_id", flat=True).first()

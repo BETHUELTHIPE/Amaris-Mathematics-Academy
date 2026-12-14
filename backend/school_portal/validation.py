@@ -10,8 +10,15 @@ from django.core.validators import validate_email
 from openpyxl import load_workbook
 
 COLUMNS = (
-    "first_name", "last_name", "date_of_birth", "grade", "learner_email", "learner_cell",
-    "parent_name", "parent_email", "parent_cell",
+    "first_name",
+    "last_name",
+    "date_of_birth",
+    "grade",
+    "learner_email",
+    "learner_cell",
+    "parent_name",
+    "parent_email",
+    "parent_cell",
 )
 MAX_BYTES = 5 * 1024 * 1024
 MAX_EXPANDED = 30 * 1024 * 1024
@@ -54,8 +61,10 @@ def xlsx_as_csv(blob):
             entries = archive.infolist()
             if len(entries) > 300 or sum(v.file_size for v in entries) > MAX_EXPANDED:
                 raise UploadFormatError("expanded_workbook_too_large")
-            if any(v.flag_bits & 1 or "externallinks/" in v.filename.casefold()
-                   or "vbaproject" in v.filename.casefold() for v in entries):
+            if any(
+                v.flag_bits & 1 or "externallinks/" in v.filename.casefold() or "vbaproject" in v.filename.casefold()
+                for v in entries
+            ):
                 raise UploadFormatError("unsupported_workbook")
         book = load_workbook(io.BytesIO(blob), read_only=True, keep_links=False, data_only=False)
         try:

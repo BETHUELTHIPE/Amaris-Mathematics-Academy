@@ -39,7 +39,9 @@ class SchoolRegistrationForm(forms.ModelForm):
 
 class LearnerUploadForm(forms.Form):
     file = forms.FileField()
-    consent = forms.BooleanField(label="I confirm that each learner under 18 has the required parent or guardian consent.")
+    consent = forms.BooleanField(
+        label="I confirm that each learner under 18 has the required parent or guardian consent."
+    )
 
     def clean_file(self):
         f = self.cleaned_data["file"]

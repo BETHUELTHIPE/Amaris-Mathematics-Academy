@@ -16,7 +16,17 @@ from openpyxl import Workbook
 
 from .billing import issue_invoice, record_manual, record_payfast
 from .forms import SchoolRegistrationForm
-from .models import GradeLevel, LearnerEnrollment, Pricing, Province, School, SchoolInvoice, SchoolMember, Settlement, UploadJob
+from .models import (
+    GradeLevel,
+    LearnerEnrollment,
+    Pricing,
+    Province,
+    School,
+    SchoolInvoice,
+    SchoolMember,
+    Settlement,
+    UploadJob,
+)
 from .notifications import message
 from .uploads import confirm, intake, process
 from .validation import COLUMNS, UploadFormatError, is_minor, normalize_cell, validate_csv, xlsx_as_csv
@@ -39,15 +49,26 @@ def minor(email="", grade="CET Grade 12"):
     return ("B", "Learner", "2012-01-01", grade, email, "", "Guardian", "guardian@example.test", "0712345678")
 
 
-@override_settings(SCHOOLS_PORTAL_ENABLED=True, SCHOOLS_PORTAL_ORIGIN="https://academy.example.test")
+@override_settings(
+    SCHOOLS_PORTAL_ENABLED=True, SCHOOLS_DEPLOYMENT_ENV="staging", SCHOOLS_PORTAL_ORIGIN="https://academy.example.test"
+)
 class SchoolPortalTests(TestCase):
     def setUp(self):
-        self.school = School.objects.create(name="Example CET", emis="123456789", school_type="CET", province="GP",
-            address="Example street", admin_name="School Office", admin_email="office@example.test",
-            admin_cell="+27712345678", approved_at=timezone.now())
+        self.school = School.objects.create(
+            name="Example CET",
+            emis="123456789",
+            school_type="CET",
+            province="GP",
+            address="Example street",
+            admin_name="School Office",
+            admin_email="office@example.test",
+            admin_cell="+27712345678",
+            approved_at=timezone.now(),
+        )
         self.user = get_user_model().objects.create_user(username="school-test", email="office@example.test")
-        self.member = SchoolMember.objects.create(school=self.school, user=self.user, email=self.user.email,
-                                                   verified_at=timezone.now())
+        self.member = SchoolMember.objects.create(
+            school=self.school, user=self.user, email=self.user.email, verified_at=timezone.now()
+        )
         self.storage = InMemoryStorage()
 
     def upload(self, *rows):
@@ -63,9 +84,17 @@ class SchoolPortalTests(TestCase):
     def test_all_provinces_and_default_catalogs(self):
         for p in Province.values:
             with self.subTest(province=p):
-                data = dict(name="Test", emis="123499900", school_type="CAPS", province=p, address="Placeholder",
-                            admin_name="Office", admin_email="new-office@example.test", admin_cell="0712345678",
-                            password="not-a-real-school-password!987")
+                data = dict(
+                    name="Test",
+                    emis="123499900",
+                    school_type="CAPS",
+                    province=p,
+                    address="Placeholder",
+                    admin_name="Office",
+                    admin_email="new-office@example.test",
+                    admin_cell="0712345678",
+                    password="not-a-real-school-password!987",
+                )
                 self.assertTrue(SchoolRegistrationForm(data).is_valid())
         data["province"] = "XX"
         self.assertIn("province", SchoolRegistrationForm(data).errors)
@@ -74,11 +103,20 @@ class SchoolPortalTests(TestCase):
 
     def test_grade_validation_table_driven(self):
         data = file_rows(adult(), adult(first="C", email="c@example.test", grade="CET Grade 12")).read()
-        self.assertFalse(validate_csv(data, levels=GradeLevel.objects.filter(school_type="CET", active=True),
-                                      as_of=date(2026, 12, 14)).errors)
-        self.assertEqual({e["code"] for e in validate_csv(data,
-            levels=GradeLevel.objects.filter(school_type="CAPS", active=True), as_of=date(2026, 12, 14)).errors},
-            {"grade_not_active_for_school"})
+        self.assertFalse(
+            validate_csv(
+                data, levels=GradeLevel.objects.filter(school_type="CET", active=True), as_of=date(2026, 12, 14)
+            ).errors
+        )
+        self.assertEqual(
+            {
+                e["code"]
+                for e in validate_csv(
+                    data, levels=GradeLevel.objects.filter(school_type="CAPS", active=True), as_of=date(2026, 12, 14)
+                ).errors
+            },
+            {"grade_not_active_for_school"},
+        )
         GradeLevel.objects.filter(school_type="CET", code="CET-L4").update(active=False)
         self.assertEqual(self.upload(adult()).status, UploadJob.Status.FAILED)
 
@@ -137,17 +175,33 @@ class SchoolPortalTests(TestCase):
         token = signing.dumps({"invoice": str(invoice.pk)}, salt=SPONSOR_SALT)
         response = Client().get(reverse("school_portal:sponsor", args=[token]))
         self.assertContains(response, "Example CET")
-        for protected in ("a@example.test", "guardian@example.test", "office@example.test", "Example street", "0712345678"):
+        for protected in (
+            "a@example.test",
+            "guardian@example.test",
+            "office@example.test",
+            "Example street",
+            "0712345678",
+        ):
             self.assertNotContains(response, protected)
 
     def test_manual_and_verified_payment_settlement(self):
         self.approved_upload(adult())
         invoice = issue_invoice(self.school)
         with self.assertRaises(PermissionDenied):
-            record_manual(invoice_id=invoice.pk, actor=self.user, amount=invoice.total,
-                          method=Settlement.Method.EFT, reference="bank-test")
-        payload = dict(payment_status="COMPLETE", custom_str1="amaris-school-v1", amount_gross=str(invoice.total),
-                       m_payment_id=str(invoice.pk), pf_payment_id="synthetic-pf-reference")
+            record_manual(
+                invoice_id=invoice.pk,
+                actor=self.user,
+                amount=invoice.total,
+                method=Settlement.Method.EFT,
+                reference="bank-test",
+            )
+        payload = dict(
+            payment_status="COMPLETE",
+            custom_str1="amaris-school-v1",
+            amount_gross=str(invoice.total),
+            m_payment_id=str(invoice.pk),
+            pf_payment_id="synthetic-pf-reference",
+        )
         with self.assertRaises(ValidationError):
             record_payfast(payload=payload, verify=Mock(return_value=False))
         self.assertIsNone(SchoolInvoice.objects.get(pk=invoice.pk).paid_at)
@@ -197,16 +251,20 @@ class SchoolPortalTests(TestCase):
         self.assertEqual(self.client.get(reverse("school_portal:register")).status_code, 404)
 
     def test_staff_without_otp_cannot_access_school_admin(self):
-        user = get_user_model().objects.create_superuser(username="staff-test", email="staff@example.test", password="z")
+        user = get_user_model().objects.create_superuser(
+            username="staff-test", email="staff@example.test", password="z"
+        )
         self.client.force_login(user)
         self.assertEqual(self.client.get(reverse("admin:school_portal_school_changelist")).status_code, 403)
 
     def test_signed_in_upload_preview_confirm_and_worker(self):
         from unittest.mock import patch
+
         self.client.force_login(self.user)
         with patch("school_portal.uploads.upload_storage", return_value=self.storage):
-            submitted = self.client.post(reverse("school_portal:dashboard", args=[self.school.pk]),
-                                         {"file": file_rows(adult()), "consent": "on"})
+            submitted = self.client.post(
+                reverse("school_portal:dashboard", args=[self.school.pk]), {"file": file_rows(adult()), "consent": "on"}
+            )
             self.assertEqual(submitted.status_code, 302)
             preview = self.client.get(submitted["Location"])
             self.assertContains(preview, "Ready to confirm")
@@ -216,43 +274,84 @@ class SchoolPortalTests(TestCase):
                     result = self.client.post(submitted["Location"])
                 self.assertEqual(result.status_code, 302)
                 task.assert_called_once()
-            stored, = UploadJob.objects.all()
+            (stored,) = UploadJob.objects.all()
             process(stored.pk)
         self.assertEqual(LearnerEnrollment.objects.filter(school=self.school).count(), 1)
 
     def test_duplicate_in_batch_and_existing_student_email(self):
         import uuid
+
         from content.models import StudentRecord
+
         repeated = self.upload(adult(), adult(first="Another"))
         self.assertIn("duplicate_learner", {e["code"] for e in repeated.errors})
-        StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email="A@example.test", first_name="Synthetic",
-                                     last_name="Student")
+        StudentRecord.objects.create(
+            supabase_user_id=uuid.uuid4(), email="A@example.test", first_name="Synthetic", last_name="Student"
+        )
         existing = self.upload(adult())
         self.assertIn("duplicate_learner", {e["code"] for e in existing.errors})
 
-    @override_settings(SCHOOLS_DEPLOYMENT_ENV="staging", SCHOOLS_PAYFAST_SANDBOX={
-        "enabled": True, "merchant_id": "100", "merchant_key": "key", "passphrase": "test-pass",
-        "sources": ["192.0.2.10/32"], "trusted_proxies": [],
-    })
+    @override_settings(
+        SCHOOLS_DEPLOYMENT_ENV="staging",
+        SCHOOLS_PAYFAST_SANDBOX={
+            "enabled": True,
+            "merchant_id": "100",
+            "merchant_key": "key",
+            "passphrase": "test-pass",
+            "sources": ["192.0.2.10/32"],
+            "trusted_proxies": [],
+        },
+    )
     def test_sandbox_webhook_rejects_spoofed_source_and_accepts_verified_notification(self):
-        from urllib.parse import urlencode
         from unittest.mock import patch
+        from urllib.parse import urlencode
+
         from content.services.payfast_security import generate_payfast_signature
+
         self.approved_upload(adult())
         invoice = issue_invoice(self.school)
         data = {
-            "m_payment_id": str(invoice.pk), "merchant_id": "100", "amount_gross": str(invoice.total),
-            "payment_status": "COMPLETE", "custom_str1": "amaris-school-v1", "custom_str2": str(self.school.pk),
+            "m_payment_id": str(invoice.pk),
+            "merchant_id": "100",
+            "amount_gross": str(invoice.total),
+            "payment_status": "COMPLETE",
+            "custom_str1": "amaris-school-v1",
+            "custom_str2": str(self.school.pk),
             "pf_payment_id": "sandbox-wire-test-id",
         }
         data["signature"] = generate_payfast_signature(data, passphrase="test-pass")
         with patch("school_portal.payfast._provider_validate", return_value=True) as provider:
             destination = reverse("school_portal:payfast-itn")
-            forged = self.client.post(destination, urlencode(data), content_type="application/x-www-form-urlencoded",
-                                      REMOTE_ADDR="198.51.100.12", HTTP_X_FORWARDED_FOR="192.0.2.10")
+            forged = self.client.post(
+                destination,
+                urlencode(data),
+                content_type="application/x-www-form-urlencoded",
+                REMOTE_ADDR="198.51.100.12",
+                HTTP_X_FORWARDED_FOR="192.0.2.10",
+            )
             self.assertEqual(forged.status_code, 400)
             provider.assert_not_called()
-            accepted = self.client.post(destination, urlencode(data), content_type="application/x-www-form-urlencoded",
-                                        REMOTE_ADDR="192.0.2.10")
+            accepted = self.client.post(
+                destination, urlencode(data), content_type="application/x-www-form-urlencoded", REMOTE_ADDR="192.0.2.10"
+            )
             self.assertEqual(accepted.status_code, 200)
             self.assertEqual(Settlement.objects.filter(invoice=invoice).count(), 1)
+
+    def test_postgresql_private_tables_use_row_level_security(self):
+        from django.db import connection
+
+        if connection.vendor != "postgresql":
+            self.skipTest("Requires PostgreSQL.")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT c.relname, c.relrowsecurity FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname='public' AND c.relname LIKE 'school\\_portal\\_%' AND c.relkind='r'"
+            )
+            tables = dict(cursor.fetchall())
+        self.assertGreaterEqual(len(tables), 8)
+        self.assertTrue(all(tables.values()))
+
+    @override_settings(SCHOOLS_DEPLOYMENT_ENV="production")
+    def test_production_cannot_expose_the_pilot(self):
+        self.assertEqual(self.client.get(reverse("school_portal:register")).status_code, 404)

@@ -89,9 +89,12 @@ class Pricing(models.Model):
     active = models.BooleanField(default=True)
 
     class Meta:
-        constraints = [models.CheckConstraint(
-            condition=Q(months__gte=1, months__lte=60, monthly_per_learner__gt=0), name="school_pricing_positive",
-        )]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(months__gte=1, months__lte=60, monthly_per_learner__gt=0),
+                name="school_pricing_positive",
+            )
+        ]
 
 
 class UploadJob(models.Model):
@@ -118,8 +121,13 @@ class UploadJob(models.Model):
     errors = models.JSONField(default=list, blank=True)
     consent_version = models.CharField(max_length=40)
     consent_at = models.DateTimeField()
-    confirmed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
-                                     related_name="confirmed_school_uploads")
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="confirmed_school_uploads",
+    )
     confirmed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     finished_at = models.DateTimeField(null=True, blank=True)
@@ -134,8 +142,9 @@ class LearnerEnrollment(models.Model):
     school = models.ForeignKey(School, on_delete=models.PROTECT, related_name="enrollments")
     upload = models.ForeignKey(UploadJob, on_delete=models.PROTECT)
     grade = models.ForeignKey(GradeLevel, on_delete=models.PROTECT)
-    account = models.OneToOneField(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
-                                   related_name="school_enrollment")
+    account = models.OneToOneField(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="school_enrollment"
+    )
     first_name = models.CharField(max_length=100)
     last_name = models.CharField(max_length=100)
     date_of_birth = models.DateField()
@@ -150,10 +159,16 @@ class LearnerEnrollment(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(Lower("learner_email"), condition=Q(learner_email__isnull=False),
-                                    name="school_learner_unique_email"),
-            models.UniqueConstraint(Lower("first_name"), Lower("last_name"), "date_of_birth", "school",
-                                    name="school_learner_unique_identity"),
+            models.UniqueConstraint(
+                Lower("learner_email"), condition=Q(learner_email__isnull=False), name="school_learner_unique_email"
+            ),
+            models.UniqueConstraint(
+                Lower("first_name"),
+                Lower("last_name"),
+                "date_of_birth",
+                "school",
+                name="school_learner_unique_identity",
+            ),
         ]
 
 
@@ -168,13 +183,21 @@ class SchoolInvoice(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     paid_at = models.DateTimeField(null=True, blank=True)
     coverage_until = models.DateTimeField(null=True, blank=True)
-    sponsor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
-                                related_name="sponsored_school_invoices")
+    sponsor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="sponsored_school_invoices",
+    )
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=Q(learner_count__gte=1, months__gte=1, total__gt=0,
-                                                         unit_price__gt=0, currency="ZAR"),
-                                             name="school_invoice_positive_zar")]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(learner_count__gte=1, months__gte=1, total__gt=0, unit_price__gt=0, currency="ZAR"),
+                name="school_invoice_positive_zar",
+            )
+        ]
 
 
 class Settlement(models.Model):
@@ -190,7 +213,9 @@ class Settlement(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("method", "external_reference"), name="school_settlement_unique_reference")]
+        constraints = [
+            models.UniqueConstraint(fields=("method", "external_reference"), name="school_settlement_unique_reference")
+        ]
 
 
 class NotificationLog(models.Model):

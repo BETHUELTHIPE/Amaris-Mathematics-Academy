@@ -2,7 +2,8 @@ import hashlib
 import uuid
 
 from django.conf import settings
-from django.contrib.auth import get_user_model, views as auth_views
+from django.contrib.auth import get_user_model
+from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.cache import cache
@@ -28,7 +29,7 @@ SPONSOR_SALT = "amaris.school-portal.sponsor-invoice.v1"
 
 
 def _enabled():
-    if not settings.SCHOOLS_PORTAL_ENABLED:
+    if not settings.SCHOOLS_PORTAL_ENABLED or settings.SCHOOLS_DEPLOYMENT_ENV != "staging":
         raise Http404
 
 
@@ -78,16 +79,27 @@ def register(request):
             try:
                 with transaction.atomic():
                     school = form.save()
-                    user = get_user_model().objects.create_user(username=school.admin_email,
-                        email=school.admin_email, password=form.cleaned_data["password"])
+                    user = get_user_model().objects.create_user(
+                        username=school.admin_email, email=school.admin_email, password=form.cleaned_data["password"]
+                    )
                     member = SchoolMember.objects.create(school=school, user=user, email=school.admin_email)
                     digest = hashlib.sha256(member.email.encode()).hexdigest()
                     token = signing.dumps({"member": member.pk, "email": digest}, salt=VERIFY_SALT)
                     link = settings.SCHOOLS_PORTAL_ORIGIN.rstrip("/") + reverse("school_portal:verify", args=[token])
-                    transaction.on_commit(lambda: send_mail(
-                        "Verify your Amaris school email", "Open this link to verify your school email: " + link,
-                        settings.DEFAULT_FROM_EMAIL, [member.email], fail_silently=False))
-                return _page(request, title="Check your school email", detail="After verification, Amaris checks school ownership before enabling uploads.")
+                    transaction.on_commit(
+                        lambda: send_mail(
+                            "Verify your Amaris school email",
+                            "Open this link to verify your school email: " + link,
+                            settings.DEFAULT_FROM_EMAIL,
+                            [member.email],
+                            fail_silently=False,
+                        )
+                    )
+                return _page(
+                    request,
+                    title="Check your school email",
+                    detail="After verification, Amaris checks school ownership before enabling uploads.",
+                )
             except IntegrityError:
                 form.add_error(None, "The school or contact already has a pending registration.")
     return _page(request, title="Register a school or college", form=form)
@@ -105,8 +117,12 @@ def verify(request, token):
         raise Http404 from exc
     if request.method == "POST":
         SchoolMember.objects.filter(pk=member.pk, verified_at__isnull=True).update(verified_at=timezone.now())
-        return _page(request, title="School email verified", detail="Amaris will check school ownership before enabling uploads.",
-                     login=True)
+        return _page(
+            request,
+            title="School email verified",
+            detail="Amaris will check school ownership before enabling uploads.",
+            login=True,
+        )
     return _page(request, title="Verify this school email", verify_action=True)
 
 
@@ -144,9 +160,15 @@ def dashboard(request, pk):
             if job.status == UploadJob.Status.FAILED:
                 _send_job(job)
             return redirect("school_portal:job", school.pk, job.pk)
-    return _page(request, title=school.name, form=form, school=school,
-                 jobs=school.uploads.all()[:30], learner_count=school.enrollments.count(),
-                 learners=school.enrollments.select_related("grade").order_by("last_name", "first_name")[:30])
+    return _page(
+        request,
+        title=school.name,
+        form=form,
+        school=school,
+        jobs=school.uploads.all()[:30],
+        learner_count=school.enrollments.count(),
+        learners=school.enrollments.select_related("grade").order_by("last_name", "first_name")[:30],
+    )
 
 
 def _send_job(job):
@@ -166,8 +188,11 @@ def job_view(request, pk, job_id):
     job = get_object_or_404(UploadJob, pk=job_id, school=school)
     if request.method == "POST":
         try:
-            confirm(job_id=job.pk, confirmer=request.user,
-                    dispatch=lambda key: process_learner_upload.apply_async(args=[key], retry=False))
+            confirm(
+                job_id=job.pk,
+                confirmer=request.user,
+                dispatch=lambda key: process_learner_upload.apply_async(args=[key], retry=False),
+            )
         except Exception:
             return _page(request, title="Upload saved", detail="The worker is unavailable. Retry confirmation shortly.")
         return redirect("school_portal:job", school.pk, job.pk)
@@ -197,8 +222,14 @@ def payments(request, pk):
             detail = exc.messages[0]
         else:
             return redirect("school_portal:invoice", school.pk, invoice.pk)
-    return _page(request, title="School billing", school=school, billing=True, detail=detail,
-                 invoices=school.invoices.order_by("-created_at")[:30])
+    return _page(
+        request,
+        title="School billing",
+        school=school,
+        billing=True,
+        detail=detail,
+        invoices=school.invoices.order_by("-created_at")[:30],
+    )
 
 
 @require_http_methods(["GET"])
@@ -208,9 +239,13 @@ def invoice(request, pk, invoice_id):
     school = _school(request, pk)
     record = get_object_or_404(SchoolInvoice, pk=invoice_id, school=school)
     token = signing.dumps({"invoice": str(record.pk)}, salt=SPONSOR_SALT)
-    return _page(request, title="School invoice", invoice=paid_school_summary(record),
-                 sponsor_link=settings.SCHOOLS_PORTAL_ORIGIN.rstrip("/") + reverse("school_portal:sponsor", args=[token]),
-                 payfast=_checkout_fields(record))
+    return _page(
+        request,
+        title="School invoice",
+        invoice=paid_school_summary(record),
+        sponsor_link=settings.SCHOOLS_PORTAL_ORIGIN.rstrip("/") + reverse("school_portal:sponsor", args=[token]),
+        payfast=_checkout_fields(record),
+    )
 
 
 @require_http_methods(["GET"])
@@ -222,11 +257,14 @@ def sponsor(request, token):
     except (signing.BadSignature, ValueError, KeyError) as exc:
         raise Http404 from exc
     record = get_object_or_404(SchoolInvoice.objects.select_related("school"), pk=pk)
-    return _page(request, title="Sponsor a school", invoice=paid_school_summary(record), payfast=_checkout_fields(record))
+    return _page(
+        request, title="Sponsor a school", invoice=paid_school_summary(record), payfast=_checkout_fields(record)
+    )
 
 
 def _checkout_fields(invoice):
     from .payfast import checkout
+
     return checkout(invoice)
 
 
