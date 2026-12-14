@@ -42,6 +42,11 @@ def main():
     here = Path(__file__).parent
     generated = Path("/tmp/amaris-ses-acceptance-stack.yml")
     subprocess.run(["python", str(here / "build_template.py"), str(generated)], check=True)
+    s3 = boto3.client("s3", region_name=REGION)
+    before_policy = json.loads(s3.get_bucket_policy(Bucket=SOURCE, ExpectedBucketOwner=ACCOUNT)["Policy"])
+    assert any(rule["Effect"] == "Deny" and
+               rule.get("Condition", {}).get("Bool", {}).get("aws:SecureTransport") == "false"
+               for rule in before_policy["Statement"])
     if params.get("SesRecipient") != SES_ADMIN or params.get("SesCanaryKey") != key:
         change = cf.create_change_set(
             StackName=STACK, ChangeSetName=f"ses-canary-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",
@@ -61,8 +66,12 @@ def main():
             for r in changes
         ]), flush=True)
         assert changes and all(
-            r["LogicalResourceId"] in {"Source", "BackupRole", "BackupFunction"}
+            r["LogicalResourceId"] in {"Source", "BackupRole", "BackupFunction", "RequireSourceTLS"}
             and r["Action"] == "Modify" and r.get("Replacement") == "False"
+            and all(d.get("Target", {}).get("RequiresRecreation") == "Never" for d in r.get("Details", []))
+            and (r["LogicalResourceId"] != "RequireSourceTLS" or
+                 all(d.get("Target", {}).get("Name") == "PolicyDocument" and d.get("Evaluation") == "Dynamic"
+                     for d in r.get("Details", [])))
             for r in changes
         ), "Unexpected CloudFormation change; not executed"
         cf.execute_change_set(ChangeSetName=change)
@@ -71,7 +80,8 @@ def main():
     cfg = boto3.client("lambda", region_name=REGION).get_function_configuration(FunctionName=FUNCTION)
     assert cfg["Environment"]["Variables"].get("SES_RECIPIENT") == SES_ADMIN
     assert cfg["Environment"]["Variables"].get("SES_CANARY_KEY") == key
-    s3 = boto3.client("s3", region_name=REGION)
+    after_policy = json.loads(s3.get_bucket_policy(Bucket=SOURCE, ExpectedBucketOwner=ACCOUNT)["Policy"])
+    assert before_policy == after_policy, "Existing source-bucket TLS policy changed"
     triggers = s3.get_bucket_notification_configuration(Bucket=SOURCE, ExpectedBucketOwner=ACCOUNT)
     assert any(r["LambdaFunctionArn"] == cfg["FunctionArn"] and
                {"prefix": "csv-ses-canary/", "suffix": ".csv"}.items() <=
