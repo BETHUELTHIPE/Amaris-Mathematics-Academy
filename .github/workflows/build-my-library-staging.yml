@@ -64,6 +64,10 @@ jobs:
           sudo dpkg -i "$RUNNER_TEMP/session-manager-plugin.deb"
           python -m pip install --quiet boto3==1.40.43
           python deploy/my-library-stage/recover_backend.py
+      - uses: actions/setup-node@v4
+        if: matrix.component == 'frontend'
+        with:
+          node-version: '24'
       - name: Build and test the active staging image versions including streamed sign-in redirects
         run: bash deploy/my-library-stage/build.sh "${{ matrix.component }}"
       - name: Scan the exact candidate image
