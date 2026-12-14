@@ -67,13 +67,13 @@ export function MathTopicLessonPanel() {
   const input = "w-full min-w-0 rounded-lg border border-[#c6d4e5] bg-white p-2 text-[#0b2347]";
   return <section aria-labelledby="topic-lesson-title" className="my-5 space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6 text-[#0b2347]">
     <h2 id="topic-lesson-title" className="text-xl font-bold">Full-topic video lessons</h2>
-    <p className="text-sm text-[#455775]">Learn a CAPS or IEB topic in 15 minutes, with clear step-by-step teaching and approved examination examples from 2015–2025. A complete approved archive is required. The narration is AI-generated.</p>
+    <p className="text-sm text-[#455775]">Learn a CAPS, IEB or NC(V) topic in up to 15 minutes, with clear step-by-step teaching and approved examination examples from 2015–2025. A complete approved archive is required. The narration is AI-generated.</p>
     <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
-      <label>Curriculum<select className={input} value={curriculum} onChange={event => { setCurriculum(event.target.value); setTopic(""); }}><option value="caps">CAPS / DBE</option><option value="ieb">IEB</option></select></label>
-      <label>Grade<select className={input} value={grade} onChange={event => { setGrade(event.target.value); if (Number(event.target.value) < 10) setSubject("mathematics"); }}>
-        {[7,8,9,10,11,12].map(n => <option key={n} value={n}>Grade {n}</option>)}</select></label>
+      <label>Curriculum<select className={input} value={curriculum} onChange={event => { setCurriculum(event.target.value); setGrade(event.target.value === "ncv" ? "2" : "10"); setSubject("mathematics"); setTopic(""); }}><option value="caps">CAPS / DBE</option><option value="ieb">IEB</option><option value="ncv">NC(V)</option></select></label>
+      <label>{curriculum === "ncv" ? "NC(V) level" : "Grade"}<select className={input} value={grade} onChange={event => { setGrade(event.target.value); if (curriculum !== "ncv" && Number(event.target.value) < 10) setSubject("mathematics"); setTopic(""); }}>
+        {(curriculum === "ncv" ? [2,3,4] : [7,8,9,10,11,12]).map(n => <option key={n} value={n}>{curriculum === "ncv" ? "Level" : "Grade"} {n}</option>)}</select></label>
       <label>Subject<select className={input} value={subject} onChange={event => setSubject(event.target.value)}>
-        <option value="mathematics">Mathematics</option>{Number(grade) >= 10 && <option value="mathematical-literacy">Mathematical Literacy</option>}</select></label>
+        <option value="mathematics">Mathematics</option>{(curriculum === "ncv" || Number(grade) >= 10) && <option value="mathematical-literacy">Mathematical Literacy</option>}</select></label>
       <label>Language<select className={input} value={language} onChange={event => setLanguage(event.target.value)}>
         <option value="en">English</option><option value="af">Afrikaans</option></select></label>
       <label>Curriculum topic<input required maxLength={100} className={input} value={topic} onChange={event => setTopic(event.target.value)} placeholder="e.g. Number Patterns" /></label>
