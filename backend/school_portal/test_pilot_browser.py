@@ -2,6 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from unittest import skipUnless
 from urllib.parse import urlsplit
 
@@ -27,6 +28,24 @@ LEARNER = "synthetic-learner@example.test"
 FILE_HEADER = (
     "first_name,last_name,date_of_birth,grade,learner_email,learner_cell,parent_name,parent_email,parent_cell\n"
 )
+
+
+@contextmanager
+def upload_worker():
+    from celery.contrib.testing.worker import start_worker
+    from celery.signals import task_postrun
+
+    def close_worker_connections(**kwargs):
+        # The solo worker owns a different thread's connections. Close them
+        # here, not on the Django test runner thread before destroying its DB.
+        connections.close_all()
+
+    task_postrun.connect(close_worker_connections, weak=False)
+    try:
+        with start_worker(app, perform_ping_check=False, pool="solo", queues=["school_uploads"], loglevel="ERROR"):
+            yield
+    finally:
+        task_postrun.disconnect(close_worker_connections)
 
 
 @skipUnless(os.getenv("RUN_AMARIS_PILOT_E2E") == "1", "Opt-in disposable browser acceptance")
@@ -79,7 +98,6 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
         page.get_by_role("button", name="Sign in").click()
 
     def test_registration_through_paid_learner_sign_in(self):
-        from celery.contrib.testing.worker import start_worker
         from playwright.sync_api import expect, sync_playwright
 
         self.db_thread = ThreadPoolExecutor(max_workers=1)
@@ -107,7 +125,7 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
             source_period="2025-Q3",
             source_url="https://www.education.gov.za/EMIS/EMISDownloads/tabid/466/Default.aspx",
         )
-        with start_worker(app, perform_ping_check=False, pool="solo", queues=["school_uploads"], loglevel="ERROR"):
+        with upload_worker():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True, executable_path=os.getenv("SCHOOL_BROWSER_PATH"))
                 try:

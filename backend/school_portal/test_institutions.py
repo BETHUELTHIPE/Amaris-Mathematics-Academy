@@ -1,3 +1,7 @@
+import hashlib
+from pathlib import Path
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
@@ -6,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .directory import autocomplete
-from .directory_import import DBE_URL, reconcile
+from .directory_import import DBE_URL, normalized_name, reconcile, tvet_codes
 from .institutions import grant_member_access, register_claim, verify_primary
 from .models import DirectoryEntry, ExamBody, Institution, SchoolMember, Sector
 from .uploads import require_access
@@ -187,6 +191,65 @@ class InstitutionDirectoryTests(TestCase):
         self.assertEqual(DirectoryEntry.objects.get(source_key=first["source_key"]).pk, expected)
         self.assertFalse(DirectoryEntry.objects.get(source_key=other["source_key"]).present)
         self.assertFalse(autocomplete("Sample"))
+
+    def test_tvet_provider_codes_preserve_alphanumeric_campus_codes(self):
+        register = (
+            "PARENT_PROVIDER_CODE PARENT_ETQE_ID PROVIDER_CODE ETQE_ID PROVIDER_NAME\n"
+            "106  541  106  541  False Bay TVET College - Central Office  postal data\n"
+            "106  541  Nherr3LGRS14093093  541  False Bay TVET College - Campus  postal data\n"
+            "801  541  801  541  Tshwane South TVET College - Central Office  postal data\n"
+            "801  541  899990802  541  Tshwane South TVET College - Atteridgeville Campus  postal data\n"
+        )
+        with patch("school_portal.directory_import.pdf_text", return_value=register):
+            parents, campuses = tvet_codes(Path("fixture.pdf"))
+        self.assertEqual(parents, {"falsebay": "106", "tshwanesouth": "801"})
+        self.assertEqual(
+            [(parent, code) for parent, code, _ in campuses],
+            [
+                ("106", "Nherr3LGRS14093093"),
+                ("801", "899990802"),
+            ],
+        )
+
+    def test_tvet_refresh_preserves_campus_links_through_legacy_key_and_rename(self):
+        name = "Tshwane South TVET College"
+        legacy_key = hashlib.sha256(normalized_name(name).encode()).hexdigest()[:28]
+        values = entry_record(
+            source_key=legacy_key,
+            official_identifier="801",
+            name=name,
+            kind=DirectoryEntry.Kind.COLLEGE,
+            claimable=False,
+            sector=Sector.TVET,
+            exam_body=ExamBody.NCV,
+            exam_source="DHET",
+        )
+        college = DirectoryEntry.objects.create(source="DHET-TVET", **values)
+        campus = DirectoryEntry.objects.create(
+            source="DHET-CAMPUS",
+            **entry_record(
+                source_key="899990802",
+                official_identifier="899990802",
+                name="Atteridgeville Campus",
+                sector=Sector.TVET,
+                exam_body=ExamBody.NCV,
+                exam_source="DHET",
+                kind=DirectoryEntry.Kind.CAMPUS,
+                parent=college,
+            ),
+        )
+        updated = {**values, "source_key": "801", "name": "Renamed TVET College"}
+        self.assertEqual(reconcile("DHET-TVET", [updated], commit=False)[1], [])
+        college.refresh_from_db()
+        self.assertEqual(college.source_key, legacy_key)
+        for _ in range(2):
+            self.assertEqual(reconcile("DHET-TVET", [updated], commit=True)[1], [])
+        self.assertEqual(DirectoryEntry.objects.filter(source="DHET-TVET").count(), 1)
+        college.refresh_from_db()
+        campus.refresh_from_db()
+        self.assertEqual(campus.parent_id, college.pk)
+        self.assertEqual(college.source_key, "801")
+        self.assertEqual(college.name, "Renamed TVET College")
 
     def test_unlisted_explicit_official_evidence_unlocks_only_reviewed_claim(self):
         member = register_claim(registration(exam_body=ExamBody.CET))

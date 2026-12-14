@@ -144,7 +144,7 @@ def tvet_codes(path):
     source = pdf_text(path)
     if "PARENT_PROVIDER_CODE" not in source or "PROVIDER_NAME" not in source:
         raise ValueError("This is not the DHET TVETMIS provider code register.")
-    rows = re.findall(r"^\s*(\d+) +\d+ +(\d+) +\d+ +(.*?)(?: {2,}|$)", source, re.M)
+    rows = re.findall(r"^[ \t]*([A-Za-z0-9]+) +\d+ +([A-Za-z0-9]+) +\d+ +(.*?)(?: {2,}|$)", source, re.M)
     if len({row[1] for row in rows}) != len(rows):
         raise ValueError("Duplicate provider code in the DHET register.")
     parents = {normalized_name(name.split(" - ")[0]): code for parent, code, name in rows if parent == code}
@@ -174,9 +174,11 @@ def read_tvet_colleges(roster, codes):
         code = parents.get(canon, "")
         if not code:
             raise ValueError(f"Unreconciled public TVET college: {name}")
-        coverage.add(canon)
+        if code in coverage:
+            raise ValueError("A DHET college provider code is repeated in the roster.")
+        coverage.add(code)
         yield {
-            "source_key": hashlib.sha256(canon.encode()).hexdigest()[:28],
+            "source_key": code,
             "official_identifier": code,
             "name": name,
             "town": "",
@@ -241,8 +243,31 @@ def reconcile(source, records, *, commit):
             cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [28117195, sum(source.encode())])
     keys = {record["source_key"] for record in records}
     old = DirectoryEntry.objects.filter(source=source)
-    missing = list(old.filter(present=True).exclude(source_key__in=keys).values_list("source_key", flat=True))
+    replacements = {}
+    if source == "DHET-TVET":
+        if any(row.get("official_identifier") != row["source_key"] for row in records):
+            raise ValueError("Use the official provider code as the TVET college source key.")
+        by_code = {}
+        for existing in old.filter(official_identifier__in=keys).only("source_key", "official_identifier", "name"):
+            if existing.official_identifier in by_code:
+                raise ValueError("Duplicate stored TVET provider code; resolve the conflict before import.")
+            by_code[existing.official_identifier] = existing
+            if existing.source_key == existing.official_identifier:
+                continue
+            legacy = hashlib.sha256(normalized_name(existing.name).encode()).hexdigest()[:28]
+            if existing.source_key != legacy:
+                raise ValueError("Unexpected legacy TVET source key; review the stored record before import.")
+            replacements[existing.source_key] = existing.official_identifier
+        if old.filter(source_key__in=keys).exclude(official_identifier__in=keys).exists() or any(
+            current.source_key in keys and current.source_key != code for code, current in by_code.items()
+        ):
+            raise ValueError("A stored TVET source key conflicts with an official provider code.")
+    missing = list(
+        old.filter(present=True).exclude(source_key__in=keys | replacements.keys()).values_list("source_key", flat=True)
+    )
     if commit:
+        for old_key, new_key in replacements.items():
+            old.filter(source_key=old_key).update(source_key=new_key)
         overrides = {
             key: (body, origin)
             for key, body, origin in old.filter(exam_source__in=["ADMIN", "IEB"]).values_list(
