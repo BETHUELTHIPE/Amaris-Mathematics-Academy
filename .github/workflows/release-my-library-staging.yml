@@ -42,15 +42,12 @@ jobs:
           }
           verify_run 49319785275 322c2d35a4386608ff89630e7456b4b3d35a913d
           verify_run 49320721355 4b5b882c633590f27683333e0b09da8055eefbe3
-          verify_run 49315395622 e9756c1c9702b76912eca52e317604a98e1dce28
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49313973399" | jq -e '
-              .head_sha == "f2a077addf8b06de4d405ee6e466773abda94bc2"
-              and .head_branch == "ops/my-library-ecs-staging-20261214" and .run_attempt == 1
-            ' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/151738794357" | jq -e '
-            .name == "image (frontend)" and .conclusion == "success"
-            and (.steps | any(.name == "Scan the exact candidate image" and .conclusion == "success"))
-            and (.steps | any(.name == "Publish the sealed artifact to private staging ECR" and .conclusion == "success"))
+          verify_run 49373866361 60909ef694714cc2b848fe2e638673374fd298b6
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49373866361/attempts/1/jobs" | jq -e '
+            ([.jobs[].name] | sort) == ["image (backend)", "image (frontend)"]
+            and all(.jobs[]; .conclusion == "success"
+                  and (.steps | any(.name == "Scan the exact candidate image" and .conclusion == "success"))
+                  and (.steps | any(.name == "Publish the sealed artifact to private staging ECR" and .conclusion == "success")))
           ' >/dev/null
       - uses: actions/setup-python@v5
         with:
@@ -67,4 +64,5 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --quiet boto3 defusedxml
+          python -u deploy/my-library-stage/retain_release.py
           python -u deploy/my-library-stage/rollout.py
