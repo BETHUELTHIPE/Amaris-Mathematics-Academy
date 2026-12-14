@@ -37,14 +37,15 @@ const recent = [
 
 const linkStyle = "inline-flex min-h-11 items-center py-2 font-semibold text-[#1f5bbd] underline-offset-4 hover:underline";
 
-export function OfficialLibrarySources() {
-  return <section aria-labelledby="official-library-heading" className="mt-8 space-y-4">
+export function OfficialLibrarySources({ examOnly = false }: { examOnly?: boolean } = {}) {
+  const visibleSources = examOnly ? sources.filter(source => source.publisher !== "Siyavula") : sources;
+  return <section aria-labelledby="official-library-heading" className={examOnly ? "space-y-4" : "mt-8 space-y-4"}>
     <div>
-      <h2 id="official-library-heading" className="text-xl font-semibold text-[#0b2a5b]">Official learning resources</h2>
+      <h2 id="official-library-heading" className="text-xl font-semibold text-[#0b2a5b]">{examOnly ? "Official exam archives" : "Official learning resources"}</h2>
       <p className="mt-1 text-sm text-[#60708a]">These links open the publisher’s website or PDF in a new tab. View or save the files there.</p>
     </div>
-    <div className="grid gap-4 lg:grid-cols-3">
-      {sources.map(source => <article key={source.url} className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5">
+    <div className={examOnly ? "grid gap-4 md:grid-cols-2" : "grid gap-4 lg:grid-cols-3"}>
+      {visibleSources.map(source => <article key={source.url} className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5">
         <p className="text-xs font-semibold text-[#60708a]">{source.publisher}</p>
         <h3 className="mt-2 font-semibold text-[#0b2a5b]">{source.title}</h3>
         <p className="mt-2 text-sm leading-6 text-[#60708a]">{source.description}</p>
