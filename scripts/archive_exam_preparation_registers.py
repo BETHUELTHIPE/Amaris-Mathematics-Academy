@@ -38,6 +38,12 @@ def main():
     report = {"scopes": len(scopes), "topic_registers_expected": sum(map(len, scopes.values())),
               "topic_registers_saved": 0, "years": list(range(2015, 2026)),
               "question_pdfs_uploaded": 0, "memoranda_uploaded": 0, "approved_pairs": 0}
+    mapping = json.loads((ROOT / "docs/curriculum/exam-reference-mapping-2025-may-june-p1.json").read_text())
+    if mapping["scope"] != "caps/grade-12/mathematics/en" or mapping["approved_for_ai"] is not False or mapping["commercial_reuse_cleared"] is not False:
+        raise ValueError("Reference-only mapping required")
+    if sum(row["marks"] for row in mapping["topics"]) != 150:
+        raise ValueError("Paper mapping marks do not reconcile")
+    report["mapped_question_references"] = 0
     if not args.plan:
         client = guard(os.environ["AMARIS_MATH_CURRICULUM_BUCKET"])
         bucket = os.environ["AMARIS_MATH_CURRICULUM_BUCKET"]
@@ -51,6 +57,13 @@ def main():
                     "approved_for_students": False, "approved_for_ai": False,
                     "notes": "Question numbers are original locators, not classification rules. Lower grades require their own verified grade-specific papers. No exam files or availability inferred."})
                 report["topic_registers_saved"] += 1
+        for item in mapping["topics"]:
+            prefix = f"curriculum/v1/{mapping['scope']}/topics/{item['topic']}/exam-preparation/source-references/2025/may-june/paper-1"
+            save_metadata(client, bucket, prefix, {
+                **{k: v for k, v in mapping.items() if k != "topics"}, **item,
+                "question_paper_page_url": mapping["question_paper_url"] + "#page=" + str(item["page"]),
+                "approved_for_students": False, "contains_exam_text": False})
+            report["mapped_question_references"] += 1
         save_metadata(client, bucket, "curriculum/v1/academic-review/exam-preparation-register-inventory", report)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
