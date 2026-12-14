@@ -5,13 +5,16 @@ import re
 from decimal import Decimal
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from uuid import uuid4
 
 import django
 
-inherit_staging_gunicorn()
-django.setup()
+try:
+    inherit_staging_gunicorn()
+    django.setup()
+except Exception as error:
+    raise SystemExit(f"Candidate Library verification failed phase=runtime_environment error={type(error).__name__}") from None
 
 from django.db import transaction
 from django.test import override_settings
@@ -63,6 +66,23 @@ def frontend_anonymous():
         status = error.code
     if status != 401:
         raise RuntimeError("Candidate frontend did not protect the textbook catalogue")
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *_args, **_kwargs):
+            return None
+    request = Request("http://127.0.0.1:3000/dashboard/exam-papers",
+                      headers={"Host": "51.20.206.175", "X-Forwarded-Proto": "https"})
+    try:
+        response = build_opener(NoRedirect()).open(request, timeout=7)
+    except HTTPError as error:
+        response = error
+    with response:
+        if response.status in (302, 303, 307, 308) and "/login" in response.headers.get("Location", ""):
+            return
+        if response.status == 200:
+            page = response.read(1024 * 1024).decode(errors="replace")
+            if re.search(r"(?:NEXT_REDIRECT|http-equiv=.refresh.).{0,150}/login", page, re.I):
+                return
+    raise RuntimeError("Candidate exam sources did not require verified sign-in")
 
 
 @override_settings(ALLOWED_HOSTS=["testserver"])
