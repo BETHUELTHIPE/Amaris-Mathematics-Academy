@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import time
+from urllib.parse import urlsplit
 from pathlib import Path
 
 ACCOUNT = "110156539003"
@@ -15,6 +16,7 @@ ROLE = f"arn:aws:iam::{ACCOUNT}:role/amaris-staging-school-pilot-runtime"
 DIGEST = "sha256:e1ec48a5f1b7b9e25d05ff8452d1b575bc26bedb1eab5365d11f02ec4f4246f4"
 IMAGE = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend@{DIGEST}"
 FAMILY = "amaris-staging-school-s3-canary"
+WORKER_SERVICE = "amaris-staging-school-upload-worker"
 CONTAINER = "backend"
 
 CHECK = r"""
@@ -241,6 +243,71 @@ def aws(*args, payload=None):
     return json.loads(subprocess.check_output(command, text=True))
 
 
+def start_worker_service(revision, network, log_group, log_prefix):
+    initial = aws("ecs", "describe-services", "--cluster", CLUSTER, "--services", WORKER_SERVICE)
+    if initial.get("services"):
+        raise SystemExit("A school worker service already exists; inspect it without replacing it")
+    assert initial.get("failures") and all(f.get("reason") == "MISSING" for f in initial["failures"])
+    service = aws("ecs", "create-service", payload={
+        "cluster": CLUSTER, "serviceName": WORKER_SERVICE, "taskDefinition": revision,
+        "desiredCount": 1, "launchType": "EC2",
+        "deploymentConfiguration": {
+            "minimumHealthyPercent": 0, "maximumPercent": 100,
+            "deploymentCircuitBreaker": {"enable": True, "rollback": True},
+        },
+        "networkConfiguration": {"awsvpcConfiguration": {
+            "subnets": network["subnets"], "securityGroups": network["securityGroups"], "assignPublicIp": "DISABLED",
+        }},
+        "enableExecuteCommand": False,
+        "tags": [{"key":"Environment","value":"staging"}, {"key":"Feature","value":"school-pilot"}],
+    })["service"]
+    if service["taskDefinition"] != revision:
+        raise SystemExit("Unexpected service task definition")
+    verified = False
+    try:
+        for attempt in range(24):
+            active = aws("ecs", "describe-services", "--cluster", CLUSTER, "--services", WORKER_SERVICE)["services"][0]
+            if active["taskDefinition"] != revision:
+                raise RuntimeError("Worker revision changed")
+            if active["runningCount"] == 1 and active["pendingCount"] == 0:
+                tasks = aws("ecs", "list-tasks", "--cluster", CLUSTER, "--service-name", WORKER_SERVICE)["taskArns"]
+                for task in tasks:
+                    stream = f"{log_prefix}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
+                    try:
+                        logs = aws("logs", "get-log-events", "--log-group-name", log_group, "--log-stream-name", stream)
+                    except subprocess.CalledProcessError:
+                        continue
+                    if any(e["message"] == "STOCKHOLM_SCHOOL_PERSISTENT_WORKER_READY" for e in logs["events"]):
+                        time.sleep(12)
+                        state = aws("ecs", "describe-tasks", "--cluster", CLUSTER, "--tasks", task)["tasks"][0]
+                        if state["lastStatus"] == "RUNNING" and state["taskDefinitionArn"] == revision:
+                            print("STOCKHOLM_ONE_PERSISTENT_SCHOOL_WORKER_RUNNING", flush=True)
+                            verified = True
+                            return
+            if any(d.get("rolloutState") == "FAILED" for d in active.get("deployments", [])):
+                break
+            time.sleep(7)
+        print("SCHOOL_WORKER_NOT_STABLE", flush=True)
+        tasks = aws("ecs", "list-tasks", "--cluster", CLUSTER, "--service-name", WORKER_SERVICE, "--desired-status", "STOPPED").get("taskArns", [])
+        for task in tasks[:3]:
+            stream = f"{log_prefix}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
+            try:
+                logs = aws("logs", "get-log-events", "--log-group-name", log_group, "--log-stream-name", stream)
+            except subprocess.CalledProcessError:
+                continue
+            for event in logs["events"]:
+                if event["message"].startswith("SCHOOL_RUNTIME_FAILED_"):
+                    print(event["message"], flush=True)
+        raise SystemExit("School worker did not stay ready")
+    finally:
+        if not verified:
+            # Only undo this run's new school service desired count, never an existing service.
+            current = aws("ecs", "describe-services", "--cluster", CLUSTER, "--services", WORKER_SERVICE)["services"][0]
+            if current["serviceArn"] == service["serviceArn"] and current["taskDefinition"] == revision:
+                aws("ecs", "update-service", "--cluster", CLUSTER, "--service", WORKER_SERVICE, "--desired-count", "0")
+                print("NEW_SCHOOL_WORKER_SCALED_TO_ZERO", flush=True)
+
+
 def main():
     if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
         raise SystemExit("Wrong account")
@@ -272,14 +339,17 @@ def main():
     broker_mode = mode == "broker"
     db_mode = mode == "db"
     migrate_mode = mode == "migrate"
+    worker_mode = mode == "worker"
     marker = "STOCKHOLM_SCHOOL_WORKER_BROKER_VERIFIED" if broker_mode else "STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED"
     if db_mode:
         marker = "SCHOOL_STAGING_DATABASE_TLS_AND_READONLY_VERIFIED"
     if migrate_mode:
         marker = "SCHOOL_STAGING_MIGRATIONS_APPLIED"
     injected = []
-    if broker_mode or db_mode or migrate_mode:
+    if broker_mode or db_mode or migrate_mode or worker_mode:
         wanted = {"AMARIS_RUNTIME_ENV"} if (db_mode or migrate_mode) else {"AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
+        if worker_mode:
+            wanted = {"AMARIS_RUNTIME_ENV", "AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
         injected = [s for s in backend.get("secrets", []) if s["name"] in wanted]
         assert {s["name"] for s in injected} == wanted
         assert all(
@@ -289,12 +359,19 @@ def main():
             for s in injected
         ), "Only explicitly staged references may be injected"
     command = ["manage.py", "shell", "-c", DB_CHECK if db_mode else BROKER_CHECK if broker_mode else CHECK]
-    if migrate_mode:
+    if migrate_mode or worker_mode:
         script = Path(__file__).with_name("school_stockholm_worker_runtime.py").read_text(encoding="utf-8")
         compile(script, "<school-stockholm-runtime>", "exec")
-        command = ["-c", script, "migrate"]
+        command = ["-c", script, "worker" if worker_mode else "migrate"]
+    origin = ""
+    if worker_mode:
+        stage_env = {p["name"]: p["value"] for p in backend.get("environment", [])}
+        candidates = stage_env.get("AMARIS_STAGING_WEB_CSRF_ORIGINS", "").replace(" ", ",").split(",")
+        eligible = [item.strip() for item in candidates if urlsplit(item.strip()).scheme == "https" and urlsplit(item.strip()).hostname and "*" not in item]
+        assert eligible, "No verified HTTPS origin configured on the active Stockholm staging web task"
+        origin = eligible[0].rstrip("/")
     revision = aws("ecs", "register-task-definition", payload={
-        "family": FAMILY,
+        "family": WORKER_SERVICE if worker_mode else FAMILY,
         "taskRoleArn": ROLE,
         "executionRoleArn": execution_role,
         "networkMode": "awsvpc",
@@ -317,6 +394,8 @@ def main():
                     "SUPABASE_DATABASE_REQUIRED": "false",
                     "SCHOOLS_PORTAL_ENABLED": "false",
                     "SCHOOLS_DEPLOYMENT_ENV": "staging",
+                    "SCHOOLS_PORTAL_ORIGIN": origin,
+                    "SCHOOLS_REQUIRE_EMPTY_QUEUE": "1",
                     "SCHOOLS_UPLOAD_BUCKET": values["BucketName"],
                     "SCHOOLS_UPLOAD_KMS_KEY": values["KeyArn"],
                     "AWS_REGION": REGION,
@@ -332,6 +411,9 @@ def main():
         }],
         "tags": [{"key": "Environment", "value": "staging"}, {"key": "Feature", "value": "school-pilot"}],
     })["taskDefinition"]["taskDefinitionArn"]
+    if worker_mode:
+        start_worker_service(revision, network, log_group, log_prefix)
+        return
     result = aws("ecs", "run-task", payload={
         "cluster": CLUSTER,
         "taskDefinition": revision,
