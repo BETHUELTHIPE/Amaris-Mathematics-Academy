@@ -1,0 +1,148 @@
+"""Stockholm-only staging school worker bootstrap. No outbound notifications."""
+import base64
+import hashlib
+import io
+import json
+import os
+import secrets
+import ssl
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+
+from dotenv import dotenv_values
+
+EXPECTED_REF = "atyhhjwwxgzeurnwayay"
+SUPABASE_CA = "-----BEGIN CERTIFICATE-----\nMIIDxDCCAqygAwIBAgIUbLxMod62P2ktCiAkxnKJwtE9VPYwDQYJKoZIhvcNAQEL\nBQAwazELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5l\ndyBDYXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJh\nc2UgUm9vdCAyMDIxIENBMB4XDTIxMDQyODEwNTY1M1oXDTMxMDQyNjEwNTY1M1ow\nazELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5ldyBD\nYXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJhc2Ug\nUm9vdCAyMDIxIENBMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqQXW\nQyHOB+qR2GJobCq/CBmQ40G0oDmCC3mzVnn8sv4XNeWtE5XcEL0uVih7Jo4Dkx1Q\nDmGHBH1zDfgs2qXiLb6xpw/CKQPypZW1JssOTMIfQppNQ87K75Ya0p25Y3ePS2t2\nGtvHxNjUV6kjOZjEn2yWEcBdpOVCUYBVFBNMB4YBHkNRDa/+S4uywAoaTWnCJLUi\ncvTlHmMw6xSQQn1UfRQHk50DMCEJ7Cy1RxrZJrkXXRP3LqQL2ijJ6F4yMfh+Gyb4\nO4XajoVj/+R4GwywKYrrS8PrSNtwxr5StlQO8zIQUSMiq26wM8mgELFlS/32Uclt\nNaQ1xBRizkzpZct9DwIDAQABo2AwXjALBgNVHQ8EBAMCAQYwHQYDVR0OBBYEFKjX\nuXY32CztkhImng4yJNUtaUYsMB8GA1UdIwQYMBaAFKjXuXY32CztkhImng4yJNUt\naUYsMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAB8spzNn+4VU\ntVxbdMaX+39Z50sc7uATmus16jmmHjhIHz+l/9GlJ5KqAMOx26mPZgfzG7oneL2b\nVW+WgYUkTT3XEPFWnTp2RJwQao8/tYPXWEJDc0WVQHrpmnWOFKU/d3MqBgBm5y+6\njB81TU/RG2rVerPDWP+1MMcNNy0491CTL5XQZ7JfDJJ9CCmXSdtTl4uUQnSuv/Qx\nCea13BX2ZgJc7Au30vihLhub52De4P/4gonKsNHYdbWjg7OWKwNv/zitGDVDB9Y2\nCMTyZKG3XEu5Ghl1LEnI3QmEKsqaCLv12BnVjbkSeZsMnevJPs1Ye6TjjJwdik5P\no/bKiIz+Fq8=\n-----END CERTIFICATE-----\n"
+CA_SHA = "700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7"
+
+def parse_bundle(bundle):
+    if bundle.lstrip().startswith("{"):
+        return json.loads(bundle)
+    return dotenv_values(stream=io.StringIO(bundle), interpolate=False)
+
+def database(ca):
+    bundle = os.environ.pop("AMARIS_RUNTIME_ENV")
+    config = parse_bundle(bundle)
+    if not config.get("DATABASE_URL"):
+        config = parse_bundle(base64.b64decode(bundle, validate=True).decode())
+    db = urlsplit(config["DATABASE_URL"])
+    assert db.scheme in ("postgres", "postgresql") and db.password and db.username
+    assert db.port in {None, 5432, 6543} and db.path in {"/postgres", "/postgres/"}
+    assert db.hostname == f"db.{EXPECTED_REF}.supabase.co" or (
+        (db.hostname or "").endswith(".pooler.supabase.com")
+        and unquote(db.username).endswith("." + EXPECTED_REF)
+    )
+    return urlunsplit(db._replace(query=urlencode({
+        "sslmode": "verify-full",
+        "sslrootcert": str(ca),
+        "connect_timeout": 8,
+    })))
+
+def broker(ca):
+    address = urlsplit(os.environ.pop("AMARIS_SHARED_CELERY_BROKER_URL"))
+    assert address.scheme == "rediss" and address.path == "/14" and address.password
+    value = os.environ.pop("AMARIS_SHARED_VALKEY_CA").strip()
+    if not value.startswith("-----BEGIN CERTIFICATE-----"):
+        value = base64.b64decode(value, validate=True).decode("ascii")
+    assert value.startswith("-----BEGIN CERTIFICATE-----")
+    ca.write_text(value)
+    ca.chmod(0o600)
+    return urlunsplit(address._replace(query=urlencode({
+        "ssl_cert_reqs": "required",
+        "ssl_ca_certs": str(ca),
+        "ssl_check_hostname": "true",
+    })))
+
+def main(mode):
+    assert os.environ.get("AWS_REGION") == "eu-north-1"
+    assert os.environ.get("SCHOOLS_DEPLOYMENT_ENV") == "staging"
+    stage = "configuration"
+    try:
+        with tempfile.TemporaryDirectory(prefix="amaris-school-") as work:
+            db_ca = Path(work) / "supabase-ca.pem"
+            db_ca.write_text(SUPABASE_CA)
+            assert hashlib.sha256(db_ca.read_bytes()).hexdigest() == CA_SHA
+            db = database(db_ca)
+            redis_ca = Path(work) / "valkey-ca.pem"
+            redis = broker(redis_ca) if mode == "worker" else ""
+            os.environ.update({
+                "DATABASE_URL": db,
+                "DATABASE_SSL_REQUIRED": "false",  # sslmode=verify-full is in the validated DSN.
+                "DJANGO_SETTINGS_MODULE": "amaris_cms.settings",
+                "DJANGO_DEBUG": "false",
+                "DJANGO_SECRET_KEY": secrets.token_urlsafe(48),
+                "SCHOOLS_PORTAL_ENABLED": "true" if mode == "worker" else "false",
+                "SCHOOLS_SETUP_LINKS_ENABLED": "false",
+                "SCHOOLS_PORTAL_EMAIL_ENABLED": "false",
+                "SCHOOLS_PAYFAST_SANDBOX_ENABLED": "false",
+                "EMAIL_BACKEND": "django.core.mail.backends.dummy.EmailBackend",
+            })
+            if redis:
+                os.environ.update({
+                    "CELERY_BROKER_URL": redis,
+                    "CELERY_BROKER_READ_URL": redis,
+                    "CELERY_BROKER_WRITE_URL": redis,
+                    "CELERY_RESULT_BACKEND": "cache+memory://",
+                })
+            import django
+            django.setup()
+            from django.db import connection
+            from django.db.migrations.executor import MigrationExecutor
+            stage = "schema_guard"
+            assert connection.vendor == "postgresql"
+            assert connection.settings_dict["OPTIONS"]["sslmode"] == "verify-full"
+            executor = MigrationExecutor(connection)
+            targets = executor.loader.graph.leaf_nodes("school_portal")
+            assert targets and not any(app != "school_portal" for (app, _) in targets)
+            plan = executor.migration_plan(targets)
+            if mode == "migrate":
+                # Only a fresh pilot install; never rewrite partially applied staging data.
+                assert all(m.app_label == "school_portal" and not backward for m, backward in plan)
+                assert not any(app == "school_portal" for app, _ in executor.loader.applied_migrations)
+                assert plan
+                stage = "school_schema_migrate"
+                from django.core.management import call_command
+                import contextlib
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    call_command("migrate", "school_portal", interactive=False, verbosity=0)
+                assert not MigrationExecutor(connection).migration_plan(targets)
+                print("SCHOOL_STAGING_MIGRATIONS_APPLIED", flush=True)
+                return
+            assert mode == "worker" and not plan, "apply school schema before starting worker"
+            from django.core.checks import ERROR, run_checks
+            assert not any(issue.level >= ERROR for issue in run_checks())
+            connection.close()
+            from celery.signals import worker_ready
+            from amaris_cms.celery import app
+            assert app.conf.broker_url == redis
+            app.conf.update(
+                broker_read_url=redis,
+                broker_write_url=redis,
+                broker_use_ssl={"ssl_cert_reqs": ssl.CERT_REQUIRED, "ssl_ca_certs": str(redis_ca), "ssl_check_hostname": True},
+                worker_enable_remote_control=False,
+                worker_send_task_events=False,
+                task_send_sent_event=False,
+            )
+            stage = "worker_connection"
+            with app.connection_for_read() as link:
+                link.ensure_connection(max_retries=0)
+            with app.connection_for_write() as link:
+                link.ensure_connection(max_retries=0)
+
+            @worker_ready.connect(weak=False)
+            def ready(**_):
+                print("STOCKHOLM_SCHOOL_PERSISTENT_WORKER_READY", flush=True)
+
+            # WARNING logging avoids logging task arguments. Operate only this queue.
+            stage = "worker_run"
+            app.worker_main(["worker", "--queues=school_uploads", "--pool=solo",
+                             "--concurrency=1", "--loglevel=WARNING", "--without-gossip",
+                             "--without-mingle", "--hostname=school-uploads@%h"])
+    except Exception as exc:
+        print(f"SCHOOL_RUNTIME_FAILED_{stage}_{type(exc).__name__}", flush=True)
+        raise SystemExit(7) from None
+
+if __name__ == "__main__":
+    main(sys.argv[1])
