@@ -149,7 +149,8 @@ class RequiredCurriculumTests(unittest.TestCase):
                     return {"id": ident, "kind": kind, "title": "Synthetic " + kind,
                             "locator": "official topic sequence", "rights": "Synthetic test fixture",
                             "approved_for_ai": True, "sha256": "a" * 64,
-                            "excerpt": "Synthetic approved NC(V) scope fixture.", "object_key": object_key}
+                            "excerpt": "Synthetic approved NC(V) scope fixture.", "object_key": object_key,
+                            "authority": "DHET" if kind == "policy" else "Siyavula"}
                 topic = {"id": "numbers", "title": "Numbers", "sequence": 1, "term": None, "week": None,
                          "aliases": ["Number concepts"], "references": [
                              ref("policy", "ncv-policy", prefix + "policy/topic-sequence.json"),
