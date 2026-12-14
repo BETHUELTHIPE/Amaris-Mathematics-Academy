@@ -59,3 +59,13 @@ jobs:
               jq '[.containerInstances[] | select(.agentConnected) | {runningTasksCount, remaining: [.remainingResources[] | select(.name=="CPU" or .name=="MEMORY") | {name,value:.integerValue}]}]'
           fi
           echo NO_BACKEND_CREDENTIAL_VALUES_OR_CHANGES
+
+      - name: Verify rollout strategy and both service revisions read only
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          svc=amaris-web-staging-stateless
+          aws ecs describe-services --cluster "$cluster" --services "$svc" amaris-staging-school-upload-worker --query 'services[].{name:serviceName,strategy:deploymentConfiguration.strategy,desired:desiredCount,running:runningCount,pending:pendingCount,revision:taskDefinition,placement:placementConstraints,rollbackAlarm:deploymentConfiguration.alarms.rollback,deployments:deployments[].rolloutState}' --output json
+          rev="$(aws ecs describe-services --cluster "$cluster" --services "$svc" --query 'services[0].taskDefinition' --output text)"
+          aws ecs describe-task-definition --task-definition "$rev" --query 'taskDefinition.{memory:memory,cpu:cpu,containers:containerDefinitions[].{name:name,image:image,memory:memory,reserved:memoryReservation}}' --output json
+          aws ecs list-service-deployments --cluster "$cluster" --service "$svc" --max-results 5 --query 'serviceDeployments[].status' --output json
