@@ -1,13 +1,12 @@
 """Create or remove one private, synthetic staging order without a payment provider."""
 
-import os
 import re
 from decimal import Decimal
 from uuid import UUID
 
 import django
 
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+inherit_staging_gunicorn()
 django.setup()
 
 from django.db import transaction
