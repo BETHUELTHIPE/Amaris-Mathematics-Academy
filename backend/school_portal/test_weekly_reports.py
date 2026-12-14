@@ -149,10 +149,14 @@ class ReportRunTests(TestCase):
         import csv
         import io
 
-        self.event(self.tutor)
-        self.event(self.real_tutor)
-        run = generate_weekly_report(now=NOW)
-        self.assertEqual(run.status, ReportRun.Status.SUCCEEDED)
+        # The in-memory test backend keeps immutable keys across test cases.
+        # Give this canary a separate report period instead of overwriting.
+        canary_now = NOW - timedelta(days=14)
+        event_at = weekly_period(canary_now)[0]
+        self.event(self.tutor, event_at)
+        self.event(self.real_tutor, event_at)
+        run = generate_weekly_report(now=canary_now)
+        self.assertEqual(run.status, ReportRun.Status.SUCCEEDED, run.failure_code)
         artifact = run.artifacts["tutors-csv"]
         with storages["school_reports"].open(artifact["key"], "rb") as handle:
             raw = handle.read()
