@@ -226,3 +226,74 @@ redemptions. Pending or definitely unsent notices can be re-queued with
 `python manage.py retry_school_setup_admin_alerts`. An uncertain SMTP submission
 is not automatically resent. External sending remains off in the current school
 worker deployment.
+
+
+## Extended school brief: staging-safe rollout plan
+
+### Implementation decisions and what must be verified
+
+| Area | Decision / state |
+|---|---|
+| Institution directory | DBE workbook attribution is shown in the pilot. The tested reference sources are DBE Q3 2025 (25,527 schools), DHET (50 TVET parent colleges), and a Gazette naming 9 CET colleges. Importable does not mean loaded in ECS. Use the current authoritative nationwide TVET campus extract before enabling campus claims, the official CET identifier crosswalk before self-claims, and an EMIS-linked IEB client list before adding IEB labels. No invented codes or affiliation by name-only match. |
+| Institution and grades | Separate sector and exam body, with verified classification required. A public school requesting IEB reaches review. An unlisted record cannot upload until approved. The active `GradeLevel` catalogue, not UI constants, validates rows. CET Level 4 is a configurable label. |
+| Pricing | The sector catalogue seeds R450 per learner per month and twelve months for each of four sectors. Opt into it with `SCHOOLS_SECTOR_PRICING_ENABLED` after reviewing existing exam-body prices; this deliberately does not rewrite invoices or silently replace existing tariffs. Staff can edit the sector catalogue; invoice numbers and coverage are frozen at issue/settlement. |
+| Upload and consent | Celery/Valkey and the dedicated `school_uploads` queue are retained. The existing upload workflow validates CSV/XLSX, archives source/converted bytes and processes a confirmed clean batch atomically. Failed uploads retain private originals for audit; a storage write failure creates no learners. School actors attest consent for minors; students do not self-claim their school. |
+| Learner accounts | Keep the previously approved one-time setup links instead of emailing temporary passwords. Learners can sign into the school pilot with their own uploaded/verified email or generated username. Guardians' addresses do not become shared logins. Adult terms and payment coverage still gate pilot access. The mail audit records SMTP acceptance and successful redemption, not inbox placement or tracking-pixel hits. |
+| Sponsorship and payment | Keep the redacted sponsor projection, settlement verification and PayFast Sandbox guard. No live charges in tests. A paid school seat does not yet provision a Supabase identity or enroll the learner in existing separately paid courses, bookings or videos. That requires a trusted account link and explicit service entitlements before representing broad website access. |
+| Activity | Server-side `ActivityLogger` uses controlled event names and opaque UUID/integer references, UTC timestamps, score/duration limits, role checks, consent, and isolated write failure. It wires actual school learner and authenticated Django tutor sign-in/sign-out. Other lesson, video, homework, assessment and attendance event types are available to first-party server hooks; the main Supabase/student-and-tutor dashboards are not yet connected. No speculative activity or cross-account mapping by email. Rows cannot be edited through Admin; PostgreSQL checks updates (aside from anonymising a removed learner relation), and privileged privacy erasure remains possible. |
+| Private reports | One run per prior Friday-to-Friday half-open SAST week, three private XLSX files, per-role/previous-week totals, and bounded retries. A private per-run notification outbox is separate from the existing upload-only `NotificationLog`. Superuser notifications contain aggregates and an authenticated Admin link, not learner data or files. Authenticated, MFA-verified superusers receive an audited five-minute download link. The audit proves issuance; S3 access logging would be needed to prove the object was fetched. |
+| Backup | Separate recovery app, read-only protected history, verified HTTPS database connection, checksum validation, optional dedicated scheduled-task image, separate-account Cape Town private versioned governance-lock target and disabled schedules. No new account, key, replication, backup object, or schedule was provisioned. See [recovery runbook](../../docs/school-pilot-backups.md). |
+| Residency and deployment | Stockholm stays a synthetic staging environment for this change. Do not copy real learner information or enable real reports/backups without independently verified Cape Town data location across DB, compute, storage, backups and relevant logs/mail and owner approval. Configuration flags are technical gates, not legal sign-off. No production rollout is implied. |
+
+### Configuration and service setup
+
+- **School web and upload worker:** keep the existing staging-only pilot variables
+  above. Run the app and `celery -A amaris_cms worker -Q school_uploads --loglevel=INFO`
+  as separate ECS services. Keep SES notifications and lesson/course route changes off
+  until the private deployment gates and real recipient authorization have been verified.
+  Use the same securely provisioned Django secret across the school web and trusted
+  worker before enabling setup links.
+- **Pricing:** `SCHOOLS_SECTOR_PRICING_ENABLED` off by default. Manage approved
+  rates in Django Admin → Sector pricing and verify a new invoice in Sandbox before
+  switching, without rewriting issued invoices.
+- **Activity:** `SCHOOLS_ACTIVITY_ENABLED=false`, `SCHOOLS_SYNTHETIC_ACTIVITY_ONLY=false`,
+  `SCHOOLS_ACTIVITY_DATA_REGION` empty, and `SCHOOLS_ACTIVITY_RESIDENCY_VERIFIED=false`
+  by default. A deliberate synthetic test requires staging plus the fixture-only
+  flag and reserved `example.test` addresses. Real activity additionally checks
+  the task's `AWS_REGION=af-south-1`. Do not use a browser event payload as a
+  proof of attendance, time spent, consent, actor role or course access.
+- **Reports:** `SCHOOLS_REPORTS_ENABLED`, `SCHOOLS_REPORTS_SCHEDULER_ENABLED`,
+  `SCHOOLS_REPORTS_EMAIL_ENABLED` and `SCHOOLS_REPORTS_RESIDENCY_VERIFIED` are off.
+  `SCHOOLS_REPORTS_SYNTHETIC_ONLY` defaults to true. Supply
+  `SCHOOLS_REPORTS_REGION`, `SCHOOLS_REPORTS_BUCKET` and
+  `SCHOOLS_REPORTS_KMS_KEY` for the dedicated `school_reports` alias. Set
+  `SCHOOLS_REPORTS_ADMIN_ORIGIN` to the approved HTTPS Admin host;
+  `SCHOOLS_REPORTS_RECIPIENTS` optionally narrows the active superuser list.
+  `SCHOOLS_REPORTS_MAX_ROWS` (100,000) and `SCHOOLS_REPORTS_MAX_FILE_BYTES`
+  (100 MiB) set per-run limits. `SCHOOLS_REPORTS_ALLOW_TEST_STORAGE` must stay
+  false outside a disposable test configuration. The ECS role needs
+  `s3:GetBucketLocation`, prefix-scoped read/write for `reports/`, and separate key
+  permissions, not object deletion.
+- **Report schedules and email:** run a separate Celery worker on `school_reports`
+  and a single approved Beat scheduler; enabling the report schedule sets Friday
+  07:00 Africa/Johannesburg (05:00 UTC). Do not run a second scheduler for the
+  same report. Before enabling delivery, configure the approved SES SMTP endpoint,
+  TLS, verified sender, and secrets through the ECS task environment
+  (`EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`,
+  `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL`). Use synthetic, controlled recipients
+  first, never a real class list.
+- **Backups:** use the separate `deploy/ecs/Dockerfile.school-recovery` task image with
+  a reviewed Alpine Django release digest for `AMARIS_APP_BASE` and
+  compatible PostgreSQL `PG_MAJOR`. Build/scan it before use; never install recovery
+  tools in live web containers for this feature. The [runbook](../../docs/school-pilot-backups.md)
+  enumerates account, bucket, KMS, CA, source and restore environment variables.
+  The [disabled schedule template](../../deploy/ecs/school-cape-town-backup-schedules.yml)
+  uses `Africa/Johannesburg` explicitly. See the
+  [AWS scheduling documentation](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/tasks-scheduled-eventbridge-scheduler.html)
+  for scheduler task role requirements. No restore command takes a live target
+  database URL.
+- **Release:** apply pending migrations first on a disposable PostgreSQL fixture,
+  confirm RLS and five-minute links, and review the organisation's data-flow and
+  rollback checklist before touching existing ECS services. Where an official list
+  is missing, leave its claims pending. Existing staging capacity and the
+  production website are not modified by this implementation.

@@ -22,6 +22,7 @@ packages = (
     "django_otp",
     "django_otp.plugins.otp_totp",
     "school_portal.apps.SchoolPortalConfig",
+    "school_backups.apps.SchoolBackupsConfig",
 )
 snippet = "".join(f'\n    "{package}",' for package in packages if ('"' + package + '"') not in old)
 settings = insert_once(old, "INSTALLED_APPS = [", snippet)

@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     "storages",
     "content",
     "school_portal.apps.SchoolPortalConfig",
+    "school_backups.apps.SchoolBackupsConfig",
     "django_otp",
     "django_otp.plugins.otp_totp",
 ]

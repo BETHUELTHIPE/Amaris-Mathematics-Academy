@@ -1,0 +1,16 @@
+# Use a reviewed immutable ARM64 Django release digest based on Alpine.
+# Build this as a separate scheduled-task image, never as the web service image.
+ARG AMARIS_APP_BASE
+FROM ${AMARIS_APP_BASE}
+ARG PG_MAJOR=17
+USER root
+RUN apk add --no-cache "postgresql${PG_MAJOR}" "postgresql${PG_MAJOR}-client" \
+    && for bin in pg_dump pg_restore initdb pg_ctl postgres; do \
+      path="$(command -v "$bin" || find /usr/libexec /usr/lib /usr/bin -name "$bin" -type f -print -quit 2>/dev/null || true)"; \
+      test -n "$path" && test -x "$path" || exit 1; \
+      if [ "$path" != "/usr/local/bin/$bin" ]; then ln -sf "$path" "/usr/local/bin/$bin"; fi; \
+    done \
+    && pg_dump --version && pg_restore --version && initdb --version
+USER amaris
+ENTRYPOINT ["python", "manage.py"]
+CMD ["run_school_database_backup"]

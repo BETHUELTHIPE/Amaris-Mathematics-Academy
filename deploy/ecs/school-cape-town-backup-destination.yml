@@ -1,0 +1,199 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Not deployed. School backup destination, dedicated account, Cape Town.
+Parameters:
+  SourceAccount:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+  DestinationAccount:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+  BackupBucketName:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9-]{1,61}[a-z0-9]'
+  WriterRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+'
+  RestoreRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+'
+  SourceReplicationRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+'
+  RetentionDays:
+    Type: Number
+    MinValue: 35
+    MaxValue: 365
+    Default: 35
+Rules:
+  AccountAndRegionGuard:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SourceAccount, !Ref DestinationAccount]]
+        AssertDescription: Source and destination must be distinct accounts.
+      - Assert: !Equals [!Ref AWS::AccountId, !Ref DestinationAccount]
+        AssertDescription: Deploy only from the intended dedicated backup account.
+      - Assert: !Equals [!Ref AWS::Region, af-south-1]
+        AssertDescription: The bucket and its key must be in Cape Town.
+Resources:
+  BackupKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Dedicated school recovery archives in af-south-1.
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DelegateDestinationKeyAdministrationToIAM
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          - Sid: DumpWriterMayEncryptOnly
+            Effect: Allow
+            Principal:
+              AWS: !Ref WriterRoleArn
+            Action: kms:GenerateDataKey
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: s3.af-south-1.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn: !Sub arn:aws:s3:::${BackupBucketName}/backups/db/*
+          - Sid: RehearsalRoleMayDecryptOnly
+            Effect: Allow
+            Principal:
+              AWS: !Ref RestoreRoleArn
+            Action: kms:Decrypt
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: s3.af-south-1.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn: !Sub arn:aws:s3:::${BackupBucketName}/backups/db/*
+          - Sid: ReplicationMayEncryptUploadsAndReports
+            Effect: Allow
+            Principal:
+              AWS: !Ref SourceReplicationRoleArn
+            Action: [kms:Encrypt, kms:GenerateDataKey]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: s3.af-south-1.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:aws:s3:::${BackupBucketName}/school-uploads/*
+                  - !Sub arn:aws:s3:::${BackupBucketName}/reports/*
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BackupBucketName
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: GOVERNANCE
+            Days: !Ref RetentionDays
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: false
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt BackupKey.Arn
+      LifecycleConfiguration:
+        Rules:
+          - Id: AgeOutReservedDumpPrefix
+            Prefix: backups/db/
+            Status: Enabled
+            Transitions:
+              - StorageClass: STANDARD_IA
+                TransitionInDays: 30
+            ExpirationInDays: !Ref RetentionDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+          - Id: ExpireReplicatedSchoolUploads
+            Prefix: school-uploads/
+            Status: Enabled
+            ExpirationInDays: !Ref RetentionDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+          - Id: ExpireReplicatedReports
+            Prefix: reports/
+            Status: Enabled
+            ExpirationInDays: !Ref RetentionDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+  BackupPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt BackupBucket.Arn, !Sub '${BackupBucket.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: DenyAlterationsFromServiceRoles
+            Effect: Deny
+            Principal:
+              AWS: [!Ref WriterRoleArn, !Ref RestoreRoleArn, !Ref SourceReplicationRoleArn]
+            Action: [s3:DeleteObject, s3:DeleteObjectVersion, s3:ReplicateDelete, s3:BypassGovernanceRetention,
+                     s3:PutObjectRetention, s3:PutObjectLegalHold]
+            Resource: !Sub '${BackupBucket.Arn}/*'
+          - Sid: EncryptEveryDirectDump
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${BackupBucket.Arn}/backups/db/*'
+            Condition:
+              StringNotEquals:
+                s3:x-amz-server-side-encryption-aws-kms-key-id: !GetAtt BackupKey.Arn
+          - Sid: VerifyBucketControls
+            Effect: Allow
+            Principal:
+              AWS: [!Ref WriterRoleArn, !Ref RestoreRoleArn]
+            Action: [s3:GetBucketLocation, s3:GetBucketVersioning, s3:GetBucketObjectLockConfiguration,
+                     s3:GetBucketPublicAccessBlock]
+            Resource: !GetAtt BackupBucket.Arn
+          - Sid: WriteAndReadDumpHeaders
+            Effect: Allow
+            Principal:
+              AWS: !Ref WriterRoleArn
+            Action: [s3:PutObject, s3:GetObject, s3:GetObjectVersion, s3:GetObjectRetention]
+            Resource: !Sub '${BackupBucket.Arn}/backups/db/*'
+          - Sid: ReadVersionedDumps
+            Effect: Allow
+            Principal:
+              AWS: !Ref RestoreRoleArn
+            Action: [s3:GetObjectVersion, s3:GetObjectRetention]
+            Resource: !Sub '${BackupBucket.Arn}/backups/db/*'
+          - Sid: ReplicateOnlyApprovedPrefixes
+            Effect: Allow
+            Principal:
+              AWS: !Ref SourceReplicationRoleArn
+            Action: [s3:ReplicateObject, s3:ReplicateTags]
+            Resource: [!Sub '${BackupBucket.Arn}/school-uploads/*', !Sub '${BackupBucket.Arn}/reports/*']
+Outputs:
+  Bucket:
+    Value: !Ref BackupBucket
+  KmsKeyArn:
+    Value: !GetAtt BackupKey.Arn
