@@ -55,10 +55,12 @@ jobs:
           mask-aws-account-id: true
       - name: Verify private staging destination and reuse existing educational-media bucket if needed
         run: |
-          python -m pip install -q boto3 defusedxml defusedxml
+          python -m pip install -q boto3 defusedxml
           python scripts/resolve_staging_curriculum_bucket.py
       - name: Inspect real staging activation requirements
-        run: python scripts/preflight_ai_tutor_staging.py
+        run: |
+          set -euo pipefail
+          python scripts/preflight_ai_tutor_staging.py
 
   verify-native-ecs-image:
     runs-on: ubuntu-24.04-arm
@@ -68,8 +70,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {layer: backend, sha: 3c530e0f11cbc8e4efb3ca034a9943ca0edf328e, dockerfile: backend/Dockerfile, context: backend, port: 8000, health: /health/live/}
-          - {layer: frontend, sha: "e4eec57338cda8898fce8e83af9ba1ba10c7bcf8", dockerfile: deploy/aws/frontend.Dockerfile, context: frontend, port: 3000, health: /health/ready/}
+          - {layer: backend, sha: dcd6250cbc71a98d5b13951cb472ad6cafca5ac2, dockerfile: backend/Dockerfile, context: backend, port: 8000, health: /health/live/}
+          - {layer: frontend, sha: "07070bd49cac41fe027dba50feb18e6ff428b2a7", dockerfile: deploy/aws/frontend.Dockerfile, context: frontend, port: 3000, health: /health/ready/}
     env:
       TARGET_SHA: ${{ matrix.sha }}
       TARGET_LAYER: ${{ matrix.layer }}
