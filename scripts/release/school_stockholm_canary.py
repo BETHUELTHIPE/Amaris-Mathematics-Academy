@@ -245,22 +245,38 @@ def aws(*args, payload=None):
 
 def start_worker_service(revision, network, log_group, log_prefix):
     initial = aws("ecs", "describe-services", "--cluster", CLUSTER, "--services", WORKER_SERVICE)
+    changed = False
     if initial.get("services"):
-        raise SystemExit("A school worker service already exists; inspect it without replacing it")
-    assert initial.get("failures") and all(f.get("reason") == "MISSING" for f in initial["failures"])
-    service = aws("ecs", "create-service", payload={
-        "cluster": CLUSTER, "serviceName": WORKER_SERVICE, "taskDefinition": revision,
-        "desiredCount": 1, "launchType": "EC2",
-        "deploymentConfiguration": {
-            "minimumHealthyPercent": 0, "maximumPercent": 100,
-            "deploymentCircuitBreaker": {"enable": True, "rollback": True},
-        },
-        "networkConfiguration": {"awsvpcConfiguration": {
-            "subnets": network["subnets"], "securityGroups": network["securityGroups"], "assignPublicIp": "DISABLED",
-        }},
-        "enableExecuteCommand": False,
-        "tags": [{"key":"Environment","value":"staging"}, {"key":"Feature","value":"school-pilot"}],
-    })["service"]
+        prior = initial["services"][0]
+        assert prior["serviceName"] == WORKER_SERVICE and "/amaris-staging-school-upload-worker:" in prior["taskDefinition"]
+        deployed = aws("ecs", "describe-task-definition", "--task-definition", prior["taskDefinition"])["taskDefinition"]
+        assert deployed["taskRoleArn"] == ROLE and deployed["containerDefinitions"][0]["image"] == IMAGE
+        assert prior["desiredCount"] in {0, 1}
+        if prior["desiredCount"] == 0:
+            assert prior["runningCount"] == 0 and prior["pendingCount"] == 0
+            service = aws("ecs", "update-service", "--cluster", CLUSTER, "--service", WORKER_SERVICE,
+                          "--task-definition", revision, "--desired-count", "1")["service"]
+            changed = True
+        else:
+            # Do not replace a service already started by the preceding authorized deployment.
+            service = prior
+            revision = prior["taskDefinition"]
+    else:
+        assert initial.get("failures") and all(f.get("reason") == "MISSING" for f in initial["failures"])
+        service = aws("ecs", "create-service", payload={
+            "cluster": CLUSTER, "serviceName": WORKER_SERVICE, "taskDefinition": revision,
+            "desiredCount": 1, "launchType": "EC2",
+            "deploymentConfiguration": {
+                "minimumHealthyPercent": 0, "maximumPercent": 100,
+                "deploymentCircuitBreaker": {"enable": True, "rollback": True},
+            },
+            "networkConfiguration": {"awsvpcConfiguration": {
+                "subnets": network["subnets"], "securityGroups": network["securityGroups"], "assignPublicIp": "DISABLED",
+            }},
+            "enableExecuteCommand": False,
+            "tags": [{"key":"Environment","value":"staging"}, {"key":"Feature","value":"school-pilot"}],
+        })["service"]
+        changed = True
     if service["taskDefinition"] != revision:
         raise SystemExit("Unexpected service task definition")
     verified = False
@@ -277,7 +293,7 @@ def start_worker_service(revision, network, log_group, log_prefix):
                         logs = aws("logs", "get-log-events", "--log-group-name", log_group, "--log-stream-name", stream)
                     except subprocess.CalledProcessError:
                         continue
-                    if any(e["message"] == "STOCKHOLM_SCHOOL_PERSISTENT_WORKER_READY" for e in logs["events"]):
+                    if any(e["message"].strip().endswith("STOCKHOLM_SCHOOL_PERSISTENT_WORKER_READY") for e in logs["events"]):
                         time.sleep(12)
                         state = aws("ecs", "describe-tasks", "--cluster", CLUSTER, "--tasks", task)["tasks"][0]
                         if state["lastStatus"] == "RUNNING" and state["taskDefinitionArn"] == revision:
@@ -300,7 +316,7 @@ def start_worker_service(revision, network, log_group, log_prefix):
                     print(event["message"], flush=True)
         raise SystemExit("School worker did not stay ready")
     finally:
-        if not verified:
+        if not verified and changed:
             # Only undo this run's new school service desired count, never an existing service.
             current = aws("ecs", "describe-services", "--cluster", CLUSTER, "--services", WORKER_SERVICE)["services"][0]
             if current["serviceArn"] == service["serviceArn"] and current["taskDefinition"] == revision:
