@@ -47,6 +47,8 @@ INSTALLED_APPS = [
     "storages",
     "content",
     "school_portal.apps.SchoolPortalConfig",
+    "django_otp",
+    "django_otp.plugins.otp_totp",
 ]
 
 MIDDLEWARE = [
@@ -59,6 +61,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django_otp.middleware.OTPMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django_prometheus.middleware.PrometheusAfterMiddleware",
@@ -459,3 +462,38 @@ AIRFLOW_API_BASE_URL = os.getenv("AIRFLOW_API_BASE_URL", "").rstrip("/")
 AIRFLOW_API_TOKEN = os.getenv("AIRFLOW_API_TOKEN", "")
 AIRFLOW_API_CA_CERT_FILE = os.getenv("AIRFLOW_API_CA_CERT_FILE", "")
 AIRFLOW_MONITORED_DAGS = env_list("AIRFLOW_MONITORED_DAGS", "amaris_service_health")
+
+# School onboarding is not exposed until private storage and the staging flow are verified.
+SCHOOLS_PORTAL_ENABLED = env_bool("SCHOOLS_PORTAL_ENABLED", False)
+UPLOAD_RETENTION_DAYS = int(os.environ["UPLOAD_RETENTION_DAYS"]) if os.getenv("UPLOAD_RETENTION_DAYS") else None
+_school_upload_bucket = os.getenv("SCHOOLS_UPLOAD_BUCKET", "")
+_school_upload_kms_key = os.getenv("SCHOOLS_UPLOAD_KMS_KEY", "")
+if _school_upload_bucket and _school_upload_kms_key:
+    STORAGES["uploads"] = {
+        "BACKEND": "school_portal.storage.PrivateSchoolUploads",
+        "OPTIONS": {
+            "bucket_name": _school_upload_bucket,
+            "region_name": "af-south-1",
+            "endpoint_url": "https://s3.af-south-1.amazonaws.com",
+            "default_acl": None,
+            "querystring_auth": True,
+            "querystring_expire": 300,
+            "object_parameters": {
+                "ServerSideEncryption": "aws:kms",
+                "SSEKMSKeyId": _school_upload_kms_key,
+                "CacheControl": "private, no-store",
+            },
+        },
+    }
+SCHOOLS_PORTAL_ORIGIN = os.getenv("SCHOOLS_PORTAL_ORIGIN", "")
+SCHOOLS_PORTAL_EMAIL_ENABLED = env_bool("SCHOOLS_PORTAL_EMAIL_ENABLED", False)
+SCHOOLS_DEPLOYMENT_ENV = os.getenv("SCHOOLS_DEPLOYMENT_ENV", "")
+SCHOOLS_PAYFAST_SANDBOX = {
+    "enabled": env_bool("SCHOOLS_PAYFAST_SANDBOX_ENABLED", False),
+    "merchant_id": os.getenv("SCHOOLS_PAYFAST_SANDBOX_MERCHANT_ID", ""),
+    "merchant_key": os.getenv("SCHOOLS_PAYFAST_SANDBOX_MERCHANT_KEY", ""),
+    "passphrase": os.getenv("SCHOOLS_PAYFAST_SANDBOX_PASSPHRASE", ""),
+    "sources": env_list("SCHOOLS_PAYFAST_SANDBOX_SOURCES"),
+    "trusted_proxies": env_list("SCHOOLS_PAYFAST_TRUSTED_PROXIES"),
+}
+CELERY_TASK_ROUTES = {**globals().get("CELERY_TASK_ROUTES", {}), "school_portal.*": {"queue": "school_uploads"}}

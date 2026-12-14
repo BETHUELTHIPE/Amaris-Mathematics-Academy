@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en-ZA"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ title }} | Amaris</title>
+<style>body{color:#17243b;background:#f1f5fa;margin:0;font:1rem/1.55 system-ui,sans-serif}main{width:min(44rem,calc(100% - 2rem));box-sizing:border-box;margin:2rem auto;padding:clamp(1rem,4vw,2rem);border:1px solid #d7e4ef;background:#fff;border-radius:1rem}label{display:block;font-weight:600}input:not([type=checkbox]),select,textarea{max-width:100%;box-sizing:border-box;padding:.5rem}button{background:#174282;color:#fff;padding:.6rem 1rem;border:0;border-radius:.4rem;cursor:pointer}a{color:#174282;overflow-wrap:anywhere}ul{padding-inline-start:1.2rem}</style></head>
+<body><main><p>Amaris Mathematics Academy</p><h1>{{ title }}</h1>{% if detail %}<p>{{ detail }}</p>{% endif %}
+{% if login %}<p><a href="{% url 'school_portal:login' %}">School sign-in</a></p>{% endif %}
+{% if verify_action %}<form method="post">{% csrf_token %}<button>Verify school email</button></form>{% endif %}
+{% for item in schools %}<p><a href="{% url 'school_portal:dashboard' item.pk %}">{{ item.name }}</a>{% if not item.approved_at %} · Awaiting Amaris approval{% endif %}</p>{% endfor %}
+{% if school %}<p><a href="{% url 'school_portal:dashboard' school.pk %}">School dashboard</a> · <a href="{% url 'school_portal:payments' school.pk %}">Billing</a> · <a href="{% url 'school_portal:template' school.pk %}">Download the learner CSV template</a></p>{% endif %}
+{% if form %}<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}<button>Submit</button></form>{% endif %}
+{% if learner_count != None %}<p>{{ learner_count }} confirmed learners</p>{% endif %}
+{% if learners %}<h2>Confirmed learners (first 30)</h2><ul>{% for learner in learners %}<li>{{ learner.first_name }} {{ learner.last_name }} · {{ learner.grade.label }}</li>{% endfor %}</ul>{% endif %}
+{% for item in jobs %}<p><a href="{% url 'school_portal:job' school.pk item.pk %}">{{ item.created_at|date:"j M Y H:i" }} · {{ item.get_status_display }}</a></p>{% endfor %}
+{% if job %}<p>{{ job.get_status_display }}. Rows: {{ job.total_rows }}. Added: {{ job.created_count }}. Rejected: {{ job.rejected_count }}.</p><ul>{% for error in job.errors %}<li>Row {{ error.row }}: {{ error.code }}</li>{% endfor %}</ul>{% if job.status == 'PREVIEW' or job.status == 'QUEUED' %}<form method="post">{% csrf_token %}<button>Confirm or retry upload</button></form>{% endif %}{% endif %}
+{% if billing %}<form method="post">{% csrf_token %}<button>Calculate school invoice</button></form>{% for item in invoices %}<p><a href="{% url 'school_portal:invoice' school.pk item.pk %}">R{{ item.total }} · {{ item.learner_count }} learners</a></p>{% endfor %}{% endif %}
+{% if invoice %}<p>{{ invoice.school_name }} · {{ invoice.learner_count }} learners</p><p>{{ invoice.currency }} {{ invoice.total }} · {% if invoice.payment_received %}Paid{% else %}Awaiting payment{% endif %}</p><p>Reference: {{ invoice.invoice_reference }}</p>{% endif %}
+{% if sponsor_link %}<p><a href="{{ sponsor_link }}">Private sponsor link (expires in seven days)</a></p>{% endif %}
+{% if payfast %}<form method="post" action="{{ payfast.action }}">{% for k,v in payfast.fields.items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button>Pay with PayFast Sandbox</button></form>{% endif %}
+</main></body></html>

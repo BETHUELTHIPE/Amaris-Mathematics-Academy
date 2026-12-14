@@ -66,6 +66,7 @@ urlpatterns = [
     path("errors/429/", error_views.error_429, name="error-429"),
     path("errors/500/", error_views.error_500, name="error-500"),
     path("admin/", admin.site.urls),
+    path("schools/", include("school_portal.urls")),
     path("api/v1/", include("content.urls")),
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="api-docs"),
