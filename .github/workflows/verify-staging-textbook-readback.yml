@@ -35,6 +35,7 @@ jobs:
           import base64
           import hashlib
           import json
+          from contextlib import closing
           from pathlib import Path
 
           import boto3
@@ -81,7 +82,8 @@ jobs:
           sample = min((book for book in books if book["format"] == "pdf"), key=lambda book: book["bytes"])
           sample_response = s3.get_object(Bucket=bucket, Key=sample["key"], ExpectedBucketOwner=account)
           digest = hashlib.sha256()
-          with sample_response["Body"] as body:
+          body = sample_response["Body"]
+          with closing(body):
               if body.read(5) != b"%PDF-":
                   raise SystemExit("Sample object is not a PDF")
               digest.update(b"%PDF-")
