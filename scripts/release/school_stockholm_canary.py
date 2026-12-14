@@ -70,6 +70,8 @@ print("STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED", flush=True)
 BROKER_CHECK = r"""
 import base64
 import os
+import socket
+import ssl
 import tempfile
 import threading
 import uuid
@@ -77,8 +79,10 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from celery.contrib.testing.worker import start_worker
 from django.db import connections
+from redis import Redis
 from amaris_cms.celery import app
 
+phase = "configuration"
 try:
     broker = urlsplit(os.environ["AMARIS_SHARED_CELERY_BROKER_URL"])
     assert broker.scheme == "rediss" and broker.path == "/14" and broker.hostname and broker.password
@@ -99,9 +103,20 @@ try:
         path = Path(directory) / "ca.pem"
         path.write_text(certificate)
         path.chmod(0o600)
+        phase = "tcp"
+        context = ssl.create_default_context(cafile=str(path))
+        with socket.create_connection((broker.hostname, broker.port or 6379), timeout=6) as tcp:
+            phase = "tls"
+            with context.wrap_socket(tcp, server_hostname=broker.hostname):
+                pass
         params = dict(parse_qsl(broker.query))
         params.update(ssl_ca_certs=str(path), ssl_cert_reqs="required")
-        app.conf.broker_url = urlunsplit(broker._replace(query=urlencode(params)))
+        address = urlunsplit(broker._replace(query=urlencode(params)))
+        phase = "redis_auth"
+        with Redis.from_url(address, socket_connect_timeout=6, socket_timeout=6, ssl_check_hostname=True) as client:
+            assert client.ping()
+        phase = "celery"
+        app.conf.broker_url = address
         app.conf.result_backend = None
         app.conf.broker_connection_timeout = 6
         app.conf.broker_transport_options = {
@@ -112,7 +127,10 @@ try:
             assert seen.wait(20), "canary message not delivered"
 except Exception as exc:
     # Do not emit a connection exception that could contain a broker URL.
-    print("STOCKHOLM_SCHOOL_WORKER_FAILED_" + type(exc).__name__, flush=True)
+    types = [type(exc).__name__]
+    if exc.__cause__ is not None:
+        types.append(type(exc.__cause__).__name__)
+    print("STOCKHOLM_SCHOOL_WORKER_FAILED_" + phase + "_" + "_".join(types), flush=True)
     raise SystemExit(7) from None
 print("STOCKHOLM_SCHOOL_WORKER_BROKER_VERIFIED", flush=True)
 """
@@ -185,6 +203,7 @@ def main():
                 {"name": name, "value": value} for name, value in {
                     "DJANGO_DEBUG": "true",
                     "DJANGO_SECRET_KEY": "only-a-disposable-synthetic-canary",
+                    "DATABASE_URL": "sqlite:////tmp/amaris-school-probe.sqlite3",
                     "SUPABASE_DATABASE_REQUIRED": "false",
                     "SCHOOLS_PORTAL_ENABLED": "false",
                     "SCHOOLS_UPLOAD_BUCKET": values["BucketName"],
@@ -228,7 +247,20 @@ def main():
                 reason = " ".join(filter(None, (current.get("stoppedReason"), container.get("reason"))))
                 classifier = next((label for label in ("AccessDenied", "ResourceInitializationError", "CannotPullContainerError", "CannotStartContainerError") if label in reason), "other")
                 print(json.dumps({"stopCode": current.get("stopCode"), "exitCode": container.get("exitCode"), "classifier": classifier}))
-                raise SystemExit("School S3 acceptance task did not pass")
+                if broker_mode and container.get("exitCode") == 7:
+                    stream = f"{log_prefix}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
+                    for _ in range(4):
+                        try:
+                            log = aws("logs", "get-log-events", "--log-group-name", log_group, "--log-stream-name", stream)
+                        except subprocess.CalledProcessError:
+                            time.sleep(4)
+                            continue
+                        notices = [e["message"] for e in log["events"] if e["message"].startswith("STOCKHOLM_SCHOOL_WORKER_FAILED_")]
+                        if notices:
+                            print(notices[-1])
+                            break
+                        time.sleep(4)
+                raise SystemExit("School acceptance task did not pass")
             log_stream = f"{log_prefix}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
             for _ in range(5):
                 try:
