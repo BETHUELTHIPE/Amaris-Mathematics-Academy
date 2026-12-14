@@ -50,7 +50,7 @@ def fixture():
 class ExamPreparationTests(APISimpleTestCase):
     def setUp(self):
         self.url = reverse("student-exam-preparations")
-        self.client.force_authenticate(user=SimpleNamespace(is_authenticated=True, student=SimpleNamespace(pk=1)))
+        self.client.force_authenticate(user=SimpleNamespace(pk=1, is_authenticated=True, student=SimpleNamespace(pk=1)))
         self.query = {"curriculum": "caps", "level": 12, "subject": "mathematics", "language": "en"}
 
     def test_scope_validation_and_ordered_candidate_folders(self):
