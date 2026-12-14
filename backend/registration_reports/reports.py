@@ -55,11 +55,12 @@ def registration_source():
     if len({r["id"] for r in result})!=len(result): raise RuntimeError("Registration source duplicates")
     return result
 
-def suppressed_accounts(rows, cutoff):
+def account_exclusions(rows):
     """Conservative exclusion: any previous payment or entitlement signal, even disputed/refunded."""
     ids=[r["id"] for r in rows]
     records=StudentRecord.objects.filter(supabase_user_id__in=ids)
-    blocked=set(str(x) for x in records.filter(Q(is_active=False)|Q(churn_followups_opted_out=True)).values_list("supabase_user_id",flat=True))
+    suppressed=set(str(x) for x in records.filter(Q(is_active=False)|Q(churn_followups_opted_out=True)).values_list("supabase_user_id",flat=True))
+    purchased=set()
     students=records.values("pk")
     for model,signal in (
         (Payment,Q(paid_at__isnull=False)|Q(gateway_verified_at__isnull=False)|Q(status__in=["paid","refunded"])),
@@ -68,15 +69,15 @@ def suppressed_accounts(rows, cutoff):
         (Enrollment,Q(status__in=["active","completed"])),
     ):
         # Suppress even if a payment occurred after the reporting period: never promote a known purchaser.
-        blocked.update(str(x) for x in model.objects.filter(student_id__in=students).filter(signal).values_list("student__supabase_user_id",flat=True))
+        purchased.update(str(x) for x in model.objects.filter(student_id__in=students).filter(signal).values_list("student__supabase_user_id",flat=True))
     staff_emails={e.casefold() for e in get_user_model().objects.filter(Q(is_staff=True)|Q(is_superuser=True)|Q(groups__name__iexact="tutor")).exclude(email="").values_list("email",flat=True)}
-    blocked.update(r["id"] for r in rows if str(r["email"] or "").casefold() in staff_emails)
+    suppressed.update(r["id"] for r in rows if str(r["email"] or "").casefold() in staff_emails)
     if apps.is_installed("school_portal"):
         # School-uploaded learner accounts are not individual sales prospects.
         learner=apps.get_model("school_portal","LearnerEnrollment")
         emails={e.casefold() for e in learner.objects.exclude(learner_email__isnull=True).exclude(learner_email="").values_list("learner_email",flat=True)}
-        blocked.update(r["id"] for r in rows if str(r["email"] or "").casefold() in emails)
-    return blocked
+        suppressed.update(r["id"] for r in rows if str(r["email"] or "").casefold() in emails)
+    return purchased, suppressed
 
 def channels(rows):
     ids=[r["id"] for r in rows]
@@ -107,13 +108,13 @@ def create_report(kind,start,end):
     old=RegistrationReport.objects.filter(kind=kind,period_start=start,period_end=end).first()
     if old: return old
     rows=[r for r in registration_source() if r["registered"]<boundary(end)]
-    blocked=suppressed_accounts(rows,boundary(end))
+    purchased,suppressed=account_exclusions(rows)
     new=[r for r in rows if r["registered"]>=boundary(start)]
-    unpaid=[r for r in (rows if kind=="weekly" else new) if r["id"] not in blocked]
-    allowed=channels(unpaid)
+    unpaid=[r for r in (rows if kind=="weekly" else new) if r["id"] not in purchased]
+    allowed=channels([r for r in unpaid if r["id"] not in suppressed])
     report, _=RegistrationReport.objects.get_or_create(kind=kind,period_start=start,period_end=end,defaults={
         "cohort_ids":[r["id"] for r in unpaid],
-        "summary":{"new_registrations":len(new),"new_without_purchase_or_entitlement":sum(r["id"] not in blocked for r in new),
+        "summary":{"new_registrations":len(new),"new_without_purchase_or_entitlement":sum(r["id"] not in purchased for r in new),
                    "cohort_without_purchase_or_entitlement":len(unpaid),"contactable_at_capture":len(allowed),
                    "withheld_at_capture":len(unpaid)-len(allowed)},
         "delivery_status":"pending" if kind=="weekly" else "not_due"})
@@ -125,9 +126,10 @@ def safe(value):
 
 def workbook(report):
     # Historical cohort stays fixed; contact details are resolved and permission checked anew.
-    rows=[r for r in registration_source() if r["id"] in set(report.cohort_ids)]
-    blocked=suppressed_accounts(rows,timezone.now())
-    rows=[r for r in rows if r["id"] not in blocked]
+    cohort=set(report.cohort_ids)
+    rows=[r for r in registration_source() if r["id"] in cohort]
+    purchased,suppressed=account_exclusions(rows)
+    rows=[r for r in rows if r["id"] not in purchased|suppressed]
     allowed=channels(rows)
     wb=Workbook()
     summary=wb.active; summary.title="Summary"
