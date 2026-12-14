@@ -156,6 +156,65 @@ print("STOCKHOLM_SCHOOL_WORKER_BROKER_VERIFIED", flush=True)
 """
 
 
+DB_CHECK = r'''
+import base64
+import io
+import json
+import os
+from urllib.parse import unquote, urlsplit
+
+import psycopg
+from dotenv import dotenv_values
+
+def config(text):
+    if text.lstrip().startswith("{"):
+        return json.loads(text)
+    return dotenv_values(stream=io.StringIO(text), interpolate=False)
+
+phase = "bundle"
+try:
+    bundle = os.environ["AMARIS_RUNTIME_ENV"]
+    values = config(bundle)
+    if not values.get("DATABASE_URL"):
+        values = config(base64.b64decode(bundle, validate=True).decode())
+    dsn = values["DATABASE_URL"]
+    phase = "staging_identity"
+    p = urlsplit(dsn)
+    ref = "atyhhjwwxgzeurnwayay"
+    assert p.scheme in {"postgres", "postgresql"} and p.password
+    assert p.port in {None, 5432, 6543} and p.path in {"/postgres", "/postgres/"}
+    assert p.hostname == f"db.{ref}.supabase.co" or (
+        (p.hostname or "").endswith(".pooler.supabase.com")
+        and unquote(p.username or "").endswith(f".{ref}")
+    )
+    phase = "verified_tls"
+    with psycopg.connect(
+        host=p.hostname, port=p.port or 5432, dbname=p.path.strip("/"),
+        user=unquote(p.username), password=unquote(p.password), sslmode="verify-full",
+        sslrootcert="system", connect_timeout=8,
+        options="-c default_transaction_read_only=on -c statement_timeout=4000",
+    ) as conn:
+        phase = "readonly_schema"
+        with conn.cursor() as cursor:
+            cursor.execute("""
+                SELECT
+                    current_setting('transaction_read_only') = 'on',
+                    to_regclass('public.content_studentrecord') IS NOT NULL,
+                    to_regclass('public.school_portal_learnerenrollment') IS NOT NULL,
+                    to_regclass('public.school_portal_uploadjob') IS NOT NULL,
+                    EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')
+            """)
+            readonly, student_table, learners, uploads, trigram = cursor.fetchone()
+            assert readonly and student_table
+            print("SCHOOL_DB_SCHEMA_PRESENT=" + str(learners and uploads).lower(), flush=True)
+            print("SCHOOL_DB_TRIGRAM_PRESENT=" + str(trigram).lower(), flush=True)
+except Exception as exc:
+    print("SCHOOL_DB_PREFLIGHT_FAILED_" + phase + "_" + type(exc).__name__, flush=True)
+    raise SystemExit(7) from None
+print("SCHOOL_STAGING_DATABASE_TLS_AND_READONLY_VERIFIED", flush=True)
+'''
+
+
 def aws(*args, payload=None):
     command = ["aws", "--region", REGION, "--no-cli-pager", *args, "--output", "json"]
     if payload is not None:
@@ -190,11 +249,15 @@ def main():
     assert "staging" in log_group and "production" not in log_group
     log_prefix = logging["options"]["awslogs-stream-prefix"]
     assert log_prefix and "/" not in log_prefix
-    broker_mode = os.getenv("SCHOOL_CANARY_MODE") == "broker"
+    mode = os.getenv("SCHOOL_CANARY_MODE")
+    broker_mode = mode == "broker"
+    db_mode = mode == "db"
     marker = "STOCKHOLM_SCHOOL_WORKER_BROKER_VERIFIED" if broker_mode else "STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED"
+    if db_mode:
+        marker = "SCHOOL_STAGING_DATABASE_TLS_AND_READONLY_VERIFIED"
     injected = []
-    if broker_mode:
-        wanted = {"AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
+    if broker_mode or db_mode:
+        wanted = {"AMARIS_RUNTIME_ENV"} if db_mode else {"AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
         injected = [s for s in backend.get("secrets", []) if s["name"] in wanted]
         assert {s["name"] for s in injected} == wanted
         assert all(
@@ -202,7 +265,7 @@ def main():
             and "staging" in s["valueFrom"].lower()
             and "production" not in s["valueFrom"].lower()
             for s in injected
-        ), "Only explicitly staged broker references may be injected"
+        ), "Only explicitly staged references may be injected"
     revision = aws("ecs", "register-task-definition", payload={
         "family": FAMILY,
         "taskRoleArn": ROLE,
@@ -217,7 +280,7 @@ def main():
             "memory": 768,
             "essential": True,
             "entryPoint": ["python"],
-            "command": ["manage.py", "shell", "-c", BROKER_CHECK if broker_mode else CHECK],
+            "command": ["manage.py", "shell", "-c", DB_CHECK if db_mode else BROKER_CHECK if broker_mode else CHECK],
             "secrets": injected,
             "environment": [
                 {"name": name, "value": value} for name, value in {
@@ -267,7 +330,7 @@ def main():
                 reason = " ".join(filter(None, (current.get("stoppedReason"), container.get("reason"))))
                 classifier = next((label for label in ("AccessDenied", "ResourceInitializationError", "CannotPullContainerError", "CannotStartContainerError") if label in reason), "other")
                 print(json.dumps({"stopCode": current.get("stopCode"), "exitCode": container.get("exitCode"), "classifier": classifier}))
-                if broker_mode and container.get("exitCode") == 7:
+                if (broker_mode or db_mode) and container.get("exitCode") == 7:
                     stream = f"{log_prefix}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
                     for _ in range(4):
                         try:
@@ -275,7 +338,7 @@ def main():
                         except subprocess.CalledProcessError:
                             time.sleep(4)
                             continue
-                        notices = [e["message"] for e in log["events"] if e["message"].startswith("STOCKHOLM_SCHOOL_WORKER_FAILED_")]
+                        notices = [e["message"] for e in log["events"] if e["message"].startswith(("STOCKHOLM_SCHOOL_WORKER_FAILED_", "SCHOOL_DB_PREFLIGHT_FAILED_"))]
                         if notices:
                             print(notices[-1])
                             break
@@ -290,6 +353,10 @@ def main():
                     continue
                 if any(e["message"] == marker for e in log["events"]):
                     print(marker)
+                    if db_mode:
+                        for event in log["events"]:
+                            if event["message"] in {"SCHOOL_DB_SCHEMA_PRESENT=true", "SCHOOL_DB_SCHEMA_PRESENT=false", "SCHOOL_DB_TRIGRAM_PRESENT=true", "SCHOOL_DB_TRIGRAM_PRESENT=false"}:
+                                print(event["message"])
                     return
                 time.sleep(5)
             raise SystemExit("Canary exited successfully; verification marker could not be read")
