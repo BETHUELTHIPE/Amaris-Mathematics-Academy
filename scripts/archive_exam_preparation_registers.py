@@ -44,6 +44,10 @@ def main():
     if sum(row["marks"] for row in mapping["topics"]) != 150:
         raise ValueError("Paper mapping marks do not reconcile")
     report["mapped_question_references"] = 0
+    sessions = json.loads((ROOT / "docs/curriculum/dbe-exam-session-links-2015-2025.json").read_text())
+    if sessions["approved_for_ai"] is not False or len(sessions["sessions"]) != 24:
+        raise ValueError("Expected reference-only official session links")
+    report["official_dbe_session_links_saved"] = 0
     if not args.plan:
         client = guard(os.environ["AMARIS_MATH_CURRICULUM_BUCKET"])
         bucket = os.environ["AMARIS_MATH_CURRICULUM_BUCKET"]
@@ -64,6 +68,9 @@ def main():
                 "question_paper_page_url": mapping["question_paper_url"] + "#page=" + str(item["page"]),
                 "approved_for_students": False, "contains_exam_text": False})
             report["mapped_question_references"] += 1
+        for session in sessions["sessions"]:
+            save_metadata(client, bucket, f"curriculum/v1/caps/grade-12/exam-source-index/{session['year']}/{session['sitting']}", {**session, "source_index": sessions["source_index"], "authority": "DBE", "approved_for_ai": False, "commercial_reuse_cleared": False})
+            report["official_dbe_session_links_saved"] += 1
         save_metadata(client, bucket, "curriculum/v1/academic-review/exam-preparation-register-inventory", report)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
