@@ -12,8 +12,8 @@ from django.utils.html import format_html_join
 
 from .activity import record_download
 from .report_tasks import generate_weekly_activity_report
-from .report_workbooks import FILENAMES, LOCAL, weekly_period
-from .reports_models import ReportNotificationLog, ReportRun
+from .report_workbooks import FILENAMES, LOCAL, complete_artifact_set, weekly_period
+from .reports_models import ReportNotificationLog, ReportRun, TutorReportContact
 from .weekly_reports import ReportUnavailable, report_storage, signed_report_download
 
 
@@ -91,16 +91,16 @@ class ReportRunAdmin(_Restricted):
     def row_counts(self, obj):
         return f"Students: {obj.counts.get('STUDENT', 0)} · Tutors: {obj.counts.get('TUTOR', 0)}"
 
-    @admin.display(description="Private workbooks")
+    @admin.display(description="Private reports")
     def downloads(self, obj):
-        if obj.status != ReportRun.Status.SUCCEEDED or set(obj.artifacts) != set(FILENAMES):
+        if obj.status != ReportRun.Status.SUCCEEDED or not complete_artifact_set(obj.artifacts):
             return "Available after the complete report succeeds."
         return format_html_join(
             " · ",
             '<a href="{}">Download {}</a>',
             (
                 (reverse("admin:school_portal_reportrun_download", args=[obj.pk, kind]), name)
-                for kind, name in FILENAMES.items()
+                for kind, name in FILENAMES.items() if kind in obj.artifacts
             ),
         )
 
@@ -157,3 +157,24 @@ class ReportNotificationLogAdmin(_Restricted):
     list_filter = ("status", "audience")
     readonly_fields = ("run", "audience", "address", "status", "created_at", "accepted_at")
     fields = readonly_fields
+
+
+@admin.register(TutorReportContact)
+class TutorReportContactAdmin(admin.ModelAdmin):
+    list_display = ("user", "cell")
+    fields = ("user", "cell")
+
+    def has_module_permission(self, request):
+        return _authorized(request)
+
+    def has_view_permission(self, request, obj=None):
+        return _authorized(request)
+
+    def has_add_permission(self, request):
+        return _authorized(request)
+
+    def has_change_permission(self, request, obj=None):
+        return _authorized(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return False

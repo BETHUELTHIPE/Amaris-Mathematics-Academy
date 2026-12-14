@@ -11,12 +11,22 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from .tutor_csv import TUTOR_CSV_HEADERS, write_row
+
 LOCAL = ZoneInfo("Africa/Johannesburg")
 FILENAMES = {
     "students": "students_activity.xlsx",
     "tutors": "tutors_activity.xlsx",
+    "tutors-csv": "tutors_activity.csv",
     "summary": "weekly_summary.xlsx",
 }
+LEGACY_FILENAMES = {kind: name for kind, name in FILENAMES.items() if kind != "tutors-csv"}
+
+
+def complete_artifact_set(artifacts):
+    return set(artifacts) in (set(FILENAMES), set(LEGACY_FILENAMES))
+
+
 HEADERS = {
     "STUDENT": (
         "Name",
@@ -73,6 +83,10 @@ class ReportEvent:
     grade: str = ""
     institution: str = ""
     students: int | None = None
+    first_name: str = ""
+    surname: str = ""
+    cell: str = ""
+    email: str = ""
 
 
 @dataclass
@@ -161,10 +175,16 @@ def build_workbooks(current, previous, streams, *, max_rows):
     prior = {role: {} for role in HEADERS}
     row_counts = Counter()
     try:
+        tutor_csv = streams.get("tutors-csv")
+        if tutor_csv is not None:
+            write_row(tutor_csv, TUTOR_CSV_HEADERS)
         for index, event in enumerate(current, 1):
             if index > max_rows:
                 raise ValueError("Current week exceeds configured row limit.")
-            _append(sheets[event.role], _event_values(event))
+            values = _event_values(event)
+            _append(sheets[event.role], values)
+            if event.role == "TUTOR" and tutor_csv is not None:
+                write_row(tutor_csv, (event.first_name, event.surname, event.cell, event.email, *values[1:]))
             row_counts[event.role] += 1
             summary[event.role].setdefault(event.identity, Total(name=event.name)).add(event)
         for index, event in enumerate(previous, 1):

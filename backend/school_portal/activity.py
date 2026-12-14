@@ -47,7 +47,7 @@ RESULTS = {"", "PASSED", "FAILED", "COMPLETED", "ATTENDED", "CANCELLED", "SUBMIT
 SAFE_KEY = {
     "UPLOAD": re.compile(r"school-uploads/schools/[0-9A-Za-z_-]{3,48}/[0-9a-f-]{36}/original\.(?:csv|xlsx)"),
     "REPORT": re.compile(
-        r"reports/[0-9]{4}-[0-9]{2}-[0-9]{2}/(?:[0-9a-f-]{36}/)?(?:students_activity|tutors_activity|weekly_summary)\.xlsx"
+        r"reports/[0-9]{4}-[0-9]{2}-[0-9]{2}/(?:[0-9a-f-]{36}/)?(?:(?:students_activity|tutors_activity|weekly_summary)\.xlsx|tutors_activity\.csv)"
     ),
 }
 

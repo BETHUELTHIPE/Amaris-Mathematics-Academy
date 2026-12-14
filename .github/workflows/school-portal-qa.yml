@@ -46,6 +46,8 @@ jobs:
       - run: python manage.py check
       - run: python manage.py makemigrations school_portal school_backups --check --dry-run
       - run: python manage.py collectstatic --noinput --verbosity 0
+      - name: Verify tutor CSV, role gates and exact MIME attachment
+        run: python manage.py test school_portal.test_weekly_reports --verbosity 2
       - run: python manage.py test school_portal school_backups amaris_cms.test_email_letterhead content.test_enquiry_autoreply --verbosity 2
       - name: Rehearse dump and restore using two disposable PostgreSQL clusters
         env:

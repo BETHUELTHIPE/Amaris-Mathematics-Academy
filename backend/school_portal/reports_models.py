@@ -2,6 +2,8 @@
 
 import uuid
 
+from django.conf import settings
+from django.core.validators import RegexValidator
 from django.db import models
 
 
@@ -57,3 +59,14 @@ class ReportNotificationLog(models.Model):
             models.UniqueConstraint(fields=("run", "audience", "address"), name="school_report_mail_once"),
         ]
         indexes = [models.Index(fields=("status", "created_at"), name="school_report_mail_pending")]
+
+
+class TutorReportContact(models.Model):
+    """Cell number explicitly linked to the tutor account by verified staff."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                related_name="tutor_report_contact",
+                                limit_choices_to={"groups__name": "Tutors", "is_active": True})
+    cell = models.CharField(max_length=12, blank=True, validators=[
+        RegexValidator(r"^(?:0|\+27)[1-9][0-9]{8}$", "Enter an SA cell number in 0XX or +27 format.")
+    ])

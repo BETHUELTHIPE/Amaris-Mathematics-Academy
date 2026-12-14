@@ -15,6 +15,7 @@ from openpyxl import load_workbook
 
 from .models import ActivityEvent, SchoolArtifactDownload
 from .report_workbooks import FILENAMES, ReportEvent, build_workbooks, weekly_period
+from .tutor_csv import TUTOR_CSV_HEADERS, csv_cell, normalized_cell
 from .reports_models import ReportNotificationLog, ReportRun
 from .weekly_reports import (
     ReportUnavailable,
@@ -142,6 +143,36 @@ class ReportRunTests(TestCase):
             self.assertNotIn("private@example.com", message.body)
             self.assertNotIn("Not exported", message.body)
             self.assertNotIn("X-Amz", message.body)
+
+    @override_settings(SCHOOLS_REPORTS_ATTACH_SYNTHETIC_TUTOR_CSV=True)
+    def test_tutor_csv_fields_and_exact_branded_attachment(self):
+        import csv
+        import io
+
+        self.event(self.tutor)
+        self.event(self.real_tutor)
+        run = generate_weekly_report(now=NOW)
+        self.assertEqual(run.status, ReportRun.Status.SUCCEEDED)
+        artifact = run.artifacts["tutors-csv"]
+        with storages["school_reports"].open(artifact["key"], "rb") as handle:
+            raw = handle.read()
+        header, row = list(csv.reader(io.StringIO(raw.decode("utf-8"))))
+        self.assertEqual(tuple(header), TUTOR_CSV_HEADERS)
+        self.assertEqual(header[:4], ["NAME", "SURNAME", "CELL", "EMAIL"])
+        self.assertEqual(row[:3], ["Test", f"Tutor {str(self.tutor.pk)[:8]}", ""])
+        self.assertTrue(row[3].endswith("@example.test"))
+        self.assertNotIn(b"private@example.com", raw)
+        self.assertNotIn(b"Not exported", raw)
+        dispatch_report_notices(run)
+        tutor_mail = next(m for m in mail.outbox if m.subject.endswith("Tutors"))
+        self.assertIn("Amaris Mathematics Academy logo", tutor_mail.alternatives[0].content)
+        self.assertIn("27 Tshivhase Street", tutor_mail.alternatives[0].content)
+        (attached,) = [part for part in tutor_mail.message().walk() if part.get_filename()]
+        self.assertEqual(attached.get_filename(), "tutors_activity.csv")
+        self.assertEqual(attached.get_payload(decode=True), raw)
+        self.assertEqual(normalized_cell("+27710000000"), "0710000000")
+        self.assertEqual(normalized_cell("not a number"), "")
+        self.assertEqual(csv_cell("  =2+2"), "'  =2+2")
 
     def test_failed_run_retries_with_backoff_and_only_sends_failure_after_final_attempt(self):
         with patch(
