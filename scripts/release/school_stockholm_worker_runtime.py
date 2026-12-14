@@ -55,6 +55,81 @@ def broker(ca):
         "ssl_check_hostname": "true",
     })))
 
+
+def check_live_upload(app):
+    import hashlib
+    import io
+    import time
+    import uuid
+
+    from django.contrib.auth import get_user_model
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    from django.db import transaction
+    from django.utils import timezone
+    from openpyxl import Workbook
+    from school_portal.models import ExamBody, GradeLevel, Institution, LearnerEnrollment, SchoolMember, Sector, UploadJob
+    from school_portal.tasks import process_learner_upload
+    from school_portal.uploads import confirm, intake, require_access, upload_storage
+    from school_portal.validation import COLUMNS
+
+    tag = "canary-" + uuid.uuid4().hex
+    email = tag + "@example.test"
+    now = timezone.now()
+    grade = GradeLevel.objects.filter(exam_body=ExamBody.CET, active=True).first()
+    assert grade is not None
+    school = user = job = None
+    try:
+        with transaction.atomic():
+            user = get_user_model().objects.create_user(username=tag, email=email)
+            user.set_unusable_password()
+            user.save(update_fields=("password",))
+            school = Institution.objects.create(
+                name="Synthetic school worker check", identifier=tag, exam_body=ExamBody.CET, sector=Sector.CET,
+                province="GP", address="Synthetic address", admin_name="Synthetic office", admin_email=email,
+                admin_cell="+27000000000", approved_at=now, exam_body_verified_at=now,
+            )
+            SchoolMember.objects.create(school=school, user=user, email=email, verified_at=now)
+        require_access(user, school)
+        workbook = Workbook()
+        workbook.active.append(list(COLUMNS))
+        workbook.active.append(["Synthetic", "Learner", "2000-01-02", grade.label, "learner-" + email, "", "", "", ""])
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        original = buffer.getvalue()
+        job = intake(school=school, uploader=user, file=SimpleUploadedFile("synthetic.xlsx", original), consent=True)
+        assert job.status == UploadJob.Status.PREVIEW and job.total_rows == 1 and job.converted_key
+        assert job.sha256 == hashlib.sha256(original).hexdigest()
+        for key, digest in ((job.original_key, job.sha256), (job.converted_key, job.converted_sha256)):
+            assert key.startswith(f"school-uploads/schools/{tag}/{job.pk}/")
+            with upload_storage().open(key, "rb") as file:
+                assert hashlib.sha256(file.read()).hexdigest() == digest
+        assert not LearnerEnrollment.objects.filter(upload=job).exists()
+        confirm(job_id=job.pk, confirmer=user, dispatch=lambda key: process_learner_upload.apply_async(
+            args=[key], queue="school_uploads", retry=False, expires=100,
+        ))
+        for _ in range(25):
+            job.refresh_from_db()
+            if job.status in (UploadJob.Status.SUCCEEDED, UploadJob.Status.FAILED):
+                break
+            time.sleep(3)
+        assert job.status == UploadJob.Status.SUCCEEDED and job.created_count == 1
+        assert LearnerEnrollment.objects.filter(upload=job, school=school, grade=grade, learner_email="learner-" + email).count() == 1
+        print("SCHOOL_REAL_WORKER_XLSX_UPLOAD_VERIFIED", flush=True)
+    finally:
+        if job is not None:
+            job.refresh_from_db()
+            if job.status in (UploadJob.Status.PROCESSING, UploadJob.Status.QUEUED):
+                print("SCHOOL_SYNTHETIC_JOB_STILL_PENDING_NOT_DELETED", flush=True)
+        if school is not None and user is not None and (job is None or job.status not in (UploadJob.Status.PROCESSING, UploadJob.Status.QUEUED)):
+            with transaction.atomic():
+                if job is not None:
+                    LearnerEnrollment.objects.filter(upload=job, school=school, learner_email="learner-" + email).delete()
+                    UploadJob.objects.filter(pk=job.pk, school=school, uploaded_by=user).delete()
+                SchoolMember.objects.filter(school=school, user=user, email=email).delete()
+                Institution.objects.filter(pk=school.pk, identifier=tag, admin_email=email).delete()
+                get_user_model().objects.filter(pk=user.pk, email=email).delete()
+            print("SCHOOL_SYNTHETIC_DATABASE_RECORDS_REMOVED", flush=True)
+
 def main(mode):
     assert os.environ.get("AWS_REGION") == "eu-north-1"
     assert os.environ.get("SCHOOLS_DEPLOYMENT_ENV") == "staging"
@@ -66,14 +141,14 @@ def main(mode):
             assert hashlib.sha256(db_ca.read_bytes()).hexdigest() == CA_SHA
             db = database(db_ca)
             redis_ca = Path(work) / "valkey-ca.pem"
-            redis = broker(redis_ca) if mode == "worker" else ""
+            redis = broker(redis_ca) if mode in {"worker", "smoke"} else ""
             os.environ.update({
                 "DATABASE_URL": db,
                 "DATABASE_SSL_REQUIRED": "false",  # sslmode=verify-full is in the validated DSN.
                 "DJANGO_SETTINGS_MODULE": "amaris_cms.settings",
                 "DJANGO_DEBUG": "false",
                 "DJANGO_SECRET_KEY": secrets.token_urlsafe(48),
-                "SCHOOLS_PORTAL_ENABLED": "true" if mode == "worker" else "false",
+                "SCHOOLS_PORTAL_ENABLED": "true" if mode in {"worker", "smoke"} else "false",
                 "SCHOOLS_SETUP_LINKS_ENABLED": "false",
                 "SCHOOLS_PORTAL_EMAIL_ENABLED": "false",
                 "SCHOOLS_PAYFAST_SANDBOX_ENABLED": "false",
@@ -110,7 +185,7 @@ def main(mode):
                 assert not MigrationExecutor(connection).migration_plan(targets)
                 print("SCHOOL_STAGING_MIGRATIONS_APPLIED", flush=True)
                 return
-            assert mode == "worker" and not plan, "apply school schema before starting worker"
+            assert mode in {"worker", "smoke"} and not plan, "apply school schema before starting worker"
             from django.core.checks import ERROR, run_checks
             assert not any(issue.level >= ERROR for issue in run_checks())
             connection.close()
@@ -141,6 +216,10 @@ def main(mode):
                 print("STOCKHOLM_SCHOOL_PERSISTENT_WORKER_READY", flush=True)
 
             # WARNING logging avoids logging task arguments. Operate only this queue.
+            if mode == "smoke":
+                stage = "actual_worker_upload"
+                check_live_upload(app)
+                return
             stage = "worker_run"
             app.worker_main(["worker", "--queues=school_uploads", "--pool=solo",
                              "--concurrency=1", "--loglevel=WARNING", "--without-gossip",
