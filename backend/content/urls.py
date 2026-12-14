@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .student_textbook_views import StudentTextbookListView, StudentTextbookFileView
 from .library_views import (
     LibraryDownloadView,
     LibraryListView,
@@ -82,6 +83,8 @@ from .math_activity_views import (
 )
 from .math_tutor_guardians import GuardianContactView
 from .math_lesson_watch import MathLessonWatchView
+from .math_topic_views import TopicLessonView
+from .exam_preparation import ExamPreparationView
 from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
 from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
 
@@ -89,6 +92,8 @@ urlpatterns = [
     path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
     path("tutor/personnel/<uuid:record_id>/accept/", TutorContractAcceptView.as_view(), name="tutor-personnel-accept"),
     path("tutor/personnel/<uuid:record_id>/download/", TutorPersonnelDownloadView.as_view(), name="tutor-personnel-download"),
+    path("student/library/textbooks/", StudentTextbookListView.as_view(), name="student-textbooks"),
+    path("student/library/textbooks/<slug:book_id>/", StudentTextbookFileView.as_view(), name="student-textbook-file"),
     path("student/library/", LibraryListView.as_view(), name="student-library"),
     path(
         "student/library/<uuid:resource_id>/download/", LibraryDownloadView.as_view(), name="student-library-download"
@@ -148,6 +153,9 @@ urlpatterns = [
     path("student/math-tutor/activities/mark/", ActivityMarkView.as_view(), name="student-math-activity-mark"),
     path("student/math-tutor/activities/corrections/", ActivityCorrectionsView.as_view(), name="student-math-activity-corrections"),
     path("student/math-tutor/activities/<uuid:pk>/pdf/", ActivityPdfView.as_view(), name="student-math-activity-pdf"),
+    path("student/exam-preparations/", ExamPreparationView.as_view(), name="student-exam-preparations"),
+    path("student/math-tutor/topics/", TopicLessonView.as_view(), name="student-math-topic-lessons"),
+    path("student/math-tutor/topics/<uuid:generation_id>/", TopicLessonView.as_view(), name="student-math-topic-status"),
     path("student/math-tutor/generation/", MathTutorGenerationView.as_view(), name="student-math-tutor-generation"),
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),

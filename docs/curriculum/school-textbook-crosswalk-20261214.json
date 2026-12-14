@@ -1,0 +1,828 @@
+{
+  "schema_version": 1,
+  "status": "candidate-term-crosswalk",
+  "reviewed_on": "2026-12-14",
+  "approved_for_ai": false,
+  "source_note": "Published 2023/24 DBE ATP documents, with retention circular and subsequent amendments to be confirmed for the release year. Mapping is term-level, not exact week allocation. Only the English CC-BY editions are considered. Chapter numbers are public publisher TOC references, not approved excerpts.",
+  "ieb_note": "IEB uses CAPS as foundation, but does not mandate the DBE ATP timetable. Use the topic crosswalk only, not the term schedule, for IEB. IEB SAG and commercial-use permission remain gates.",
+  "ieb_sag": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-subject-assessment-guidelines",
+  "scopes": [
+    {
+      "scope": "caps/grade-10/mathematics/en",
+      "grade": 10,
+      "subject": "mathematics",
+      "curriculum": "caps",
+      "book_id": "caps-mathematics-10-en-learner-epub",
+      "policy": "https://www.education.gov.za/LinkClick.aspx?fileticket=ZX3jJwqKE2E%3D&forcedownload=true&mid=10736&portalid=0&tabid=3205",
+      "contents": "https://www.siyavula.com/read/za/mathematics/grade-10",
+      "topics": [
+        {
+          "topic": "Algebraic expressions",
+          "term": 1,
+          "chapters": [
+            1
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Exponents and equations/inequalities",
+          "term": 1,
+          "chapters": [
+            2,
+            4
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Trigonometric ratios",
+          "term": 1,
+          "chapters": [
+            5
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Euclidean geometry",
+          "term": 2,
+          "chapters": [
+            7,
+            12
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Coordinate geometry",
+          "term": 2,
+          "chapters": [
+            8
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Functions and graphs",
+          "term": 2,
+          "chapters": [
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Two-dimensional trigonometry",
+          "term": 3,
+          "chapters": [
+            11
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Statistics",
+          "term": 3,
+          "chapters": [
+            10
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Probability",
+          "term": 3,
+          "chapters": [
+            14
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Finance and growth",
+          "term": 3,
+          "chapters": [
+            9
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Measurement",
+          "term": 4,
+          "chapters": [
+            13
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Number patterns",
+          "term": 4,
+          "chapters": [
+            3
+          ],
+          "approved_for_ai": false
+        }
+      ],
+      "approved_for_ai": false
+    },
+    {
+      "scope": "ieb/grade-10/mathematics/en",
+      "grade": 10,
+      "subject": "mathematics",
+      "curriculum": "ieb",
+      "book_id": "caps-mathematics-10-en-learner-epub",
+      "policy": "https://www.education.gov.za/LinkClick.aspx?fileticket=ZX3jJwqKE2E%3D&forcedownload=true&mid=10736&portalid=0&tabid=3205",
+      "contents": "https://www.siyavula.com/read/za/mathematics/grade-10",
+      "topics": [
+        {
+          "topic": "Algebraic expressions",
+          "term": null,
+          "chapters": [
+            1
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Exponents and equations/inequalities",
+          "term": null,
+          "chapters": [
+            2,
+            4
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Trigonometric ratios",
+          "term": null,
+          "chapters": [
+            5
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Euclidean geometry",
+          "term": null,
+          "chapters": [
+            7,
+            12
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Coordinate geometry",
+          "term": null,
+          "chapters": [
+            8
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Functions and graphs",
+          "term": null,
+          "chapters": [
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Two-dimensional trigonometry",
+          "term": null,
+          "chapters": [
+            11
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Statistics",
+          "term": null,
+          "chapters": [
+            10
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Probability",
+          "term": null,
+          "chapters": [
+            14
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Finance and growth",
+          "term": null,
+          "chapters": [
+            9
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Measurement",
+          "term": null,
+          "chapters": [
+            13
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Number patterns",
+          "term": null,
+          "chapters": [
+            3
+          ],
+          "approved_for_ai": false
+        }
+      ],
+      "approved_for_ai": false
+    },
+    {
+      "scope": "caps/grade-11/mathematics/en",
+      "grade": 11,
+      "subject": "mathematics",
+      "curriculum": "caps",
+      "book_id": "caps-mathematics-11-en-learner-epub",
+      "policy": "https://www.education.gov.za/LinkClick.aspx?fileticket=d9piy_Yst2E%3D&forcedownload=true&mid=10752&portalid=0&tabid=3205",
+      "contents": "https://www.siyavula.com/read/za/mathematics/grade-11",
+      "topics": [
+        {
+          "topic": "Exponents and surds",
+          "term": 1,
+          "chapters": [
+            1
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Equations and inequalities",
+          "term": 1,
+          "chapters": [
+            2
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Trig identities and equations",
+          "term": 1,
+          "chapters": [
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Euclidean geometry",
+          "term": 2,
+          "chapters": [
+            8
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Coordinate geometry",
+          "term": 2,
+          "chapters": [
+            4
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Functions and graphs",
+          "term": 2,
+          "chapters": [
+            5
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Sine, cosine and area rules",
+          "term": 3,
+          "chapters": [
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Statistics",
+          "term": 3,
+          "chapters": [
+            11
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Probability",
+          "term": 3,
+          "chapters": [
+            10
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Finance growth and decay",
+          "term": 3,
+          "chapters": [
+            9
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Number patterns",
+          "term": 4,
+          "chapters": [
+            3
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Measurement revision",
+          "term": 4,
+          "chapters": [
+            7
+          ],
+          "approved_for_ai": false
+        }
+      ],
+      "approved_for_ai": false
+    },
+    {
+      "scope": "ieb/grade-11/mathematics/en",
+      "grade": 11,
+      "subject": "mathematics",
+      "curriculum": "ieb",
+      "book_id": "caps-mathematics-11-en-learner-epub",
+      "policy": "https://www.education.gov.za/LinkClick.aspx?fileticket=d9piy_Yst2E%3D&forcedownload=true&mid=10752&portalid=0&tabid=3205",
+      "contents": "https://www.siyavula.com/read/za/mathematics/grade-11",
+      "topics": [
+        {
+          "topic": "Exponents and surds",
+          "term": null,
+          "chapters": [
+            1
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Equations and inequalities",
+          "term": null,
+          "chapters": [
+            2
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Trig identities and equations",
+          "term": null,
+          "chapters": [
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Euclidean geometry",
+          "term": null,
+          "chapters": [
+            8
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Coordinate geometry",
+          "term": null,
+          "chapters": [
+            4
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Functions and graphs",
+          "term": null,
+          "chapters": [
+            5
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Sine, cosine and area rules",
+          "term": null,
+          "chapters": [
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Statistics",
+          "term": null,
+          "chapters": [
+            11
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Probability",
+          "term": null,
+          "chapters": [
+            10
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Finance growth and decay",
+          "term": null,
+          "chapters": [
+            9
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Number patterns",
+          "term": null,
+          "chapters": [
+            3
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Measurement revision",
+          "term": null,
+          "chapters": [
+            7
+          ],
+          "approved_for_ai": false
+        }
+      ],
+      "approved_for_ai": false
+    },
+    {
+      "scope": "caps/grade-12/mathematics/en",
+      "grade": 12,
+      "subject": "mathematics",
+      "curriculum": "caps",
+      "book_id": "caps-mathematics-12-en-learner-epub",
+      "policy": "https://www.education.gov.za/LinkClick.aspx?fileticket=_kS5tgxXQ0I%3D&forcedownload=true&mid=10755&portalid=0&tabid=3205",
+      "contents": "https://www.siyavula.com/read/za/mathematics/grade-12",
+      "topics": [
+        {
+          "topic": "Sequences and series",
+          "term": 1,
+          "chapters": [
+            1
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Functions, inverses and logarithms",
+          "term": 1,
+          "chapters": [
+            2
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Trigonometry",
+          "term": 1,
+          "chapters": [
+            4
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Euclidean geometry",
+          "term": 2,
+          "chapters": [
+            8
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Coordinate geometry",
+          "term": 2,
+          "chapters": [
+            7
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Differential calculus and polynomials",
+          "term": 2,
+          "chapters": [
+            5,
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Finance",
+          "term": 3,
+          "chapters": [
+            3
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Statistics",
+          "term": 3,
+          "chapters": [
+            9
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Counting and probability",
+          "term": 3,
+          "chapters": [
+            10
+          ],
+          "approved_for_ai": false
+        }
+      ],
+      "approved_for_ai": false
+    },
+    {
+      "scope": "ieb/grade-12/mathematics/en",
+      "grade": 12,
+      "subject": "mathematics",
+      "curriculum": "ieb",
+      "book_id": "caps-mathematics-12-en-learner-epub",
+      "policy": "https://www.education.gov.za/LinkClick.aspx?fileticket=_kS5tgxXQ0I%3D&forcedownload=true&mid=10755&portalid=0&tabid=3205",
+      "contents": "https://www.siyavula.com/read/za/mathematics/grade-12",
+      "topics": [
+        {
+          "topic": "Sequences and series",
+          "term": null,
+          "chapters": [
+            1
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Functions, inverses and logarithms",
+          "term": null,
+          "chapters": [
+            2
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Trigonometry",
+          "term": null,
+          "chapters": [
+            4
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Euclidean geometry",
+          "term": null,
+          "chapters": [
+            8
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Coordinate geometry",
+          "term": null,
+          "chapters": [
+            7
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Differential calculus and polynomials",
+          "term": null,
+          "chapters": [
+            5,
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Finance",
+          "term": null,
+          "chapters": [
+            3
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Statistics",
+          "term": null,
+          "chapters": [
+            9
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Counting and probability",
+          "term": null,
+          "chapters": [
+            10
+          ],
+          "approved_for_ai": false
+        }
+      ],
+      "approved_for_ai": false
+    },
+    {
+      "scope": "caps/grade-10/mathematical-literacy/en",
+      "grade": 10,
+      "subject": "mathematical-literacy",
+      "curriculum": "caps",
+      "book_id": "caps-mathematical_literacy-10-en-learner-epub",
+      "policy": "https://www.education.gov.za/LinkClick.aspx?fileticket=68SQP-5M5pk%3D&forcedownload=true&mid=10736&portalid=0&tabid=3205",
+      "contents": "https://www.siyavula.com/read/za/mathematical-literacy/grade-10",
+      "topics": [
+        {
+          "topic": "Numbers and calculations",
+          "term": 1,
+          "chapters": [
+            1
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Patterns and relationships",
+          "term": 1,
+          "chapters": [
+            2
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Data collection and summary",
+          "term": 1,
+          "chapters": [
+            12
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Financial documents and tariffs",
+          "term": 2,
+          "chapters": [
+            4
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Measurement and conversions",
+          "term": 2,
+          "chapters": [
+            3,
+            5
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Maps and scale",
+          "term": 2,
+          "chapters": [
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Probability",
+          "term": 2,
+          "chapters": [
+            7
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Budgets, interest, tax and banking",
+          "term": 3,
+          "chapters": [
+            8,
+            11
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Perimeter and area",
+          "term": 3,
+          "chapters": [
+            9
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Plans and models",
+          "term": 3,
+          "chapters": [
+            10
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Data representation and analysis",
+          "term": 4,
+          "chapters": [
+            12
+          ],
+          "approved_for_ai": false
+        }
+      ],
+      "approved_for_ai": false
+    },
+    {
+      "scope": "ieb/grade-10/mathematical-literacy/en",
+      "grade": 10,
+      "subject": "mathematical-literacy",
+      "curriculum": "ieb",
+      "book_id": "caps-mathematical_literacy-10-en-learner-epub",
+      "policy": "https://www.education.gov.za/LinkClick.aspx?fileticket=68SQP-5M5pk%3D&forcedownload=true&mid=10736&portalid=0&tabid=3205",
+      "contents": "https://www.siyavula.com/read/za/mathematical-literacy/grade-10",
+      "topics": [
+        {
+          "topic": "Numbers and calculations",
+          "term": null,
+          "chapters": [
+            1
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Patterns and relationships",
+          "term": null,
+          "chapters": [
+            2
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Data collection and summary",
+          "term": null,
+          "chapters": [
+            12
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Financial documents and tariffs",
+          "term": null,
+          "chapters": [
+            4
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Measurement and conversions",
+          "term": null,
+          "chapters": [
+            3,
+            5
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Maps and scale",
+          "term": null,
+          "chapters": [
+            6
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Probability",
+          "term": null,
+          "chapters": [
+            7
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Budgets, interest, tax and banking",
+          "term": null,
+          "chapters": [
+            8,
+            11
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Perimeter and area",
+          "term": null,
+          "chapters": [
+            9
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Plans and models",
+          "term": null,
+          "chapters": [
+            10
+          ],
+          "approved_for_ai": false
+        },
+        {
+          "topic": "Data representation and analysis",
+          "term": null,
+          "chapters": [
+            12
+          ],
+          "approved_for_ai": false
+        }
+      ],
+      "approved_for_ai": false
+    }
+  ],
+  "gaps": [
+    "Grades 7–9 archived PDFs are ND-licensed originals only; separately licensed/adaptable sources needed for AI excerpt review.",
+    "Grades 11–12 Mathematical Literacy lack approved adaptable textbook editions.",
+    "Grade 12 cumulative algebra needs earlier-grade prerequisite mapping, not automatic cross-grade fallback.",
+    "IEB-specific assessment details not cleared for commercial reproduction.",
+    "All formulae, notation, worked examples, contextual data and archived section identities need individual review."
+  ]
+}

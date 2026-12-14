@@ -77,6 +77,13 @@ def canonical_story(activity):
     if (photo.student_id != activity.student_id or photo.kind != MathTutorAsset.Kind.SOURCE
             or photo.status != MathTutorAsset.Status.READY or not photo.mime.startswith("image/")):
         raise CorrectionRejected("wrong_photo")
+    from .math_exam_activity import verify_issued
+    from .math_required_curriculum import CurriculumUnavailable
+    from .math_tutor_vault import s3
+    try:
+        verify_issued(s3(), activity)
+    except CurriculumUnavailable as exc:
+        raise CorrectionRejected("corresponding_memorandum_unverified") from exc
     rows, readings = activity.rubric, activity.readings
     if not isinstance(rows, list) or not isinstance(readings, list) or not 1 <= len(rows) <= 5:
         raise CorrectionRejected("invalid_rubric")
@@ -172,7 +179,7 @@ def _encode_board(board, audio, part):
     return _duration(_probe(part))
 
 
-def _whiteboard(scene, path):
+def _whiteboard(scene, path, *, step_index):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#f7fbff")
     draw = ImageDraw.Draw(image)
     title = ImageFont.truetype(FONT, 39)
@@ -181,9 +188,14 @@ def _whiteboard(scene, path):
     draw.text((62, 30), f"{ACADEMY_NAME}  •  Question {scene.number}", font=title, fill="white")
     draw.text((62, 675), "AI-generated narration • verified against the marked assignment", font=body, fill="#425672")
     y = 137
-    paragraphs = [(scene.question, "#132b51"), (f"Your answer as read: {scene.submitted}", "#69482a")]
-    paragraphs += [(f"Step {n}. {step}", "#132b51") for n, step in enumerate(scene.steps, 1)]
-    paragraphs.append((f"Correct answer: {scene.answer}", "#145535"))
+    if not 0 <= step_index <= len(scene.steps) + 1:
+        raise CorrectionRejected("invalid_step")
+    if step_index == 0:
+        paragraphs = [(scene.question, "#132b51"), (f"Your answer as read: {scene.submitted}", "#69482a")]
+    elif step_index <= len(scene.steps):
+        paragraphs = [(f"Step {step_index}. {scene.steps[step_index - 1]}", "#132b51")]
+    else:
+        paragraphs = [(f"Correct answer: {scene.answer}", "#145535")]
     for value, colour in paragraphs:
         line = ""
         for word in value.split():
@@ -306,24 +318,39 @@ def render_canonical_video(directory, scenes, *, title):
     segments = [intro_segment]
     expected = [(intro, intro_seconds)]
     for index, scene in enumerate(scenes):
-        board = directory / f"board-{index}.png"
-        audio = directory / f"audio-{index}.wav"
-        part = directory / f"scene-{index}.mp4"
-        _whiteboard(scene, board)
-        _speak(scene.speech, audio)
-        media = _probe(audio)
-        length = _duration(media)
-        if not 0.5 <= length <= MAX_SCENE_SECONDS or not any(s["codec_type"] == "audio" for s in media["streams"]):
-            raise ArtifactRejected("invalid_narration")
-        seconds = _encode_board(board, audio, part)
-        expected.append((board, seconds))
-        segments.append(part)
+        # Only the current step is visible. Never show a final answer early.
+        narration = [f"Let's look at question {scene.number}. {scene.question} I read your final answer as {scene.submitted}.",
+                     *(f"Step {step_index}. {step}" for step_index, step in enumerate(scene.steps, 1)),
+                     f"Therefore, the correct final answer is {scene.answer}."]
+        for step_index, speech in enumerate(narration):
+            board = directory / f"board-{index}-{step_index}.png"
+            audio = directory / f"audio-{index}-{step_index}.wav"
+            part = directory / f"scene-{index}-{step_index}.mp4"
+            _whiteboard(scene, board, step_index=step_index)
+            _speak(speech, audio)
+            media = _probe(audio)
+            length = _duration(media)
+            if not 0.5 <= length <= MAX_SCENE_SECONDS or not any(s["codec_type"] == "audio" for s in media["streams"]):
+                raise ArtifactRejected("invalid_narration")
+            # A short silent thinking pause after each spoken step.
+            with wave.open(str(audio), "rb") as original:
+                params, pcm = original.getparams(), original.readframes(original.getnframes())
+            with wave.open(str(audio), "wb") as paused:
+                paused.setparams(params)
+                paused.writeframes(pcm + bytes(params.framerate * params.sampwidth * params.nchannels))
+            seconds = _encode_board(board, audio, part)
+            if sum(t for _, t in expected) + seconds > 900:
+                raise ArtifactRejected("lesson_exceeds_15_minutes")
+            expected.append((board, seconds))
+            segments.append(part)
     listing = directory / "segments.txt"
     listing.write_text("".join(f"file '{path.name}'\n" for path in segments), encoding="utf-8")
     movie = directory / "verified.mp4"
     _ffmpeg("-f", "concat", "-safe", "1", "-i", listing, "-c", "copy",
             "-map_metadata", "-1", "-metadata", f"title={title.topic}",
             "-metadata", f"artist={ACADEMY_NAME}", "-movflags", "+faststart", movie)
+    if _duration(_probe(movie)) > 900:
+        raise ArtifactRejected("lesson_exceeds_15_minutes")
     return movie, expected
 
 
@@ -333,6 +360,8 @@ def verify_video(movie, expected):
         raise ArtifactRejected("invalid_video_size")
     media = _probe(movie)
     length = _duration(media)
+    if length > 900:
+        raise ArtifactRejected("lesson_exceeds_15_minutes")
     streams = media["streams"]
     audio = [stream for stream in streams if stream["codec_type"] == "audio"]
     video = [stream for stream in streams if stream["codec_type"] == "video"]

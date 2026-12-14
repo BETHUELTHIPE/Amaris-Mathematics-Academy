@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "authority": "DBE",
+  "scope": "grade-12",
+  "source_index": "https://www.education.gov.za/?link=599&mid=1741&tabid=593",
+  "checked_on": "2026-12-14",
+  "status": "official-index-links-only",
+  "sessions": [
+    {
+      "year": 2025,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2025NovemberExamPapers.aspx",
+      "status": "index-page-opened",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2025,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2025MayJuneExamPapers.aspx",
+      "status": "index-page-opened",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2024,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/2024NSCNovemberpastpapers.aspx",
+      "status": "index-page-opened",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2024,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2024MayJuneExamPapers.aspx",
+      "status": "index-page-opened",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2023,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2023NSCNovemberpastpapers.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2023,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2023MayJuneExamPapers.aspx",
+      "status": "index-page-opened",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2022,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/LinkClick.aspx?link=3294&mid=1741&portalid=0&tabid=593",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2022,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2022MayJuneExamPapers.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2021,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2021NSCExamPapers.aspx",
+      "status": "index-page-opened",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2021,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2021MayJuneNSCExams.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2020,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2020NSCExamPapers.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2019,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/2019NovExams.aspx",
+      "status": "index-page-opened",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2019,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/2019JuneNSCExamPapers.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2018,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/LinkClick.aspx?link=2268&mid=1741&portalid=0&tabid=593",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2018,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/LinkClick.aspx?link=2182&mid=1741&portalid=0&tabid=593",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2018,
+      "sitting": "feb-march",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2018SupplementaryExams.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2017,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/Home/2017NSCNovemberpastpapers.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2017,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/Curriculum/SeniorCertificate/2017SCMay-JuneExampapers.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "SC(a) only; do not assume NSC equivalence"
+    },
+    {
+      "year": 2017,
+      "sitting": "feb-march",
+      "url": "https://www.education.gov.za/LinkClick.aspx?link=1608&mid=1741&portalid=0&tabid=593",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2016,
+      "sitting": "oct-nov",
+      "url": "https://www.education.gov.za/LinkClick.aspx?link=1508&mid=1741&portalid=0&tabid=593",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2016,
+      "sitting": "may-june",
+      "url": "https://www.education.gov.za/LinkClick.aspx?link=1375&mid=1741&portalid=0&tabid=593",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "ASC only; do not assume NSC equivalence"
+    },
+    {
+      "year": 2016,
+      "sitting": "feb-march",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/PastExamPapers/2016FebMarchNSCExaminationPapers.aspx",
+      "status": "index-page-opened",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2015,
+      "sitting": "november",
+      "url": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/PastExamPapers/2015NovemberNSCExamPapers1.aspx",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    },
+    {
+      "year": 2015,
+      "sitting": "feb-march",
+      "url": "https://www.education.gov.za/LinkClick.aspx?link=730&mid=1741&portalid=0&tabid=593",
+      "status": "listed-on-official-index-individual-page-unverified",
+      "note": "Verify paper and memorandum individually"
+    }
+  ],
+  "approved_for_ai": false,
+  "commercial_reuse_cleared": false
+}

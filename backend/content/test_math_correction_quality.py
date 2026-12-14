@@ -20,7 +20,7 @@ from .math_activity_bank import make_items
 from .math_activity_models import MathTutorActivity as Activity
 from .math_activity_review import MathActivityReview
 from .math_correction_quality import (
-    ArtifactRejected, _word_tokens, canonical_story, lesson_title, render_available, verify_video,
+    ArtifactRejected, Scene, _whiteboard, _word_tokens, canonical_story, lesson_title, render_available, verify_video,
 )
 from .math_correction_tasks import render_verified_correction
 from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration as Generation
@@ -47,6 +47,29 @@ class NarrationProofTests(SimpleTestCase):
         self.assertEqual(title.scheduled_local, "12 December 2026  •  00:58 SAST")
         self.assertEqual(lesson_title("algebra", when).topic, "Algebra")
 
+
+    def test_board_shows_current_step_and_final_only_at_end(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from PIL import ImageDraw
+        scene = Scene(1, "Synthetic question", 7, 8, ("First distinct step", "Second distinct step"))
+        if not render_available():
+            self.skipTest("Renderer fonts unavailable")
+        original = ImageDraw.ImageDraw.text
+        words = []
+        def capture(draw, xy, text, *args, **kwargs):
+            words.append(text)
+            return original(draw, xy, text, *args, **kwargs)
+        with TemporaryDirectory() as tmp, patch.object(ImageDraw.ImageDraw, "text", capture):
+            _whiteboard(scene, Path(tmp) / "step.png", step_index=1)
+            self.assertIn("Step 1. First distinct step", words)
+            self.assertNotIn("Step 2. Second distinct step", words)
+            self.assertNotIn("Correct answer: 8", words)
+            words.clear()
+            _whiteboard(scene, Path(tmp) / "answer.png", step_index=3)
+            self.assertIn("Correct answer: 8", words)
+            self.assertNotIn("Step 1. First distinct step", words)
 
     def test_operators_and_numeric_values_must_match(self):
         good = _word_tokens("Four minus eight equals minus four.")
@@ -99,6 +122,14 @@ class CorrectionQualityAPITests(APITestCase):
                                           mime="image/png", byte_count=2000)
         identity = uuid.uuid4()
         rubric = make_items("caps-mathematics", "7", "number-patterns", identity)
+        # Legacy render fixture exercises the rendering pipeline only; the
+        # strict S3 pairing implementation has its own byte-level contract tests.
+        for item in rubric:
+            item["provenance"] = {"pair_id": f"synthetic-{item['number']}"}
+        for target in ("content.math_activity_views.verify_issued", "content.math_exam_activity.verify_issued"):
+            checker = patch(target, return_value=True)
+            checker.start()
+            self.addCleanup(checker.stop)
         readings = [r["answer"] for r in rubric]
         readings[1] += 7
         self.activity = Activity.objects.create(id=identity, student=self.owner, photo=self.photo, submitted_photo=self.photo,

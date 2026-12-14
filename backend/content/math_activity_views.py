@@ -24,7 +24,9 @@ from rest_framework.exceptions import APIException, Throttled, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
-from .math_activity_bank import grade_items, make_items, passes, topics, tracks
+from .math_activity_bank import grade_items, passes
+from .math_exam_activity import TRACKS, issue, options, verify_issued
+from .math_required_curriculum import CurriculumUnavailable
 from .math_activity_models import MathTutorActivity as Activity
 from .math_activity_review import MathActivityReview, mark_on_hold
 from .math_tutor_assets import MathTutorAsset, MathTutorGeneration
@@ -46,7 +48,7 @@ class Unreadable(APIException):
 
 class StartInput(serializers.Serializer):
     attempt = serializers.UUIDField()
-    track = serializers.ChoiceField(choices=tracks())
+    track = serializers.ChoiceField(choices=TRACKS)
     level = serializers.CharField(max_length=2)
     topic = serializers.CharField(max_length=32)
 
@@ -193,7 +195,7 @@ def _summary(row, *, show_questions=False):
             if video_status != "not_requested":
                 item["workflow"]["correction_video_status"] = "failed"
     if show_questions:
-        item["questions"] = [{"number": item["number"], "question": item["question"]} for item in row.rubric]
+        item["questions"] = [{"number": item["number"], "question": item["question"], "source": {k: item["provenance"][k] for k in ("year", "sitting", "paper_number", "question_number", "paper_title")}} for item in row.rubric if "provenance" in item]
     return item
 
 
@@ -203,7 +205,8 @@ def _mistakes(row):
 
 
 def _key(row, extension):
-    grade = "grade-" + row.level if row.track.startswith("caps") else "tvet"
+    grade = ("ncv-level-" + row.level if row.track.startswith("ncv-") else
+             "grade-" + row.level if row.track.startswith(("caps-", "ieb-")) else "tvet")
     return build_key(row.student, grade, row.topic, row.pk) + extension
 
 
@@ -297,7 +300,7 @@ class ActivityView(ActivityBase):
         rows = Activity.objects.filter(student=self.student).select_related("mark_review")
         return Response({"limit": LIMIT, "remaining": LIMIT - rows.filter(day=day).count(), "reset_at": reset.isoformat(),
                          "verified_correction_enabled": bool(getattr(settings, "AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)),
-                         "options": {track: {level: topics(track, level) for level in levels} for track, levels in tracks().items()},
+                         "options": options(),
                          "progress": _recent_progress(rows, day),
                          "history": [_summary(row, show_questions=_can_continue(row, now))
                                      for row in _ready_lesson(rows).order_by("-started_at")[:50]]})
@@ -309,7 +312,7 @@ class ActivityView(ActivityBase):
         form.is_valid(raise_exception=True)
         values = form.validated_data
         track, level, topic = (values[key] for key in ("track", "level", "topic"))
-        if topic not in topics(track, level):
+        if topic not in options().get(track, {}).get(level, []):
             raise ValidationError("Choose an available subject, level and topic.")
         StudentRecord.objects.select_for_update().only("pk").get(pk=self.student.pk)
         now, day, reset = _clock()
@@ -335,7 +338,11 @@ class ActivityView(ActivityBase):
             if topic != last.topic:
                 raise ValidationError("Try fresh questions on the same topic before moving on.")
         row = Activity(student=self.student, day=day, slot=slot, started_at=now, deadline_at=now + timedelta(minutes=MINUTES), **values)
-        row.rubric = make_items(track, level, topic, row.pk)
+        excluded = {item.get("provenance", {}).get("pair_id") for old in rows.filter(track=track, level=level, topic=topic).order_by("-started_at")[:1] for item in old.rubric}
+        try:
+            row.rubric = issue(s3(), track, level, topic, row.pk, excluded=excluded)
+        except CurriculumUnavailable:
+            raise Unavailable("No suitable verified past-paper questions and memoranda are available for this topic.") from None
         _store_activity(row)
         row.save()
         return Response(_summary(row, show_questions=True), status=201)
@@ -432,6 +439,10 @@ class ActivityMarkView(ActivityBase):
         row = _save_submission(self.student, row.pk, photo_id, received_at)
         if row.status == Activity.Status.FINAL:
             return Response(_summary(row))
+        try:
+            verify_issued(s3(), row)
+        except CurriculumUnavailable:
+            raise Unavailable("The original examination memorandum could not be verified. No mark was recorded.") from None
         reserve_usage(self.student, "activity")
         readings = _read_photo(row.rubric, image)
         clean_image = base64.b64decode(image["image_url"].split(",", 1)[1], validate=True)
@@ -443,6 +454,10 @@ class ActivityMarkView(ActivityBase):
                 return Response(_summary(row))
             if row.submitted_photo_id != photo_id:
                 raise ValidationError("This photo is not the recorded submission.")
+            try:
+                verify_issued(s3(), row)
+            except CurriculumUnavailable:
+                raise Unavailable("The issued memorandum could not be verified. No mark was recorded.") from None
             row.earned_marks = grade_items(row.rubric, readings)
             row.status, row.marked_at, row.photo, row.readings = Activity.Status.FINAL, timezone.now(), photo, readings
             _store_result(row, clean_image)
@@ -483,6 +498,10 @@ class ActivityCorrectionsView(ActivityBase):
         now = timezone.now()
         with transaction.atomic():
             locked = get_object_or_404(Activity.objects.select_for_update(), pk=row.pk, student=self.student)
+            try:
+                verify_issued(s3(), locked)
+            except CurriculumUnavailable:
+                raise Unavailable("The corresponding examination memorandum is not verified.") from None
             if mark_on_hold(locked):
                 raise ValidationError("New corrections are unavailable for a mark under review or withdrawn.")
             if locked.corrections_at is None:
@@ -491,7 +510,8 @@ class ActivityCorrectionsView(ActivityBase):
                     locked.completed_at = now
                 locked.save(update_fields=("corrections_at", "completed_at"))
         mistakes = _mistakes(row)
-        grade = "grade-" + row.level if row.track.startswith("caps") else "tvet"
+        grade = ("ncv-level-" + row.level if row.track.startswith("ncv-") else
+                 "grade-" + row.level if row.track.startswith(("caps-", "ieb-")) else "tvet")
         narration = [f"Question {item['number']}. {item['question']} {' '.join(item['steps'])}" for item in mistakes]
         token = signing.dumps({"student": self.student.pk, "narration": narration, "grade": grade, "topic": row.topic,
                                "source": str(row.photo_id), "activity": str(row.pk)}, salt=SALT, compress=True) if narration else None

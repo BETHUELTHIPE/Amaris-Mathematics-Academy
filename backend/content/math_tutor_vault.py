@@ -30,8 +30,8 @@ PART_SIZE = 5 * MIB
 SOURCE = {"application/pdf": 60 * MIB, "image/jpeg": 8 * MIB, "image/png": 8 * MIB, "image/webp": 8 * MIB}
 VIDEO = {"video/webm": 180 * MIB, "video/mp4": 180 * MIB}
 GRADES = [(f"grade-{n}", f"Grade {n}") for n in range(7, 13)] + [
-    ("tvet", "TVET"), ("university", "University"), ("other", "Other level"),
-]
+    (f"ncv-level-{n}", f"NC(V) Level {n}") for n in (2, 3, 4)
+] + [("tvet", "TVET"), ("university", "University"), ("other", "Other level")]
 
 
 def assets_bucket():
@@ -134,7 +134,7 @@ class MathVaultView(MathTutorBase):
             signed = fields.get("solution_token", "")
             token = read_solution_token(self.student, signed)
             generation = require_generation(self.student, fields.get("generation_id"), signed, lock=True)
-            if generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED):
+            if generation.topic_request or (generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)):
                 raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
             existing = Asset.objects.filter(generation=generation).first()
             if existing:
@@ -196,6 +196,36 @@ class MathVaultPartView(MathTutorBase):
         return Response(status=204)
 
 
+def _verify_uploaded_video(client, bucket, asset):
+    """Verify actual media bytes, not client-reported duration."""
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from .math_correction_quality import _probe, _duration
+
+    try:
+        response = client.get_object(Bucket=bucket, Key=asset.key)
+        if response["ContentLength"] != asset.byte_count:
+            response["Body"].close()
+            raise ValueError("video size mismatch")
+        with TemporaryDirectory(prefix="amaris-video-duration-") as tmp:
+            movie = Path(tmp) / "lesson"
+            count = 0
+            with closing(response["Body"]) as body, movie.open("wb") as out:
+                for chunk in body.iter_chunks(256 * 1024):
+                    count += len(chunk)
+                    if count > asset.byte_count:
+                        raise ValueError("video size mismatch")
+                    out.write(chunk)
+            if count != asset.byte_count:
+                raise ValueError("video size mismatch")
+            media = _probe(movie)
+            types = [stream["codec_type"] for stream in media["streams"]]
+            if _duration(media) > 900 or sorted(types) != ["audio", "video"]:
+                raise ValueError("invalid video duration or streams")
+    except Exception:
+        raise ValidationError("The recording could not be verified as a valid video of at most 15 minutes. Record a shorter lesson.") from None
+
+
 @extend_schema(exclude=True)
 class MathVaultFinishView(MathTutorBase):
     @transaction.atomic
@@ -205,9 +235,9 @@ class MathVaultFinishView(MathTutorBase):
         asset = get_object_or_404(Asset.objects.select_for_update(), id=asset_id, student=self.student)
         if asset.status == Asset.Status.READY:
             return Response(_data(asset))
-        if asset.generation_id and asset.generation.activity_id and (
+        if asset.generation_id and (asset.generation.topic_request or (asset.generation.activity_id and (
             asset.generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED
-        ):
+        ))):
             raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
         with aws_storage():
             client = s3()
@@ -233,6 +263,8 @@ class MathVaultFinishView(MathTutorBase):
             stored = client.head_object(Bucket=bucket, Key=asset.key)
             if stored["ContentLength"] != asset.byte_count or stored["ContentType"] != asset.mime:
                 raise ValidationError("The saved object does not match this upload.")
+            if asset.kind == Asset.Kind.LESSON:
+                _verify_uploaded_video(client, bucket, asset)
         asset.status, asset.upload_id = Asset.Status.READY, ""
         asset.save(update_fields=("status", "upload_id"))
         return Response(_data(asset))
@@ -285,7 +317,11 @@ class MathVaultPlaybackView(MathTutorBase):
         self.allow_feature()
         asset = owner_asset(self.student, asset_id, status=Asset.Status.READY)
         document = asset.kind == Asset.Kind.SOURCE
-        if not document and asset.generation_id and asset.generation.stage == "ready":
+        if not document and asset.generation_id and asset.generation.topic_request:
+            if (not settings.AMARIS_MATH_TOPIC_LESSONS_ENABLED or asset.generation.stage != "ready"
+                    or not asset.generation.verified_at or asset.generation.student_id != self.student.pk):
+                raise Http404
+        elif not document and asset.generation_id and asset.generation.stage == "ready":
             from .math_activity_models import MathTutorActivity
             from .math_activity_review import MathActivityReview
             approved = MathTutorActivity.objects.filter(

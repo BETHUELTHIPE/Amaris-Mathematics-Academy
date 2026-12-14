@@ -25,6 +25,30 @@ from .math_activity_views import _read_photo, _recent_progress, Unreadable
 from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration
 from .models import StudentRecord
 
+def fixture_options():
+    return {
+        "caps-mathematics": {"7": ["number-patterns"], "9": ["straight-line-gradient"]},
+        "caps-mathematical-literacy": {"10": ["unit-prices"]},
+        "ncv-mathematics": {"4": ["complex-number-products"]},
+        "ncv-mathematical-literacy": {},
+    }
+
+
+def fixture_issue(client, track, level, topic, attempt, excluded=()):
+    items = make_items(track, level, topic, attempt)
+    for item in items:
+        n = item["number"]
+        item["provenance"] = {
+            "scope": f"test-fixture/{track}/{level}/{topic}", "archive_sha256": "a" * 64,
+            "year": 2025, "sitting": "main", "paper_number": 1, "question_number": f"{n}.1",
+            "pair_id": f"fixture-{attempt}-{n}", "paper_id": f"paper-{n}", "paper_sha256": "b" * 64,
+            "paper_title": "Synthetic test fixture only", "memo_id": f"memo-{n}",
+            "memo_sha256": "c" * 64, "memo_title": "Synthetic test memorandum only",
+        }
+    return items
+
+
+
 
 @override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="fixture",
                    AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture", AMARIS_MATH_TUTOR_S3_BUCKET="fixture",
@@ -36,11 +60,18 @@ class ActivityTests(APITestCase):
         self.authenticate(self.owner)
         self.now = datetime(2026, 12, 11, 20, 0, tzinfo=utc.utc)
         for name, value in (("content.math_tutor_views.paid_access", True), ("django.utils.timezone.now", self.now),
-                            ("content.math_activity_views.reserve_usage", None), ("content.math_activity_views._store_activity", None)):
+                            ("content.math_activity_views.reserve_usage", None), ("content.math_activity_views._store_activity", None),
+                            ("content.math_activity_views.options", fixture_options()),
+                            ("content.math_activity_views.s3", Mock())):
             fixture = patch(name, return_value=value)
             mock = fixture.start()
             if name == "django.utils.timezone.now":
                 self.clock = mock
+            self.addCleanup(fixture.stop)
+        for name, function in (("content.math_activity_views.issue", fixture_issue),
+                               ("content.math_activity_views.verify_issued", lambda *args, **kwargs: True)):
+            fixture = patch(name, side_effect=function)
+            fixture.start()
             self.addCleanup(fixture.stop)
 
     @staticmethod
@@ -214,7 +245,7 @@ class ActivityTests(APITestCase):
         self.assertEqual(created.status_code, 201, created.data)
         self.assertEqual(created.data["topic"], topic)
         self.assertEqual(len(created.data["questions"]), 5)
-        self.assertTrue(all(set(item) == {"number", "question"} for item in created.data["questions"]))
+        self.assertTrue(all(set(item) == {"number", "question", "source"} for item in created.data["questions"]))
         self.assertEqual(self.start(attempt, **params).data["questions"], created.data["questions"])
         self.authenticate(self.other)
         self.assertEqual(self.client.get(endpoint, secure=True).data["history"], [])
@@ -437,6 +468,10 @@ class ActivityConcurrencyTests(TransactionTestCase):
 
         with (patch("content.math_tutor_views.paid_access", return_value=True),
               patch("content.math_activity_views._store_activity"),
+              patch("content.math_activity_views.options", return_value=fixture_options()),
+              patch("content.math_activity_views.issue", side_effect=fixture_issue),
+              patch("content.math_activity_views.verify_issued", return_value=True),
+              patch("content.math_activity_views.s3", return_value=Mock()),
               ThreadPoolExecutor(max_workers=8) as pool):
             outcomes = sorted(pool.map(post, range(8)))
         self.assertEqual(outcomes, [201] + [400] * 7)
