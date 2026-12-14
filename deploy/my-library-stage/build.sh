@@ -73,7 +73,14 @@ else
         frontend/lib/auth.ts frontend/lib/private-upstream.ts | tar -x -C "$scratch/feature"
     python deploy/student-support-stage/package.py "$scratch/feature/frontend" "$scratch/baseline/frontend"
     git archive HEAD frontend/app/dashboard/library/textbooks frontend/components/library/curriculum-textbook-shelf.tsx | tar -x -C "$scratch/baseline"
+    exam_source=f8d737d4d5da5984a2e1d5909299033f02e1f7a0
+    git archive "$exam_source" frontend/app/dashboard/exam-papers/page.tsx frontend/components/library/official-library-sources.tsx frontend/tests/student-exam-papers.test.mjs | tar -x -C "$scratch/baseline"
     python deploy/my-library-stage/patch.py frontend "$scratch/baseline/frontend"
+    (
+        cd "$scratch/baseline/frontend"
+        npm ci --no-audit --no-fund
+        node --test tests/student-exam-papers.test.mjs
+    )
     docker build --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 \
         --label "org.opencontainers.image.revision=$frontend_base" \
         --label "org.opencontainers.image.amaris.student-support-source=$release" \
@@ -98,6 +105,7 @@ for path, allowed in [
     ("/api/student-support", (401,)),
     ("/dashboard/library/textbooks", (401,)),
     ("/dashboard/library", (200, 302, 303, 307, 308)),
+    ("/dashboard/exam-papers", (200, 302, 303, 307, 308)),
     ("/dashboard/complaint-or-suggestion", (200, 302, 303, 307, 308)),
 ]:
     try:
@@ -105,7 +113,7 @@ for path, allowed in [
     except HTTPError as error:
         response = error
     assert response.code in allowed, (path, response.code, allowed)
-    if path in ("/dashboard/library", "/dashboard/complaint-or-suggestion"):
+    if path in ("/dashboard/library", "/dashboard/exam-papers", "/dashboard/complaint-or-suggestion"):
         if response.code == 200:
             body = response.read(1024 * 1024).decode(errors="replace")
             assert re.search(r"(?:NEXT_REDIRECT|http-equiv=.refresh.).{0,150}/login", body, re.IGNORECASE)
