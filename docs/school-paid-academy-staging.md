@@ -23,7 +23,7 @@ Use only the established `eu-north-1` staging account and existing infrastructur
 
 Before activation, apply migration 0012 to a disposable database, verify private table protection and the browser flow, then qualify the intended stage image, task roles and encrypted test object. For the web task, allow only `s3:GetObject` under the verified Academy video prefix (plus any KMS use strictly needed to read that prefix), not upload, deletion, or bucket-wide privileges. Keep the existing staging routes and rollback candidate available. Do not route real learners or production into this test.
 
-The synthetic Chromium check uses actual Django login/seat settlement and the HTTP media route with a bounded fixture object response. It does not prove IAM, private S3 delivery on a live ECS task, or video quality/load at class scale.
+The synthetic Chromium check uses actual Django login/seat settlement and the HTTP media route with a bounded synthetic VP8 object response; Chromium decodes and plays a generated colour card. It does not prove IAM, private S3 delivery on a live ECS task, or video quality/load at class scale.
 
 ## Directory work
 

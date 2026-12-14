@@ -1,5 +1,6 @@
 """Disposable browser, PostgreSQL, Celery and loopback SMTP acceptance."""
 
+import base64
 import os
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -45,6 +46,22 @@ ADULT_TWO = "second-adult@example.test"
 MINOR = "minor-with-own-email@example.test"
 GUARDIAN = "shared-guardian@example.test"
 SETUP_SUBJECT = "Set up your Amaris learner sign-in"
+
+# A generated 1-second VP8 colour card, never a real learner video.
+# ffmpeg -f lavfi -i color=c=0x223344:s=80x48:r=10 -frames:v 10 -c:v libvpx -b:v 36k -an fixture.webm
+SCHOOL_WEBM = base64.b64decode(
+    "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAALUEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZU"
+    "rmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggK+7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxM"
+    "YXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAj0AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIqG17JHwHp6icgQAitZyDdW5k"
+    "iIEAhoVWX1ZQOIOBASPjg4QF9eEA4JCwgVC6gTCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcu"
+    "MTAzc3PWY8CLY8WIqG17JHwHp6hnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAw"
+    "OjAwOjAxLjAwMDAwMDAwMAAfQ7Z1QRXngQCjuIEAAIAwAwCdASpQADAAAEcIhYWIhYSIAgICdaoCBsymRgF0x1f+AP7+3PD/uDM+"
+    "rscP7mxzi2Qwo5aBAGQA0QEAARAQABgAGFgv9AAIhwAAo5aBAMgA0QEAARAQABgAGFgv9AAIhwAAo5aBASwA0QEAARAQABgAGFgv"
+    "9AAIhwAAo5aBAZAA0QEAARAQABgAGFgv9AAIhwAAo5aBAfQA0QEAARAQABgAGFgv9AAIhwAAo5aBAlgA0QEAARAQABgAGFgv9AAI"
+    "hwAAo5aBArwA0QEAARAQFGAAYWC/0AAiHAAAo5aBAyAA0QEAARAQABgAGFgv9AAIhwAAo5aBA4QA0QEAARAQABgAGFgv9AAIhwAA"
+    "HFO7a5G7j7OBALeK94EB8YIBo/CBAw=="
+)
 
 FILE_HEADER = (
     "first_name,last_name,date_of_birth,grade,learner_email,learner_cell,parent_name,parent_email,parent_cell\n"
@@ -196,7 +213,9 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
             source_period="2025-Q3",
             source_url="https://www.education.gov.za/EMIS/EMISDownloads/tabid/466/Default.aspx",
         )
-        course, included_lesson = synthetic_course()
+        course, included_lesson = synthetic_course(
+            media_key="academy-media/videos/5782f36a21b44a91a89e4d2a663a4dd1.webm"
+        )
         excluded_course, excluded_lesson = synthetic_course("school-qa-outside-plan", included=False)
         with upload_worker():
             with sync_playwright() as playwright:
@@ -384,12 +403,21 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                     learner_page.get_by_role("link", name=included_lesson.title, exact=True).click()
                     expect(learner_page.get_by_role("heading", name=included_lesson.title, exact=True)).to_be_visible()
                     route = self.path("school_portal:academy-video", course.pk, included_lesson.pk)
-                    sdk = fake_media_client()
+                    sdk = fake_media_client(SCHOOL_WEBM)
                     with patch("school_portal.school_academy_media._client", return_value=sdk):
                         self.assertEqual(learner_page.request.get(route, headers={"Range": "bytes=0-3"}).status, 206)
                         self.assertEqual(
-                            learner_page.request.get(route, headers={"Range": "bytes=4-7"}).body(), b"4567"
+                            learner_page.request.get(route, headers={"Range": "bytes=4-7"}).body(), SCHOOL_WEBM[4:8]
                         )
+                        video = learner_page.locator("video")
+                        video.evaluate("player => { player.muted = true; return player.play(); }")
+                        learner_page.wait_for_function(
+                            "document.querySelector('video').currentTime > 0.05", timeout=12000
+                        )
+                        video.evaluate("player => player.pause()")
+                        self.assertEqual(video.evaluate("player => player.videoWidth"), 80)
+                        allowed_gets = sdk.get_object.call_count
+                        self.assertGreaterEqual(allowed_gets, 3)
                         other = browser.new_page()
                         self.assertEqual(other.request.get(route, headers={"Range": "bytes=0-3"}).status, 404)
                         self.assertEqual(
@@ -398,7 +426,7 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                             ).status,
                             404,
                         )
-                        self.assertEqual(sdk.get_object.call_count, 2)
+                        self.assertEqual(sdk.get_object.call_count, allowed_gets)
                     events = self.query(
                         lambda: list(
                             ActivityEvent.objects.filter(user_id=learner.account_id).values_list(
@@ -409,6 +437,6 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                     self.assertIn("lesson_opened", events)
                     self.assertEqual(events.count("video_requested"), 1)
                     self.assertNotIn("video_watched", events)
-                    print("SCHOOL_PAID_ACADEMY_BROWSER_AND_PRIVATE_VIDEO_RANGE_VERIFIED", flush=True)
+                    print("SCHOOL_PAID_ACADEMY_BROWSER_PRIVATE_VIDEO_PLAYBACK_VERIFIED", flush=True)
                 finally:
                     browser.close()

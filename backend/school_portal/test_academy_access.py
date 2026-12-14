@@ -20,7 +20,7 @@ PASSWORD = "Synthetic-school-seat-passphrase-38"
 ASCII_MEDIA = b"0123456789abcdef"
 
 
-def synthetic_course(slug="school-qa-algebra", *, included=True):
+def synthetic_course(slug="school-qa-algebra", *, included=True, media_key=EXAMPLE_KEY):
     category, _ = CourseCategory.objects.get_or_create(slug="school-qa-math", defaults={"name": "Test Mathematics"})
     course = Course.objects.create(
         category=category,
@@ -36,7 +36,7 @@ def synthetic_course(slug="school-qa-algebra", *, included=True):
     video = VideoAsset.objects.create(
         title="Synthetic private video",
         provider=VideoAsset.Provider.S3,
-        source_file=EXAMPLE_KEY,
+        source_file=media_key,
         is_published=True,
     )
     lesson = Lesson.objects.create(
@@ -50,22 +50,22 @@ def synthetic_course(slug="school-qa-algebra", *, included=True):
     return course, lesson
 
 
-def fake_media_client():
+def fake_media_client(payload=ASCII_MEDIA):
     sdk = Mock()
     sdk.head_object.return_value = {
-        "ContentLength": len(ASCII_MEDIA),
+        "ContentLength": len(payload),
         "ETag": '"5cf51"',
         "ServerSideEncryption": "aws:kms",
     }
 
     def get_object(**kwargs):
-        first, last = 0, len(ASCII_MEDIA) - 1
+        first, last = 0, len(payload) - 1
         if "Range" in kwargs:
             first, last = map(int, kwargs["Range"].removeprefix("bytes=").split("-"))
-        data = ASCII_MEDIA[first : last + 1]
+        data = payload[first : last + 1]
         return {
             "ContentLength": len(data),
-            "ContentRange": f"bytes {first}-{last}/{len(ASCII_MEDIA)}",
+            "ContentRange": f"bytes {first}-{last}/{len(payload)}",
             "Body": BytesIO(data),
         }
 
