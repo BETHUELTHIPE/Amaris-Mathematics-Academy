@@ -24,7 +24,9 @@ ACCOUNT = "110156539003"
 BUCKET = f"amaris-mathematics-academy-media-stage-{ACCOUNT}-{REGION}"
 PREFIXES = ("library/", "curriculum/", "textbooks/", "my-library/", "student-library/",
             "resources/", "public/library/", "public/curriculum/",
-            "exam-preparations/", "exam-prep/", "my-exam-preparations/", "number-patterns/")
+            "exam-preparations/", "exam-prep/", "my-exam-preparations/", "number-patterns/",
+            "academy-library/", "education/", "knowledge/", "knowledge-base/", "caps/", "ncv/",
+            "dbe/", "previous-papers/", "past-papers/", "number_patterns/", "resources/library/")
 
 
 def download(url, limit):
@@ -57,7 +59,7 @@ def main():
         name=key.casefold()
         if ("siyavula" in name or "textbook" in name or "learner" in name) and re.search(r"mathemat|math|wiskunde",name):
             refs.setdefault("textbook",row)
-        if re.search(r"number[ /_-]*(?:patterns?|sequences?)",name):
+        if re.search(r"number[ /_-]*(?:patterns?|sequences?)|getal[ /_-]*patrone",name):
             refs.setdefault("number_patterns",row)
     assert "textbook" in refs,"No bounded staged textbook PDF found in the reviewed teaching prefixes"
 
@@ -78,7 +80,7 @@ def main():
     storage=S3Storage(bucket_name=BUCKET,region_name=REGION,default_acl=None,
                       querystring_auth=True,querystring_expire=300,addressing_style="virtual")
     LibraryResource._meta.get_field("file").storage=storage
-    client=APIClient()
+    client=APIClient(HTTP_HOST="localhost")
     evidence=[]
     for label,row in sorted(refs.items()):
         key=row["Key"]
