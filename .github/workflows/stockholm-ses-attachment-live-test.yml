@@ -1,0 +1,69 @@
+name: Verify one approved S3 to SES attachment in Stockholm
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stockholm-ses-attachment-live-test.yml
+permissions:
+  contents: read
+concurrency:
+  group: amaris-stockholm-ses-attachment-live-test
+  cancel-in-progress: false
+jobs:
+  private-storage-canary:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 609 && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 29
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Require explicit acceptance workflow change on the reviewed head
+        env:
+          APPROVED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git diff-tree --root --no-commit-id --name-only -r "$APPROVED_HEAD" | grep -Fx '.github/workflows/stockholm-ses-attachment-live-test.yml'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Wait briefly for the owner to verify the SES mailbox
+        id: identity
+        run: |
+          set -euo pipefail
+          ADMIN="$(PYTHONPATH=deploy/ecs/csv-staging-archive python -c 'from subscribe import recipient; print(recipient())')"
+          for check in $(seq 1 24); do
+            status="$(aws sesv2 get-email-identity --email-identity "$ADMIN" --query VerifiedForSendingStatus --output text)"
+            if [[ "${status,,}" == true ]]; then
+              echo 'verified=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo 'verified=false' >> "$GITHUB_OUTPUT"
+          echo SES_OWNER_VERIFICATION_STILL_PENDING_NO_DEPLOY_OR_SEND
+      - name: Deploy only the restricted synthetic canary and verify SES acceptance
+        if: steps.identity.outputs.verified == 'true'
+        run: |
+          set -euo pipefail
+          python -m pip install openpyxl==3.1.5 boto3==1.40.43
+          python -m unittest discover -s deploy/ecs/csv-staging-archive
+          python deploy/ecs/csv-staging-archive/ses_live_acceptance.py

@@ -8,7 +8,7 @@ from test_archive import CFG, DATA, S3Error, event
 import test_archive
 
 KEY = "csv-ses-canary/" + "a" * 32 + ".csv"
-TEST_CFG = {**CFG, "SES_RECIPIENT": archive.SES_SIMULATOR}
+TEST_CFG = {**CFG, "SES_RECIPIENT": archive.SES_SIMULATOR, "SES_CANARY_KEY": KEY}
 
 
 class SesTests(unittest.TestCase):
@@ -41,6 +41,10 @@ class SesTests(unittest.TestCase):
         self.assertEqual(attachment["RawContent"], DATA)
         self.sns.publish.assert_not_called()
         self.assertTrue(self.s3.put_object.call_args.kwargs["Key"].startswith("ses-claims/"))
+
+    def test_different_canary_key_cannot_send(self):
+        self.assertEqual(archive.process(event(KEY), self.s3, self.sns, {**TEST_CFG, 'SES_CANARY_KEY': 'different'}, self.ses), {'backed_up': 0})
+        self.ses.send_email.assert_not_called()
 
     def test_wrong_bytes_refuse_even_with_valid_archive_checksum(self):
         with patch.object(archive, "SES_FIXTURE_SHA", "wrong"):

@@ -18,8 +18,229 @@ Parameters:
     Default: ''
     AllowedValues: ['', 'success@simulator.amazonses.com', 'bethuelmoukangwe8@gmail.com']
     Description: Opt-in test destination for the fixed synthetic CSV only.
+  SesCanaryKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^csv-ses-canary/[a-f0-9]{32}\.csv  EnableSes: !And [!Not [!Equals [!Ref SesRecipient, '']], !Not [!Equals [!Ref SesCanaryKey, '']]]
+  SubscribeAdmin: !Not [!Equals [!Ref AdminEmail, '']]
+Resources:
+  Source:
+    Type: AWS::S3::Bucket
+    DependsOn: AllowSourceS3
+    Properties:
+      BucketName: !Sub amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: 's3:ObjectCreated:*'
+            Function: !GetAtt BackupFunction.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - {Name: prefix, Value: csv-canary/}
+                  - {Name: suffix, Value: '.csv'}
+          - !If
+            - EnableSes
+            - Event: 's3:ObjectCreated:*'
+              Function: !GetAtt BackupFunction.Arn
+              Filter:
+                S3Key:
+                  Rules:
+                    - {Name: prefix, Value: csv-ses-canary/}
+                    - {Name: suffix, Value: '.csv'}
+            - !Ref 'AWS::NoValue'
+  RequireSourceTLS:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Source
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt Source.Arn, !Sub '${Source.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub amaris-csv-archive-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+  RequirePrivateTransport:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: NoUnencryptedTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt BackupBucket.Arn, !Sub '${BackupBucket.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      KmsMasterKeyId: alias/aws/sns
+  SyntheticInbox:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 3600
+      ReceiveMessageWaitTimeSeconds: 10
+  SyntheticInboxPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref SyntheticInbox]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: sns.amazonaws.com}
+            Action: 'sqs:SendMessage'
+            Resource: !GetAtt SyntheticInbox.Arn
+            Condition:
+              ArnEquals: {'aws:SourceArn': !Ref Topic}
+  SyntheticSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: SyntheticInboxPolicy
+    Properties:
+      Protocol: sqs
+      Endpoint: !GetAtt SyntheticInbox.Arn
+      TopicArn: !Ref Topic
+  AdminSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: SubscribeAdmin
+    Properties:
+      Protocol: email
+      Endpoint: !Ref AdminEmail
+      TopicArn: !Ref Topic
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/amaris-staging-csv-archive
+      RetentionInDays: 14
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: archive-one-csv-prefix
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: 's3:GetObjectVersion'
+                Resource: !Sub arn:${AWS::Partition}:s3:::amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}/csv-canary/*
+              - Effect: Allow
+                Action: ['s3:PutObject', 's3:GetObject']
+                Resource: !Sub '${BackupBucket.Arn}/csv-backups/*'
+              - !If
+                - EnableSes
+                - Effect: Allow
+                  Action: 's3:GetObjectVersion'
+                  Resource: !Sub arn:${AWS::Partition}:s3:::amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}/${SesCanaryKey}
+                - !Ref 'AWS::NoValue'
+              - !If
+                - EnableSes
+                - Effect: Allow
+                  Action: 's3:PutObject'
+                  Resource: !Sub '${BackupBucket.Arn}/ses-claims/*'
+                - !Ref 'AWS::NoValue'
+              - !If
+                - EnableSes
+                - Effect: Allow
+                  Action: 'ses:SendEmail'
+                  Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/bethuelmoukangwe8@gmail.com
+                  Condition:
+                    StringEquals:
+                      'ses:FromAddress': bethuelmoukangwe8@gmail.com
+                    ForAllValues:StringEquals:
+                      'ses:Recipients': [!Ref SesRecipient]
+                    'Null': {'ses:Recipients': 'false'}
+                - !Ref 'AWS::NoValue'
+              - Effect: Allow
+                Action: 'sns:Publish'
+                Resource: !Ref Topic
+              - Effect: Allow
+                Action: ['kms:GenerateDataKey*', 'kms:Decrypt']
+                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'sns.${AWS::Region}.amazonaws.com'
+                    'kms:EncryptionContext:aws:sns:topicArn': !Ref Topic
+              - Effect: Allow
+                Action: ['logs:CreateLogStream', 'logs:PutLogEvents']
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${LogGroup}:log-stream:*'
+  BackupFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: amaris-staging-csv-archive
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt BackupRole.Arn
+      MemorySize: 256
+      Timeout: 60
+      Environment:
+        Variables:
+          ACCOUNT: !Ref 'AWS::AccountId'
+          SOURCE: !Sub amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}
+          ARCHIVE: !Ref BackupBucket
+          TOPIC: !Ref Topic
+          SES_RECIPIENT: !If [EnableSes, !Ref SesRecipient, '']
+          SES_CANARY_KEY: !Ref SesCanaryKey
+      Code:
+        ZipFile: |
+          __HANDLER__
+  AllowSourceS3:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: 'lambda:InvokeFunction'
+      FunctionName: !Ref BackupFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref 'AWS::AccountId'
+      SourceArn: !Sub arn:${AWS::Partition}:s3:::amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}
+Outputs:
+  StagingCSVInputBucket:
+    Value: !Ref Source
+  PrivateArchiveBucket:
+    Value: !Ref BackupBucket
+  NotificationTopic:
+    Value: !Ref Topic
+  ApprovedFailureInvocationTarget:
+    Value: !GetAtt BackupFunction.Arn
+  SyntheticInboxURL:
+    Value: !Ref SyntheticInbox
+
+    Description: Only the exact, separately approved canary object can send an attachment.
 Conditions:
-  EnableSes: !Not [!Equals [!Ref SesRecipient, '']]
+  EnableSes: !And [!Not [!Equals [!Ref SesRecipient, '']], !Not [!Equals [!Ref SesCanaryKey, '']]]
   SubscribeAdmin: !Not [!Equals [!Ref AdminEmail, '']]
 Resources:
   Source:

@@ -55,7 +55,7 @@ def checked_record(record, cfg):
     except (KeyError, TypeError, UnicodeError, AttributeError):
         return None
     is_standard = re.fullmatch(r"csv-canary/[A-Za-z0-9/_-]{1,950}\.csv", key)
-    is_ses = cfg.get("SES_RECIPIENT") and re.fullmatch(r"csv-ses-canary/[a-f0-9]{32}\.csv", key)
+    is_ses = cfg.get("SES_RECIPIENT") and key == cfg.get("SES_CANARY_KEY") and re.fullmatch(r"csv-ses-canary/[a-f0-9]{32}\.csv", key)
     if (
         bucket != cfg["SOURCE"] or bucket == cfg["ARCHIVE"]
         or not (is_standard or is_ses)
@@ -205,6 +205,7 @@ def handler(event, _context):
         raise ValueError("Unexpected AWS account")
     import boto3
     cfg["SES_RECIPIENT"] = os.environ.get("SES_RECIPIENT", "")
+    cfg["SES_CANARY_KEY"] = os.environ.get("SES_CANARY_KEY", "")
     if cfg["SES_RECIPIENT"]:
         from botocore.config import Config
         ses = boto3.client("sesv2", config=Config(retries={"total_max_attempts": 1}))
