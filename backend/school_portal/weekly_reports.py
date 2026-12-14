@@ -131,7 +131,7 @@ def _events(start, end):
         tutors &= Q(user__email__iendswith="@example.test")
     events = (
         ActivityEvent.objects.filter(students | tutors, occurred_at__gte=start, occurred_at__lt=end)
-        .select_related("user", "user__tutor_report_contact", "learner__grade", "learner__school", "learner__upload")
+        .select_related("user", "user__tutor_report_contact", "user__amaris_tutor_profile", "learner__grade", "learner__school", "learner__upload")
         .order_by("occurred_at", "pk")
     )
     today = timezone.now().astimezone(LOCAL).date()
@@ -161,8 +161,11 @@ def _events(start, end):
             continue
         if bool(object_type) != bool(item.object_ref):
             continue
-        identity = str(learner.pk if learner else item.user_id)
+        profile = getattr(item.user, "amaris_tutor_profile", None) if not learner else None
+        identity = str(learner.pk if learner else (profile.pk if profile else item.user_id))
         name = f"{learner.first_name} {learner.last_name}" if learner else item.user.get_full_name()
+        if profile is not None:
+            name = str(profile)
         institution = learner.school.name if learner else ""
         if _setting("SYNTHETIC_ONLY", True):
             # A fixture stamp is necessary but is not permission to render arbitrary names.
@@ -175,8 +178,12 @@ def _events(start, end):
                                email=f"tutor-{identity[:8]}@example.test")
             else:
                 linked = getattr(item.user, "tutor_report_contact", None)
-                contact = dict(first_name=item.user.first_name, surname=item.user.last_name,
-                               cell=normalized_cell(linked.cell if linked else ""), email=item.user.email)
+                if profile is not None:
+                    contact = dict(first_name=profile.name, surname=profile.surname,
+                                   cell=normalized_cell(profile.cell), email=profile.email)
+                else:
+                    contact = dict(first_name=item.user.first_name, surname=item.user.last_name,
+                                   cell=normalized_cell(linked.cell if linked else ""), email=item.user.email)
         yield ReportEvent(
             role=item.role,
             identity=identity,
