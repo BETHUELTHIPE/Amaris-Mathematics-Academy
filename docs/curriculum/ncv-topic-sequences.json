@@ -3,7 +3,7 @@
   "curriculum": "ncv",
   "reviewed_on": "2026-12-14",
   "authority": "South African Department of Education / Department of Higher Education and Training",
-  "source_note": "Topic order below follows the published NC(V) Subject Guidelines sections on Subject and Learning Outcomes. The publicly located Mathematics and Mathematical Literacy guides are dated 2006/2007. Verify current DHET amendments before activating any release. No official term/week calendar is asserted.",
+  "source_note": "Mathematics guides published 2006/2007; Mathematical Literacy revised DHET guides implemented January 2013, 2014 and 2015 for Levels 2, 3 and 4. Topic order is document order, not a term/week teaching calendar. Verify further amendments and current assessment instructions before release.",
   "language": "en",
   "scopes": [
     {
@@ -22,15 +22,17 @@
     {
       "level": 2,
       "subject": "mathematical-literacy",
-      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCSV/Vocational/Fundamentals/Maths%20Lit/SGuide%206%20Sep%2006%20final.pdf?ver=2007-10-10-083306-000",
+      "subject_guideline_url": "https://www.dhet.gov.za/National%20Certificates%20NQF%20Level%202/NC%28Vocational%29%20Subject%20Guidelines%20Level%202/Fundamentals/Mathematical%20Literacy.pdf",
       "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel2/NCVocationalAssessmentGuidelinesLevel2/tabid/261/Default.aspx",
       "topics": [
         "Numbers",
-        "Patterns and Relationships",
-        "Finance",
         "Space, Shape and Orientation",
-        "Information Communicated Through Numbers, Graphs and Tables"
-      ]
+        "Finance",
+        "Patterns, Relationships and Representations",
+        "Data Handling"
+      ],
+      "previous_subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCSV/Vocational/Fundamentals/Maths%20Lit/SGuide%206%20Sep%2006%20final.pdf?ver=2007-10-10-083306-000",
+      "implementation_year": 2013
     },
     {
       "level": 3,
@@ -49,15 +51,17 @@
     {
       "level": 3,
       "subject": "mathematical-literacy",
-      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCV3/Fundamentals/Maths%20Lit/SGuide%20Maths%20LiteracyL3%20GSeditv5%2003%2009%2007.pdf?ver=2007-10-09-135348-000",
+      "subject_guideline_url": "https://www.dhet.gov.za/National%20Certificates%20NQF%20Level%203/NC%28Vocational%29%20Subject%20Guidelines%20Level%203/Fundamentals/Mathematical%20Literacy.pdf",
       "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel3/NCVocationalAssessmentGuidelinesLevel3/tabid/263/Default.aspx",
       "topics": [
         "Numbers",
-        "Patterns and Relationships",
-        "Finance",
         "Space, Shape and Orientation",
-        "Information Communicated Through Numbers, Graphs and Tables"
-      ]
+        "Finance",
+        "Patterns, Relationships and Representations",
+        "Data Handling"
+      ],
+      "previous_subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCV3/Fundamentals/Maths%20Lit/SGuide%20Maths%20LiteracyL3%20GSeditv5%2003%2009%2007.pdf?ver=2007-10-09-135348-000",
+      "implementation_year": 2014
     },
     {
       "level": 4,
@@ -77,15 +81,17 @@
     {
       "level": 4,
       "subject": "mathematical-literacy",
-      "subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCV4/Fundamentals/Maths%20Lit/Subject%20Guidelines%20Maths%20Literacy%20L4.GSeditV2.pdf?ver=2007-10-09-201914-000",
+      "subject_guideline_url": "https://www.dhet.gov.za/National%20Certificates%20NQF%20Level%204/NC%28Vocational%29%20Subject%20Guidelines%20Level%204/Fundamentals/Mathematical%20Literacy%20%28SG%29.pdf",
       "assessment_index_url": "https://www.education.gov.za/Curriculum/CurriculumStatements/NationalCertificatesVocationalNQFLevel4/NCVocationalAssessmentGuidelinesLevel4/tabid/265/Default.aspx",
       "topics": [
         "Numbers",
-        "Patterns and Relationships",
-        "Finance",
         "Space, Shape and Orientation",
-        "Information Communicated Through Numbers, Graphs and Tables"
-      ]
+        "Finance",
+        "Patterns, Relationships and Representations",
+        "Data Handling"
+      ],
+      "previous_subject_guideline_url": "https://www.education.gov.za/Portals/0/CD/NCV4/Fundamentals/Maths%20Lit/Subject%20Guidelines%20Maths%20Literacy%20L4.GSeditV2.pdf?ver=2007-10-09-201914-000",
+      "implementation_year": 2015
     }
   ],
   "release_rules": [
