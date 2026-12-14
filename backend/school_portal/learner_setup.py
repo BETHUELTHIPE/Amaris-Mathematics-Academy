@@ -19,6 +19,7 @@ from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_variables
 
 from .models import LearnerEnrollment, LearnerSetupInvite, UploadJob
+from .setup_admin_alerts import record_admin_alerts
 
 TOKEN_PATTERN = re.compile(r"[a-zA-Z0-9_-]{43}")
 TERMS_VERSION = "school-learner-terms-v1"
@@ -143,7 +144,9 @@ def send_setup_invite(learner_id, *, reissue=False):
             delivery=LearnerSetupInvite.Delivery.FAILED, revoked_at=now
         )
         return False
-    LearnerSetupInvite.objects.filter(pk=invite.pk).update(delivery=LearnerSetupInvite.Delivery.SENT)
+    LearnerSetupInvite.objects.filter(pk=invite.pk).update(
+        delivery=LearnerSetupInvite.Delivery.SENT, smtp_accepted_at=timezone.now()
+    )
     return True
 
 
@@ -195,4 +198,5 @@ def redeem(*, raw, password, accept_terms):
         consumed_at__isnull=True,
         revoked_at__isnull=True,
     ).update(revoked_at=now)
+    record_admin_alerts(invite)
     return account

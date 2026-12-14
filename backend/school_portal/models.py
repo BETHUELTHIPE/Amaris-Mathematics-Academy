@@ -270,6 +270,7 @@ class LearnerSetupInvite(models.Model):
     token_digest = models.CharField(max_length=64, unique=True, editable=False)
     recipient_digest = models.CharField(max_length=64, editable=False)
     expires_at = models.DateTimeField()
+    smtp_accepted_at = models.DateTimeField(null=True, blank=True, editable=False)
     consumed_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -277,6 +278,26 @@ class LearnerSetupInvite(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=("learner", "-created_at"))]
+
+
+class LearnerSetupAdminNotice(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Queued"
+        SENDING = "SENDING", "Sending or outcome uncertain"
+        SENT = "SENT", "Accepted by mail server"
+        FAILED = "FAILED", "Not sent"
+        CANCELLED = "CANCELLED", "Recipient no longer authorized"
+
+    invite = models.ForeignKey(LearnerSetupInvite, on_delete=models.PROTECT, related_name="admin_notices")
+    admin = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    recipient_email = models.EmailField(editable=False)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    smtp_accepted_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("invite", "admin"), name="setup_notice_once_per_admin")]
+        indexes = [models.Index(fields=("status", "created_at"), name="school_setup_notice_ready")]
 
 
 class DirectoryEntry(models.Model):

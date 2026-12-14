@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en-ZA">
+<body style="margin:0;padding:24px;background:#f2f5f8;color:#172b40;font:16px Arial,sans-serif">
+<main style="margin:auto;max-width:600px;background:#fff;border:1px solid #dae2ea">
+  <header style="padding:20px 24px;background:#142f49;color:#fff">
+    <strong>Amaris Mathematics Academy</strong><br>
+    <span>School onboarding · Administration</span>
+  </header>
+  <section style="padding:24px">
+    <h1 style="margin-top:0;font-size:23px">Learner setup completed</h1>
+    <p>A school learner account was set up using its one-time link.</p>
+    <p><strong>Setup completed:</strong> {{ used_at|date:"j F Y, H:i T" }}.</p>
+    <p><a style="color:#17436b" href="{{ admin_url }}">Review the learner record in Django Admin</a></p>
+    <p style="color:#445c72">This notice contains no learner contact details, password or setup link.</p>
+  </section>
+</main>
+</body>
+</html>

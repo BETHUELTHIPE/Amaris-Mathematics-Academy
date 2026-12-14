@@ -1,8 +1,9 @@
 from datetime import timedelta
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.core import mail
 from django.core.files.storage import InMemoryStorage
 from django.test import Client, TestCase, override_settings
@@ -11,7 +12,8 @@ from django.utils import timezone
 
 from .billing import current_paid_seat, issue_invoice, record_payfast
 from .learner_setup import send_setup_invite
-from .models import Institution, LearnerEnrollment, LearnerSetupInvite, SchoolMember
+from .models import Institution, LearnerEnrollment, LearnerSetupAdminNotice, LearnerSetupInvite, SchoolMember
+from .setup_admin_alerts import ADMIN_GROUP, SUBJECT, send_admin_alert
 from .tests import adult, file_rows, minor
 from .uploads import confirm, intake, process
 
@@ -188,3 +190,79 @@ class LearnerSetupTests(TestCase):
         self.browser.force_login(other)
         destination = reverse("school_portal:learner-reissue", args=[self.school.pk, learner.pk])
         self.assertEqual(self.browser.post(destination, secure=True).status_code, 404)
+
+    def alert_admin(self):
+        admin = get_user_model().objects.create_superuser(
+            username="setup-alert-admin", email="setup-alert-admin@example.test", password=PASSWORD
+        )
+        admin.groups.add(Group.objects.get_or_create(name=ADMIN_GROUP)[0])
+        return admin
+
+    @override_settings(SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED=True)
+    def test_setup_admin_alert_requires_successful_use_and_does_not_replay(self):
+        admin = self.alert_admin()
+        staff = get_user_model().objects.create_user(
+            username="ordinary-staff", email="ordinary-staff@example.test", is_staff=True
+        )
+        staff.groups.add(Group.objects.get(name=ADMIN_GROUP))
+        learner = self.add(adult()).get()
+        link = self.link(learner)
+        invite = LearnerSetupInvite.objects.get(learner=learner)
+        self.assertEqual(invite.delivery, LearnerSetupInvite.Delivery.SENT)
+        self.assertIsNotNone(invite.smtp_accepted_at)
+        self.assertEqual(self.browser.get(link.path, secure=True).status_code, 200)
+        self.assertContains(self.claim(link.path, link.fragment, consent=False), "must accept")
+        self.assertFalse(LearnerSetupAdminNotice.objects.exists())
+        with patch("school_portal.setup_admin_alerts.enqueue_notice") as enqueue:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertContains(self.claim(link.path, link.fragment), "Password set")
+            notice = LearnerSetupAdminNotice.objects.get(invite=invite)
+            self.assertEqual(notice.admin, admin)
+            enqueue.assert_called_once_with(notice.pk)
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertContains(self.claim(link.path, link.fragment), "already used")
+            enqueue.assert_called_once()
+        self.assertTrue(send_admin_alert(notice.pk))
+        self.assertFalse(send_admin_alert(notice.pk))
+        self.assertEqual(len(mail.outbox), 2)
+        message = mail.outbox[-1]
+        self.assertEqual(message.subject, SUBJECT)
+        self.assertEqual(message.to, [admin.email])
+        self.assertIn("Amaris Mathematics Academy", message.alternatives[0].content)
+        self.assertIn(reverse("admin:school_portal_learnerenrollment_change", args=[learner.pk]), message.body)
+        for secret in (link.fragment, PASSWORD, learner.learner_email):
+            self.assertTrue(secret not in message.body and secret not in message.alternatives[0].content)
+        notice.refresh_from_db()
+        invite.refresh_from_db()
+        self.assertEqual(notice.status, LearnerSetupAdminNotice.Status.SENT)
+        self.assertIsNotNone(notice.smtp_accepted_at)
+        self.assertGreaterEqual(invite.consumed_at, invite.smtp_accepted_at)
+
+    @override_settings(SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED=True)
+    def test_setup_admin_alert_is_not_sent_after_group_removal(self):
+        admin = self.alert_admin()
+        learner = self.add(adult()).get()
+        link = self.link(learner)
+        with patch("school_portal.setup_admin_alerts.enqueue_notice"), self.captureOnCommitCallbacks(execute=True):
+            self.assertContains(self.claim(link.path, link.fragment), "Password set")
+        notice = LearnerSetupAdminNotice.objects.get()
+        admin.groups.clear()
+        self.assertFalse(send_admin_alert(notice.pk))
+        notice.refresh_from_db()
+        self.assertEqual(notice.status, LearnerSetupAdminNotice.Status.CANCELLED)
+        self.assertEqual(len(mail.outbox), 1)
+
+    @override_settings(SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED=True)
+    def test_setup_admin_alert_with_uncertain_smtp_outcome_is_not_retried(self):
+        self.alert_admin()
+        learner = self.add(adult()).get()
+        link = self.link(learner)
+        with patch("school_portal.setup_admin_alerts.enqueue_notice"), self.captureOnCommitCallbacks(execute=True):
+            self.assertContains(self.claim(link.path, link.fragment), "Password set")
+        notice = LearnerSetupAdminNotice.objects.get()
+        with patch("django.core.mail.EmailMultiAlternatives.send", side_effect=TimeoutError) as send:
+            self.assertFalse(send_admin_alert(notice.pk))
+            self.assertFalse(send_admin_alert(notice.pk))
+            send.assert_called_once()
+        notice.refresh_from_db()
+        self.assertEqual(notice.status, LearnerSetupAdminNotice.Status.SENDING)

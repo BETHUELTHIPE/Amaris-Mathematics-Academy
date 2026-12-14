@@ -4,6 +4,7 @@ from django.conf import settings
 from .learner_setup import enabled, send_setup_invite
 from .models import LearnerEnrollment, UploadJob
 from .notifications import send_upload_notifications
+from .setup_admin_alerts import send_admin_alert
 from .uploads import process
 
 SCHOOL_UPLOAD_QUEUE = "school_uploads"
@@ -38,3 +39,8 @@ def notify_learner_upload(job_id, *, only_failed=False):
 @shared_task(name="school_portal.deliver_learner_setup", ignore_result=True, queue=SCHOOL_UPLOAD_QUEUE)
 def deliver_learner_setup(learner_id, *, reissue=False):
     send_setup_invite(learner_id, reissue=reissue)
+
+
+@shared_task(name="school_portal.deliver_setup_admin_alert", ignore_result=True, queue=SCHOOL_UPLOAD_QUEUE)
+def deliver_setup_admin_alert(notice_id):
+    send_admin_alert(notice_id)

@@ -359,6 +359,7 @@ class SchoolPortalTests(TestCase):
             )
             tables = dict(cursor.fetchall())
         self.assertGreaterEqual(len(tables), 8)
+        self.assertTrue(tables.get("school_portal_learnersetupadminnotice"))
         self.assertTrue(all(tables.values()))
 
     @override_settings(SCHOOLS_DEPLOYMENT_ENV="production")

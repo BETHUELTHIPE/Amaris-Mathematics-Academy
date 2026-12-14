@@ -207,3 +207,22 @@ access under its exact task role, and verify an authorized SES test recipient on
 Prove ECS ingress routes `/schools/` correctly without exposing production data.
 For a later cutover, keep the existing active task definition and require health and
 rollback evidence on the exact digest. Do not scale or pause unrelated staging services.
+
+### Learner setup audit and admin notices
+
+Django Admin → **Learner enrollments** (MFA-verified superusers only) distinguishes
+a setup email accepted by the mail server from verified use of its one-time link.
+Inbox placement is not claimed. A preview or link scanner does not trigger the
+event. Only a successful account setup records use and queues admin alerts.
+The alert contains an authenticated Django Admin link, not a learner's contact
+details, the setup link or a password.
+
+On verified staging only, opt active superusers into **Upload alerts** and set
+`SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED=true` alongside the existing setup and email
+flags. The web and worker must use the same securely managed Django secret used
+for setup recipient verification; do not enable mail while the worker uses an
+independent bootstrap secret. Enabling alerts does not send alerts for past
+redemptions. Pending or definitely unsent notices can be re-queued with
+`python manage.py retry_school_setup_admin_alerts`. An uncertain SMTP submission
+is not automatically resent. External sending remains off in the current school
+worker deployment.

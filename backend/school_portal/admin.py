@@ -1,7 +1,10 @@
+from collections import Counter
+
 from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
+from django.db.models import F, OuterRef, Subquery
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
@@ -16,6 +19,8 @@ from .models import (
     GradeLevel,
     Institution,
     LearnerEnrollment,
+    LearnerSetupAdminNotice,
+    LearnerSetupInvite,
     NotificationLog,
     Pricing,
     SchoolInvoice,
@@ -280,7 +285,7 @@ class SchoolInvoiceAdmin(SchoolStaffAdmin):
         return render(request, "school_portal/page.html", {"title": "Record verified school payment", "form": form})
 
 
-@admin.register(LearnerEnrollment, NotificationLog, SchoolMember)
+@admin.register(NotificationLog, SchoolMember)
 class RestrictedDataAdmin(SchoolStaffAdmin):
     def get_readonly_fields(self, request, obj=None):
         return tuple(field.name for field in self.model._meta.fields)
@@ -293,6 +298,66 @@ class RestrictedDataAdmin(SchoolStaffAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(LearnerEnrollment)
+class LearnerEnrollmentAdmin(RestrictedDataAdmin):
+    list_display = ("first_name", "last_name", "school", "setup_mail_status", "setup_link_used")
+    list_select_related = ("school",)
+    search_fields = ("first_name", "last_name", "school__name")
+
+    def get_queryset(self, request):
+        relevant = LearnerSetupInvite.objects.filter(learner_id=OuterRef("pk")).order_by(
+            F("consumed_at").desc(nulls_last=True), "-created_at", "-pk"
+        )
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(
+                setup_invite_pk=Subquery(relevant.values("pk")[:1]),
+                setup_delivery=Subquery(relevant.values("delivery")[:1]),
+                setup_smtp_at=Subquery(relevant.values("smtp_accepted_at")[:1]),
+                setup_used_at=Subquery(relevant.values("consumed_at")[:1]),
+            )
+        )
+
+    def get_readonly_fields(self, request, obj=None):
+        return (
+            *super().get_readonly_fields(request, obj),
+            "setup_mail_status",
+            "setup_mail_accepted",
+            "setup_link_used",
+            "setup_admin_alerts",
+        )
+
+    @admin.display(description="Setup email status")
+    def setup_mail_status(self, obj):
+        return {
+            LearnerSetupInvite.Delivery.SENT: "Accepted by mail server; inbox placement not verified",
+            LearnerSetupInvite.Delivery.PREPARING: "Sending or outcome uncertain",
+            LearnerSetupInvite.Delivery.FAILED: "Not sent",
+        }.get(obj.setup_delivery, "No setup email")
+
+    @admin.display(description="Mail server accepted at")
+    def setup_mail_accepted(self, obj):
+        return obj.setup_smtp_at
+
+    @admin.display(description="Setup link successfully used at", ordering="setup_used_at")
+    def setup_link_used(self, obj):
+        return obj.setup_used_at
+
+    @admin.display(description="Admin setup alerts")
+    def setup_admin_alerts(self, obj):
+        if not obj.setup_used_at:
+            return "Not triggered; setup is not complete."
+        counts = Counter(
+            LearnerSetupAdminNotice.objects.filter(invite_id=obj.setup_invite_pk).values_list("status", flat=True)
+        )
+        if not counts:
+            return "Not queued; no configured recipients or alerts were disabled."
+        return "; ".join(
+            f"{label}: {counts[code]}" for code, label in LearnerSetupAdminNotice.Status.choices if counts[code]
+        )
 
 
 admin.site.register((GradeLevel, Pricing), SchoolStaffAdmin)

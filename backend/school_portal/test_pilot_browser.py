@@ -2,13 +2,14 @@
 
 import os
 from collections import Counter
-from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from io import BytesIO
 from unittest import skipUnless
 from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.core.files.storage import storages
 from django.db import connection, connections
@@ -20,7 +21,17 @@ from openpyxl import Workbook
 
 from amaris_cms.celery import app
 
-from .models import DirectoryEntry, LearnerEnrollment, LearnerSetupInvite, SchoolInvoice, SchoolMember, UploadJob
+from .models import (
+    DirectoryEntry,
+    LearnerEnrollment,
+    LearnerSetupAdminNotice,
+    LearnerSetupInvite,
+    SchoolInvoice,
+    SchoolMember,
+    UploadJob,
+)
+from .setup_admin_alerts import ADMIN_GROUP
+from .setup_admin_alerts import SUBJECT as ADMIN_ALERT_SUBJECT
 from .smtp_test_fixture import TestMailbox
 
 CODE_WORD = "Amaris-fixture-long-password-2048!"
@@ -35,6 +46,7 @@ SETUP_SUBJECT = "Set up your Amaris learner sign-in"
 FILE_HEADER = (
     "first_name,last_name,date_of_birth,grade,learner_email,learner_cell,parent_name,parent_email,parent_cell\n"
 )
+
 
 def synthetic_xlsx():
     workbook = Workbook()
@@ -75,6 +87,7 @@ def upload_worker():
     SCHOOLS_PORTAL_ENABLED=True,
     SCHOOLS_DEPLOYMENT_ENV="staging",
     SCHOOLS_SETUP_LINKS_ENABLED=True,
+    SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED=True,
     SCHOOLS_PORTAL_EMAIL_ENABLED=True,
     SCHOOLS_PORTAL_ORIGIN="https://stage-fixture.example.test",
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "pilot-e2e"}},
@@ -132,9 +145,7 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
         return body, self.live_server_url + url.path + (f"#{url.fragment}" if url.fragment else "")
 
     def from_mail(self, subject, recipient):
-        ((_, message),) = [
-            (to, msg) for to, msg in self.inbox.messages(subject) if to == (recipient,)
-        ]
+        ((_, message),) = [(to, msg) for to, msg in self.inbox.messages(subject) if to == (recipient,)]
         return self.mailbox_url(message)[1]
 
     def login(self, page, identity):
@@ -154,6 +165,7 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
         person = get_user_model().objects.create_superuser(
             username=STAFF, password=CODE_WORD, email="staff@example.test"
         )
+        person.groups.add(Group.objects.get_or_create(name=ADMIN_GROUP)[0])
         device = TOTPDevice.objects.create(user=person, name="fixture-only", confirmed=True)
         fixture = DirectoryEntry.objects.create(
             source="DBE",
@@ -224,13 +236,16 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
 
                     for filename, mime_type, payload, status in [
                         (
-                            "invalid.csv", "text/csv",
+                            "invalid.csv",
+                            "text/csv",
                             (FILE_HEADER + f"Synthetic,Learner,2000-01-01,NCV Level 2,{LEARNER},,,,\n").encode(),
                             "Failed",
                         ),
                         (
-                            "synthetic.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            synthetic_xlsx(), "Ready to confirm",
+                            "synthetic.xlsx",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            synthetic_xlsx(),
+                            "Ready to confirm",
                         ),
                     ]:
                         school_page.goto(upload)
@@ -244,9 +259,13 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                         self.assertFalse(self.inbox.messages(SETUP_SUBJECT))
                     school_page.get_by_role("button", name="Confirm or retry upload").click()
                     for _ in range(80):
-                        if len(self.inbox.messages(SETUP_SUBJECT)) >= 5 and self.query(
-                            LearnerSetupInvite.objects.filter(delivery=LearnerSetupInvite.Delivery.SENT).count
-                        ) == 5:
+                        if (
+                            len(self.inbox.messages(SETUP_SUBJECT)) >= 5
+                            and self.query(
+                                LearnerSetupInvite.objects.filter(delivery=LearnerSetupInvite.Delivery.SENT).count
+                            )
+                            == 5
+                        ):
                             break
                         school_page.wait_for_timeout(250)
                     school_page.reload()
@@ -256,9 +275,15 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                     self.assertTrue(storages["uploads"].exists(job.converted_key))
 
                     messages = self.inbox.messages(SETUP_SUBJECT)
-                    self.assertEqual(Counter(to for to, _ in messages), {
-                        (LEARNER,): 1, (ADULT_TWO,): 1, (MINOR,): 1, (GUARDIAN,): 2,
-                    })
+                    self.assertEqual(
+                        Counter(to for to, _ in messages),
+                        {
+                            (LEARNER,): 1,
+                            (ADULT_TWO,): 1,
+                            (MINOR,): 1,
+                            (GUARDIAN,): 2,
+                        },
+                    )
                     learners = self.query(lambda: list(LearnerEnrollment.objects.filter(upload_id=job.pk)))
                     self.assertEqual(len(learners), 5)
                     self.assertTrue(all(learner.account_id is None for learner in learners))
@@ -266,11 +291,15 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                         f"learner-{learner.pk.hex}": learner.learner_email or learner.parent_email
                         for learner in learners
                     }
+                    self.assertFalse(self.inbox.messages(ADMIN_ALERT_SUBJECT))
                     setup_links = set()
                     for to, message in messages:
                         body, url = self.mailbox_url(message)
-                        names = [line.removeprefix("Sign-in username: ") for line in body.splitlines()
-                                 if line.startswith("Sign-in username: ")]
+                        names = [
+                            line.removeprefix("Sign-in username: ")
+                            for line in body.splitlines()
+                            if line.startswith("Sign-in username: ")
+                        ]
                         self.assertEqual(len(names), 1)
                         self.assertEqual(to, (expected.pop(names[0]),))
                         self.assertTrue(urlsplit(url).fragment and url not in setup_links)
@@ -288,7 +317,33 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                     print("SCHOOL_XLSX_ALL_FIVE_TEST_INBOXES_DELIVERED_AND_SETUP_LINKS_REDEEMED", flush=True)
                     learner_page = browser.new_page()
                     learner = self.query(LearnerEnrollment.objects.select_related("account").get, learner_email=LEARNER)
+                    for _ in range(80):
+                        if (
+                            len(self.inbox.messages(ADMIN_ALERT_SUBJECT)) >= 5
+                            and self.query(
+                                LearnerSetupAdminNotice.objects.filter(status=LearnerSetupAdminNotice.Status.SENT).count
+                            )
+                            == 5
+                        ):
+                            break
+                        learner_page.wait_for_timeout(250)
+                    notices = self.inbox.messages(ADMIN_ALERT_SUBJECT)
+                    self.assertEqual(Counter(to for to, _ in notices), {(person.email,): 5})
+                    for _, notice in notices:
+                        body = notice.get_body(preferencelist=("plain",)).get_content()
+                        self.assertIn("/admin/school_portal/learnerenrollment/", body)
+                        self.assertTrue(all(urlsplit(link).fragment not in body for link in setup_links))
+                        self.assertTrue(CODE_WORD not in body and LEARNER not in body and GUARDIAN not in body)
+                    audit = staff_page.goto(self.path("admin:school_portal_learnerenrollment_change", learner.pk))
+                    self.assertEqual(audit.status, 200)
+                    expect(staff_page.get_by_text("Setup link successfully used at", exact=False)).to_be_visible()
+                    expect(
+                        staff_page.get_by_text("Accepted by mail server; inbox placement not verified")
+                    ).to_be_visible()
+                    expect(staff_page.get_by_text("Accepted by mail server: 1", exact=True)).to_be_visible()
+                    print("SCHOOL_FIVE_SETUP_ADMIN_ALERTS_AND_PRIVATE_AUDIT_VERIFIED", flush=True)
                     login_route = self.path("school_portal:learner-login")
+
                     for paid in (False, True):
                         if paid:
                             school_page.goto(self.path("school_portal:payments", institution.pk))
