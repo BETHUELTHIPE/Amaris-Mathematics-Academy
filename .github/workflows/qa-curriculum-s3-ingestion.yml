@@ -10,6 +10,8 @@ on:
       - 'scripts/download_reviewed_curriculum.py'
       - 'scripts/resolve_staging_curriculum_bucket.py'
       - 'scripts/index_curriculum_epubs.py'
+      - 'scripts/archive_ieb_curriculum_s3.py'
+      - 'scripts/test_index_curriculum_epubs.py'
       - 'docs/curriculum/ncv-topic-sequences.json'
 permissions:
   contents: read
@@ -28,9 +30,10 @@ jobs:
         with:
           python-version: '3.13'
       - run: |
-          python -m pip install -q boto3
+          python -m pip install -q boto3 defusedxml
           python -m py_compile scripts/upload_reviewed_curriculum_s3.py scripts/download_reviewed_curriculum.py scripts/resolve_staging_curriculum_bucket.py scripts/index_curriculum_epubs.py
           python scripts/test_upload_reviewed_curriculum_s3.py
+          python scripts/test_index_curriculum_epubs.py
           python scripts/upload_reviewed_curriculum_s3.py --plan --report curriculum-plan.json
       - uses: actions/upload-artifact@v4
         with:
