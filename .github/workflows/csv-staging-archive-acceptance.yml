@@ -23,7 +23,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 3
-          fetch-depth: 3
       - name: Require explicit acceptance workflow change on the reviewed head
         env:
           APPROVED_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -63,8 +62,25 @@ jobs:
         run: |
           set -euo pipefail
           export AWS_PAGER=""
-          aws cloudformation create-stack --stack-name amaris-staging-csv-archive-synthetic             --template-body file:///tmp/amaris-staging-csv-archive.yml             --capabilities CAPABILITY_IAM             --tags Key=Environment,Value=staging Key=Scope,Value=synthetic-csv-only             --on-failure ROLLBACK --query StackId --output text
+          aws cloudformation create-stack --stack-name amaris-staging-csv-archive-synthetic \
+            --template-body file:///tmp/amaris-staging-csv-archive.yml \
+            --capabilities CAPABILITY_IAM \
+            --tags Key=Environment,Value=staging Key=Scope,Value=synthetic-csv-only \
+            --on-failure ROLLBACK --query StackId --output text
           aws cloudformation wait stack-create-complete --stack-name amaris-staging-csv-archive-synthetic
 
       - name: Verify S3 trigger, archive bytes, privacy and both SNS notifications
         run: python deploy/ecs/csv-staging-archive/acceptance.py
+
+      - name: Inspect only this stack if provisioning fails
+        if: failure()
+        run: |
+          set -eu
+          aws cloudformation describe-stack-events --stack-name amaris-staging-csv-archive-synthetic --max-items 35 --output json | python -c '
+          import json, sys
+          for e in json.load(sys.stdin)["StackEvents"]:
+              if e["ResourceStatus"].endswith("FAILED"):
+                  reason = e.get("ResourceStatusReason", "")
+                  labels = ("AccessDenied", "NotStabilized", "AlreadyExists", "InvalidRequest", "LimitExceeded", "Unable to validate")
+                  print(e["LogicalResourceId"], e["ResourceStatus"], [s for s in labels if s.lower() in reason.lower()])
+          '
