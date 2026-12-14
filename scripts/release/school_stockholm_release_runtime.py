@@ -333,8 +333,15 @@ def main(mode):
 
             # WARNING logging avoids logging task arguments. Operate only this queue.
             if mode == "smoke":
-                stage = "registration_preview"
-                check_registration_preview()
+                stage = "collect_static_files"
+                from django.core.files.storage import FileSystemStorage, storages
+                from django.core.management import call_command
+                from django.test import override_settings
+                with override_settings(STATIC_ROOT=str(Path(work) / "site-static")):
+                    assert isinstance(storages["staticfiles"], FileSystemStorage)
+                    call_command("collectstatic", interactive=False, verbosity=0)
+                    stage = "registration_preview"
+                    check_registration_preview()
                 stage = "actual_worker_upload"
                 check_live_upload(app)
                 return

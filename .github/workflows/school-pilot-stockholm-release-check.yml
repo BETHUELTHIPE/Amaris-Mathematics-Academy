@@ -68,7 +68,7 @@ jobs:
           python -m py_compile scripts/release/school_stockholm_release_check.py
           python scripts/release/school_stockholm_release_check.py
 
-      - name: Verify synthetic XLSX and private S3 from the exact candidate on the existing worker
+      - name: Verify registration static assets, synthetic XLSX and private S3 on existing ECS
         env:
           SCHOOL_CANARY_MODE: smoke
         run: |
