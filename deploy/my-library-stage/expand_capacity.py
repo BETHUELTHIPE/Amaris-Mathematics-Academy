@@ -9,7 +9,8 @@ ACCOUNT = "110156539003"
 REGION = "eu-north-1"
 CLUSTER = "amaris-ecs-staging"
 SERVICE = "amaris-web-staging-stateless"
-PURPOSE = "my-library-blue-green-20261214"
+PURPOSE = "my-library-blue-green-r7g-20261214"
+INSTANCE_TYPE = "r7g.large"
 SOURCES = ("i-021b087be05ec786f", "i-0ebd8b7b27bd1e23d")
 AMI = "ami-0e9583b04d7c7dada"
 VPC = "vpc-0252538d2febd4641"
@@ -32,7 +33,7 @@ def main():
     assert image["State"] == "available" and image["Name"].startswith("al2023-ami-ecs-hvm-")
     def instances(**kwargs):
         return [i for res in ec2.describe_instances(**kwargs)["Reservations"] for i in res["Instances"]]
-    existing = instances(Filters=[{"Name":"tag:AmarisTemporaryRelease","Values":[PURPOSE]},
+    existing = instances(Filters=[{"Name":"tag:AmarisTemporaryRelease","Values":[PURPOSE,"my-library-blue-green-20261214"]},
                                   {"Name":"instance-state-name","Values":["pending","running","stopping","stopped"]}])
     if existing:
         raise RuntimeError("Temporary hosts already exist; inspect them before rerunning")
@@ -65,7 +66,9 @@ EOF
         ebs = {"VolumeSize":30,"VolumeType":"gp3","Encrypted":True,"DeleteOnTermination":True,"Iops":3000,"Throughput":125}
         if volume.get("KmsKeyId"):
             ebs["KmsKeyId"] = volume["KmsKeyId"]
-        request = dict(ImageId=AMI,InstanceType="t4g.xlarge",MinCount=1,MaxCount=1,
+        offers = ec2.describe_instance_type_offerings(LocationType="availability-zone", Filters=[{"Name":"instance-type","Values":[INSTANCE_TYPE]},{"Name":"location","Values":[i["Placement"]["AvailabilityZone"]]}])["InstanceTypeOfferings"]
+        assert offers, "Memory-optimized type unavailable in staging AZ"
+        request = dict(ImageId=AMI,InstanceType=INSTANCE_TYPE,MinCount=1,MaxCount=1,
             ClientToken=f"{PURPOSE}-{source_id}",IamInstanceProfile={"Arn":PROFILE},
             NetworkInterfaces=[{"DeviceIndex":0,"SubnetId":i["SubnetId"],
               "Groups":[g["GroupId"] for g in i["SecurityGroups"]],
@@ -73,8 +76,7 @@ EOF
             MetadataOptions={"HttpTokens":"required","HttpEndpoint":"enabled","HttpPutResponseHopLimit":1},
             BlockDeviceMappings=[{"DeviceName":i["RootDeviceName"],"Ebs":ebs}],
             TagSpecifications=[{"ResourceType":kind,"Tags":tags} for kind in ("instance","volume")],
-            UserData=userdata,InstanceInitiatedShutdownBehavior="terminate",
-            CreditSpecification={"CpuCredits":"standard"})
+            UserData=userdata,InstanceInitiatedShutdownBehavior="stop")
         try:
             ec2.run_instances(**request,DryRun=True)
         except ClientError as exc:
