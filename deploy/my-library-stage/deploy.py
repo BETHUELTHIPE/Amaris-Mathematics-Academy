@@ -114,7 +114,7 @@ def preflight():
     try:
         context=[{"ContextKeyName":"aws:SecureTransport","ContextKeyValues":["true"],"ContextKeyType":"boolean"}]
         endpoints=ec2.describe_vpc_endpoints(Filters=[{"Name":"service-name","Values":[f"com.amazonaws.{REGION}.s3"]}])["VpcEndpoints"]
-        vpcs={i["VpcId"] for i in instances.values()}
+        subnets=svc.get("networkConfiguration",{}).get("awsvpcConfiguration",{}).get("subnets",[])\n        vpcs={x["VpcId"] for x in ec2.describe_subnets(SubnetIds=subnets)["Subnets"]}
         matching=[e for e in endpoints if e["VpcId"] in vpcs and e["State"]=="available"]
         if matching:
             context.extend([
