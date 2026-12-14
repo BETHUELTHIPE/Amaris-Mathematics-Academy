@@ -185,3 +185,23 @@ environment. It is not needed by ECS web or Celery. The existing learner CSV/XLS
 guardian attestation, transactional Celery confirmation, and one-time learner links are
 preserved. Do not deploy or use real learner data until the directory/claim and actual
 storage, email and worker workflows pass staging.
+
+## ECS staging release gate
+
+Build the ARM64 candidate from the verified running staging backend, preserving its unrelated
+applications, settings and routes. `deploy/ecs/Dockerfile.school-staging-candidate` is an
+additive overlay; it leaves the portal disabled by default. The Actions image workflow may
+publish a scan-passing artifact to staging ECR but never mutates ECS. The fixture acceptance
+uses Chromium, a disposable PostgreSQL database, Valkey/Celery and in-memory storage/mail;
+it does not prove cloud storage, the ECS queue or an SES integration is live.
+
+The Cape Town regional stack `deploy/ecs/school-pilot-staging-storage.yml` is a reviewed
+candidate, not deployed. Before executing it, confirm account Region eligibility, approved
+budget, the dedicated pilot task role, and a private staging database/Valkey config.
+The KMS key and bucket are retained on stack teardown; do not configure automated
+retention or introduce real learner data until privacy and legal review. Run one
+restricted disposable worker on existing staging compute, verify S3 checksum and signed
+access under its exact task role, and verify an authorized SES test recipient only.
+Prove ECS ingress routes `/schools/` correctly without exposing production data.
+For a later cutover, keep the existing active task definition and require health and
+rollback evidence on the exact digest. Do not scale or pause unrelated staging services.

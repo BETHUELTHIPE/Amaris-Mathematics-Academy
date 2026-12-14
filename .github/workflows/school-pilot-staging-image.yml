@@ -1,0 +1,98 @@
+name: Build exact ARM64 staging school pilot candidate
+on:
+  pull_request:
+    paths:
+      - .github/workflows/school-pilot-staging-image.yml
+      - deploy/ecs/Dockerfile.school-staging-candidate
+      - scripts/release/overlay_school_pilot.py
+permissions:
+  contents: read
+jobs:
+  image-only:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: school_stage_qa
+          POSTGRES_PASSWORD: disposable-fixture-only
+          POSTGRES_DB: isolated_school_rehearsal
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U school_stage_qa -d isolated_school_rehearsal" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      REGISTRY: 110156539003.dkr.ecr.eu-north-1.amazonaws.com
+      EXPECTED_BASE_DIGEST: sha256:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read the Cape Town region opt-in state without changing it
+        run: |
+          if value="$(aws ec2 describe-regions --region eu-north-1 --all-regions --region-names af-south-1 --query 'Regions[0].OptInStatus' --output text 2>/dev/null)"; then
+            echo "CAPE_TOWN_REGION_STATE=$value"
+          else
+            echo 'CAPE_TOWN_REGION_STATE=UNVERIFIED'
+          fi
+      - name: Build from current immutable staging source only
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          td="$(aws ecs describe-services --cluster "$cluster" --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          base="$(aws ecs describe-task-definition --task-definition "$td" --query 'taskDefinition.containerDefinitions[?name==`backend`].image | [0]' --output text)"
+          [[ "$base" == "$REGISTRY/"*"@$EXPECTED_BASE_DIGEST" ]]
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          docker build --pull -f deploy/ecs/Dockerfile.school-staging-candidate --build-arg "STAGING_BASE=$base" -t school-staging:verified .
+          [[ "$(docker image inspect --format '{{.Architecture}}' school-staging:verified)" = arm64 ]]
+      - name: Rehearse the combined image and migrations on disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          docker run --rm --network host --entrypoint /bin/sh \
+            -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=disposable-pilot-fixture-no-production \
+            -e SUPABASE_DATABASE_REQUIRED=false -e SCHOOLS_PORTAL_ENABLED=false \
+            -e DATABASE_URL=postgresql://school_stage_qa:disposable-fixture-only@127.0.0.1:5432/isolated_school_rehearsal \
+            school-staging:verified -ec '
+              test "$(id -u)" -ne 0
+              python manage.py check
+              python manage.py migrate --noinput --verbosity 0
+              python manage.py collectstatic --noinput --verbosity 0
+              python manage.py test school_portal --verbosity 1
+            '
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: school-staging:verified
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - name: Publish only the tested staging artifact; no ECS write
+        run: |
+          set -euo pipefail
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          tag="school-candidate-${GITHUB_SHA:0:16}"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          docker tag school-staging:verified "$REGISTRY/amaris-staging-frontend:$tag"
+          docker push "$REGISTRY/amaris-staging-frontend:$tag"

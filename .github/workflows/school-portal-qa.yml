@@ -54,4 +54,6 @@ jobs:
         env:
           RUN_AMARIS_PILOT_E2E: '1'
           AMARIS_PILOT_BROKER: redis://127.0.0.1:6379/4
+          CELERY_BROKER_URL: redis://127.0.0.1:6379/4
+          CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/5
         run: python manage.py test school_portal.test_pilot_browser --verbosity 2

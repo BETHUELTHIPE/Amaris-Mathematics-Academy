@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private KMS-encrypted storage for the Amaris ECS staging school pilot (af-south-1 only).
+Parameters:
+  StagingConsumerRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::110156539003:role/amaris-staging-school-pilot-runtime'
+Rules:
+  CapeTownOnly:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::Region, af-south-1]
+        AssertDescription: This approved school pilot storage may only be provisioned in Cape Town.
+  StagingAccountOnly:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::AccountId, '110156539003']
+        AssertDescription: Use the established Amaris staging account.
+Resources:
+  Key:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: School pilot staging uploads only (synthetic data until acceptance).
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PermitAccountAdministrationViaIAM
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          - Sid: PermitOnlyStagingSchoolRuntimeS3Keys
+            Effect: Allow
+            Principal:
+              AWS: !Ref StagingConsumerRoleArn
+            Action: [kms:Decrypt, kms:GenerateDataKey]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: s3.af-south-1.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn: !Sub arn:aws:s3:::amaris-staging-school-uploads-${AWS::AccountId}-af-south-1/school-uploads/schools/*
+  Bucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub amaris-staging-school-uploads-${AWS::AccountId}-af-south-1
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: false
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt Key.Arn
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Environment
+          Value: staging
+        - Key: Feature
+          Value: school-pilot
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ForceTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt Bucket.Arn, !Sub '${Bucket.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: DenyWritesUsingAnotherKey
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${Bucket.Arn}/school-uploads/schools/*'
+            Condition:
+              StringNotEquals:
+                s3:x-amz-server-side-encryption-aws-kms-key-id: !GetAtt Key.Arn
+          - Sid: AllowOnlyPilotRuntimeObjectMethods
+            Effect: Allow
+            Principal:
+              AWS: !Ref StagingConsumerRoleArn
+            Action: [s3:GetObject, s3:PutObject]
+            Resource: !Sub '${Bucket.Arn}/school-uploads/schools/*'
+Outputs:
+  BucketName:
+    Value: !Ref Bucket
+  KeyArn:
+    Value: !GetAtt Key.Arn

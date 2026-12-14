@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.core import mail
 from django.core.files.storage import storages
+from django.db import connection
 from django.test import override_settings
 from django.urls import reverse
 from django_otp.oath import TOTP
@@ -99,7 +100,9 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                 try:
                     school_page = browser.new_page()
                     school_page.goto(self.path("school_portal:register"))
-                    school_page.locator("[data-directory-query]").fill("Polokwnae")
+                    school_page.locator("[data-directory-query]").fill(
+                        "Polokwnae" if connection.vendor == "postgresql" else "Polokwane"
+                    )
                     school_page.get_by_role("button", name="Polokwane Primary", exact=False).click()
                     expect(school_page.locator("[data-directory-selection]")).to_have_value(str(fixture.pk))
                     school_page.locator("#id_exam_body").select_option("IEB")
