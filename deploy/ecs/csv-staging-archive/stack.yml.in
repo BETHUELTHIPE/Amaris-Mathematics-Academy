@@ -85,6 +85,32 @@ Resources:
     Type: AWS::SNS::Topic
     Properties:
       KmsMasterKeyId: alias/aws/sns
+  SyntheticInbox:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 3600
+      ReceiveMessageWaitTimeSeconds: 10
+  SyntheticInboxPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref SyntheticInbox]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: sns.amazonaws.com}
+            Action: 'sqs:SendMessage'
+            Resource: !GetAtt SyntheticInbox.Arn
+            Condition:
+              ArnEquals: {'aws:SourceArn': !Ref Topic}
+  SyntheticSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: SyntheticInboxPolicy
+    Properties:
+      Protocol: sqs
+      Endpoint: !GetAtt SyntheticInbox.Arn
+      TopicArn: !Ref Topic
   AdminSubscription:
     Type: AWS::SNS::Subscription
     Condition: SubscribeAdmin
@@ -165,3 +191,5 @@ Outputs:
     Value: !Ref Topic
   ApprovedFailureInvocationTarget:
     Value: !GetAtt BackupFunction.Arn
+  SyntheticInboxURL:
+    Value: !Ref SyntheticInbox
