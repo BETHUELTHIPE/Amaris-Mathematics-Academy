@@ -7,6 +7,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
 import { MathVideoProgress } from "@/components/site/math-video-progress";
+import { TopicTeachingPanel } from "@/components/site/topic-teaching-panel";
 import { MathVideoLibrary } from "@/components/site/math-video-library";
 import { activityIdPattern, correctionActiveStages, ownedActivityProgress, serverCorrectionProgress,
   waitWithAbort, videoWaitLimitMs, type VideoProgressState } from "@/lib/math-video-progress";
@@ -62,9 +63,10 @@ type Quota = { limit: number; remaining: number; resetAt: string | null };
 type Attempt = { key: string; generationId?: string; recording?: { blob: Blob; extension: string } };
 type CorrectionContext = { id: string; topic: string };
 
-export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, saved, initialOffset, owner }: {
+export function MathTutorWorkspace({ canPractise, canNarrate, canTeach, initialQuota, saved, initialOffset, owner }: {
   canPractise?: boolean;
   canNarrate: boolean;
+  canTeach?: boolean;
   initialQuota: Quota;
   saved: VaultItem[];
   initialOffset: number | null;
@@ -478,6 +480,7 @@ export function MathTutorWorkspace({ canPractise, canNarrate, initialQuota, save
         {videoProgress && <MathVideoProgress value={videoProgress} />}
       </section>}
     </section>}
+    {canTeach && <TopicTeachingPanel initialGrade={grade} initialTopic={topic} onWatch={(id, lessonTopic) => setVideo({ id, topic: lessonTopic })} />}
     <section aria-labelledby="private-math-library" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6">
       <div>
         <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">My private files and lessons</p>
