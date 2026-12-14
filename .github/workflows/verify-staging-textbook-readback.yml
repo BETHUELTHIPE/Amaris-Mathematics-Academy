@@ -160,7 +160,7 @@ jobs:
               "try:",
               f"    client = boto3.client('s3', region_name={region!r})",
               f"    metadata = client.head_object(Bucket={bucket!r}, Key={sample['key']!r}, ExpectedBucketOwner={account!r}, ChecksumMode='ENABLED')",
-              f"    if metadata.get('ChecksumSHA256') != {base64Marker()}:",
+              f"    if metadata.get('ChecksumSHA256') != {base64.b64encode(bytes.fromhex(sample['sha256'])).decode()!r}:",
               "        raise SystemExit('RUNTIME_TEXTBOOK_HEAD=checksum_mismatch')",
               f"    response = client.get_object(Bucket={bucket!r}, Key={sample['key']!r}, ExpectedBucketOwner={account!r}, Range='bytes=0-4')",
               "    content = response['Body']",
