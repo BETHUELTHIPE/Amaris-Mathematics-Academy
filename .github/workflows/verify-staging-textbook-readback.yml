@@ -115,11 +115,11 @@ jobs:
               print("ECR_LIFECYCLE_SELECTIONS=" + json.dumps([rule["selection"] for rule in rules], sort_keys=True))
           except ClientError as exc:
               print(f"ECR_LIFECYCLE_READ={exc.response['Error']['Code']}")
-          for component, digest in {
-              "backend": "sha256:feffc9dfc8844560fc68bac8706eaf27943744361dd6135bcdfa8f745f65478c",
-              "frontend": "sha256:ab5d2e6a94411ca8178fd3c6c3b553260e28773cdf1da032996b4161170129df",
+          verified_candidate_refs = 0
+          for component, (tag, digest) in {
+              "backend": ("my-library-backend-49315395622-1", "sha256:a67d5c0b7490dbf6d9989c5c62e751e03453311b3ceb9ba8cabd9b10509273c7"),
+              "frontend": ("my-library-frontend-49313973399-1", "sha256:89305ec01f1b97ec59e363fb5655966acb297953221306308c7fdadde83139f2"),
           }.items():
-              tag = f"my-library-{component}-49239558653-1"
               for field, value in (("imageTag", tag), ("imageDigest", digest)):
                   try:
                       results = ecr.describe_images(repositoryName="amaris-staging-frontend", imageIds=[{field: value}])
@@ -127,6 +127,8 @@ jobs:
                   except ClientError as exc:
                       status = exc.response["Error"]["Code"]
                   print(f"ECR {component} {field}={status}")
+                  if status == "matches":
+                      verified_candidate_refs += 1
 
           organization = boto3.client("organizations", region_name=region)
           target = account
@@ -264,6 +266,9 @@ jobs:
           if confirmed_replicas != 2:
               raise SystemExit("The live textbook probe did not pass on both staging ECS replicas")
           print("ECS_AUTHENTICATED_S3_RUNTIME=pass")
+          if verified_candidate_refs != 4:
+              raise SystemExit("Both candidate image tags and manifests must still be present in ECR")
+          print("ECR_LIBRARY_CANDIDATE_MANIFESTS=verified")
           if decision != "allowed" or org_allows is False:
               print("The IAM simulation differs from the direct staging textbook requests")
           PY
