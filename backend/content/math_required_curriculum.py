@@ -143,6 +143,8 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
                 raise CurriculumUnavailable("Unapproved or invalid reference")
             if curriculum == "ieb" and kind in {"assessment-guideline", "exam-paper", "memorandum"} and ref.get("authority") != "IEB":
                 raise CurriculumUnavailable("IEB-issued evidence required")
+            if curriculum == "ncv" and kind in {"policy", "assessment-guideline", "exam-paper", "memorandum"} and ref.get("authority") != "DHET":
+                raise CurriculumUnavailable("DHET-issued NC(V) evidence required")
             verify_excerpt(client, bucket, ref)
             source_ids.add(ref["id"])
             found.add(kind)
