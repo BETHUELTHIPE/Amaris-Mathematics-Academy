@@ -26,4 +26,11 @@ if group_names:
         print("GROUP:",json.dumps({k:g.get(k) for k in ["AutoScalingGroupName","MinSize","MaxSize","DesiredCapacity","LaunchTemplate","MixedInstancesPolicy","AvailabilityZones","VPCZoneIdentifier","CapacityRebalance","NewInstancesProtectedFromScaleIn","SuspendedProcesses"]},default=str))
         print("GROUP_TAGS:",json.dumps([{"key":t["Key"],"value":t["Value"]} for t in g.get("Tags",[]) if t["Key"].lower() in ("name","environment","project","amazonecsmanaged","aws:cloudformation:stack-name")]))
         print("GROUP_MEMBERS:",json.dumps([{k:i.get(k) for k in ("InstanceId","InstanceType","LifecycleState","HealthStatus","ProtectedFromScaleIn")} for i in g["Instances"]]))
+for i in instances:
+    if i["InstanceType"]!="t4g.xlarge":
+        continue
+    image=ec2.describe_images(ImageIds=[i["ImageId"]])["Images"][0]
+    mappings=i["BlockDeviceMappings"]
+    volumes=ec2.describe_volumes(VolumeIds=[m["Ebs"]["VolumeId"] for m in mappings])["Volumes"]
+    print("HOST_TEMPLATE:",json.dumps({"instance":i["InstanceId"],"ami":i["ImageId"],"ami_name":image.get("Name"),"owner_alias":image.get("ImageOwnerAlias"),"owner":image.get("OwnerId"),"subnet":i["SubnetId"],"vpc":i["VpcId"],"security_groups":[g["GroupId"] for g in i["SecurityGroups"]],"profile":i.get("IamInstanceProfile",{}).get("Arn"),"metadata":i.get("MetadataOptions"),"public_ip":bool(i.get("PublicIpAddress")),"key_pair":bool(i.get("KeyName")),"root":i["RootDeviceName"],"volumes":[{k:v.get(k) for k in ("Size","VolumeType","Encrypted","Iops","Throughput")} for v in volumes],"tags":[t for t in i.get("Tags",[]) if t["Key"].lower() in ("name","environment","project","cluster","purpose","aws:cloudformation:stack-name")]}))
 print("READ_ONLY_COMPLETE")
