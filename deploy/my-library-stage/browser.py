@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -33,6 +34,7 @@ PDF = next(row for row in json.loads(
 )["books"] if row["id"] == PDF_ID)
 LIBRARY = "/dashboard/library"
 CATALOGUE = LIBRARY + "/textbooks"
+EXAM_ARCHIVE = "https://www.education.gov.za/Examinations/NSCPastExaminationpapers/tabid/593/Default.aspx"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -79,7 +81,8 @@ def modify_fixture(user_id, tag, action):
         raise RuntimeError("The paid fixture requires two healthy sole-revision staging replicas")
     target = tasks[0]
     backend, = [row for row in target["containers"] if row["name"] == "backend"]
-    if backend["imageDigest"] != "sha256:a67d5c0b7490dbf6d9989c5c62e751e03453311b3ceb9ba8cabd9b10509273c7":
+    candidate = os.environ["EXPECTED_LIBRARY_BACKEND_DIGEST"]
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", candidate) or backend["imageDigest"] != candidate:
         raise RuntimeError("The verified Library image is not the active staging backend")
     runtime = backend["runtimeId"]
     if not re.fullmatch(r"[0-9a-f]{64}", runtime):
@@ -182,8 +185,41 @@ def acceptance(origin, email, password, tag):
                 check_live_download(context.request.get(origin + path, max_redirects=0), disposition,
                                     check_topic=mode == "download")
             print("LIVE_STAGING_PAID_STUDENT_LIBRARY_PDF_VERIFIED", flush=True)
-            archive = context.request.get(origin + "/dashboard/exam-preparations", max_redirects=0)
-            print(f"LIVE_STAGING_PAID_STUDENT_EXAM_PREPARATIONS_HTTP={archive.status}", flush=True)
+            page.goto(origin + "/dashboard/exam-papers", wait_until="domcontentloaded")
+            expect(page.get_by_role("heading", name="Official exam archives")).to_be_visible(timeout=16_000)
+            archive = page.get_by_role("link", name=re.compile(r"^Browse exam papers and memos"))
+            if archive.get_attribute("href") != EXAM_ARCHIVE:
+                raise RuntimeError("The student archive link did not match the verified DBE destination")
+            with page.expect_popup(timeout=30_000) as new_tab:
+                archive.click()
+            popup = new_tab.value
+            popup.wait_for_load_state("domcontentloaded", timeout=30_000)
+            if urlsplit(popup.url).hostname != "www.education.gov.za":
+                raise RuntimeError("The signed-in archive link did not open the DBE website")
+            print("LIVE_STAGING_PAID_STUDENT_OFFICIAL_DBE_ARCHIVE_VERIFIED", flush=True)
+            mathematics = page.get_by_role("listitem").filter(has_text="Mathematics Paper 1 · English")
+            links = [mathematics.get_by_role("link", name=re.compile(r"^Open " + label)).get_attribute("href")
+                     for label in ("question paper", "memorandum")]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for valid in pool.map(verify_official_pdf, links):
+                    if not valid:
+                        raise RuntimeError("An official sample paper or memorandum did not return a PDF")
+            print("LIVE_STAGING_PAID_STUDENT_OFFICIAL_PAPER_AND_MEMO_VERIFIED", flush=True)
+            separate = context.request.get(origin + "/dashboard/exam-preparations", max_redirects=0)
+            print(f"LIVE_STAGING_SEPARATE_TOPIC_ARCHIVE_HTTP={separate.status}", flush=True)
+
+
+def verify_official_pdf(target):
+    if not target:
+        return False
+    parsed = urlsplit(target)
+    if parsed.scheme != "https" or parsed.hostname != "www.education.gov.za" or parsed.username or parsed.password:
+        return False
+    try:
+        with urlopen(Request(target, headers={"User-Agent": "Mozilla/5.0"}), timeout=22) as response:
+            return urlsplit(response.url).hostname == "www.education.gov.za" and response.read(5) == b"%PDF-"
+    except (URLError, TimeoutError):
+        return False
 
 
 def main():
