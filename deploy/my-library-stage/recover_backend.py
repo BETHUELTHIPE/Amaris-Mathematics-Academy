@@ -1,5 +1,6 @@
-"""Load the exact cached staging backend into the GitHub Actions Docker runner."""
+"""Load an exact cached staging web image into the GitHub Actions Docker runner."""
 
+import argparse
 import json
 import os
 import re
@@ -21,17 +22,17 @@ REGION = "eu-north-1"
 CLUSTER = "amaris-ecs-staging"
 SERVICE = "amaris-web-staging-stateless"
 REVISION = "amaris-staging-admin-native-monitoring-full-candidate:8"
-IMAGE = (
-    f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend"
-    "@sha256:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd"
-)
-RECOVERED_TAG = "amaris-library-backend-base:recovered"
+REPOSITORY = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend"
+DIGESTS = {
+    "backend": "sha256:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd",
+    "frontend": "sha256:ed26fbbe92e56f97e75dbcd064605951a731ace3a34145230124c0431fcdd2e6",
+}
 LOCAL_PORT = 34679
 MAX_BYTES = 2 * 1024**3
 IMAGE_ID = re.compile(r"sha256:[a-f0-9]{64}")
 
 
-def find_running_backend():
+def find_running_container(component, image):
     identity = boto3.client("sts", region_name=REGION).get_caller_identity()
     if identity["Account"] != ACCOUNT:
         raise RuntimeError("Unexpected staging AWS account")
@@ -44,11 +45,12 @@ def find_running_backend():
     tasks = ecs.describe_tasks(cluster=CLUSTER, tasks=task_arns)["tasks"]
     if len(tasks) != 2 or any(task["taskDefinitionArn"] != definition for task in tasks):
         raise RuntimeError("The two running web replicas must share the pinned definition")
-    task = sorted(tasks, key=lambda row: row["containerInstanceArn"])[0]
-    backend, = [container for container in task["containers"] if container["name"] == "backend"]
-    container_id = backend["runtimeId"]
-    if backend["image"] != IMAGE or not re.fullmatch(r"[a-f0-9]{64}", container_id):
-        raise RuntimeError("The running backend image does not match the pinned baseline")
+    host_index = 1 if component == "frontend" else 0
+    task = sorted(tasks, key=lambda row: row["containerInstanceArn"])[host_index]
+    container, = [row for row in task["containers"] if row["name"] == component]
+    container_id = container["runtimeId"]
+    if container["image"] != image or not re.fullmatch(r"[a-f0-9]{64}", container_id):
+        raise RuntimeError("The running image does not match the pinned staging baseline")
     host, = ecs.describe_container_instances(
         cluster=CLUSTER, containerInstances=[task["containerInstanceArn"]]
     )["containerInstances"]
@@ -105,16 +107,16 @@ with HTTPServer(("127.0.0.1", port), Export) as server:
 '''
 
 
-def fetch_archive(instance_id, container_id, archive_path):
+def fetch_archive(instance_id, container_id, image, archive_path):
     remote_port = 35000 + secrets.randbelow(20000)
     path = "/" + secrets.token_hex(16)
-    source = f"PARAMETERS = {(path, IMAGE, container_id, remote_port)!r}\n" + HOST_SERVER
+    source = f"PARAMETERS = {(path, image, container_id, remote_port)!r}\n" + HOST_SERVER
     command = "nice -n 15 timeout --kill-after=2 780 python3 -c " + shlex.quote(source)
     ssm = boto3.client("ssm", region_name=REGION)
     request = ssm.send_command(
         InstanceIds=[instance_id],
         DocumentName="AWS-RunShellScript",
-        Comment="Export the cached Amaris staging backend over an authenticated loopback tunnel",
+        Comment="Export a cached Amaris staging web image over an authenticated loopback tunnel",
         TimeoutSeconds=45,
         Parameters={"commands": [command], "executionTimeout": ["790"]},
     )
@@ -176,15 +178,19 @@ def stream_archive(session, session_log, path, archive_path):
             if total > MAX_BYTES:
                 raise RuntimeError("Staging image archive exceeded the transfer limit")
             output.write(chunk)
-    print(f"COMPRESSED_BACKEND_CACHE_BYTES={total}", flush=True)
+    print(f"COMPRESSED_CACHE_BYTES={total}", flush=True)
     return image_id
 
 
 def main():
-    instance, container = find_running_backend()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--component", choices=tuple(DIGESTS), default="backend")
+    component = parser.parse_args().component
+    image = f"{REPOSITORY}@{DIGESTS[component]}"
+    instance, container = find_running_container(component, image)
     with tempfile.TemporaryDirectory() as scratch:
-        archive = Path(scratch) / "staging-backend.tar.gz"
-        image_id = fetch_archive(instance, container, archive)
+        archive = Path(scratch) / "staging-web-image.tar.gz"
+        image_id = fetch_archive(instance, container, image, archive)
         subprocess.run(["gzip", "-t", str(archive)], check=True)
         subprocess.run(["docker", "load", "--input", str(archive)], check=True, stdout=subprocess.DEVNULL)
     found = subprocess.check_output(
@@ -192,10 +198,10 @@ def main():
     ).strip()
     if found != f"{image_id} arm64":
         raise SystemExit("Loaded Docker config ID or architecture differs from the running staging backend")
-    subprocess.run(["docker", "tag", image_id, RECOVERED_TAG], check=True)
+    subprocess.run(["docker", "tag", image_id, f"amaris-library-{component}-base:recovered"], check=True)
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as github_env:
-        print(f"LIBRARY_RECOVERED_BACKEND_ID={image_id}", file=github_env)
-    print(f"RECOVERED_STAGING_BACKEND_CONFIG={image_id}")
+        print(f"LIBRARY_RECOVERED_{component.upper()}_ID={image_id}", file=github_env)
+    print(f"RECOVERED_STAGING_IMAGE_CONFIG {component}={image_id}")
 
 
 if __name__ == "__main__":
