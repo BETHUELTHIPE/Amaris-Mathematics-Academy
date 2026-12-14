@@ -7,28 +7,28 @@ from django.db import models
 from django.db.models import F, Q
 from django.utils import timezone
 
-PROFILE_STATUS = [["active", "Active"], ["suspended", "Suspended"], ["left", "Left"]]
-ACCESS_STATUS = [["login", "Login"], ["logout", "Logout"]]
+PROFILE_STATUS = [("active", "Active"), ("suspended", "Suspended"), ("left", "Left")]
+ACCESS_STATUS = [("login", "Login"), ("logout", "Logout")]
 SESSION_STATUS = [
-    ["scheduled", "Scheduled"],
-    ["attended", "Attended"],
-    ["missed", "Missed"],
-    ["cancelled", "Cancelled"],
+    ("scheduled", "Scheduled"),
+    ("attended", "Attended"),
+    ("missed", "Missed"),
+    ("cancelled", "Cancelled"),
 ]
-ACTOR_ROLE = [["tutor", "Tutor"], ["student", "Student"], ["admin", "Admin"]]
+ACTOR_ROLE = [("tutor", "Tutor"), ("student", "Student"), ("admin", "Admin")]
 CANCELLATION_CODE = [
-    ["unavailable", "Unavailable"],
-    ["rescheduled", "Rescheduled"],
-    ["technical_issue", "Technical issue"],
-    ["other_approved", "Other approved"],
+    ("unavailable", "Unavailable"),
+    ("rescheduled", "Rescheduled"),
+    ("technical_issue", "Technical issue"),
+    ("other_approved", "Other approved"),
 ]
-ATTENDANCE_STATUS = [["present", "Present"], ["absent", "Absent"], ["late", "Late"]]
-HOURS_SOURCE = [["session", "Session"], ["manual", "Manual"]]
-APPROVAL_STATUS = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"]]
-LESSON_STATUS = [["draft", "Draft"], ["published", "Published"], ["archived", "Archived"]]
-CREATED_WITH = [["manual", "Manual"], ["chatgpt_assisted", "Chatgpt assisted"]]
-PROGRESS_STATUS = [["not_started", "Not started"], ["in_progress", "In progress"], ["completed", "Completed"]]
-VIDEO_STATUS = [["processing", "Processing"], ["ready", "Ready"], ["failed", "Failed"]]
+ATTENDANCE_STATUS = [("present", "Present"), ("absent", "Absent"), ("late", "Late")]
+HOURS_SOURCE = [("session", "Session"), ("manual", "Manual")]
+APPROVAL_STATUS = [("pending", "Pending"), ("approved", "Approved"), ("rejected", "Rejected")]
+LESSON_STATUS = [("draft", "Draft"), ("published", "Published"), ("archived", "Archived")]
+CREATED_WITH = [("manual", "Manual"), ("chatgpt_assisted", "Chatgpt assisted")]
+PROGRESS_STATUS = [("not_started", "Not started"), ("in_progress", "In progress"), ("completed", "Completed")]
+VIDEO_STATUS = [("processing", "Processing"), ("ready", "Ready"), ("failed", "Failed")]
 
 
 class SoftDeleteQuerySet(models.QuerySet):
@@ -240,7 +240,7 @@ class TutorHours(TutorAuditModel):
         super().clean()
         from django.core.exceptions import ValidationError
 
-        if self.session_id and self.session.tutor_id != self.tutor_id:
+        if self.session is not None and self.session.tutor_id != self.tutor_id:
             raise ValidationError({"session": "The session belongs to a different tutor."})
 
 

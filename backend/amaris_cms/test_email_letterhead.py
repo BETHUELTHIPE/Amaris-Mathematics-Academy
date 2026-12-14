@@ -1,4 +1,5 @@
 from django.core import mail
+from django.core.mail import EmailMultiAlternatives
 from django.test import SimpleTestCase, override_settings
 
 from .email_letterhead import build_email, send_mail
@@ -11,8 +12,10 @@ class TransactionalLetterheadTests(SimpleTestCase):
             self.assertEqual(send_mail("Account update", "Your account is ready.", None, [to]), 1)
         self.assertEqual(len(mail.outbox), 2)
         for message in mail.outbox:
+            assert isinstance(message, EmailMultiAlternatives)
             plain = message.body
-            html = message.alternatives[0].content
+            html, _mime = message.alternatives[0]
+            assert isinstance(html, str)
             for part in (plain, html):
                 self.assertIn("Amaris Mathematics Academy", part)
                 self.assertIn("27 Tshivhase Street", part)

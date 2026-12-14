@@ -169,8 +169,15 @@ def validate_csv(blob, *, levels, as_of, existing_emails=(), existing_identities
                 if bad:
                     errors.extend({"row": n, "code": code} for code in sorted(bad))
                     continue
-                row.update(date_of_birth=born, grade=level, minor_on_upload=minor, learner_email=email or None)
-                rows.append(row)
+                rows.append(
+                    {
+                        **row,
+                        "date_of_birth": born,
+                        "grade": level,
+                        "minor_on_upload": minor,
+                        "learner_email": email or None,
+                    }
+                )
     except (csv.Error, UnicodeError):
         errors.append({"row": 1, "code": "invalid_csv_encoding_or_structure"})
     if total == 0 and not errors:

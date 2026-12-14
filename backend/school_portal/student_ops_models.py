@@ -8,11 +8,11 @@ from django.utils import timezone
 
 from .tutor_ops_models import TutorAuditModel
 
-OVERRIDE = [["suspended", "Suspended"], ["left", "Left"]]
-ACCESS = [["login", "Login"], ["logout", "Logout"]]
-DEVICE = [["web", "Web"], ["mobile", "Mobile"]]
-VIDEO_PHASE = [["started", "Started"], ["paused", "Paused"], ["finished", "Finished"]]
-ATTEMPT_STATUS = [["in_progress", "In progress"], ["submitted", "Submitted"], ["completed", "Completed"]]
+OVERRIDE = [("suspended", "Suspended"), ("left", "Left")]
+ACCESS = [("login", "Login"), ("logout", "Logout")]
+DEVICE = [("web", "Web"), ("mobile", "Mobile")]
+VIDEO_PHASE = [("started", "Started"), ("paused", "Paused"), ("finished", "Finished")]
+ATTEMPT_STATUS = [("in_progress", "In progress"), ("submitted", "Submitted"), ("completed", "Completed")]
 
 
 class StudentActivityProfile(TutorAuditModel):
@@ -98,7 +98,7 @@ class StudentActivityProfile(TutorAuditModel):
             status = "left"
         elif self.status_override in {"left", "suspended"}:
             status = self.status_override
-        elif self.student.account_id and not self.student.account.is_active:
+        elif self.student.account is not None and not self.student.account.is_active:
             status = "suspended"
         else:
             status = "active" if coverage_until and self.student.account_id else "pending_payment"
