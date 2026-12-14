@@ -11,7 +11,14 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
 from .library_views import PrivateLibraryView, LibraryStorageUnavailable
-from .math_tutor_vault import s3
+import boto3
+from botocore.config import Config
+
+
+def s3():
+    # Library is independent of AI Tutor flags, secrets and provider access.
+    return boto3.client("s3", region_name="eu-north-1",
+                        config=Config(connect_timeout=4, read_timeout=18, retries={"max_attempts": 1}))
 
 BOOKS = json.loads(Path(__file__).with_name("student_textbook_catalog.json").read_text())["books"]
 BY_ID = {row["id"]: row for row in BOOKS}
