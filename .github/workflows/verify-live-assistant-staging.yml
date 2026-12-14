@@ -1,4 +1,4 @@
-name: Verify the live HTTPS Assistant repair through Chrome on AWS staging
+name: Verify the Assistant UI on the current AWS staging release
 on:
   push:
     branches: [qa/verify-live-assistant-staging-20261213]
@@ -66,9 +66,9 @@ jobs:
           jq -c '.services[]|{revision:(.taskDefinition|split("/")[-1]),desiredCount,runningCount,pendingCount}' <<<"$live"
           ref="$(jq -er '.services[] | select(.desiredCount==2 and .runningCount==2 and .pendingCount==0 and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED") | .taskDefinition' <<<"$live")"
           [[ "$ref" =~ ^arn:aws:ecs:eu-north-1:110156539003:task-definition/amaris-[a-z0-9-]*staging[a-z0-9-]*:[0-9]+$ ]]
-          # This digest was sealed, scanned, and verified by staging release 49075504503.
+          # These are the live staging digests independently observed in run 49396565906.
           # A retired ECR tag is not required to prove what the active ECS tasks are running.
-          digest="sha256:a290f913d7a6e10533085cf0ee27cae1d03c851d2398518fb0b313198fde62f6"
+          digest="sha256:dd30f74d2b42fa1006107055e28fb2e6c174406a200a52a747a32d7dddfb8ecc"
           printf 'ASSISTANT_HTTPS_REVISION %s %s\n' "${ref##*/}" "$digest"
           aws ecs describe-task-definition --task-definition "$ref" |
             jq -e 'any(.taskDefinition.containerDefinitions[]; .name=="backend" and
@@ -90,7 +90,7 @@ jobs:
             (.failures | length)==0 and (.tasks | length)==2 and
             all(.tasks[]; .lastStatus=="RUNNING" and .healthStatus=="HEALTHY" and
               any(.containers[]; .name=="frontend" and .imageDigest==$digest) and
-              any(.containers[]; .name=="backend" and .lastStatus=="RUNNING" and .healthStatus=="HEALTHY")) and
+              any(.containers[]; .name=="backend" and .lastStatus=="RUNNING" and .healthStatus=="HEALTHY" and .imageDigest=="sha256:b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3")) and
             ([.tasks[].containers[]|select(.name=="backend").imageDigest] | unique | length)==1' <<<"$details" >/dev/null
       - name: Verify the live onboarding response, chat resume, and private second-account gate
         env:
