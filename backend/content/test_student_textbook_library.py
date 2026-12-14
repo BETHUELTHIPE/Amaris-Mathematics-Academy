@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.urls import reverse
-from rest_framework.test import APISimpleTestCase
+from rest_framework.test import APIClient, APISimpleTestCase
 
 from .student_textbook_views import BOOKS, BY_ID, MIME
 
@@ -29,8 +29,7 @@ class StudentTextbookTests(APISimpleTestCase):
 
     @patch("content.student_textbook_views.s3")
     def test_anonymous_and_unknown_book_cannot_access_storage(self, storage):
-        self.client.force_authenticate(user=None)
-        result = self.client.get(self.path(self.pdf), secure=True)
+        result = APIClient().get(self.path(self.pdf), secure=True)
         self.assertIn(result.status_code, (401,403))
         self.client.force_authenticate(user=SimpleNamespace(pk=1,is_authenticated=True))
         result = self.client.get(reverse("student-textbook-file",kwargs={"book_id":"unknown"}),secure=True)
