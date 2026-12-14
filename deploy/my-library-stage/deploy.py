@@ -22,8 +22,8 @@ ECR="amaris-staging-frontend"
 REGISTRY=f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
 PURPOSE="my-library-blue-green-r7g-20261214"
 IMAGES={
- "backend":("my-library-backend-49315395622-1","sha256:a67d5c0b7490dbf6d9989c5c62e751e03453311b3ceb9ba8cabd9b10509273c7"),
- "frontend":("my-library-frontend-49313973399-1","sha256:89305ec01f1b97ec59e363fb5655966acb297953221306308c7fdadde83139f2"),
+ "backend":("my-library-backend-49373866361-1","sha256:b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3"),
+ "frontend":("my-library-frontend-49373866361-1","sha256:dd30f74d2b42fa1006107055e28fb2e6c174406a200a52a747a32d7dddfb8ecc"),
 }
 EXPECTED_CURRENT="amaris-staging-admin-native-monitoring-full-candidate:8"
 BOOKS=json.loads((ROOT/"backend/content/student_textbook_catalog.json").read_text())["books"]
