@@ -65,6 +65,12 @@ Resources:
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload]
                 Resource: !Sub '${MediaBucket.Arn}/academy-media/*'
+              - Sid: StudentTextbookReadOnly
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${MediaBucket.Arn}/curriculum/v1/*'
+                Condition:
+                  Bool: {'aws:SecureTransport': 'true'}
 Outputs:
   BucketName: {Value: !Ref MediaBucket}
   TaskRoleArn: {Value: !GetAtt MediaTaskRole.Arn}
