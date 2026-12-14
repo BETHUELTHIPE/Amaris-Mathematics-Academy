@@ -15,8 +15,11 @@ const sittings = [["november","November"],["oct-nov","October/November"],["may-j
 const sources: Record<string,string> = {caps:"https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/NSCPastExaminationpapers.aspx",ieb:"https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers",ncv:"https://www.dhet.gov.za/SitePages/NOLS.aspx"};
 async function get<T>(params: URLSearchParams, signal?: AbortSignal): Promise<T> {
   const response = await fetch(endpoint + "?" + params, {cache:"no-store", signal});
-  const data = await response.json();
-  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Could not load exam preparations.");
+  const data: unknown = await response.json();
+  if (!response.ok) {
+    const detail = data && typeof data === "object" && "detail" in data ? data.detail : null;
+    throw new Error(typeof detail === "string" ? detail : "Could not load exam preparations.");
+  }
   return data as T;
 }
 function QuestionCard({ item, query }: { item: Question; query: string }) {
