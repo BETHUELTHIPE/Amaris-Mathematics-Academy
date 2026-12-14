@@ -487,7 +487,8 @@ def main():
                                         "SCHOOL_SYNTHETIC_DATABASE_RECORDS_REMOVED", "SCHOOL_SYNTHETIC_JOB_STILL_PENDING_NOT_DELETED",
                                     }:
                                         print(message)
-                            print(notices[-1])
+                            for notice in notices:
+                                print(notice)
                             break
                         time.sleep(4)
                 raise SystemExit("School acceptance task did not pass")

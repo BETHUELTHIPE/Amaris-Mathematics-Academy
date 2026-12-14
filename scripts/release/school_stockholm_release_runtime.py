@@ -333,8 +333,9 @@ def main(mode):
 
             # WARNING logging avoids logging task arguments. Operate only this queue.
             if mode == "smoke":
-                stage = "actual_worker_upload"
+                stage = "registration_preview"
                 check_registration_preview()
+                stage = "actual_worker_upload"
                 check_live_upload(app)
                 return
             stage = "worker_run"
@@ -349,6 +350,11 @@ def main(mode):
             sqlstate = "none"
         error = type(cause).__name__
         print(f"SCHOOL_RUNTIME_FAILED_{stage}_{type(exc).__name__}_{sqlstate}_{error}", flush=True)
+        import traceback
+        for frame in traceback.extract_tb(exc.__traceback__)[-8:]:
+            filename = Path(frame.filename).name
+            if re.fullmatch(r"[0-9A-Za-z_.<>-]{1,80}", filename):
+                print(f"SCHOOL_RUNTIME_FAILED_LOCATION_{filename}_{frame.lineno}", flush=True)
         raise SystemExit(7) from None
 
 if __name__ == "__main__":
