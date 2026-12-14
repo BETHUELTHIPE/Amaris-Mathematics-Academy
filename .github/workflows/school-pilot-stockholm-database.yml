@@ -52,7 +52,7 @@ jobs:
           test "$AWS_REGION" = eu-north-1
           stack=amaris-staging-school-pilot-storage
           aws cloudformation wait stack-create-complete --stack-name "$stack"
-      - name: Check only the staging database identity, TLS, and schema metadata
+      - name: Verify hostname and CA, then read only the staging school schema metadata
         env:
           SCHOOL_CANARY_MODE: db
         run: |
