@@ -19,3 +19,6 @@ Pillow==13.0.0
 whitenoise==6.9.0
 PyJWT[crypto]==2.15.0
 python-dotenv==1.2.3
+openpyxl==3.1.5
+defusedxml==0.7.1
+django-otp==1.6.1
