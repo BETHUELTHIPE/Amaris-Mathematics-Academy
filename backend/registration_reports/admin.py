@@ -1,10 +1,11 @@
 from django.contrib import admin
+from django import forms
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
 from django.urls import path, reverse
 from django.utils.html import format_html
 from .models import MarketingPermission, RegistrationReport
-from .reports import workbook, MIME
+from .reports import workbook, MIME, digest_contact
 
 class PrivateAdmin(admin.ModelAdmin):
     actions=None
@@ -13,8 +14,25 @@ class PrivateAdmin(admin.ModelAdmin):
     def has_delete_permission(self,request,obj=None): return False
     def has_change_permission(self,request,obj=None): return False
 
+class PermissionForm(forms.ModelForm):
+    contact = forms.CharField(required=False,help_text="Exact email or cell number for which consent was obtained. Only its digest is stored.")
+    class Meta:
+        model=MarketingPermission
+        exclude=("contact_digest","recorded_by")
+    def clean(self):
+        data=super().clean()
+        if data.get("granted"):
+            value=(data.get("contact") or "").strip()
+            if not value or not data.get("adult_verified") or not (data.get("evidence_reference") or "").strip():
+                raise forms.ValidationError("Adult verification, exact contact detail and recorded permission evidence are required.")
+            self.instance.contact_digest=digest_contact(data.get("channel"),value)
+        else:
+            self.instance.contact_digest=""
+        return data
+
 @admin.register(MarketingPermission)
 class MarketingPermissionAdmin(PrivateAdmin):
+    form=PermissionForm
     list_display=("account_id","channel","granted","adult_verified","recorded_at")
     list_filter=("channel","granted","adult_verified")
     readonly_fields=("recorded_by","recorded_at")
