@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from io import BytesIO
 from unittest import skipUnless
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
@@ -22,6 +23,7 @@ from openpyxl import Workbook
 from amaris_cms.celery import app
 
 from .models import (
+    ActivityEvent,
     DirectoryEntry,
     LearnerEnrollment,
     LearnerSetupAdminNotice,
@@ -33,6 +35,7 @@ from .models import (
 from .setup_admin_alerts import ADMIN_GROUP
 from .setup_admin_alerts import SUBJECT as ADMIN_ALERT_SUBJECT
 from .smtp_test_fixture import TestMailbox
+from .test_academy_access import OWNER, fake_media_client, synthetic_course
 
 CODE_WORD = "Amaris-fixture-long-password-2048!"
 STAFF = "synthetic-pilot-reviewer"
@@ -88,9 +91,19 @@ def upload_worker():
     SCHOOLS_DEPLOYMENT_ENV="staging",
     SCHOOLS_SETUP_LINKS_ENABLED=True,
     SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED=True,
+    SCHOOLS_ACADEMY_ENABLED=True,
+    SCHOOLS_ACADEMY_SYNTHETIC_ONLY=True,
+    SCHOOLS_ACADEMY_VIDEO_REGION="eu-north-1",
+    SCHOOLS_ACADEMY_VIDEO_BUCKET="school-test-media",
+    SCHOOLS_ACADEMY_VIDEO_OWNER=OWNER,
+    SCHOOLS_ACTIVITY_ENABLED=True,
+    SCHOOLS_SYNTHETIC_ACTIVITY_ONLY=True,
     SCHOOLS_PORTAL_EMAIL_ENABLED=True,
     SCHOOLS_PORTAL_ORIGIN="https://stage-fixture.example.test",
-    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "pilot-e2e"}},
+    CACHES={
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "pilot-e2e"},
+        "public_content": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "pilot-public-e2e"},
+    },
     STORAGES={
         "default": {"BACKEND": "django.core.files.storage.InMemoryStorage"},
         "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
@@ -183,6 +196,8 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
             source_period="2025-Q3",
             source_url="https://www.education.gov.za/EMIS/EMISDownloads/tabid/466/Default.aspx",
         )
+        course, included_lesson = synthetic_course()
+        excluded_course, excluded_lesson = synthetic_course("school-qa-outside-plan", included=False)
         with upload_worker():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True, executable_path=os.getenv("SCHOOL_BROWSER_PATH"))
@@ -363,5 +378,37 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                             expect(learner_page.get_by_text("Your school-funded seat is active.")).to_be_visible()
                         else:
                             expect(learner_page.get_by_text("Could not sign in.", exact=False)).to_be_visible()
+                    learner_page.get_by_role("link", name="Open included Academy courses").click()
+                    expect(learner_page.get_by_role("heading", name="Included Academy courses")).to_be_visible()
+                    learner_page.get_by_role("link", name=course.title, exact=True).click()
+                    learner_page.get_by_role("link", name=included_lesson.title, exact=True).click()
+                    expect(learner_page.get_by_role("heading", name=included_lesson.title, exact=True)).to_be_visible()
+                    route = self.path("school_portal:academy-video", course.pk, included_lesson.pk)
+                    sdk = fake_media_client()
+                    with patch("school_portal.school_academy_media._client", return_value=sdk):
+                        self.assertEqual(learner_page.request.get(route, headers={"Range": "bytes=0-3"}).status, 206)
+                        self.assertEqual(
+                            learner_page.request.get(route, headers={"Range": "bytes=4-7"}).body(), b"4567"
+                        )
+                        other = browser.new_page()
+                        self.assertEqual(other.request.get(route, headers={"Range": "bytes=0-3"}).status, 404)
+                        self.assertEqual(
+                            learner_page.goto(
+                                self.path("school_portal:academy-lesson", excluded_course.pk, excluded_lesson.pk)
+                            ).status,
+                            404,
+                        )
+                        self.assertEqual(sdk.get_object.call_count, 2)
+                    events = self.query(
+                        lambda: list(
+                            ActivityEvent.objects.filter(user_id=learner.account_id).values_list(
+                                "event_type", flat=True
+                            )
+                        )
+                    )
+                    self.assertIn("lesson_opened", events)
+                    self.assertEqual(events.count("video_requested"), 1)
+                    self.assertNotIn("video_watched", events)
+                    print("SCHOOL_PAID_ACADEMY_BROWSER_AND_PRIVATE_VIDEO_RANGE_VERIFIED", flush=True)
                 finally:
                     browser.close()

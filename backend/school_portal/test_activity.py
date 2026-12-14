@@ -9,7 +9,7 @@ from django.db import DatabaseError, connection, transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from .activity import STUDENT_EVENTS, TUTOR_EVENTS, ActivityLogger, record_download
+from .activity import STUDENT_EVENTS, TUTOR_EVENTS, UNWIRED_ATTENDANCE_EVENTS, ActivityLogger, record_download
 from .billing import issue_invoice
 from .models import (
     ActivityEvent,
@@ -75,7 +75,9 @@ class SchoolActivityTests(TestCase):
     def test_supported_events_store_opaque_references_only(self):
         tutor = get_user_model().objects.create_user(username="qa-tutor", email="tutor@example.test")
         tutor.groups.add(Group.objects.create(name="Tutors"))
-        for event, kind in STUDENT_EVENTS.items():
+        student_events = {key: kind for key, kind in STUDENT_EVENTS.items() if key not in UNWIRED_ATTENDANCE_EVENTS}
+        tutor_events = {key: kind for key, kind in TUTOR_EVENTS.items() if key not in UNWIRED_ATTENDANCE_EVENTS}
+        for event, kind in student_events.items():
             self.assertIsNotNone(
                 ActivityLogger.learner(
                     user=self.learner_user,
@@ -84,7 +86,7 @@ class SchoolActivityTests(TestCase):
                     object_ref=uuid.uuid4() if kind else None,
                 )
             )
-        for event, kind in TUTOR_EVENTS.items():
+        for event, kind in tutor_events.items():
             self.assertIsNotNone(
                 ActivityLogger.tutor(
                     user=tutor,
@@ -93,8 +95,35 @@ class SchoolActivityTests(TestCase):
                     students_affected=1,
                 )
             )
-        self.assertEqual(ActivityEvent.objects.count(), len(STUDENT_EVENTS) + len(TUTOR_EVENTS))
+        self.assertEqual(ActivityEvent.objects.count(), len(student_events) + len(tutor_events))
         self.assertFalse(ActivityEvent.objects.filter(object_ref__contains="@").exists())
+
+    def test_success_status_opaque_booking_or_role_does_not_prove_attendance(self):
+        tutor = get_user_model().objects.create_user(username="qa-tutor", email="tutor@example.test")
+        tutor.groups.add(Group.objects.create(name="Tutors"))
+        booking_ref = uuid.uuid4()
+        self.assertIsNone(
+            ActivityLogger.learner(
+                user=self.learner_user,
+                learner=self.learner,
+                event_type="session_attended",
+                object_ref=booking_ref,
+                result="ATTENDED",
+                duration_seconds=300,
+            )
+        )
+        for event_type in ("session_attended", "attendance_marked"):
+            with self.subTest(event_type=event_type):
+                self.assertIsNone(
+                    ActivityLogger.tutor(
+                        user=tutor,
+                        event_type=event_type,
+                        object_ref=booking_ref,
+                        students_affected=1,
+                        result="ATTENDED",
+                    )
+                )
+        self.assertFalse(ActivityEvent.objects.exists())
 
     def test_missing_attestation_or_wrong_actor_never_records_child(self):
         self.assertIsNone(ActivityLogger.learner(user=self.office, learner=self.learner, event_type="login"))

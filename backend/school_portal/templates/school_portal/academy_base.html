@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en-ZA">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}School Academy{% endblock %} | Amaris</title>
+<style>
+body{margin:0;background:#f3f7fb;color:#162c45;font:1rem/1.6 system-ui,sans-serif}
+main{max-width:56rem;margin:auto;padding:clamp(1rem,4vw,3rem)}
+.brand{color:#40617f;font-weight:700}
+a{color:#164e89}
+article,li{padding:1rem;background:white;border:1px solid #d5e4ef;border-radius:.75rem;margin:1rem 0}
+ul{list-style:none;padding:0}
+video{width:100%;background:#101d2a;border-radius:.75rem}
+.notes{white-space:pre-wrap;overflow-wrap:anywhere}
+</style></head>
+<body><main>
+<p class="brand">Amaris Mathematics Academy · School access</p>
+<nav aria-label="School learning"><a href="{% url 'school_portal:learner-home' %}">Learner dashboard</a> · <a href="{% url 'school_portal:academy-library' %}">Included courses</a></nav>
+{% block body %}{% endblock %}
+</main></body></html>

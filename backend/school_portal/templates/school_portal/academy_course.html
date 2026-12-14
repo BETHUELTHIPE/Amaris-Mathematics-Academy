@@ -1,0 +1,9 @@
+{% extends "school_portal/academy_base.html" %}
+{% block title %}{{ course.title }}{% endblock %}
+{% block body %}
+<h1>{{ course.title }}</h1><p>{{ course.short_description }}</p>
+<h2>Lessons</h2>
+<ul>{% for lesson in lessons %}<li><a href="{% url 'school_portal:academy-lesson' course.pk lesson.pk %}">{{ lesson.title }}</a>
+<p>{{ lesson.module.title }}{% if lesson.duration_minutes %} · {{ lesson.duration_minutes }} minutes{% endif %}</p></li>
+{% empty %}<li>No lessons have been published yet.</li>{% endfor %}</ul>
+{% endblock %}

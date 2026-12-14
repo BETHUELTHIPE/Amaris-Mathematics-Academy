@@ -26,6 +26,7 @@ from .models import (
     NotificationLog,
     Pricing,
     SchoolArtifactDownload,
+    SchoolCourseGrant,
     SchoolInvoice,
     SchoolMember,
     SectorPricing,
@@ -430,3 +431,23 @@ class InstitutionDirectoryAdmin(SchoolStaffAdmin):
 
 
 from . import reports_admin  # noqa: E402,F401
+
+
+@admin.register(SchoolCourseGrant)
+class SchoolCourseGrantAdmin(SchoolStaffAdmin):
+    list_display = ("course", "enabled", "updated_at")
+    raw_id_fields = ("course",)
+    list_filter = ("enabled",)
+    search_fields = ("course__title", "course__slug")
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser and super().has_module_permission(request)
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser and super().has_view_permission(request, obj)
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser and super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser and super().has_change_permission(request, obj)

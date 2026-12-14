@@ -109,7 +109,10 @@ def home(request):
     learner = LearnerEnrollment.objects.filter(account=request.user).select_related("school", "grade").first()
     if not learner:
         raise Http404
-    return _private(request, "learner_home", learner=learner, paid=current_paid_seat(learner))
+    from .school_academy_views import academy_visible
+
+    paid = current_paid_seat(learner)
+    return _private(request, "learner_home", learner=learner, paid=paid, show_academy=paid and academy_visible(learner))
 
 
 @require_http_methods(["POST"])

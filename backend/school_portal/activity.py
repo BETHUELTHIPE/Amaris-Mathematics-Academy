@@ -21,6 +21,7 @@ STUDENT_EVENTS = {
     "logout": "",
     "lesson_opened": "lesson",
     "video_watched": "video",
+    "video_requested": "video",
     "exercise_attempted": "exercise",
     "exercise_completed": "exercise",
     "assessment_submitted": "assignment",
@@ -38,6 +39,10 @@ TUTOR_EVENTS = {
     "attendance_marked": "session",
     "hours_logged": "session",
 }
+# Reserved for a trusted, durable attendance fact bound to an exact booking and
+# verified actor ID. A booking status or Zoom URL response is not attendance.
+# This branch has no provider evidence and identity binding; generic calls fail closed.
+UNWIRED_ATTENDANCE_EVENTS = frozenset({"session_attended", "attendance_marked"})
 RESULTS = {"", "PASSED", "FAILED", "COMPLETED", "ATTENDED", "CANCELLED", "SUBMITTED"}
 SAFE_KEY = {
     "UPLOAD": re.compile(r"school-uploads/schools/[0-9A-Za-z_-]{3,48}/[0-9a-f-]{36}/original\.(?:csv|xlsx)"),
@@ -109,6 +114,8 @@ class ActivityLogger:
         result="",
         students_affected=None,
     ):
+        if event_type in UNWIRED_ATTENDANCE_EVENTS:
+            return None
         if not user.is_authenticated or not user.pk:
             return None
         if role == ActivityEvent.Role.STUDENT:

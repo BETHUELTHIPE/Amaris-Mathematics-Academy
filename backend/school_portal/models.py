@@ -409,3 +409,14 @@ class SectorPricing(models.Model):
 
 # Register separately maintained report models under the school_portal app label.
 from .reports_models import ReportNotificationLog, ReportRun  # noqa: E402,F401
+
+
+class SchoolCourseGrant(models.Model):
+    """Courses explicitly included in a paid school seat, independent of retail enrolments."""
+
+    course = models.OneToOneField("content.Course", on_delete=models.CASCADE, related_name="school_grant")
+    enabled = models.BooleanField(default=False, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.course.title
