@@ -2,9 +2,10 @@ from django.contrib import admin
 from django import forms
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
+from django.db import transaction
 from django.urls import path, reverse
 from django.utils.html import format_html
-from .models import MarketingPermission, RegistrationReport
+from .models import MarketingPermission, RegistrationReport, SalesFollowUp
 from .reports import workbook, MIME, digest_contact
 
 class PrivateAdmin(admin.ModelAdmin):
@@ -63,3 +64,20 @@ class RegistrationReportAdmin(PrivateAdmin):
         response["Content-Disposition"]=f'attachment; filename="Amaris_{row.kind}_{row.period_end}.xlsx"'
         response["Cache-Control"]="private, no-store"
         return response
+
+
+@admin.register(SalesFollowUp)
+class SalesFollowUpAdmin(PrivateAdmin):
+    list_display=("account_id","channel","outcome","recorded_at")
+    list_filter=("channel","outcome")
+    readonly_fields=("recorded_by","recorded_at")
+    def has_add_permission(self,request): return self.has_module_permission(request)
+    @transaction.atomic
+    def save_model(self,request,obj,form,change):
+        if change: raise PermissionDenied
+        obj.recorded_by=request.user
+        super().save_model(request,obj,form,change)
+        if obj.outcome=="do_not_contact":
+            for channel in ("email","phone"):
+                MarketingPermission.objects.create(account_id=obj.account_id,channel=channel,granted=False,
+                    evidence_reference="Follow-up opt-out record "+str(obj.pk),recorded_by=request.user)
