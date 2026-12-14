@@ -259,6 +259,6 @@ class MathTutorTests(APITestCase):
         self.sign_in(self.student)
         with patch("content.math_tutor_views.caches") as caches:
             caches.__getitem__.return_value.add.side_effect = ConnectionError()
-            result = self.client.post(self.solve, {"question":"2x=8", "grade":"grade-12", "topic":"Algebra"}, format="json", secure=True)
+            result = self.client.post(self.solve, {"question":"2x=8", "grade":"grade-12", "topic":"Algebra", "reference_subject":"mathematics"}, format="json", secure=True)
         self.assertEqual(result.status_code, 503)
         provider.assert_not_called()
