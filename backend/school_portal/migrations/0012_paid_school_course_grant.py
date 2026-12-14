@@ -24,7 +24,8 @@ def protect_course_grants(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("content", "0008_announcement_media"),
+        # Course already exists here; unrelated CMS migration names vary by staging build.
+        ("content", "0001_initial"),
         ("school_portal", "0011_weekly_reports"),
     ]
 
