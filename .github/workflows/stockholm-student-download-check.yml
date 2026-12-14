@@ -52,3 +52,5 @@ jobs:
           aws ecr get-login-password | docker login --username AWS --password-stdin "$repo"
           docker pull "$image"
           docker run --rm --entrypoint /bin/sh -v "$GITHUB_WORKSPACE:/probe:ro"             -e AWS_REGION -e AWS_DEFAULT_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN             -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=synthetic-student-download-no-secret             -e DATABASE_URL=sqlite:////tmp/amaris-download-isolated.sqlite3             -e SUPABASE_DATABASE_REQUIRED=false -e SCHOOLS_PORTAL_ENABLED=false -e AMARIS_OTEL_ENABLED=false             -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend             "$image" -ec 'python manage.py migrate --noinput --verbosity 0; python manage.py shell -c "import runpy; runpy.run_path(\"/probe/scripts/release/stockholm_student_download_probe.py\", run_name=\"__main__\")"'
+
+# Rerun the exact staged image with the corrected synthetic category field.

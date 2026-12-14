@@ -61,7 +61,7 @@ def main():
             refs.setdefault("number_patterns",row)
     assert "textbook" in refs,"No bounded staged textbook PDF found in the reviewed teaching prefixes"
 
-    category=CourseCategory.objects.create(title="Download QA",slug="download-qa-only")
+    category=CourseCategory.objects.create(name="Download QA",slug="download-qa-only")
     course=Course.objects.create(category=category,title="Synthetic Mathematics",slug="qa-student-download",
                                  short_description="QA only",description="QA only",curriculum="CAPS",
                                  academic_level="Grade 12",price="250.00",status=Course.Status.PUBLISHED)
