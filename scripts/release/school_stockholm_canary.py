@@ -77,10 +77,9 @@ import threading
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from celery import Celery
 from celery.contrib.testing.worker import start_worker
-from django.db import connections
 from redis import Redis
-from amaris_cms.celery import app
 
 phase = "configuration"
 try:
@@ -92,12 +91,6 @@ try:
     assert certificate.startswith("-----BEGIN CERTIFICATE-----")
     queue = "school_uploads_canary_" + uuid.uuid4().hex
     seen = threading.Event()
-
-    @app.task(name="school_pilot_canary.queue_check", ignore_result=True, queue=queue)
-    def received(token):
-        if token == queue:
-            seen.set()
-        connections.close_all()
 
     with tempfile.TemporaryDirectory(prefix="school-valkey-") as directory:
         path = Path(directory) / "ca.pem"
@@ -115,16 +108,43 @@ try:
         phase = "redis_auth"
         with Redis.from_url(address, socket_connect_timeout=6, socket_timeout=6, ssl_check_hostname=True) as client:
             assert client.ping()
-        phase = "celery"
-        app.conf.broker_url = address
-        app.conf.result_backend = None
-        app.conf.broker_connection_timeout = 6
-        app.conf.broker_transport_options = {
-            "socket_connect_timeout": 6, "socket_timeout": 6,
-        }
-        with start_worker(app, perform_ping_check=False, pool="solo", queues=[queue], loglevel="ERROR", shutdown_timeout=12):
+        phase = "kombu_connection"
+        # This is a dedicated probe, not the application singleton. Its connection
+        # must be assigned before Celery builds producer or worker pools.
+        for key in ("CELERY_BROKER_URL", "CELERY_BROKER_READ_URL", "CELERY_BROKER_WRITE_URL", "CELERY_RESULT_BACKEND"):
+            os.environ.pop(key, None)
+        probe = Celery("school_broker_probe", broker=address, set_as_current=False, fixups=[])
+        probe.conf.update(
+            broker_read_url=address,
+            broker_write_url=address,
+            result_backend=None,
+            broker_connection_timeout=6,
+            broker_connection_retry_on_startup=False,
+            broker_connection_retry=False,
+            broker_transport_options={"socket_connect_timeout": 6, "socket_timeout": 6},
+            broker_use_ssl={"ssl_cert_reqs": ssl.CERT_REQUIRED, "ssl_ca_certs": str(path), "ssl_check_hostname": True},
+            worker_enable_remote_control=False,
+            worker_send_task_events=False,
+            task_send_sent_event=False,
+            task_default_queue=queue,
+        )
+        with probe.connection_for_read() as connection:
+            connection.ensure_connection(max_retries=0)
+        with probe.connection_for_write() as connection:
+            connection.ensure_connection(max_retries=0)
+
+        @probe.task(name="school_pilot_canary.queue_check", ignore_result=True, queue=queue, shared=False)
+        def received(token):
+            if token == queue:
+                seen.set()
+
+        phase = "celery_start"
+        with start_worker(probe, perform_ping_check=False, pool="solo", queues=[queue], loglevel="ERROR", shutdown_timeout=12):
+            phase = "celery_publish"
             received.apply_async(args=[queue], queue=queue, retry=False, expires=20)
+            phase = "celery_receive"
             assert seen.wait(20), "canary message not delivered"
+        probe.close()
 except Exception as exc:
     # Do not emit a connection exception that could contain a broker URL.
     types = [type(exc).__name__]
