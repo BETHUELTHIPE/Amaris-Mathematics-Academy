@@ -77,6 +77,37 @@ def preflight():
         require(head.get("ChecksumSHA256")==__import__("base64").b64encode(bytes.fromhex(book["sha256"])).decode(),"Textbook checksum mismatch")
         require(head.get("ServerSideEncryption") in ("AES256","aws:kms","aws:kms:dsse"),"Textbook encryption missing")
     require(len(BOOKS)==80 and len(seen)>=28,"Student textbook catalogue changed")
+    org_diagnostics=[]
+    try:
+        org=boto3.client("organizations",region_name=REGION)
+        targets=[ACCOUNT]
+        try:
+            parents=org.list_parents(ChildId=ACCOUNT)["Parents"]
+            targets.extend(p["Id"] for p in parents)
+            for parent in parents:
+                try: targets.extend(x["Id"] for x in org.list_parents(ChildId=parent["Id"])["Parents"])
+                except ClientError: pass
+        except ClientError as exc:
+            org_diagnostics.append({"parent_lookup":exc.response["Error"]["Code"]})
+        for target in dict.fromkeys(targets):
+            try:
+                policies=org.list_policies_for_target(TargetId=target,Filter="SERVICE_CONTROL_POLICY")["Policies"]
+                for policy in policies:
+                    detail=org.describe_policy(PolicyId=policy["Id"])["Policy"]["Content"]
+                    if isinstance(detail,str): detail=json.loads(detail)
+                    for statement in detail.get("Statement",[]):
+                        actions=statement.get("Action",[])
+                        actions=[actions] if isinstance(actions,str) else actions
+                        resources=statement.get("Resource",[])
+                        resources=[resources] if isinstance(resources,str) else resources
+                        org_diagnostics.append({"target":target,"policy":policy["Name"],"policy_id":policy["Id"],
+                            "sid":statement.get("Sid"),"effect":statement.get("Effect"),
+                            "actions":actions,"resources":resources,"conditions":statement.get("Condition",{})})
+            except ClientError as exc:
+                org_diagnostics.append({"target":target,"lookup":exc.response["Error"]["Code"]})
+    except Exception as exc:
+        org_diagnostics.append({"organizations_api":type(exc).__name__})
+    print("ORGANIZATION_S3_POLICY_DIAGNOSTIC:",json.dumps(org_diagnostics,default=str),flush=True)
     role_name=td["taskRoleArn"].rsplit("/",1)[-1]
     cfn=boto3.client("cloudformation",region_name=REGION)
     stack_name="amaris-staging-course-media"
