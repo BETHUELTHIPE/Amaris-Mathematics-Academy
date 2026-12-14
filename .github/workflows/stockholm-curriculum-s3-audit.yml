@@ -43,5 +43,5 @@ jobs:
         run: |
           set -euo pipefail
           git diff-tree --root --no-commit-id --name-only -r "$APPROVED_HEAD" | grep -Fx '.github/workflows/stockholm-curriculum-s3-audit.yml'
-          python -m pip install boto3==1.40.43
+          python -m pip install boto3==1.40.43 pypdf==6.1.1
           python scripts/release/stockholm_curriculum_s3_audit.py

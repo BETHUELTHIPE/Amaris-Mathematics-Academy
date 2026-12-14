@@ -1,5 +1,7 @@
 """Read-only academic storage audit, restricted to Stockholm staging objects."""
 import collections
+import io
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -7,6 +9,7 @@ from pathlib import PurePosixPath
 
 import boto3
 from botocore.exceptions import ClientError
+from pypdf import PdfReader
 
 REGION = "eu-north-1"
 ACCOUNT = "110156539003"
@@ -25,6 +28,10 @@ PREFIXES = (
     "marking-guidelines/", "caps/", "ncv/", "ieb/", "tvet/", "uploads/library/", "cms/library/",
     "public/library/", "public/curriculum/", "student-private/library/", "student_private/library/",
     "resource-assets/", "library_assets/", "student_library/", "student-resources/", "downloads/",
+    "academic/", "exam-preparation/", "exam_prep/", "my-exam-preparation/", "exam_preparations/",
+    "number-patterns/", "number_patterns/", "dbe/", "nsc/", "school-resources/", "library-content/",
+    "paid-content/", "private/curriculum/", "private/library/", "ai-tutor/curriculum/",
+    "knowledge_base/", "dbepastpapers/", "math-knowledge/", "public/education/",
 )
 ALLOWED_PERSONAL_WRAPPER = re.compile(r"^(?:student-private|uploads)/library/")
 ACADEMIC = re.compile(r"(?:math(?:ematics|ematical)?|grade[-_ /]*(?:[7-9]|1[0-2])\b|siyavula|nsc|caps|ncv|ieb|tvet)")
@@ -73,6 +80,48 @@ def classify(key):
     return None
 
 
+def safe_document(key):
+    name = key.casefold()
+    return ("@" not in name and not PERSONAL_PREFIX.search(ALLOWED_PERSONAL_WRAPPER.sub("library/", name))
+            and not re.search(r"(?:synthetic|fixture|canary|student[-_]?uploads?|profile)", name))
+
+
+def inspect_object(s3, bucket, key, size, candidate, allow_pdf_body):
+    if candidate is None and not allow_pdf_body:
+        return None, False
+    try:
+        # Signature verification is a small byte-range read. Only narrowly scoped
+        # academic PDFs too generic to classify are read for first-page signals.
+        if candidate is None and allow_pdf_body and 8 <= size <= 5 * 1024 * 1024:
+            blob = s3.get_object(Bucket=bucket, Key=key, ExpectedBucketOwner=ACCOUNT)
+            with blob["Body"] as stream:
+                raw = stream.read(5 * 1024 * 1024 + 1)
+            if len(raw) != size or not raw.startswith(b"%PDF-"):
+                return None, False
+            reader = PdfReader(io.BytesIO(raw), strict=False)
+            if reader.is_encrypted:
+                return None, False
+            pages = [reader.pages[i].extract_text() or "" for i in range(min(2, len(reader.pages)))]
+            body = re.sub(r"\s+", " ", " ".join(pages)).casefold()
+            if re.search(r"mathematics|mathematical literacy|wiskunde",body):
+                if re.search(r"marking guidelines|marking memorandum|nasienriglyne",body):
+                    return "memos", True
+                if re.search(r"national senior certificate|nasionale senior sertifikaat|school certificate",body):
+                    if re.search(r"question paper|examination|vraestel|mathematics p[12]|wiskunde v[12]",body):
+                        return "previous_papers", True
+            return None, True
+        if candidate is None:
+            return None, False
+        blob=s3.get_object(Bucket=bucket,Key=key,Range="bytes=0-1023",ExpectedBucketOwner=ACCOUNT)
+        with blob["Body"] as stream:
+            raw=stream.read(1024)
+        expected=b"PK" if key.casefold().endswith(".epub") else b"%PDF-"
+        return (candidate, True) if raw.startswith(expected) else (None, False)
+    except Exception:
+        # Suppress content, object paths, and parser errors from shared CI logs.
+        return None, False
+
+
 def main():
     assert os.environ.get("AWS_REGION")==REGION
     assert boto3.client("sts",region_name=REGION).get_caller_identity()["Account"]==ACCOUNT
@@ -83,12 +132,22 @@ def main():
     total=collections.Counter()
     media=collections.Counter()
     year_counts=collections.defaultdict(collections.Counter)
+    top_academic=re.compile(r'textbook|curricul|academ|librar|knowledge|exam|paper|memo|marking|siyavula|number.pattern|nsc|caps|ncv|tvet|ieb|dbe',re.I)
+    safe_direct=tuple(p for p in PREFIXES if top_academic.search(p))
     prefixes_checked=0
     blocked=[]
     unclassified=0
     for bucket in sorted(found):
         keys=set()
-        scoped_prefixes=("",) if DEDICATED_RE.search(bucket) else PREFIXES
+        discovered = ()
+        try:
+            root = s3.list_objects_v2(Bucket=bucket, Delimiter="/", MaxKeys=250, ExpectedBucketOwner=ACCOUNT)
+            discovered = tuple(o["Prefix"] for o in root.get("CommonPrefixes", []) if top_academic.search(o["Prefix"])
+                               and safe_document(o["Prefix"]))
+        except ClientError:
+            pass
+        scoped_prefixes=("",) if DEDICATED_RE.search(bucket) else tuple(set(PREFIXES) | set(discovered))
+        pending=[]
         rows=collections.Counter()
         for prefix in scoped_prefixes:
             try:
@@ -104,29 +163,30 @@ def main():
                             continue
                         if ACADEMIC_META.fullmatch(PurePosixPath(key).name.casefold()):
                             rows["catalogue_metadata"]+=1
-                        category=classify(key)
-                        if not category:
-                            if PurePosixPath(key).suffix.casefold() in SUFFIXES:
-                                unclassified+=1
+                        if PurePosixPath(key).suffix.casefold() not in SUFFIXES or not safe_document(key):
                             continue
-                        rows[category]+=1
-                        total[category]+=1
-                        match=re.search(r"\b(20(?:1[5-9]|2[0-5]))\b",key)
-                        if match:
-                            year_counts[category][match.group(1)]+=1
-                        if media[category]<3:
-                            try:
-                                blob=s3.get_object(Bucket=bucket,Key=key,Range="bytes=0-1023",ExpectedBucketOwner=ACCOUNT)
-                                with blob["Body"] as contents:
-                                    start=contents.read(1024)
-                                expected=b"PK" if key.casefold().endswith(".epub") else b"%PDF-"
-                                if start.startswith(expected):
-                                    media[category]+=1
-                            except ClientError as exc:
-                                print("CURRICULUM_SAMPLE_READ_UNAVAILABLE",category,code(exc),flush=True)
+                        candidate=classify(key)
+                        safe_pdf_read=(key.casefold().endswith(".pdf") and
+                                       any(key.casefold().startswith(p) for p in (*safe_direct,*discovered)))
+                        pending.append((key,obj["Size"],candidate,safe_pdf_read))
                 prefixes_checked+=1
             except ClientError as exc:
                 blocked.append((bucket,prefix,code(exc)))
+        # Keep the sample bounded for repository runner capacity and data minimization.
+        assert len(pending)<=1500, "Stop: the staging scope exceeded the bounded inspection budget"
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            checks=pool.map(lambda row: inspect_object(s3,bucket,*row),pending)
+            for (key,_size,original_category,_safe), (category,signature) in zip(pending,checks):
+                if category is None:
+                    unclassified+=1
+                    continue
+                rows[category]+=1
+                total[category]+=1
+                if signature:
+                    media[category]+=1
+                match=re.search(r"(?<!\d)(20(?:1[5-9]|2[0-5]))(?!\d)",key)
+                if match:
+                    year_counts[category][match.group(1)]+=1
         print("CURRICULUM_BUCKET_COUNTS",bucket,json.dumps(dict(rows),sort_keys=True),flush=True)
     print("CURRICULUM_OBJECT_COUNTS",json.dumps({k:total[k] for k in ("textbooks","previous_papers","memos")}),flush=True)
     print("CURRICULUM_BINARY_SAMPLES",json.dumps(dict(media),sort_keys=True),flush=True)
