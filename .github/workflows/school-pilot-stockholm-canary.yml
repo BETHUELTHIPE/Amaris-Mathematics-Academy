@@ -18,7 +18,7 @@ jobs:
     env:
       AWS_REGION: eu-north-1
       AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
-      CANDIDATE_DIGEST: sha256:847032e54f5c3d01d39aa5563f5fbb19214c53de57ec8eb04cfebc93c00bc5db
+      CANDIDATE_DIGEST: sha256:e1ec48a5f1b7b9e25d05ff8452d1b575bc26bedb1eab5365d11f02ec4f4246f4
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -52,7 +52,7 @@ jobs:
           test "$AWS_REGION" = eu-north-1
           stack=amaris-staging-school-pilot-storage
           aws cloudformation wait stack-create-complete --stack-name "$stack"
-      - name: Check CSV and XLSX through the real private S3 backend
+      - name: Confirm the corrected worker image, S3 encryption and existing CloudWatch route
         run: |
           set -euo pipefail
           python -m py_compile scripts/release/school_stockholm_canary.py
