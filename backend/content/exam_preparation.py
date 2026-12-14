@@ -18,7 +18,7 @@ SITTINGS = ("november", "oct-nov", "may-june", "may", "june", "feb-march",
             "supplementary", "february", "march", "april", "other")
 DIRECTORY = json.loads(Path(__file__).with_name("exam_preparation_catalog.json").read_text())["scopes"]
 AUTHORITY = {"caps": "DBE", "ieb": "IEB", "ncv": "DHET"}
-QUESTION = re.compile(r"[1-9][0-9]?(?:\\.[0-9]{1,2}){0,4}(?:\\([a-zivx]{1,5}\\))?")
+QUESTION = re.compile(r"[1-9][0-9]?(?:\.[0-9]{1,2}){0,4}(?:\([a-zivx]{1,5}\))?")
 PAGE_SIZE = 10
 
 
