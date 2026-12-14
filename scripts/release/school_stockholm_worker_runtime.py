@@ -79,6 +79,7 @@ def check_live_upload(app):
     assert grade is not None
     school = user = job = None
     try:
+        print("SCHOOL_SMOKE_STEP_FIXTURE", flush=True)
         with transaction.atomic():
             user = get_user_model().objects.create_user(username=tag, email=email)
             user.set_unusable_password()
@@ -96,6 +97,7 @@ def check_live_upload(app):
         buffer = io.BytesIO()
         workbook.save(buffer)
         original = buffer.getvalue()
+        print("SCHOOL_SMOKE_STEP_INTAKE", flush=True)
         job = intake(school=school, uploader=user, file=SimpleUploadedFile("synthetic.xlsx", original), consent=True)
         assert job.status == UploadJob.Status.PREVIEW and job.total_rows == 1 and job.converted_key
         assert job.sha256 == hashlib.sha256(original).hexdigest()
@@ -104,6 +106,7 @@ def check_live_upload(app):
             with upload_storage().open(key, "rb") as file:
                 assert hashlib.sha256(file.read()).hexdigest() == digest
         assert not LearnerEnrollment.objects.filter(upload=job).exists()
+        print("SCHOOL_SMOKE_STEP_DISPATCH", flush=True)
         confirm(job_id=job.pk, confirmer=user, dispatch=lambda key: process_learner_upload.apply_async(
             args=[key], queue="school_uploads", retry=False, expires=100,
         ))
@@ -112,6 +115,7 @@ def check_live_upload(app):
             if job.status in (UploadJob.Status.SUCCEEDED, UploadJob.Status.FAILED):
                 break
             time.sleep(3)
+        print("SCHOOL_SMOKE_STEP_" + job.status, flush=True)
         assert job.status == UploadJob.Status.SUCCEEDED and job.created_count == 1
         assert LearnerEnrollment.objects.filter(upload=job, school=school, grade=grade, learner_email="learner-" + email).count() == 1
         print("SCHOOL_REAL_WORKER_XLSX_UPLOAD_VERIFIED", flush=True)
@@ -121,6 +125,7 @@ def check_live_upload(app):
             if job.status in (UploadJob.Status.PROCESSING, UploadJob.Status.QUEUED):
                 print("SCHOOL_SYNTHETIC_JOB_STILL_PENDING_NOT_DELETED", flush=True)
         if school is not None and user is not None and (job is None or job.status not in (UploadJob.Status.PROCESSING, UploadJob.Status.QUEUED)):
+            print("SCHOOL_SMOKE_STEP_CLEANUP", flush=True)
             with transaction.atomic():
                 if job is not None:
                     LearnerEnrollment.objects.filter(upload=job, school=school, learner_email="learner-" + email).delete()
@@ -225,7 +230,13 @@ def main(mode):
                              "--concurrency=1", "--loglevel=WARNING", "--without-gossip",
                              "--without-mingle", "--hostname=school-uploads@%h"])
     except Exception as exc:
-        print(f"SCHOOL_RUNTIME_FAILED_{stage}_{type(exc).__name__}", flush=True)
+        cause = exc.__cause__ if exc.__cause__ is not None else exc
+        sqlstate = getattr(cause, "sqlstate", None) or "none"
+        import re
+        if not re.fullmatch(r"[0-9A-Z]{5}|none", sqlstate):
+            sqlstate = "none"
+        error = type(cause).__name__
+        print(f"SCHOOL_RUNTIME_FAILED_{stage}_{type(exc).__name__}_{sqlstate}_{error}", flush=True)
         raise SystemExit(7) from None
 
 if __name__ == "__main__":
