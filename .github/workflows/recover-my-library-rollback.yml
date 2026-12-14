@@ -1,0 +1,176 @@
+name: Restore and test the staging My Library rollback pair
+on:
+  push:
+    branches: [ops/my-library-ecs-staging-20261214]
+    paths: [.github/workflows/recover-my-library-rollback.yml]
+
+concurrency:
+  group: amaris-my-library-rollback-images
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-north-1
+  AWS_DEFAULT_REGION: eu-north-1
+  AWS_PAGER: ''
+  REGISTRY: 110156539003.dkr.ecr.eu-north-1.amazonaws.com
+  REPOSITORY: amaris-staging-frontend
+
+jobs:
+  restore:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [backend, frontend]
+    environment:
+      name: staging
+      deployment: false
+    env:
+      COMPONENT: ${{ matrix.component }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+          aws-region: eu-north-1
+      - name: Recover the exact image config from an existing staging ECS replica
+        run: |
+          set -euo pipefail
+          if ! command -v session-manager-plugin >/dev/null; then
+            curl -fsSL https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_arm64/session-manager-plugin.deb -o "$RUNNER_TEMP/session-manager-plugin.deb"
+            sudo dpkg -i "$RUNNER_TEMP/session-manager-plugin.deb"
+          fi
+          python -m pip install --quiet boto3==1.40.43
+          python deploy/my-library-stage/recover_backend.py --component "$COMPONENT"
+      - name: Test the recovered backend with disposable PostgreSQL
+        if: matrix.component == 'backend'
+        run: |
+          set -euo pipefail
+          docker network create rollback-qa
+          trap 'docker rm -f rollback-db >/dev/null 2>&1 || true; docker network rm rollback-qa >/dev/null 2>&1 || true' EXIT
+          docker run -d --name rollback-db --network rollback-qa -e POSTGRES_USER=rollback_qa -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine
+          for i in $(seq 1 30); do
+            if docker exec rollback-db pg_isready -U rollback_qa; then break; fi
+            sleep 2
+          done
+          docker exec rollback-db pg_isready -U rollback_qa
+          docker run --rm --network rollback-qa -e DATABASE_URL=postgresql://rollback_qa@rollback-db:5432/rollback_qa \
+            -e DJANGO_SECRET_KEY=disposable-runner-only -e DJANGO_DEBUG=true -e DJANGO_SECURE_SSL_REDIRECT=true \
+            --entrypoint python amaris-library-backend-base:recovered manage.py test student_support content.test_student_api --verbosity 2
+          docker run --rm --network none -e DJANGO_DEBUG=true --entrypoint python \
+            amaris-library-backend-base:recovered manage.py check
+      - name: Smoke-test sign-in and the protected Library routes on the recovered frontend
+        if: matrix.component == 'frontend'
+        run: |
+          set -euo pipefail
+          docker run -d --name rollback-web -p 127.0.0.1:3400:3000 amaris-library-frontend-base:recovered
+          trap 'docker rm -f rollback-web >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://127.0.0.1:3400/login; then break; fi
+            sleep 2
+          done
+          python - <<'PY'
+          import re
+          from urllib.error import HTTPError
+          from urllib.request import HTTPRedirectHandler, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          client = build_opener(NoRedirect())
+          base = "http://127.0.0.1:3400"
+          for path, expected in (
+              ("/login", (200,)),
+              ("/api/student-support", (401,)),
+              ("/dashboard/library", (200, 302, 303, 307, 308)),
+          ):
+              try:
+                  response = client.open(base + path, timeout=8)
+              except HTTPError as error:
+                  response = error
+              with response:
+                  assert response.status in expected, (path, response.status)
+                  if path == "/dashboard/library":
+                      if response.status == 200:
+                          page = response.read(1024 * 1024).decode(errors="replace")
+                          assert re.search(r"(?:NEXT_REDIRECT|http-equiv=.refresh.).{0,150}/login", page, re.I)
+                      else:
+                          assert "/login" in response.headers["Location"]
+          print("Cached rollback frontend sign-in and Library access checks passed")
+          PY
+      - name: Scan the exact recovered image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-library-${{ matrix.component }}-base:recovered
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Publish only the tested rollback image to private staging ECR
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          case "$COMPONENT" in
+            backend) expected="$LIBRARY_RECOVERED_BACKEND_ID" ;;
+            frontend) expected="$LIBRARY_RECOVERED_FRONTEND_ID" ;;
+            *) exit 1 ;;
+          esac
+          local_image="amaris-library-$COMPONENT-base:recovered"
+          test "$(docker image inspect --format '{{.Id}} {{.Architecture}}' "$local_image")" = "$expected arm64"
+          tag="my-library-rollback-$COMPONENT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          docker tag "$local_image" "$REGISTRY/$REPOSITORY:$tag"
+          docker push "$REGISTRY/$REPOSITORY:$tag"
+          aws ecr batch-get-image --repository-name "$REPOSITORY" --image-ids imageTag="$tag" > "$RUNNER_TEMP/rollback-ecr.json"
+          digest=$(jq -er '.images[0].imageId.imageDigest' "$RUNNER_TEMP/rollback-ecr.json")
+          config=$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$RUNNER_TEMP/rollback-ecr.json")
+          test "$config" = "$expected"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "VERIFIED_ROLLBACK_IMAGE $COMPONENT $tag $digest $config"
+
+  pull-check:
+    needs: restore
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+          aws-region: eu-north-1
+      - name: Pull both verified rollback images by digest in a new runner
+        run: |
+          set -euo pipefail
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          for component in frontend backend; do
+            tag="my-library-rollback-$component-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            aws ecr batch-get-image --repository-name "$REPOSITORY" --image-ids imageTag="$tag" > "$RUNNER_TEMP/rollback-ecr.json"
+            digest=$(jq -er '.images[0].imageId.imageDigest' "$RUNNER_TEMP/rollback-ecr.json")
+            config=$(jq -er '.images[0].imageManifest | fromjson | .config.digest' "$RUNNER_TEMP/rollback-ecr.json")
+            image="$REGISTRY/$REPOSITORY@$digest"
+            docker pull "$image"
+            test "$(docker image inspect --format '{{.Id}} {{.Architecture}}' "$image")" = "$config arm64"
+            echo "ROLLBACK_IMAGE_PULLED $component $digest $config"
+          done
