@@ -9,9 +9,10 @@ from index_curriculum_epubs import candidates, extract, safe_path, split_text
 class CurriculumIndexTests(unittest.TestCase):
     def test_only_reviewed_open_epubs_and_exact_scopes(self):
         rows = candidates()
-        self.assertEqual(len(rows), 16)
+        self.assertEqual(len(rows), 28)
+        self.assertEqual(sum(row["curriculum"] == "ncv" for row in rows), 12)
         self.assertEqual(sum(row["curriculum"] == "ieb" for row in rows), 8)
-        self.assertEqual(len({row["object_key"] for row in rows}), 16)
+        self.assertEqual(len({row["object_key"] for row in rows}), 28)
         for row in rows:
             self.assertEqual(row["license"], "CC-BY-3.0")
             self.assertEqual(row["format"], "epub")
