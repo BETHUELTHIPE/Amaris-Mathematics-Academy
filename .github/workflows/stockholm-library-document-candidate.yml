@@ -1,0 +1,59 @@
+name: Verify Library candidate against private Stockholm S3
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stockholm-library-document-candidate.yml
+permissions:
+  contents: read
+jobs:
+  readonly-storage:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 610 && github.head_ref == 'feat/student-library-document-access-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Test authenticated view and download using real private textbook bytes
+        run: |
+          set -euo pipefail
+          git diff-tree --root --no-commit-id --name-only -r HEAD | grep -Fx .github/workflows/stockholm-library-document-candidate.yml
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          test "$AWS_REGION" = eu-north-1
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          image="$registry/amaris-staging-frontend@sha256:8c6327f29b7472f8401708fafcb2da900cf911a20d85138428fc0e36e39a3af7"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker pull "$image"
+          workdir="$(docker image inspect --format '{{.Config.WorkingDir}}' "$image")"
+          [[ "$workdir" =~ ^/[a-zA-Z0-9_./-]+$ ]]
+          docker run --rm --entrypoint /bin/sh -v "$GITHUB_WORKSPACE:/probe:ro" \
+            -v "$GITHUB_WORKSPACE/backend/content/library_views.py:${workdir%/}/content/library_views.py:ro" \
+            -e AWS_REGION -e AWS_DEFAULT_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+            -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1 -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=synthetic-download-not-a-secret \
+            -e DATABASE_URL=sqlite:////tmp/amaris-download-isolated.sqlite3 -e SUPABASE_DATABASE_REQUIRED=false \
+            -e SCHOOLS_PORTAL_ENABLED=false -e AMARIS_OTEL_ENABLED=false -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend \
+            "$image" -ec 'cmp /probe/backend/content/library_views.py content/library_views.py; python manage.py migrate --noinput --verbosity 0; python manage.py shell -c "import runpy; runpy.run_path(\"/probe/scripts/release/stockholm-library-document-candidate.py\", run_name=\"__main__\")"'
