@@ -67,6 +67,57 @@ print("STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED", flush=True)
 """
 
 
+BROKER_CHECK = r"""
+import base64
+import os
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from celery.contrib.testing.worker import start_worker
+from django.db import connections
+from amaris_cms.celery import app
+
+try:
+    broker = urlsplit(os.environ["AMARIS_SHARED_CELERY_BROKER_URL"])
+    assert broker.scheme == "rediss" and broker.path == "/14" and broker.hostname and broker.password
+    certificate = os.environ["AMARIS_SHARED_VALKEY_CA"].strip()
+    if not certificate.startswith("-----BEGIN CERTIFICATE-----"):
+        certificate = base64.b64decode(certificate, validate=True).decode("ascii")
+    assert certificate.startswith("-----BEGIN CERTIFICATE-----")
+    queue = "school_uploads_canary_" + uuid.uuid4().hex
+    seen = threading.Event()
+
+    @app.task(name="school_pilot_canary.queue_check", ignore_result=True, queue=queue)
+    def received(token):
+        if token == queue:
+            seen.set()
+        connections.close_all()
+
+    with tempfile.TemporaryDirectory(prefix="school-valkey-") as directory:
+        path = Path(directory) / "ca.pem"
+        path.write_text(certificate)
+        path.chmod(0o600)
+        params = dict(parse_qsl(broker.query))
+        params.update(ssl_ca_certs=str(path), ssl_cert_reqs="required")
+        app.conf.broker_url = urlunsplit(broker._replace(query=urlencode(params)))
+        app.conf.result_backend = None
+        app.conf.broker_connection_timeout = 6
+        app.conf.broker_transport_options = {
+            "socket_connect_timeout": 6, "socket_timeout": 6,
+        }
+        with start_worker(app, perform_ping_check=False, pool="solo", queues=[queue], loglevel="ERROR", shutdown_timeout=12):
+            received.apply_async(args=[queue], queue=queue, retry=False, expires=20)
+            assert seen.wait(20), "canary message not delivered"
+except Exception as exc:
+    # Do not emit a connection exception that could contain a broker URL.
+    print("STOCKHOLM_SCHOOL_WORKER_FAILED_" + type(exc).__name__, flush=True)
+    raise SystemExit(7) from None
+print("STOCKHOLM_SCHOOL_WORKER_BROKER_VERIFIED", flush=True)
+"""
+
+
 def aws(*args, payload=None):
     command = ["aws", "--region", REGION, "--no-cli-pager", *args, "--output", "json"]
     if payload is not None:
@@ -101,6 +152,19 @@ def main():
     assert "staging" in log_group and "production" not in log_group
     log_prefix = logging["options"]["awslogs-stream-prefix"]
     assert log_prefix and "/" not in log_prefix
+    broker_mode = os.getenv("SCHOOL_CANARY_MODE") == "broker"
+    marker = "STOCKHOLM_SCHOOL_WORKER_BROKER_VERIFIED" if broker_mode else "STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED"
+    injected = []
+    if broker_mode:
+        wanted = {"AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
+        injected = [s for s in backend.get("secrets", []) if s["name"] in wanted]
+        assert {s["name"] for s in injected} == wanted
+        assert all(
+            s["valueFrom"].startswith((f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/", f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:"))
+            and "staging" in s["valueFrom"].lower()
+            and "production" not in s["valueFrom"].lower()
+            for s in injected
+        ), "Only explicitly staged broker references may be injected"
     revision = aws("ecs", "register-task-definition", payload={
         "family": FAMILY,
         "taskRoleArn": ROLE,
@@ -115,7 +179,8 @@ def main():
             "memory": 768,
             "essential": True,
             "entryPoint": ["python"],
-            "command": ["manage.py", "shell", "-c", CHECK],
+            "command": ["manage.py", "shell", "-c", BROKER_CHECK if broker_mode else CHECK],
+            "secrets": injected,
             "environment": [
                 {"name": name, "value": value} for name, value in {
                     "DJANGO_DEBUG": "true",
@@ -171,14 +236,14 @@ def main():
                 except subprocess.CalledProcessError:
                     time.sleep(5)
                     continue
-                if any(e["message"] == "STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED" for e in log["events"]):
-                    print("STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED")
+                if any(e["message"] == marker for e in log["events"]):
+                    print(marker)
                     return
                 time.sleep(5)
             raise SystemExit("Canary exited successfully; verification marker could not be read")
         time.sleep(8)
     aws("ecs", "stop-task", "--cluster", CLUSTER, "--task", task, "--reason", "School S3 canary exceeded time limit")
-    raise SystemExit("School S3 canary timed out; stopped this task only")
+    raise SystemExit("School canary timed out; stopped this task only")
 
 
 if __name__ == "__main__":
