@@ -27,6 +27,10 @@ PASSWORD = "School-setup-synthetic-xyz-7481!"
     SCHOOLS_PORTAL_ORIGIN="https://mail-fixture.example.test",
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    },
     SESSION_COOKIE_SECURE=False,
     CSRF_COOKIE_SECURE=False,
     SECURE_SSL_REDIRECT=False,
@@ -85,7 +89,9 @@ class LearnerBrowserTest(StaticLiveServerTestCase):
                 page.locator("#id_password").fill(PASSWORD)
                 page.locator("#id_repeat_password").fill(PASSWORD)
                 page.locator("#id_accept_terms").check()
-                page.get_by_role("button", name="Set password").click()
+                with page.expect_response(lambda response: response.request.method == "POST") as sent:
+                    page.get_by_role("button", name="Set password").click()
+                self.assertEqual(sent.value.status, 200, page.locator("h1").first.inner_text())
                 expect(page.get_by_role("heading", name="Password set")).to_be_visible()
             finally:
                 browser.close()

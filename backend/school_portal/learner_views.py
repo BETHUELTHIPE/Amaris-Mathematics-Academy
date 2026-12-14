@@ -44,7 +44,7 @@ class LearnerSignInForm(forms.Form):
 def _private(request, template, **context):
     response = render(request, f"school_portal/{template}.html", context)
     add_never_cache_headers(response)
-    response["Referrer-Policy"] = "no-referrer"
+    response["Referrer-Policy"] = "same-origin"
     response["X-Robots-Tag"] = "noindex, nofollow"
     return response
 

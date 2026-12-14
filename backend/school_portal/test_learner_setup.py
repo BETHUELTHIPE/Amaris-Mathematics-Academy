@@ -97,7 +97,7 @@ class LearnerSetupTests(TestCase):
         self.assertEqual(mail.outbox[0].to, ["a@example.test"])
         get = self.browser.get(url.path, secure=True)
         self.assertEqual(get.status_code, 200)
-        self.assertEqual(get["Referrer-Policy"], "no-referrer")
+        self.assertEqual(get["Referrer-Policy"], "same-origin")
         self.assertIn("no-store", get["Cache-Control"])
         self.assertNotContains(get, url.fragment)
         invite.refresh_from_db()

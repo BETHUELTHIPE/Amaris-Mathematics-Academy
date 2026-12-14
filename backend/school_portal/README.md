@@ -113,3 +113,10 @@
 | `SCHOOLS_PAYFAST_SANDBOX_MERCHANT_ID`, `…_MERCHANT_KEY`, `…_PASSPHRASE` | Sandbox secrets from managed environment only. |
 | `SCHOOLS_PAYFAST_SANDBOX_SOURCES`, `SCHOOLS_PAYFAST_TRUSTED_PROXIES` | Verified CIDRs as comma-separated values; empty is fail-closed for ITNs. |
 | Existing `DATABASE_URL`, `DJANGO_SECRET_KEY`, `CELERY_BROKER_URL` and Django email environment | Use staging-only values and restricted runtime roles. |
+
+For the disposable Chromium test, install the stated Playwright test dependency
+(`playwright==1.56.0`) and a working Chromium binary, then run
+`RUN_SCHOOL_BROWSER_QA=1 SCHOOL_BROWSER_PATH=/path/to/chromium python manage.py test school_portal.test_learner_browser`
+from the backend folder. This never calls an external mail or payment provider.
+Keep click-tracking URL rewriting disabled on learner setup email. The setup page uses
+same-origin referrers for Django CSRF; the fragment remains absent from every HTTP request.
