@@ -1,0 +1,88 @@
+name: Read-only ECS staging school pilot preflight
+on:
+  pull_request:
+    paths:
+      - .github/workflows/school-pilot-staging-preflight.yml
+permissions:
+  contents: read
+jobs:
+  staging-readiness:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - run: python -m pip install boto3==1.40.43
+      - name: Read staging placement capacity, storage and worker configuration only
+        run: |
+          python - <<'PY'
+          import re
+          import boto3
+          from botocore.exceptions import ClientError
+          region, account = 'eu-north-1', '110156539003'
+          cluster, web = 'amaris-ecs-staging', 'amaris-web-staging-stateless'
+          assert boto3.client('sts').get_caller_identity()['Account']==account
+          e=boto3.client('ecs',region_name=region)
+          services=e.list_services(cluster=cluster)['serviceArns']
+          svc,=e.describe_services(cluster=cluster,services=[web])['services']
+          assert svc['serviceName']==web and svc['status']=='ACTIVE'
+          definition=e.describe_task_definition(taskDefinition=svc['taskDefinition'])['taskDefinition']
+          back,=[c for c in definition['containerDefinitions'] if c['name']=='backend']
+          print('STAGING_WEB_HEALTH',svc['runningCount'],svc['desiredCount'],svc['pendingCount'], definition['family'],definition['revision'])
+          print('STAGING_WEB_NETWORK',definition['networkMode'],svc.get('deploymentController',{}).get('type'))
+          print('STAGING_BACKEND_IMAGE_DIGEST',back['image'].split('@')[-1] if '@' in back['image'] else 'unpinned')
+          ids=e.list_container_instances(cluster=cluster,status='ACTIVE')['containerInstanceArns']
+          nodes=e.describe_container_instances(cluster=cluster,containerInstances=ids)['containerInstances'] if ids else []
+          stage_memory=0;stage_cpu=0
+          for node in nodes:
+              if node['agentConnected']:
+                  rem={r['name']:r.get('integerValue',0) for r in node['remainingResources']}
+                  stage_memory=max(stage_memory,rem.get('MEMORY',0));stage_cpu=max(stage_cpu,rem.get('CPU',0))
+          print('STAGING_CONNECTED_HOSTS',sum(bool(n['agentConnected']) for n in nodes))
+          print('STAGING_MAX_REMAINING_COMPUTE',stage_memory,stage_cpu)
+          print('STAGING_WEB_CONTAINER_BOUNDS',[(c['name'],c.get('memory'),c.get('memoryReservation'),c.get('cpu')) for c in definition['containerDefinitions']])
+          flags={x['name'] for x in back.get('environment',[])+back.get('secrets',[]) if x['name'].startswith('SCHOOLS_')}
+          print('SCHOOL_ENV_FIELDS',','.join(sorted(flags)) or 'none directly configured')
+          worker_candidates=[x for x in services if re.search(r'(worker|celery|school)',x.split('/')[-1],re.I)]
+          worker=e.describe_services(cluster=cluster,services=worker_candidates)['services'] if worker_candidates else []
+          queue_verified=False
+          for w in worker:
+              task=e.describe_task_definition(taskDefinition=w['taskDefinition'])['taskDefinition']
+              queue_verified |= any(
+                  'school_uploads' in ' '.join(c.get('command',[])) and w['runningCount']>0 for c in task['containerDefinitions']
+              )
+          print('DEDICATED_SCHOOL_UPLOAD_WORKER',queue_verified)
+          fields={x['name']:x['value'] for x in back.get('environment',[]) if x['name']=='SCHOOLS_UPLOAD_BUCKET'}
+          bucket=fields.get('SCHOOLS_UPLOAD_BUCKET','amaris-admin-uploads')
+          s=boto3.client('s3',region_name='af-south-1')
+          try:
+              loc=s.get_bucket_location(Bucket=bucket,ExpectedBucketOwner=account).get('LocationConstraint')
+              print('PILOT_BUCKET_AUTHORIZED_AFRICAN_REGION',loc=='af-south-1')
+              pab=s.get_public_access_block(Bucket=bucket,ExpectedBucketOwner=account)['PublicAccessBlockConfiguration']
+              enc=s.get_bucket_encryption(Bucket=bucket,ExpectedBucketOwner=account)['ServerSideEncryptionConfiguration']['Rules']
+              v=s.get_bucket_versioning(Bucket=bucket,ExpectedBucketOwner=account).get('Status')
+              print('PILOT_BUCKET_GATES',all(pab.values()),any(x['ApplyServerSideEncryptionByDefault']['SSEAlgorithm']=='aws:kms' for x in enc),v=='Enabled')
+          except ClientError as error:
+              print('PILOT_BUCKET_NOT_VERIFIED',error.operation_name,error.response['Error']['Code'])
+          print('PRECHECK_READ_ONLY_NO_DEPLOY_OR_SCHOOL_DATA')
+          PY
