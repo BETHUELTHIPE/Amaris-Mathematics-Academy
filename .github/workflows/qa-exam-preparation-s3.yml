@@ -1,4 +1,4 @@
-name: Archive exam preparation registers and verified DBE May June question locators
+name: Archive exam source links 2015–2025 and verified May June question locators
 on:
   push:
     branches: [feat/ai-tutor-15-minute-topic-lessons-20261213]
