@@ -52,7 +52,7 @@ jobs:
           test "$AWS_REGION" = eu-north-1
           stack=amaris-staging-school-pilot-storage
           aws cloudformation wait stack-create-complete --stack-name "$stack"
-      - name: Start one existing-host worker after checking the staging schema and empty school queue
+      - name: Resume only the paused school staging service and verify its worker readiness marker
         env:
           SCHOOL_CANARY_MODE: worker
         run: |
