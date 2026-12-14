@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { getLibrary, type LibraryPage } from "@/lib/library-api";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
+import { OfficialLibrarySources } from "@/components/library/official-library-sources";
 import { LibraryShelf } from "@/components/library/library-shelf";
 
 export const dynamic = "force-dynamic";
@@ -33,9 +34,10 @@ async function StudentLibraryContent({ query }: { query: LibraryQuery }) {
 export default async function StudentLibraryPage({ searchParams }: { searchParams: Promise<LibraryQuery> }) {
   await requireVerifiedStudent("/dashboard/library");
   const query = await searchParams;
-  return <StudentDashboardShell active="library" title="Library" description="Find textbooks, worksheets and study notes shared by your tutors and the academy.">
+  return <StudentDashboardShell active="library" title="Library" description="Find textbooks, past exam papers, memorandums and study documents.">
     <Suspense fallback={<LibrarySkeleton />}>
       <StudentLibraryContent query={query} />
     </Suspense>
+    <OfficialLibrarySources />
   </StudentDashboardShell>;
 }

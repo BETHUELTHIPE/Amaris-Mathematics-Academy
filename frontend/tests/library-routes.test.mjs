@@ -42,6 +42,7 @@ const publication = await vite.ssrLoadModule("/app/api/library/[id]/route.ts");
 const download = await vite.ssrLoadModule("/app/api/library/[id]/download/route.ts");
 const { boundedBody } = await vite.ssrLoadModule("/lib/library-http.ts");
 const { LibraryShelf } = await vite.ssrLoadModule("/components/library/library-shelf.tsx");
+const { OfficialLibrarySources } = await vite.ssrLoadModule("/components/library/official-library-sources.tsx");
 const { LibraryUpload } = await vite.ssrLoadModule("/components/library/library-controls.tsx");
 const id = "b692f777-c486-4543-8d31-0d9b693e1e4a";
 const context = { params: Promise.resolve({ id }) };
@@ -175,4 +176,34 @@ test("upload form renders labeled file input, sharing permission and required te
   assert.match(html, /Maximum 50 MB/);
   assert.match(html, /Upload to Library/);
   assert.match(html, /<summary/);
+});
+
+test("PDF preview requests the same authenticated route with inline disposition", async () => {
+  state.respond = () => new Response("%PDF-1.7", { headers: { "Content-Type": "application/pdf", "Content-Disposition": 'inline; filename="memo.pdf"' } });
+  const response = await download.GET(new Request(`${origin}/api/library/${id}/download?view=inline`), context);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-disposition"), 'inline; filename="memo.pdf"');
+  assert.equal(await response.text(), "%PDF-1.7");
+  assert.match(state.calls[0].url, /\/download\/\?view=inline$/);
+  state.respond = () => new Response("<script>bad</script>", { headers: { "Content-Type": "text/html" } });
+  assert.equal((await download.GET(new Request(`${origin}/api/library/${id}/download?view=inline`), context)).status, 400);
+  state.user = null;
+  assert.equal((await download.GET(new Request(`${origin}/api/library/${id}/download?view=inline`), context)).status, 401);
+});
+
+test("student shelf shows named exam and memo filters, and previews PDFs but not Office documents", () => {
+  const fixture = { id, title: "Past paper", description: "", resource_type: "past_paper", subject: "Mathematics", level: "Grade 12", original_name: "paper.pdf", size_bytes: 100, is_published: true, can_manage: false };
+  const render = content_type => renderToStaticMarkup(createElement(LibraryShelf, { role: "student", query: {}, data: { results: [{ ...fixture, content_type }], count: 1, page: 1, page_size: 24 } }));
+  assert.match(render("application/pdf"), /view=inline/);
+  assert.match(render("application/pdf"), /value="memorandum"/);
+  assert.match(render("application/pdf"), /value="past_paper"/);
+  assert.doesNotMatch(render("application/vnd.openxmlformats-officedocument.wordprocessingml.document"), /view=inline/);
+});
+
+test("official resources are explicitly external and offer both question paper and memorandum", () => {
+  const html = renderToStaticMarkup(createElement(OfficialLibrarySources));
+  for (const host of ["www.siyavula.com", "www.education.gov.za", "www.swgc.co.za"]) assert.ok(html.includes(`href="https://${host}/`));
+  assert.match(html, /Open question paper/);
+  assert.match(html, /Open memorandum/);
+  assert.match(html, /rel="noreferrer"/);
 });

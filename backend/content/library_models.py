@@ -68,6 +68,8 @@ def library_upload_path(instance, filename):
 class LibraryResource(models.Model):
     class Kind(models.TextChoices):
         TEXTBOOK = "textbook", "Textbook"
+        PAST_PAPER = "past_paper", "Past exam paper"
+        MEMORANDUM = "memorandum", "Memorandum"
         WORKSHEET = "worksheet", "Worksheet"
         NOTES = "notes", "Study notes"
         OTHER = "other", "Other document"
