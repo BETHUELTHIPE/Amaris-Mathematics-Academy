@@ -6,7 +6,8 @@ RUN python -m pip install --no-cache-dir --no-deps --only-binary=:all: --target 
 FROM ${STAGING_BASE}
 USER root
 # Replace the original installed distribution before adding the security-fixed overlay.
-RUN python -m pip uninstall -y Django
+COPY scripts/release/replace_staging_django.py /tmp/replace-staging-django.py
+RUN python /tmp/replace-staging-django.py && rm /tmp/replace-staging-django.py
 COPY --from=school-pilot-deps /school-pilot-deps /app/school-pilot-deps
 COPY --chown=amaris:amaris backend/school_portal /app/school_portal
 COPY --chown=amaris:amaris backend/school_backups /app/school_backups
