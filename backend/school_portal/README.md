@@ -75,7 +75,7 @@
 1. Apply `python manage.py migrate` to a staging-only database with a reviewed migration
    role. Run `python manage.py check` and `python manage.py test school_portal`. Run the
    former on the web and worker images. Both services use the same image and staging DB.
-2. Provision a **private** af-south-1 bucket (placeholder `amaris-admin-uploads`), block
+2. Provision a **private** eu-north-1 bucket dedicated to school uploads, block
    every form of public access, enable versioning and default SSE-KMS, and enforce HTTPS/SSE-KMS.
    Allow the task role only `s3:PutObject` and `s3:GetObject` on
    `school-uploads/schools/*` (no DeleteObject); grant the necessary use of the single
@@ -195,9 +195,11 @@ publish a scan-passing artifact to staging ECR but never mutates ECS. The fixtur
 uses Chromium, a disposable PostgreSQL database, Valkey/Celery and in-memory storage/mail;
 it does not prove cloud storage, the ECS queue or an SES integration is live.
 
-The Cape Town regional stack `deploy/ecs/school-pilot-staging-storage.yml` is a reviewed
+The Stockholm staging stack `deploy/ecs/school-pilot-staging-storage.yml` is a reviewed
 candidate, not deployed. Before executing it, confirm account Region eligibility, approved
 budget, the dedicated pilot task role, and a private staging database/Valkey config.
+The Stockholm staging setup is for synthetic records; bucket location by itself is not
+proof of the residency or privacy of all learner information.
 The KMS key and bucket are retained on stack teardown; do not configure automated
 retention or introduce real learner data until privacy and legal review. Run one
 restricted disposable worker on existing staging compute, verify S3 checksum and signed

@@ -5,6 +5,9 @@ on:
       - .github/workflows/school-pilot-staging-image.yml
       - deploy/ecs/Dockerfile.school-staging-candidate
       - scripts/release/overlay_school_pilot.py
+      - deploy/ecs/school-pilot-staging-storage.yml
+      - backend/amaris_cms/settings.py
+      - backend/school_portal/**
 permissions:
   contents: read
 jobs:
@@ -48,13 +51,33 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Read the Cape Town region opt-in state without changing it
+      - name: Validate the Stockholm blueprint and check for reusable pilot resources
         run: |
-          if value="$(aws ec2 describe-regions --region eu-north-1 --all-regions --region-names af-south-1 --query 'Regions[0].OptInStatus' --output text 2>/dev/null)"; then
-            echo "CAPE_TOWN_REGION_STATE=$value"
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == "110156539003" && "$AWS_REGION" == "eu-north-1" ]]
+          if aws cloudformation validate-template --template-body file://deploy/ecs/school-pilot-staging-storage.yml >/dev/null; then
+            echo 'STORAGE_BLUEPRINT=validated'
           else
-            echo 'CAPE_TOWN_REGION_STATE=UNVERIFIED'
+            echo 'STORAGE_BLUEPRINT=unverified'
           fi
+          bucket="amaris-staging-school-uploads-${account}-${AWS_REGION}"
+          if location="$(aws s3api get-bucket-location --bucket "$bucket" --expected-bucket-owner "$account" --query LocationConstraint --output text 2>bucket_presence.err)"; then
+            [[ "$location" == "$AWS_REGION" ]]
+            echo 'PILOT_BUCKET=present_in_stockholm'
+          elif grep -q NoSuchBucket bucket_presence.err; then
+            echo 'PILOT_BUCKET=absent'
+          else
+            echo 'PILOT_BUCKET=unverified'
+          fi
+          if aws iam get-role --role-name amaris-staging-school-pilot-runtime --query Role.RoleName --output text >/dev/null 2>role_presence.err; then
+            echo 'PILOT_ROLE=present'
+          elif grep -q NoSuchEntity role_presence.err; then
+            echo 'PILOT_ROLE=absent'
+          else
+            echo 'PILOT_ROLE=unverified'
+          fi
+          rm -f bucket_presence.err role_presence.err
       - name: Build from current immutable staging source only
         run: |
           set -euo pipefail
@@ -79,6 +102,8 @@ jobs:
               python manage.py migrate --noinput --verbosity 0
               python manage.py collectstatic --noinput --verbosity 0
               python manage.py test school_portal --verbosity 1
+              SCHOOLS_UPLOAD_BUCKET=synthetic-fixture-only SCHOOLS_UPLOAD_KMS_KEY=synthetic-fixture-only \
+                python manage.py shell -c "from django.core.files.storage import storages; s=storages[\"uploads\"]; assert s.region_name == \"eu-north-1\" and s.addressing_style == \"virtual\" and s.access_key is None and s.custom_domain is None and not s.location"
             '
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:

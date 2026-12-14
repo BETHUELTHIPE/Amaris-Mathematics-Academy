@@ -1,14 +1,14 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Private KMS-encrypted storage for the Amaris ECS staging school pilot (af-south-1 only).
+Description: Private KMS-encrypted storage for the Amaris ECS staging school pilot (eu-north-1 only).
 Parameters:
   StagingConsumerRoleArn:
     Type: String
     AllowedPattern: 'arn:aws:iam::110156539003:role/amaris-staging-school-pilot-runtime'
 Rules:
-  CapeTownOnly:
+  StockholmOnly:
     Assertions:
-      - Assert: !Equals [!Ref AWS::Region, af-south-1]
-        AssertDescription: This approved school pilot storage may only be provisioned in Cape Town.
+      - Assert: !Equals [!Ref AWS::Region, eu-north-1]
+        AssertDescription: This approved school pilot storage may only be provisioned in Stockholm.
   StagingAccountOnly:
     Assertions:
       - Assert: !Equals [!Ref AWS::AccountId, '110156539003']
@@ -38,15 +38,15 @@ Resources:
             Resource: '*'
             Condition:
               StringEquals:
-                kms:ViaService: s3.af-south-1.amazonaws.com
+                kms:ViaService: !Sub s3.${AWS::Region}.${AWS::URLSuffix}
               StringLike:
-                kms:EncryptionContext:aws:s3:arn: !Sub arn:aws:s3:::amaris-staging-school-uploads-${AWS::AccountId}-af-south-1/school-uploads/schools/*
+                kms:EncryptionContext:aws:s3:arn: !Sub arn:aws:s3:::amaris-staging-school-uploads-${AWS::AccountId}-${AWS::Region}/school-uploads/schools/*
   Bucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      BucketName: !Sub amaris-staging-school-uploads-${AWS::AccountId}-af-south-1
+      BucketName: !Sub amaris-staging-school-uploads-${AWS::AccountId}-${AWS::Region}
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true

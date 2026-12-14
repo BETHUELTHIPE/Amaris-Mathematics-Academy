@@ -474,8 +474,19 @@ if _school_upload_bucket and _school_upload_kms_key:
         "BACKEND": "school_portal.storage.PrivateSchoolUploads",
         "OPTIONS": {
             "bucket_name": _school_upload_bucket,
-            "region_name": "af-south-1",
-            "endpoint_url": "https://s3.af-south-1.amazonaws.com",
+            "region_name": "eu-north-1",
+            "endpoint_url": "https://s3.eu-north-1.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "location": "",
+            "custom_domain": None,
+            "cloudfront_signer": None,
+            # Do not pick up the separate CMS storage's access key or profile.
+            # The ECS task must not inject AWS_ACCESS_KEY_ID/SECRET or a profile.
+            "access_key": None,
+            "secret_key": None,
+            "security_token": None,
+            "session_profile": None,
             "default_acl": None,
             "querystring_auth": True,
             "querystring_expire": 300,
