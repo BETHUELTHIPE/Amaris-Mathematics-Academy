@@ -59,6 +59,8 @@ def archive_context(client, curriculum):
                     raise TopicLessonRejected("Invalid or unapproved exam reference")
                 if scope.startswith("ieb/") and ref.get("authority") != "IEB":
                     raise TopicLessonRejected("IEB-issued examination evidence required")
+                if scope.startswith("ncv/") and ref.get("authority") != "DHET":
+                    raise TopicLessonRejected("DHET-issued NC(V) examination evidence required")
                 verify_excerpt(client, bucket, ref)
                 seen.add(ref["id"])
                 pair.append({k: ref[k] for k in ("id", "kind", "year", "pair_id", "title", "locator", "rights", "sha256", "excerpt")})
