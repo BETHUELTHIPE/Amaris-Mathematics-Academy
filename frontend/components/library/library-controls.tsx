@@ -38,7 +38,7 @@ export function LibraryUpload() {
     <form onSubmit={submit} className="mt-6 grid gap-5" aria-busy={busy}>
       <div className="grid gap-5 sm:grid-cols-2">
         <label className="text-sm font-semibold">Document title<input name="title" required maxLength={180} className={fieldClass} placeholder="e.g. Grade 12 Algebra Workbook" /></label>
-        <label className="text-sm font-semibold">Document type<select name="resource_type" required className={fieldClass}><option value="textbook">Textbook</option><option value="worksheet">Worksheet</option><option value="notes">Study notes</option><option value="other">Other document</option></select></label>
+        <label className="text-sm font-semibold">Document type<select name="resource_type" required className={fieldClass}><option value="textbook">Textbook</option><option value="past_paper">Past exam paper</option><option value="memorandum">Memorandum</option><option value="worksheet">Worksheet</option><option value="notes">Study notes</option><option value="other">Other document</option></select></label>
         <label className="text-sm font-semibold">Subject<input name="subject" required maxLength={100} className={fieldClass} placeholder="e.g. Mathematics" /></label>
         <label className="text-sm font-semibold">Grade, level or module<input name="level" required maxLength={100} className={fieldClass} placeholder="e.g. Grade 12, N3 or MAT1512" /></label>
       </div>

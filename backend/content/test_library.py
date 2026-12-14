@@ -117,6 +117,38 @@ class LibraryTests(TestCase):
         self.assertEqual(b"".join(result.streaming_content), b"%PDF-1.7\nSynthetic worksheet\n%%EOF")
         self.assertEqual(result["Cache-Control"], "private, no-store")
 
+    def test_student_can_filter_open_and_download_each_document_kind(self):
+        for kind in ("textbook", "past_paper", "memorandum", "other"):
+            obj = self.create(resource_type=kind)
+            route = reverse("student-library-download", args=[obj.pk])
+            listing = self.request("get", reverse("student-library") + "?resource_type=" + kind)
+            self.assertEqual([item["id"] for item in listing.data["results"]], [str(obj.pk)])
+            for suffix, disposition in (("", "attachment"), ("?view=inline", "inline")):
+                result = self.request("get", route + suffix, email="student@example.test")
+                self.assertEqual(result.status_code, 200)
+                self.assertTrue(result["Content-Disposition"].startswith(disposition))
+                self.assertIn(b"%PDF-1.7", b"".join(result.streaming_content))
+                self.assertEqual(result["Cache-Control"], "private, no-store")
+
+    def test_preview_uses_same_access_and_requires_sharing_permission(self):
+        obj = self.create()
+        route = reverse("student-library-download", args=[obj.pk]) + "?view=inline"
+        self.assertEqual(self.client.get(route, secure=True).status_code, 401)
+        self.assertEqual(self.request("get", route, verified=False).status_code, 401)
+        for updates in ({"is_published": False}, {"is_published": True, "sharing_permitted": False}):
+            LibraryResource.objects.filter(pk=obj.pk).update(**updates)
+            self.assertEqual(self.request("get", route, email="student@example.test").status_code, 404)
+            self.assertEqual(self.request("get", reverse("student-library")).data["count"], 0)
+
+    def test_preview_is_restricted_to_safe_types(self):
+        obj = self.create(file=self.file("notes.txt", b"Hi, learner"))
+        route = reverse("student-library-download", args=[obj.pk]) + "?view=inline"
+        result = self.request("get", route)
+        self.assertEqual(result["Content-Type"], "text/plain; charset=utf-8")
+        result.close()
+        LibraryResource.objects.filter(pk=obj.pk).update(content_type="application/vnd.ms-excel")
+        self.assertEqual(self.request("get", route).status_code, 400)
+
     def test_cloud_download_is_signed_instead_of_public(self):
         obj = self.create()
         storage = LibraryResource._meta.get_field("file").storage
@@ -133,6 +165,21 @@ class LibraryTests(TestCase):
         self.assertIn("signature=", result["Location"])
         self.assertEqual(sign.call_args.args[0], obj.file.name)
         self.assertIn("attachment", sign.call_args.kwargs["parameters"]["ResponseContentDisposition"])
+
+    def test_cloud_preview_signs_inline_and_no_store_response(self):
+        obj = self.create()
+        storage = LibraryResource._meta.get_field("file").storage
+        with (
+            patch.object(storage, "querystring_auth", True, create=True),
+            patch.object(storage, "url", return_value="https://storage.example.test/signed") as sign,
+        ):
+            route = reverse("student-library-download", args=[obj.pk]) + "?view=inline"
+            response = self.request("get", route, email="student@example.test")
+        self.assertEqual(response.status_code, 302)
+        parameters = sign.call_args.kwargs["parameters"]
+        self.assertIn("inline", parameters["ResponseContentDisposition"])
+        self.assertEqual(parameters["ResponseCacheControl"], "private, no-store")
+        self.assertEqual(parameters["ResponseContentType"], "application/pdf")
 
     def test_hidden_document_is_invisible_to_students_and_other_tutors(self):
         obj = self.create(is_published="false")

@@ -7,7 +7,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 export type LibraryRole = "student" | "tutor";
 export type LibraryResource = {
   id: string; title: string; description: string;
-  resource_type: "textbook" | "worksheet" | "notes" | "other";
+  resource_type: "textbook" | "past_paper" | "memorandum" | "worksheet" | "notes" | "other";
   subject: string; level: string; original_name: string; size_bytes: number;
   content_type: string; is_published: boolean; created_at: string; can_manage: boolean;
 };
@@ -47,7 +47,7 @@ export async function getLibrary(role: LibraryRole, query: { q?: string; resourc
   params.set("page", /^\d{1,6}$/.test(query.page ?? "") ? query.page! : "1");
   const response = await libraryRequest(role, `?${params}`);
   if (!response.ok) throw new LibraryError(response.status, [401, 403].includes(response.status)
-    ? "Tutor access requires a verified account approved by an academy administrator."
+    ? role === "tutor" ? "Tutor access requires a verified account approved by an academy administrator." : "Sign in with a verified account to open your Library."
     : "The Library is temporarily unavailable. Please try again shortly.");
   return response.json() as Promise<LibraryPage>;
 }

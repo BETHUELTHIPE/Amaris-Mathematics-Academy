@@ -9,9 +9,10 @@ from django.shortcuts import get_object_or_404
 from django.utils.http import content_disposition_header
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -101,7 +102,7 @@ class PrivateLibraryView(APIView):
         return response
 
     def visible_resources(self):
-        return LibraryResource.objects.filter(is_published=True)
+        return LibraryResource.objects.filter(is_published=True, sharing_permitted=True)
 
     def serializer_context(self):
         return {}
@@ -143,6 +144,13 @@ class LibraryDownloadView(PrivateLibraryView):
     @extend_schema(responses={(200, "application/octet-stream"): bytes})
     def get(self, request, resource_id):
         resource = get_object_or_404(self.visible_resources(), pk=resource_id)
+        inline = isinstance(request, Request) and request.query_params.get("view") == "inline"
+        if inline and resource.content_type not in {"application/pdf", "text/plain"}:
+            raise ValidationError({"detail": "Download this file to open it in a compatible app."})
+        as_attachment = not inline
+        content_type = (
+            "text/plain; charset=utf-8" if inline and resource.content_type == "text/plain" else resource.content_type
+        )
         storage = resource.file.storage
         try:
             if getattr(storage, "querystring_auth", False):
@@ -150,16 +158,17 @@ class LibraryDownloadView(PrivateLibraryView):
                 url = storage.url(
                     resource.file.name,
                     parameters={
-                        "ResponseContentDisposition": content_disposition_header(True, resource.original_name),
-                        "ResponseContentType": resource.content_type,
+                        "ResponseContentDisposition": content_disposition_header(as_attachment, resource.original_name),
+                        "ResponseContentType": content_type,
+                        "ResponseCacheControl": "private, no-store",
                     },
                 )
                 return HttpResponseRedirect(url)
             return FileResponse(
                 resource.file.open("rb"),
-                as_attachment=True,
+                as_attachment=as_attachment,
                 filename=resource.original_name,
-                content_type=resource.content_type,
+                content_type=content_type,
             )
         except (OSError, ValueError, BotoCoreError, ClientError) as exc:
             raise LibraryStorageUnavailable from exc
@@ -174,7 +183,9 @@ class TutorLibraryMixin:
     authentication_classes = (SupabaseTutorAuthentication,)
 
     def visible_resources(self):
-        return LibraryResource.objects.filter(Q(is_published=True) | Q(uploaded_by=self.request.user))
+        return LibraryResource.objects.filter(
+            Q(is_published=True, sharing_permitted=True) | Q(uploaded_by=self.request.user)
+        )
 
     def serializer_context(self):
         return {"tutor_id": self.request.user.pk}
