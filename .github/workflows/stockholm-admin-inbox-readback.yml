@@ -45,7 +45,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Check admin account flags and the isolated topic without sending mail
+      - name: Count matching admin flags without reading credentials or sending mail
         env:
           SCHOOL_CANARY_MODE: db
         run: |

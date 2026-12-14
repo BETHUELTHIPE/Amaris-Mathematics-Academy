@@ -210,30 +210,30 @@ try:
                 cursor.execute("SET TRANSACTION READ ONLY")
                 cursor.execute("SET LOCAL statement_timeout = 4000")
                 cursor.execute("""
-                    SELECT id, is_active, is_staff, is_superuser,
-                           password IS NOT NULL AND password <> '' AND left(password, 1) <> '!'
+                    SELECT COUNT(*),
+                           COUNT(*) FILTER (WHERE is_active AND is_staff AND is_superuser),
+                           COUNT(*) FILTER (WHERE is_active AND is_staff AND is_superuser
+                                            AND password <> '' AND left(password, 1) <> '!')
                     FROM auth_user
                     WHERE encode(sha256(convert_to(lower(trim(email)), 'UTF8')), 'hex') = %s
-                    LIMIT 2
                 """, ("dff017c2f812483ad01fbb1988d70e420ffd574b53b88c51a1c97d6a4f314d8d",))
-                rows = cursor.fetchall()
-                if not rows:
-                    print("STAGING_ADMIN_READBACK_NO_MATCH", flush=True)
-                elif len(rows) != 1:
-                    print("STAGING_ADMIN_READBACK_DUPLICATE_EMAIL", flush=True)
-                else:
-                    user_id, active, staff, superuser, usable = rows[0]
-                    cursor.execute("SELECT to_regclass('public.otp_totp_totpdevice') IS NOT NULL")
-                    totp_table = cursor.fetchone()[0]
-                    confirmed = False
-                    if totp_table and active and staff and superuser:
-                        cursor.execute("SELECT EXISTS(SELECT 1 FROM otp_totp_totpdevice WHERE user_id = %s AND confirmed)", (user_id,))
-                        confirmed = cursor.fetchone()[0]
-                    print(
-                        f"STAGING_ADMIN_READBACK_MATCH active={int(active)} staff={int(staff)} "
-                        f"superuser={int(superuser)} has_password={int(usable)} totp={int(confirmed)}",
-                        flush=True,
-                    )
+                matches, enabled, usable = cursor.fetchone()
+                cursor.execute("SELECT to_regclass('public.otp_totp_totpdevice') IS NOT NULL")
+                totp_table = cursor.fetchone()[0]
+                mfa = None
+                if totp_table:
+                    cursor.execute("""
+                        SELECT COUNT(*) FROM auth_user u
+                        WHERE encode(sha256(convert_to(lower(trim(u.email)), 'UTF8')), 'hex') = %s
+                        AND u.is_active AND u.is_staff AND u.is_superuser
+                        AND EXISTS (SELECT 1 FROM otp_totp_totpdevice d WHERE d.confirmed AND d.user_id = u.id)
+                    """, ("dff017c2f812483ad01fbb1988d70e420ffd574b53b88c51a1c97d6a4f314d8d",))
+                    mfa = cursor.fetchone()[0]
+                print(
+                    f"STAGING_ADMIN_READBACK_COUNTS matching_accounts={matches} "
+                    f"active_superusers={enabled} superusers_with_password={usable} confirmed_totp={mfa}",
+                    flush=True,
+                )
 except Exception as exc:
     detail = str(exc).casefold()
     families = {
