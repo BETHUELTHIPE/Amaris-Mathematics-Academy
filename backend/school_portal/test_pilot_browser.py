@@ -26,9 +26,12 @@ from amaris_cms.celery import app
 from .models import (
     ActivityEvent,
     DirectoryEntry,
+    ExamBody,
+    GradeLevel,
     LearnerEnrollment,
     LearnerSetupAdminNotice,
     LearnerSetupInvite,
+    Pricing,
     SchoolInvoice,
     SchoolMember,
     UploadJob,
@@ -237,6 +240,12 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
         self.assertIn("127.0.0.1", os.environ["AMARIS_PILOT_BROKER"])
         app.conf.broker_url = os.environ["AMARIS_PILOT_BROKER"]
         app.conf.result_backend = None
+        # TransactionTestCase flushes migration seed rows between browser scenarios.
+        GradeLevel.objects.update_or_create(
+            exam_body=ExamBody.IEB, code="12",
+            defaults={"label": "Grade 12", "sort_order": 12, "active": True},
+        )
+        Pricing.objects.update_or_create(exam_body=ExamBody.IEB, defaults={"active": True})
         person = get_user_model().objects.create_superuser(
             username=STAFF, password=CODE_WORD, email="staff@example.test"
         )
