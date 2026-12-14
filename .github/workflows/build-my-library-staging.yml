@@ -47,6 +47,22 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Recover the pinned backend if ECR no longer has its manifest
+        if: matrix.component == 'backend'
+        run: |
+          set -euo pipefail
+          base=sha256:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd
+          if aws ecr describe-images --repository-name amaris-staging-frontend --image-ids imageDigest="$base" > /dev/null 2> "$RUNNER_TEMP/library-base-lookup.log"; then
+            exit 0
+          fi
+          if ! grep -q ImageNotFoundException "$RUNNER_TEMP/library-base-lookup.log"; then
+            cat "$RUNNER_TEMP/library-base-lookup.log" >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --location https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_arm64/session-manager-plugin.deb --output "$RUNNER_TEMP/session-manager-plugin.deb"
+          sudo dpkg -i "$RUNNER_TEMP/session-manager-plugin.deb"
+          python -m pip install --quiet boto3==1.40.43
+          python deploy/my-library-stage/recover_backend.py
       - name: Build and test the active staging image versions including streamed sign-in redirects
         run: bash deploy/my-library-stage/build.sh "${{ matrix.component }}"
       - name: Scan the exact candidate image
