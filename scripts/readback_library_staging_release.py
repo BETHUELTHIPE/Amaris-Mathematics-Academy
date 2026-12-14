@@ -29,6 +29,18 @@ def main():
         "curriculum_bucket_bound": any(e["name"] == "AMARIS_MATH_CURRICULUM_BUCKET" for c in definition["containerDefinitions"] if c["name"] == "backend" for e in c.get("environment", []) + c.get("secrets", [])),
         "hosts": len(ecs.list_container_instances(cluster=CLUSTER, status="ACTIVE")["containerInstanceArns"])
     }))
+    ecr = boto3.client("ecr", region_name=REGION)
+    for container in definition["containerDefinitions"]:
+        if container["name"] in ("backend", "frontend"):
+            digest = container["image"].rsplit("@",1)[-1]
+            info = ecr.describe_images(repositoryName="amaris-staging-frontend", imageIds=[{"imageDigest":digest}])["imageDetails"][0]
+            print("LIVE_SOURCE_TAGS:", container["name"], json.dumps(info.get("imageTags", [])))
+    ids = ecs.list_container_instances(cluster=CLUSTER, status="ACTIVE")["containerInstanceArns"]
+    instances = ecs.describe_container_instances(cluster=CLUSTER, containerInstances=ids)["containerInstances"]
+    print("HOST_CAPACITY:", json.dumps([{"connected":i["agentConnected"], "running":i["runningTasksCount"],
+        "remaining":{r["name"]:r.get("integerValue") for r in i["remainingResources"] if r["name"] in ("CPU","MEMORY")},
+        "registered":{r["name"]:r.get("integerValue") for r in i["registeredResources"] if r["name"] in ("CPU","MEMORY")}}
+        for i in instances]))
     if svc["desiredCount"] != 2 or svc["runningCount"] != 2 or svc["pendingCount"] or len(svc["deployments"]) != 1:
         raise RuntimeError("Staging not stable")
 if __name__ == "__main__":
