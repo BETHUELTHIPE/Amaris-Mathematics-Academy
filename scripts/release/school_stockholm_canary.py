@@ -340,15 +340,22 @@ def main():
     db_mode = mode == "db"
     migrate_mode = mode == "migrate"
     worker_mode = mode == "worker"
+    smoke_mode = mode == "smoke"
     marker = "STOCKHOLM_SCHOOL_WORKER_BROKER_VERIFIED" if broker_mode else "STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED"
     if db_mode:
         marker = "SCHOOL_STAGING_DATABASE_TLS_AND_READONLY_VERIFIED"
     if migrate_mode:
         marker = "SCHOOL_STAGING_MIGRATIONS_APPLIED"
+    if smoke_mode:
+        marker = "SCHOOL_REAL_WORKER_XLSX_UPLOAD_VERIFIED"
+        active = aws("ecs", "describe-services", "--cluster", CLUSTER, "--services", WORKER_SERVICE)["services"][0]
+        assert active["status"] == "ACTIVE" and active["runningCount"] == active["desiredCount"] == 1 and not active["pendingCount"]
+        worker_def = aws("ecs", "describe-task-definition", "--task-definition", active["taskDefinition"])["taskDefinition"]
+        assert worker_def["taskRoleArn"] == ROLE and worker_def["containerDefinitions"][0]["image"] == IMAGE
     injected = []
-    if broker_mode or db_mode or migrate_mode or worker_mode:
+    if broker_mode or db_mode or migrate_mode or worker_mode or smoke_mode:
         wanted = {"AMARIS_RUNTIME_ENV"} if (db_mode or migrate_mode) else {"AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
-        if worker_mode:
+        if worker_mode or smoke_mode:
             wanted = {"AMARIS_RUNTIME_ENV", "AMARIS_SHARED_CELERY_BROKER_URL", "AMARIS_SHARED_VALKEY_CA"}
         injected = [s for s in backend.get("secrets", []) if s["name"] in wanted]
         assert {s["name"] for s in injected} == wanted
@@ -359,12 +366,12 @@ def main():
             for s in injected
         ), "Only explicitly staged references may be injected"
     command = ["manage.py", "shell", "-c", DB_CHECK if db_mode else BROKER_CHECK if broker_mode else CHECK]
-    if migrate_mode or worker_mode:
+    if migrate_mode or worker_mode or smoke_mode:
         script = Path(__file__).with_name("school_stockholm_worker_runtime.py").read_text(encoding="utf-8")
         compile(script, "<school-stockholm-runtime>", "exec")
-        command = ["-c", script, "worker" if worker_mode else "migrate"]
+        command = ["-c", script, mode]
     origin = ""
-    if worker_mode:
+    if worker_mode or smoke_mode:
         stage_env = {p["name"]: p["value"] for p in backend.get("environment", [])}
         candidates = stage_env.get("AMARIS_STAGING_WEB_CSRF_ORIGINS", "").replace(" ", ",").split(",")
         eligible = [item.strip() for item in candidates if urlsplit(item.strip()).scheme == "https" and urlsplit(item.strip()).hostname and "*" not in item]
@@ -440,7 +447,7 @@ def main():
                 reason = " ".join(filter(None, (current.get("stoppedReason"), container.get("reason"))))
                 classifier = next((label for label in ("AccessDenied", "ResourceInitializationError", "CannotPullContainerError", "CannotStartContainerError") if label in reason), "other")
                 print(json.dumps({"stopCode": current.get("stopCode"), "exitCode": container.get("exitCode"), "classifier": classifier}))
-                if (broker_mode or db_mode or migrate_mode) and container.get("exitCode") == 7:
+                if (broker_mode or db_mode or migrate_mode or smoke_mode) and container.get("exitCode") == 7:
                     stream = f"{log_prefix}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
                     for _ in range(4):
                         try:
@@ -463,6 +470,9 @@ def main():
                     continue
                 if any(e["message"] == marker for e in log["events"]):
                     print(marker)
+                    if smoke_mode:
+                        assert any(e["message"] == "SCHOOL_SYNTHETIC_DATABASE_RECORDS_REMOVED" for e in log["events"])
+                        print("SCHOOL_SYNTHETIC_DATABASE_RECORDS_REMOVED")
                     if db_mode:
                         for event in log["events"]:
                             if event["message"] in {"SCHOOL_DB_SCHEMA_PRESENT=true", "SCHOOL_DB_SCHEMA_PRESENT=false", "SCHOOL_DB_TRIGRAM_PRESENT=true", "SCHOOL_DB_TRIGRAM_PRESENT=false"}:
