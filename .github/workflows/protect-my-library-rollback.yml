@@ -1,0 +1,121 @@
+name: Protect the tested staging Library rollback pair
+on:
+  push:
+    branches: [ops/my-library-ecs-staging-20261214]
+    paths: [.github/workflows/protect-my-library-rollback.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: amaris-my-library-rollback-retention
+  cancel-in-progress: false
+jobs:
+  protect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Wait for the rollback tests, scans and independent pulls
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=49319785275
+          for i in $(seq 1 110); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+            jq -e '.head_sha == "322c2d35a4386608ff89630e7456b4b3d35a913d" and .run_attempt == 1' <<< "$result" >/dev/null
+            case "$(jq -r .conclusion <<< "$result")" in
+              success) exit 0 ;;
+              null) sleep 8 ;;
+              *) echo "Rollback restore run did not pass"; exit 1 ;;
+            esac
+          done
+          exit 1
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+          aws-region: eu-north-1
+      - name: Preview and protect only the two successful rollback image tags
+        run: |
+          python3 -m venv .retention-venv
+          .retention-venv/bin/python -m pip install --quiet boto3==1.40.43
+          .retention-venv/bin/python - <<'PY'
+          import copy
+          import json
+          import time
+
+          import boto3
+
+          account = "110156539003"
+          region = "eu-north-1"
+          repo = "amaris-staging-frontend"
+          tags = [f"my-library-rollback-{component}-49319785275-1" for component in ("frontend", "backend")]
+          if boto3.client("sts", region_name=region).get_caller_identity()["Account"] != account:
+              raise SystemExit("Unexpected AWS account")
+          ecr = boto3.client("ecr", region_name=region)
+          keys = {"registryId": account, "repositoryName": repo}
+          current = json.loads(ecr.get_lifecycle_policy(**keys)["lifecyclePolicyText"])
+          previous = current["rules"]
+          expected_selection = {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 5}
+          if len(previous) != 1 or previous[0]["selection"] != expected_selection or previous[0]["action"] != {"type": "expire"}:
+              raise SystemExit("The existing shared staging lifecycle policy changed. The default rule requires review.")
+          fallback = copy.deepcopy(previous[0])
+          fallback["rulePriority"] = len(tags) + 1
+          proposal = {"rules": [
+              {
+                  "rulePriority": priority,
+                  "description": "Protect one verified My Library rollback image by its exact tag",
+                  "selection": {
+                      "tagStatus": "tagged",
+                      "tagPatternList": [tag],
+                      "countType": "imageCountMoreThan",
+                      "countNumber": 1,
+                  },
+                  "action": {"type": "expire"},
+              }
+              for priority, tag in enumerate(tags, start=1)
+          ] + [fallback]}
+
+          def snapshot():
+              rows = [image for page in ecr.get_paginator("describe_images").paginate(**keys)
+                      for image in page.get("imageDetails", [])]
+              return {row["imageDigest"]: tuple(sorted(row.get("imageTags", []))) for row in rows}
+
+          def preview(document):
+              ecr.start_lifecycle_policy_preview(**keys, lifecyclePolicyText=json.dumps(document))
+              for _ in range(60):
+                  pages = list(ecr.get_paginator("get_lifecycle_policy_preview").paginate(**keys))
+                  status = pages[0]["status"]
+                  if status == "COMPLETE":
+                      if json.loads(pages[0]["lifecyclePolicyText"]) != document:
+                          raise SystemExit("A concurrent lifecycle preview changed its policy")
+                      return {row["imageDigest"] for page in pages for row in page.get("previewResults", [])
+                              if row.get("action", {}).get("type") == "EXPIRE"}
+                  if status not in {"IN_PROGRESS"}:
+                      raise SystemExit(f"ECR lifecycle preview status {status}")
+                  time.sleep(3)
+              raise SystemExit("ECR lifecycle preview timed out")
+
+          inventory = snapshot()
+          protected = {digest for digest, names in inventory.items() if any(tag in names for tag in tags)}
+          if len(protected) != 2 or any(not any(tag in names for names in inventory.values()) for tag in tags):
+              raise SystemExit("The two verified rollback image tags must still be present")
+          old_expiry = preview(current)
+          new_expiry = preview(proposal)
+          if (protected & new_expiry) or (new_expiry - old_expiry):
+              raise SystemExit("The preview would expire a rollback image or add unrelated expirations")
+          if inventory != snapshot() or current != json.loads(ecr.get_lifecycle_policy(**keys)["lifecyclePolicyText"]):
+              raise SystemExit("Staging image inventory or cleanup policy changed during the preview")
+          ecr.put_lifecycle_policy(**keys, lifecyclePolicyText=json.dumps(proposal))
+          observed = json.loads(ecr.get_lifecycle_policy(**keys)["lifecyclePolicyText"])
+          if observed != proposal:
+              raise SystemExit("Staging ECR did not return the verified rollback retention policy")
+          ecr.describe_images(**keys, imageIds=[{"imageTag": tag} for tag in tags])
+          print("STAGING_ROLLBACK_RETENTION_VERIFIED tags=2 additional_expirations=0 existing_cleanup_count=5")
+          PY
