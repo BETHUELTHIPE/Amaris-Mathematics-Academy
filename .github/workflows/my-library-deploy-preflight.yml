@@ -1,4 +1,4 @@
-name: My Library ECS deployment preflight (TLS and VPC policy context)
+name: My Library ECS deployment preflight (policy diagnosis)
 on:
   push:
     branches: [ops/my-library-ecs-staging-20261214]
