@@ -52,7 +52,7 @@ jobs:
           test "$AWS_REGION" = eu-north-1
           stack=amaris-staging-school-pilot-storage
           aws cloudformation wait stack-create-complete --stack-name "$stack"
-      - name: Confirm that the staging broker delivers a synthetic message on an isolated queue
+      - name: Report which staging broker phase succeeds before consuming one synthetic message
         env:
           SCHOOL_CANARY_MODE: broker
         run: |
