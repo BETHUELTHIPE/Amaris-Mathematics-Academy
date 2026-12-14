@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "scope": "caps/grade-12/mathematics/en",
+  "authority": "DBE",
+  "year": 2025,
+  "sitting": "may-june",
+  "paper": "1",
+  "series": "sc-nsc",
+  "question_paper_url": "https://www.education.gov.za/LinkClick.aspx?fileticket=9c8E54_peto%3D&forcedownload=true&mid=14244&portalid=0&tabid=5475",
+  "memorandum_url": "https://www.education.gov.za/LinkClick.aspx?fileticket=e5e465cAoTA%3D&forcedownload=true&mid=14244&portalid=0&tabid=5475",
+  "source_index": "https://www.education.gov.za/Curriculum/NationalSeniorCertificate(NSC)Examinations/2025MayJuneExamPapers.aspx",
+  "status": "official-link-only",
+  "approved_for_ai": false,
+  "commercial_reuse_cleared": false,
+  "notes": "Question locators and topic metadata only. No question wording, diagrams or solutions reproduced. Question 5 split by assessed topic; original context remains in full official paper.",
+  "topics": [
+    {
+      "topic": "algebra",
+      "question_number": "1",
+      "page": 3,
+      "marks": 25
+    },
+    {
+      "topic": "sequences-and-series",
+      "question_number": "2",
+      "page": 4,
+      "marks": 18
+    },
+    {
+      "topic": "sequences-and-series",
+      "question_number": "3",
+      "page": 4,
+      "marks": 9
+    },
+    {
+      "topic": "functions-inverses-and-logarithms",
+      "question_number": "4",
+      "page": 5,
+      "marks": 15
+    },
+    {
+      "topic": "functions-inverses-and-logarithms",
+      "question_number": "5.1–5.2",
+      "page": 6,
+      "marks": 5
+    },
+    {
+      "topic": "differential-calculus-and-polynomials",
+      "question_number": "5.3",
+      "page": 6,
+      "marks": 4
+    },
+    {
+      "topic": "functions-inverses-and-logarithms",
+      "question_number": "6",
+      "page": 7,
+      "marks": 11
+    },
+    {
+      "topic": "finance",
+      "question_number": "7",
+      "page": 8,
+      "marks": 13
+    },
+    {
+      "topic": "differential-calculus-and-polynomials",
+      "question_number": "8",
+      "page": 8,
+      "marks": 17
+    },
+    {
+      "topic": "differential-calculus-and-polynomials",
+      "question_number": "9",
+      "page": 9,
+      "marks": 18
+    },
+    {
+      "topic": "counting-and-probability",
+      "question_number": "10",
+      "page": 9,
+      "marks": 8
+    },
+    {
+      "topic": "counting-and-probability",
+      "question_number": "11",
+      "page": 9,
+      "marks": 7
+    }
+  ]
+}
