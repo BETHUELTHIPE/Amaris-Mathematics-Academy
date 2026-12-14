@@ -4,18 +4,20 @@ import {
   BookOpen,
   CreditCard,
   GitBranch,
+  FileText,
   LayoutDashboard,
   LibraryBig,
   UserRound,
 } from "lucide-react";
 import styles from "./student-dashboard.module.css";
 
-export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "profile";
+export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "exam-papers" | "profile";
 
 const items = [
   { key: "overview", label: "Overview", href: "/dashboard", icon: LayoutDashboard },
   { key: "courses", label: "My courses", href: "/dashboard#my-courses", icon: BookOpen },
   { key: "library", label: "Library", href: "/dashboard/library", icon: LibraryBig },
+  { key: "exam-papers", label: "Past papers & memos", href: "/dashboard/exam-papers", icon: FileText },
   { key: "workflows", label: "My workflows", href: "/dashboard#my-workflows", icon: GitBranch },
   { key: "orders", label: "Orders & payments", href: "/dashboard/orders", icon: CreditCard },
   { key: "notifications", label: "Notifications", href: "/dashboard/notifications", icon: Bell },
