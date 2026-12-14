@@ -1,0 +1,8 @@
+{% extends "school_portal/academy_base.html" %}
+{% block title %}Included courses{% endblock %}
+{% block body %}
+<h1>Included Academy courses</h1>
+<p>These courses are included with your current school-funded seat.</p>
+<ul>{% for course in courses %}<li><a href="{% url 'school_portal:academy-course' course.pk %}">{{ course.title }}</a><p>{{ course.short_description }}</p></li>
+{% empty %}<li>No courses are included in this pilot yet.</li>{% endfor %}</ul>
+{% endblock %}

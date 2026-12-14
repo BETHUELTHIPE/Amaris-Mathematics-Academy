@@ -1,0 +1,102 @@
+name: Read current Stockholm tracking deployment baseline
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stockholm-tracking-release-preflight.yml
+permissions:
+  contents: read
+jobs:
+  image-only:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      REGISTRY: 110156539003.dkr.ecr.eu-north-1.amazonaws.com
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect only the active Stockholm staging workload and ALB shape
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          test "$AWS_REGION" = eu-north-1
+          cluster="amaris-ecs-staging"
+          service="amaris-web-staging-stateless"
+          aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].{Status:status,TaskDefinition:taskDefinition,Desired:desiredCount,Running:runningCount,Pending:pendingCount,Deployments:deployments[*].status,LBCount:length(loadBalancers)}' --output json
+          td="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].taskDefinition' --output text)"
+          aws ecs describe-task-definition --task-definition "$td" --query 'taskDefinition.containerDefinitions[?name==`backend`].{Image:image,Logging:logConfiguration.logDriver,Portal:environment[?name==`SCHOOLS_PORTAL_ENABLED`].value,Synthetic:environment[?name==`SCHOOLS_SYNTHETIC_ACTIVITY_ONLY`].value}' --output json
+      - name: Verify staging rollback and previously verified school image manifests
+        run: |
+          set -euo pipefail
+          repo="amaris-staging-frontend"
+          for item in "current:520f374e326f0a436258d8b2ce408966310490aad36a9f9bb65da8589726b1cd" "previous-school:0344b81f2838ae43b00f8b8c974830c15c6ad83cfc231707ecb0091c653874c6"; do
+            label="${item%%:*}"
+            digest="sha256:${item#*:}"
+            if aws ecr describe-images --repository-name "$repo" --image-ids imageDigest="$digest" --output json >/dev/null 2>/tmp/rollback-manifest-error; then
+              echo "MANIFEST_AVAILABLE=$label"
+            elif grep -qi ImageNotFound /tmp/rollback-manifest-error; then
+              echo "MANIFEST_ABSENT=$label"
+            else
+              echo "MANIFEST_LOOKUP_FAILED=$label"; exit 1
+            fi
+          done
+          mapfile -t tasks < <(aws ecs list-tasks --cluster amaris-ecs-staging --service-name amaris-web-staging-stateless --desired-status RUNNING --query taskArns --output json | jq -r '.[]')
+          if (( ${#tasks[@]} )); then
+            aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${tasks[@]}" --query 'tasks[*].containers[?name==`backend`].{Status:lastStatus,Digest:imageDigest}' --output json
+          fi
+      - name: Search other Stockholm staging repositories for the exact two rollback images
+        run: |
+          set -euo pipefail
+          cat >/tmp/check-rollback-mirrors.py <<'PY'
+          import json, re, subprocess
+          def aws(*args):
+              return json.loads(subprocess.check_output(["aws", *args, "--output", "json"], text=True))
+          service, = aws("ecs", "describe-services", "--cluster", "amaris-ecs-staging",
+                         "--services", "amaris-web-staging-stateless")["services"]
+          assert service["runningCount"] == service["desiredCount"] and service["desiredCount"] == 2
+          cfg = aws("ecs", "describe-task-definition", "--task-definition", service["taskDefinition"])["taskDefinition"]
+          repos = [i["repositoryName"] for i in aws("ecr", "describe-repositories")["repositories"]
+                   if re.fullmatch(r"amaris[-/].*stag(?:ing|e).*", i["repositoryName"])
+                   and not re.search(r"prod|release", i["repositoryName"])]
+          for container in cfg["containerDefinitions"]:
+              if container["name"] not in {"backend", "frontend"}:
+                  continue
+              image = container["image"]
+              match = re.fullmatch(r"110156539003\.dkr\.ecr\.eu-north-1\.amazonaws\.com/(.+)@(sha256:[0-9a-f]{64})", image)
+              if not match:
+                  print("UNVERIFIED_STAGING_IMAGE", container["name"])
+                  continue
+              origin, digest = match.groups()
+              hits = []
+              for repo in sorted(set(repos) | {origin}):
+                  args = ["aws", "ecr", "describe-images", "--repository-name", repo,
+                          "--image-ids", "imageDigest=" + digest, "--query", "imageDetails[0].imageDigest", "--output", "text"]
+                  check = subprocess.run(args, capture_output=True, text=True)
+                  if check.returncode == 0 and check.stdout.strip() == digest:
+                      hits.append(repo)
+                  elif "ImageNotFoundException" not in check.stderr and "RepositoryNotFoundException" not in check.stderr:
+                      raise RuntimeError("staging mirror inventory not fully authorized")
+              print("ROLLBACK_EXACT_IMAGE", container["name"], digest, "mirrors:", ",".join(hits) or "none")
+          PY
+          python /tmp/check-rollback-mirrors.py

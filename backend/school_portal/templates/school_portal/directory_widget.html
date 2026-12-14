@@ -1,0 +1,10 @@
+{% load static %}
+<div data-institution-directory="{% url 'school_portal:directory-search' %}">
+  <label>Search by school or campus name, town, or EMIS/official code
+    <input type="search" autocomplete="off" placeholder="Enter at least 3 characters" value="{{ selected_directory_label|default:'' }}" data-directory-query>
+  </label>
+  <input type="hidden" name="directory_entry" data-directory-selection value="{{ selected_entry|default:'' }}">
+  <p data-directory-feedback aria-live="polite"></p>
+  <ul data-directory-results></ul>
+</div>
+<script src="{% static 'school_portal/institution_directory.js' %}" defer></script>

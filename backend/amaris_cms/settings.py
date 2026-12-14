@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "django.contrib.postgres",
     "django_prometheus",
     "corsheaders",
     "rest_framework",
@@ -46,6 +47,10 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "storages",
     "content",
+    "school_portal.apps.SchoolPortalConfig",
+    "school_backups.apps.SchoolBackupsConfig",
+    "django_otp",
+    "django_otp.plugins.otp_totp",
 ]
 
 MIDDLEWARE = [
@@ -58,6 +63,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django_otp.middleware.OTPMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django_prometheus.middleware.PrometheusAfterMiddleware",
@@ -458,3 +464,125 @@ AIRFLOW_API_BASE_URL = os.getenv("AIRFLOW_API_BASE_URL", "").rstrip("/")
 AIRFLOW_API_TOKEN = os.getenv("AIRFLOW_API_TOKEN", "")
 AIRFLOW_API_CA_CERT_FILE = os.getenv("AIRFLOW_API_CA_CERT_FILE", "")
 AIRFLOW_MONITORED_DAGS = env_list("AIRFLOW_MONITORED_DAGS", "amaris_service_health")
+
+# School onboarding is not exposed until private storage and the staging flow are verified.
+SCHOOLS_ACTIVITY_ENABLED = env_bool("SCHOOLS_ACTIVITY_ENABLED", False)
+SCHOOLS_ACTIVITY_DATA_REGION = os.getenv("SCHOOLS_ACTIVITY_DATA_REGION", "")
+SCHOOLS_ACTIVITY_RESIDENCY_VERIFIED = env_bool("SCHOOLS_ACTIVITY_RESIDENCY_VERIFIED", False)
+SCHOOLS_SYNTHETIC_ACTIVITY_ONLY = env_bool("SCHOOLS_SYNTHETIC_ACTIVITY_ONLY", False)
+SCHOOLS_ACADEMY_ENABLED = env_bool("SCHOOLS_ACADEMY_ENABLED", False)
+SCHOOLS_ACADEMY_SYNTHETIC_ONLY = env_bool("SCHOOLS_ACADEMY_SYNTHETIC_ONLY", True)
+SCHOOLS_ACADEMY_RESIDENCY_VERIFIED = env_bool("SCHOOLS_ACADEMY_RESIDENCY_VERIFIED", False)
+SCHOOLS_ACADEMY_VIDEO_REGION = os.getenv("SCHOOLS_ACADEMY_VIDEO_REGION", "eu-north-1")
+SCHOOLS_ACADEMY_VIDEO_BUCKET = os.getenv("SCHOOLS_ACADEMY_VIDEO_BUCKET", "")
+SCHOOLS_ACADEMY_VIDEO_OWNER = os.getenv("SCHOOLS_ACADEMY_VIDEO_OWNER", "")
+SCHOOLS_SECTOR_PRICING_ENABLED = env_bool("SCHOOLS_SECTOR_PRICING_ENABLED", False)
+SCHOOLS_PORTAL_ENABLED = env_bool("SCHOOLS_PORTAL_ENABLED", False)
+UPLOAD_RETENTION_DAYS = int(os.environ["UPLOAD_RETENTION_DAYS"]) if os.getenv("UPLOAD_RETENTION_DAYS") else None
+_school_upload_bucket = os.getenv("SCHOOLS_UPLOAD_BUCKET", "")
+_school_upload_kms_key = os.getenv("SCHOOLS_UPLOAD_KMS_KEY", "")
+if _school_upload_bucket and _school_upload_kms_key:
+    STORAGES["uploads"] = {
+        "BACKEND": "school_portal.storage.PrivateSchoolUploads",
+        "OPTIONS": {
+            "bucket_name": _school_upload_bucket,
+            "region_name": "eu-north-1",
+            "endpoint_url": "https://s3.eu-north-1.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "location": "",
+            "custom_domain": None,
+            "cloudfront_signer": None,
+            # Do not pick up the separate CMS storage's access key or profile.
+            # The ECS task must not inject AWS_ACCESS_KEY_ID/SECRET or a profile.
+            "access_key": None,
+            "secret_key": None,
+            "security_token": None,
+            "session_profile": None,
+            "default_acl": None,
+            "querystring_auth": True,
+            "querystring_expire": 300,
+            "object_parameters": {
+                "ServerSideEncryption": "aws:kms",
+                "SSEKMSKeyId": _school_upload_kms_key,
+                "CacheControl": "private, no-store",
+            },
+        },
+    }
+SCHOOLS_PORTAL_ORIGIN = os.getenv("SCHOOLS_PORTAL_ORIGIN", "")
+SCHOOLS_PORTAL_EMAIL_ENABLED = env_bool("SCHOOLS_PORTAL_EMAIL_ENABLED", False)
+SCHOOLS_DEPLOYMENT_ENV = os.getenv("SCHOOLS_DEPLOYMENT_ENV", "")
+SCHOOLS_PAYFAST_SANDBOX = {
+    "enabled": env_bool("SCHOOLS_PAYFAST_SANDBOX_ENABLED", False),
+    "merchant_id": os.getenv("SCHOOLS_PAYFAST_SANDBOX_MERCHANT_ID", ""),
+    "merchant_key": os.getenv("SCHOOLS_PAYFAST_SANDBOX_MERCHANT_KEY", ""),
+    "passphrase": os.getenv("SCHOOLS_PAYFAST_SANDBOX_PASSPHRASE", ""),
+    "sources": env_list("SCHOOLS_PAYFAST_SANDBOX_SOURCES"),
+    "trusted_proxies": env_list("SCHOOLS_PAYFAST_TRUSTED_PROXIES"),
+}
+CELERY_TASK_ROUTES = {**globals().get("CELERY_TASK_ROUTES", {}), "school_portal.*": {"queue": "school_uploads"}}
+
+# Preserve existing Django staff sessions and keep learner authentication opt-in.
+AUTHENTICATION_BACKENDS = [
+    "django.contrib.auth.backends.ModelBackend",
+    "school_portal.learner_auth.SchoolLearnerBackend",
+]
+SCHOOLS_SETUP_LINKS_ENABLED = env_bool("SCHOOLS_SETUP_LINKS_ENABLED", False)
+SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED = env_bool("SCHOOLS_SETUP_ADMIN_ALERTS_ENABLED", False)
+SCHOOLS_LEARNER_PAYMENT_GATE = env_bool("SCHOOLS_LEARNER_PAYMENT_GATE", True)
+SCHOOLS_SETUP_LINK_HOURS = max(1, min(72, int(os.getenv("SCHOOLS_SETUP_LINK_HOURS", "24"))))
+
+
+# Report and notification jobs are opt-in. No real-data report leaves South Africa.
+SCHOOLS_REPORTS_ENABLED = env_bool("SCHOOLS_REPORTS_ENABLED", False)
+SCHOOLS_REPORTS_EMAIL_ENABLED = env_bool("SCHOOLS_REPORTS_EMAIL_ENABLED", False)
+SCHOOLS_REPORTS_ATTACH_SYNTHETIC_TUTOR_CSV = env_bool("SCHOOLS_REPORTS_ATTACH_SYNTHETIC_TUTOR_CSV", False)
+SCHOOLS_REPORTS_SYNTHETIC_ONLY = env_bool("SCHOOLS_REPORTS_SYNTHETIC_ONLY", True)
+SCHOOLS_REPORTS_RESIDENCY_VERIFIED = env_bool("SCHOOLS_REPORTS_RESIDENCY_VERIFIED", False)
+SCHOOLS_REPORTS_ALLOW_TEST_STORAGE = False
+SCHOOLS_REPORTS_REGION = os.getenv("SCHOOLS_REPORTS_REGION", "")
+SCHOOLS_REPORTS_ADMIN_ORIGIN = os.getenv("SCHOOLS_REPORTS_ADMIN_ORIGIN", SCHOOLS_PORTAL_ORIGIN)
+SCHOOLS_REPORTS_RECIPIENTS = env_list("SCHOOLS_REPORTS_RECIPIENTS")
+SCHOOLS_REPORTS_MAX_ROWS = int(os.getenv("SCHOOLS_REPORTS_MAX_ROWS", "100000"))
+SCHOOLS_REPORTS_MAX_FILE_BYTES = int(os.getenv("SCHOOLS_REPORTS_MAX_FILE_BYTES", str(100 * 1024 * 1024)))
+SCHOOLS_REPORTS_SCHEDULER_ENABLED = env_bool("SCHOOLS_REPORTS_SCHEDULER_ENABLED", False)
+
+_reports_bucket = os.getenv("SCHOOLS_REPORTS_BUCKET", "")
+_reports_key = os.getenv("SCHOOLS_REPORTS_KMS_KEY", "")
+if _reports_bucket and _reports_key and SCHOOLS_REPORTS_REGION in ("af-south-1", "eu-north-1"):
+    STORAGES["school_reports"] = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": _reports_bucket,
+            "region_name": SCHOOLS_REPORTS_REGION,
+            "endpoint_url": f"https://s3.{SCHOOLS_REPORTS_REGION}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "location": "",
+            "custom_domain": None,
+            "cloudfront_signer": None,
+            "access_key": None,
+            "secret_key": None,
+            "security_token": None,
+            "session_profile": None,
+            "file_overwrite": True,
+            "querystring_auth": True,
+            "querystring_expire": 300,
+            "object_parameters": {
+                "ServerSideEncryption": "aws:kms",
+                "SSEKMSKeyId": _reports_key,
+                "CacheControl": "private, no-store",
+            },
+        },
+    }
+
+
+if SCHOOLS_REPORTS_ENABLED and SCHOOLS_REPORTS_SCHEDULER_ENABLED:
+    from celery.schedules import crontab
+
+    CELERY_BEAT_SCHEDULE["weekly-school-activity-friday"] = {
+        "task": "school_portal.generate_weekly_activity_report",
+        "schedule": crontab(hour=7, minute=0, day_of_week="fri"),
+        "options": {"queue": "school_reports"},
+    }

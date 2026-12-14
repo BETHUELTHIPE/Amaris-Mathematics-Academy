@@ -1,0 +1,124 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private KMS-encrypted storage for the Amaris ECS staging school pilot (eu-north-1 only).
+Rules:
+  StockholmOnly:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::Region, eu-north-1]
+        AssertDescription: This approved school pilot storage may only be provisioned in Stockholm.
+  StagingAccountOnly:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::AccountId, '110156539003']
+        AssertDescription: Use the established Amaris staging account.
+Resources:
+  RuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: amaris-staging-school-pilot-runtime
+      Description: School upload access for Stockholm staging ECS tasks only.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:*
+      Tags:
+        - Key: Environment
+          Value: staging
+        - Key: Feature
+          Value: school-pilot
+  Key:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: School pilot staging uploads only (synthetic data until acceptance).
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PermitAccountAdministrationViaIAM
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          - Sid: PermitOnlyStagingSchoolRuntimeS3Keys
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt RuntimeRole.Arn
+            Action: [kms:Decrypt, kms:GenerateDataKey]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.${AWS::URLSuffix}
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn: !Sub arn:aws:s3:::amaris-staging-school-uploads-${AWS::AccountId}-${AWS::Region}/school-uploads/schools/*
+  Bucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub amaris-staging-school-uploads-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: false
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt Key.Arn
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Environment
+          Value: staging
+        - Key: Feature
+          Value: school-pilot
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ForceTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt Bucket.Arn, !Sub '${Bucket.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Sid: DenyWritesUsingAnotherKey
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${Bucket.Arn}/school-uploads/schools/*'
+            Condition:
+              StringNotEquals:
+                s3:x-amz-server-side-encryption-aws-kms-key-id: !GetAtt Key.Arn
+          - Sid: AllowOnlyPilotRuntimeObjectMethods
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt RuntimeRole.Arn
+            Action: [s3:GetObject, s3:PutObject]
+            Resource: !Sub '${Bucket.Arn}/school-uploads/schools/*'
+Outputs:
+  BucketName:
+    Value: !Ref Bucket
+  KeyArn:
+    Value: !GetAtt Key.Arn
+  RuntimeRoleArn:
+    Value: !GetAtt RuntimeRole.Arn

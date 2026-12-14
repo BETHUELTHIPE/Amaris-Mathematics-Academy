@@ -1,0 +1,61 @@
+name: Start the approved dedicated school upload worker on Stockholm ECS staging
+on:
+  pull_request:
+    paths:
+      - .github/workflows/school-pilot-stockholm-worker.yml
+permissions:
+  contents: read
+concurrency:
+  group: amaris-school-pilot-stockholm-worker
+  cancel-in-progress: false
+jobs:
+  private-storage-canary:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 609 && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      CANDIDATE_DIGEST: sha256:e1ec48a5f1b7b9e25d05ff8452d1b575bc26bedb1eab5365d11f02ec4f4246f4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Require an explicit canary workflow change on this head commit
+        env:
+          APPROVED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff-tree --root --no-commit-id --name-only -r "$APPROVED_HEAD" | grep -Fx '.github/workflows/school-pilot-stockholm-worker.yml'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Wait for previously approved storage setup to finish
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          test "$AWS_REGION" = eu-north-1
+          stack=amaris-staging-school-pilot-storage
+          aws cloudformation wait stack-create-complete --stack-name "$stack"
+      - name: Resume only the paused school staging service and verify its worker readiness marker
+        env:
+          SCHOOL_CANARY_MODE: worker
+        run: |
+          set -euo pipefail
+          python -m py_compile scripts/release/school_stockholm_canary.py
+          python scripts/release/school_stockholm_canary.py

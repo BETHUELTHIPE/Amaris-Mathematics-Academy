@@ -1,0 +1,74 @@
+name: Read back the Stockholm school synthetic upload objects
+on:
+  pull_request:
+    paths:
+      - .github/workflows/school-pilot-storage-readback.yml
+permissions:
+  contents: read
+concurrency:
+  group: amaris-school-pilot-storage-readback
+  cancel-in-progress: false
+jobs:
+  evidence:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 609 && github.head_ref == 'feat/school-enrollment-pilot-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      CANDIDATE_DIGEST: sha256:847032e54f5c3d01d39aa5563f5fbb19214c53de57ec8eb04cfebc93c00bc5db
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Confirm all three canary objects and separate CloudWatch evidence
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == 110156539003 && "$AWS_REGION" == eu-north-1 ]]
+          stack=amaris-staging-school-pilot-storage
+          outputs="$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs' --output json)"
+          bucket="$(jq -r '.[] | select(.OutputKey=="BucketName").OutputValue' <<<"$outputs")"
+          key="$(jq -r '.[] | select(.OutputKey=="KeyArn").OutputValue' <<<"$outputs")"
+          [[ "$bucket" == "amaris-staging-school-uploads-$account-eu-north-1" ]]
+          aws s3api list-objects-v2 --bucket "$bucket" --expected-bucket-owner "$account" \
+            --prefix 'school-uploads/schools/CANARY/' --output json >objects.json
+          mapfile -t keys < <(jq -r '
+            [.Contents[]? | select(.LastModified >= "2026-12-14T09:12:00" and .LastModified < "2026-12-14T09:13:00")]
+            | group_by(.Key | split("/") | .[0:4] | join("/"))
+            | map(select([.[].Key | split("/") | last] | sort == ["converted.csv","original.csv","original.xlsx"]))
+            | .[] | .[].Key
+          ' objects.json)
+          test "${#keys[@]}" -eq 3
+          for object in "${keys[@]}"; do
+            aws s3api head-object --bucket "$bucket" --expected-bucket-owner "$account" --key "$object" \
+              | jq -e --arg key "$key" '.ServerSideEncryption == "aws:kms" and .SSEKMSKeyId == $key and .ContentLength > 0'
+          done
+          echo "THREE_ENCRYPTED_SYNTHETIC_OBJECTS_VERIFIED"
+          taskdef="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          group="$(aws ecs describe-task-definition --task-definition "$taskdef" --query 'taskDefinition.containerDefinitions[?name==`backend`].logConfiguration.options."awslogs-group" | [0]' --output text)"
+          [[ "$group" == *staging* && "$group" != *production* ]]
+          aws logs describe-log-streams --log-group-name "$group" --log-stream-name-prefix amaris-staging-school-s3-canary \
+            --query 'length(logStreams)' --output text | awk '{print "CANARY_STREAM_COUNT=" $1}'
+          prefix="$(aws ecs describe-task-definition --task-definition "$taskdef" --query 'taskDefinition.containerDefinitions[?name==`backend`].logConfiguration.options."awslogs-stream-prefix" | [0]' --output text)"
+          [[ -n "$prefix" && "$prefix" != None && "$prefix" != */* ]]
+          aws logs get-log-events --log-group-name "$group" --log-stream-name "$prefix/backend/13352ea524904b54b15146eb5392db27" \
+            --output json | jq -r '[.events[].message | select(test("^STOCKHOLM_SCHOOL_WORKER_(FAILED_[A-Za-z0-9_]+|BROKER_VERIFIED)$"))] | unique[]'

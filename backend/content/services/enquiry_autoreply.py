@@ -6,10 +6,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from django.conf import settings
-from django.core.mail import EmailMessage
+from django.core.mail import EmailMultiAlternatives as EmailMessage
 from django.db.models import Q
 from django.utils import timezone
 
+from amaris_cms.letterhead_layout import letterhead_html, letterhead_text
 from content.models import (
     FAQ,
     ContactEnquiry,
@@ -353,11 +354,12 @@ def auto_reply_to_enquiry(enquiry: ContactEnquiry) -> AutoReplyResult:
         clean_subject = _clean(enquiry.subject, 120).title() or "Your enquiry"
         message = EmailMessage(
             subject=f"Re: {clean_subject} — Amaris Mathematics Academy",
-            body=reply_text,
+            body=letterhead_text(reply_text),
             from_email=None,
             to=[enquiry.email],
             reply_to=reply_to,
         )
+        message.attach_alternative(letterhead_html(clean_subject, reply_text), "text/html")
         sent = message.send(fail_silently=False)
         if sent != 1:
             raise RuntimeError("SMTP backend did not accept the auto-reply.")

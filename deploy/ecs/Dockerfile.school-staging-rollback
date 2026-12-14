@@ -1,0 +1,10 @@
+ARG STAGING_ROLLBACK_BASE
+FROM python:3.13-alpine AS rollback-patch
+RUN python -m pip install --no-cache-dir --no-deps --only-binary=:all: --target /patch Django==5.2.20
+
+FROM ${STAGING_ROLLBACK_BASE}
+USER root
+COPY scripts/release/replace_staging_django.py /tmp/replace-staging-django.py
+RUN python /tmp/replace-staging-django.py && rm /tmp/replace-staging-django.py
+COPY --from=rollback-patch /patch /app/school-pilot-deps
+USER amaris

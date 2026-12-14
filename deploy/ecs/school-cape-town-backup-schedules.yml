@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disabled templates for private Cape Town backup and isolated restore tasks.
+Parameters:
+  ClusterArn:
+    Type: String
+    AllowedPattern: 'arn:aws:ecs:af-south-1:[0-9]{12}:cluster/.+'
+  BackupTaskDefinitionArn:
+    Type: String
+    AllowedPattern: 'arn:aws:ecs:af-south-1:[0-9]{12}:task-definition/.+:[0-9]+'
+  RestoreTaskDefinitionArn:
+    Type: String
+    AllowedPattern: 'arn:aws:ecs:af-south-1:[0-9]{12}:task-definition/.+:[0-9]+'
+  SchedulerRoleArn:
+    Type: String
+    AllowedPattern: 'arn:aws:iam::[0-9]{12}:role/.+'
+  PrivateSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
+  BackupSecurityGroups:
+    Type: List<AWS::EC2::SecurityGroup::Id>
+  RestoreSecurityGroups:
+    Type: List<AWS::EC2::SecurityGroup::Id>
+Rules:
+  CapeTownOnly:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::Region, af-south-1]
+        AssertDescription: Do not operate on any existing Stockholm cluster.
+Resources:
+  NightlyBackup:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      State: DISABLED
+      ScheduleExpression: cron(0 2 * * ? *)
+      ScheduleExpressionTimezone: Africa/Johannesburg
+      FlexibleTimeWindow: {Mode: 'OFF'}
+      Target:
+        Arn: !Ref ClusterArn
+        RoleArn: !Ref SchedulerRoleArn
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 900}
+        EcsParameters:
+          TaskDefinitionArn: !Ref BackupTaskDefinitionArn
+          LaunchType: EC2
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: DISABLED
+              Subnets: !Ref PrivateSubnets
+              SecurityGroups: !Ref BackupSecurityGroups
+  QuarterlyRestore:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      State: DISABLED
+      ScheduleExpression: cron(0 4 1 JAN,APR,JUL,OCT ? *)
+      ScheduleExpressionTimezone: Africa/Johannesburg
+      FlexibleTimeWindow: {Mode: 'OFF'}
+      Target:
+        Arn: !Ref ClusterArn
+        RoleArn: !Ref SchedulerRoleArn
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 900}
+        EcsParameters:
+          TaskDefinitionArn: !Ref RestoreTaskDefinitionArn
+          LaunchType: EC2
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: DISABLED
+              Subnets: !Ref PrivateSubnets
+              SecurityGroups: !Ref RestoreSecurityGroups

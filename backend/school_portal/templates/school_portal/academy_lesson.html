@@ -1,0 +1,14 @@
+{% extends "school_portal/academy_base.html" %}
+{% block title %}{{ lesson.title }}{% endblock %}
+{% block body %}
+<p><a href="{% url 'school_portal:academy-course' course.pk %}">{{ course.title }}</a> · {{ lesson.module.title }}</p>
+<h1>{{ lesson.title }}</h1>
+<p>{{ lesson.summary }}</p>
+{% if playable %}
+<video controls controlslist="nodownload noremoteplayback" disablepictureinpicture playsinline preload="none"
+       aria-label="{{ lesson.title }}" src="{% url 'school_portal:academy-video' course.pk lesson.pk %}"></video>
+{% elif lesson.video_id %}
+<p>This video is not available in your school portal.</p>
+{% endif %}
+{% if lesson.lesson_body %}<article class="notes">{{ lesson.lesson_body }}</article>{% endif %}
+{% endblock %}

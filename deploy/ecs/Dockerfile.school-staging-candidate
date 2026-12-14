@@ -1,0 +1,19 @@
+ARG STAGING_BASE
+FROM python:3.13-alpine AS school-pilot-deps
+RUN python -m pip install --no-cache-dir --no-deps --only-binary=:all: --target /school-pilot-deps \
+    Django==5.2.20 django-otp==1.6.1 openpyxl==3.1.5 et-xmlfile==2.0.0 defusedxml==0.7.1
+
+FROM ${STAGING_BASE}
+USER root
+# Replace the original installed distribution before adding the security-fixed overlay.
+COPY scripts/release/replace_staging_django.py /tmp/replace-staging-django.py
+RUN python /tmp/replace-staging-django.py && rm /tmp/replace-staging-django.py
+COPY --from=school-pilot-deps /school-pilot-deps /app/school-pilot-deps
+COPY --chown=amaris:amaris backend/school_portal /app/school_portal
+COPY --chown=amaris:amaris backend/school_backups /app/school_backups
+COPY --chown=amaris:amaris backend/amaris_cms/email_letterhead.py backend/amaris_cms/letterhead_layout.py /app/amaris_cms/
+COPY scripts/release/overlay_school_pilot.py /tmp/overlay-school-pilot.py
+COPY backend/amaris_cms/settings.py /tmp/pilot-settings.py
+RUN python /tmp/overlay-school-pilot.py && rm /tmp/overlay-school-pilot.py /tmp/pilot-settings.py
+ENV PYTHONPATH="/app/school-pilot-deps:/app"
+USER amaris
