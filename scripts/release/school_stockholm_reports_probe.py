@@ -49,7 +49,7 @@ def exercise(work):
     from django.utils import timezone
     from openpyxl import load_workbook
     from school_portal.activity import ActivityLogger, STUDENT_EVENTS, TUTOR_EVENTS, UNWIRED_ATTENDANCE_EVENTS
-    from school_portal.models import GradeLevel, Institution, LearnerEnrollment, UploadJob
+    from school_portal.models import ActivityEvent, GradeLevel, Institution, LearnerEnrollment, UploadJob
     from school_portal.report_tasks import generate_weekly_activity_report
     from school_portal.report_workbooks import FILENAMES, LOCAL, weekly_period
     from school_portal.reports_models import ReportRun, ReportNotificationLog
@@ -128,6 +128,10 @@ def exercise(work):
                     assert ActivityLogger.tutor(user=tutor, event_type=key,
                                                 object_ref=uuid.uuid4() if TUTOR_EVENTS[key] else None)
                 assert not ActivityLogger.tutor(user=tutor, event_type="attendance_marked", object_ref=uuid.uuid4())
+            # Only this disposable SQLite database is adjusted to simulate the completed report week.
+            assert connection.vendor == "sqlite" and str(connection.settings_dict["NAME"]).startswith(work)
+            count = ActivityEvent.objects.filter(user_id__in=(learner_user.pk, tutor.pk)).update(occurred_at=when)
+            assert count == len(students) + len(tutors)
             phase = "storage_region"
             storage = storages["school_reports"]
             client = storage.connection.meta.client

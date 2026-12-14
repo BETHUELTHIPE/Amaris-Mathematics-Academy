@@ -63,7 +63,7 @@ jobs:
           actual="$(aws s3api get-bucket-location --bucket amaris-staging-school-uploads-110156539003-eu-north-1 --expected-bucket-owner 110156539003 --query LocationConstraint --output text)"
           test "$actual" = "$AWS_REGION"
 
-      - name: Read both test inbox messages and all three encrypted workbooks
+      - name: Check completed-week fixture activity, both test emails and all three workbooks
         env:
           SCHOOL_CANARY_MODE: reports
         run: |
