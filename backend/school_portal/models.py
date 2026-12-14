@@ -422,3 +422,5 @@ class SchoolCourseGrant(models.Model):
 
     def __str__(self):
         return self.course.title
+
+from . import student_ops_models  # noqa: E402,F401

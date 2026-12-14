@@ -96,6 +96,7 @@ def sign_in(request):
             user = authenticate(request, school_learner=True, **values)
             if user is not None and getattr(user, "backend", None) == BACKEND:
                 login(request, user)
+                ActivityLogger.learner_session(user=user, event_type="login")
                 return redirect("school_portal:learner-home")
             form.add_error(None, "Could not sign in. Check your details and ask your school about access.")
     return _private(request, "learner_login", form=form)

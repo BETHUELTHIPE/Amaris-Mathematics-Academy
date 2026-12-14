@@ -455,3 +455,5 @@ class SchoolCourseGrantAdmin(SchoolStaffAdmin):
         return request.user.is_superuser and super().has_change_permission(request, obj)
 
 from . import tutor_ops_admin  # noqa: E402,F401
+
+from . import student_ops_admin  # noqa: E402,F401

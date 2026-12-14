@@ -67,9 +67,13 @@ def _synthetic_email(email):
 class ActivityLogger:
     @classmethod
     def learner(cls, *, user, learner, event_type, **metrics):
-        return cls._guarded(
+        event = cls._guarded(
             user=user, learner=learner, role=ActivityEvent.Role.STUDENT, event_type=event_type, **metrics
         )
+        if event is not None:
+            from .student_ops_services import project_student_activity
+            project_student_activity(event)
+        return event
 
     @classmethod
     def learner_session(cls, *, user, event_type):
