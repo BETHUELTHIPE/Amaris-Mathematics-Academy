@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "storages",
     "content",
+    "school_portal.apps.SchoolPortalConfig",
 ]
 
 MIDDLEWARE = [
