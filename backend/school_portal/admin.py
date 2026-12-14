@@ -79,7 +79,7 @@ class SchoolAdmin(SchoolStaffAdmin):
         "claim_review",
     )
     list_filter = ("province", "sector", "exam_body", "needs_exam_review")
-    search_fields = ("name", "identifier")
+    search_fields = ("name", "identifier", "reported_identifier")
     readonly_fields = (
         "approved_at",
         "exam_body_verified_at",
@@ -87,6 +87,7 @@ class SchoolAdmin(SchoolStaffAdmin):
         "sector",
         "identifier",
         "directory_entry",
+        "reported_identifier",
         "primary_claimant",
         "needs_exam_review",
     )
@@ -155,6 +156,7 @@ class SchoolAdmin(SchoolStaffAdmin):
                 "form": form,
                 "offer_directory_picker": not institution.directory_entry_id,
                 "entry": institution.directory_entry,
+                "reported_identifier": institution.reported_identifier,
             },
         )
 

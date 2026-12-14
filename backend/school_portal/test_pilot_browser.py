@@ -14,7 +14,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.core.files.storage import storages
-from django.db import connection, connections
+from django.db import connections
 from django.test import override_settings
 from django.urls import reverse
 from django_otp.oath import TOTP
@@ -184,6 +184,51 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
         page.locator("#id_password").fill(CODE_WORD)
         page.get_by_role("button", name="Sign in").click()
 
+    def test_manual_registration_preserves_reported_emis_without_approving_access(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        self.db_thread = ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(self.db_thread.shutdown)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, executable_path=os.getenv("SCHOOL_BROWSER_PATH"))
+            try:
+                manual = browser.new_page(viewport={"width": 390, "height": 844})
+                manual.goto(self.path("school_portal:register"))
+                expect(manual.locator("#id_reported_identifier")).to_be_hidden()
+                manual.locator("#id_unlisted").check()
+                expect(manual.locator("#id_reported_identifier")).to_be_visible()
+                expect(manual.locator("[data-directory-query]")).to_be_disabled()
+                manual.locator("#id_province").select_option("GP")
+                manual.locator("#id_sector").select_option("PUBLIC")
+                manual.locator("#id_exam_body").select_option("CAPS")
+                manual_email = "manual-school-office@example.test"
+                for field, value in {
+                    "name": "Synthetic unlisted school",
+                    "reported_identifier": "123456789",
+                    "town": "Pretoria",
+                    "address": "Disposable campus address",
+                    "admin_name": "Synthetic office",
+                    "admin_email": manual_email,
+                    "admin_cell": "+27712345678",
+                    "password": CODE_WORD,
+                }.items():
+                    manual.locator(f"#id_{field}").fill(value)
+                manual.get_by_role("button", name="Register or request access").click()
+                expect(manual.get_by_role("heading", name="Check your school email")).to_be_visible()
+                pending = self.query(SchoolMember.objects.select_related("school").get, email=manual_email)
+                self.assertEqual(pending.school.reported_identifier, "123456789")
+                self.assertTrue(pending.school.identifier.startswith("PENDING-"))
+                self.assertIsNone(pending.school.approved_at)
+                self.assertFalse(pending.active)
+
+                manual.goto(self.from_mail("Verify your Amaris institution email", manual_email))
+                manual.get_by_role("button", name="Verify school email").click()
+                expect(manual.get_by_role("heading", name="Institution email verified")).to_be_visible()
+                self.login(manual, manual_email)
+                self.assertEqual(manual.goto(self.path("school_portal:dashboard", pending.school_id)).status, 404)
+            finally:
+                browser.close()
+
     def test_registration_through_paid_learner_sign_in(self):
         from playwright.sync_api import expect, sync_playwright
 
@@ -223,9 +268,7 @@ class SchoolPilotBrowserTests(StaticLiveServerTestCase):
                 try:
                     school_page = browser.new_page()
                     school_page.goto(self.path("school_portal:register"))
-                    school_page.locator("[data-directory-query]").fill(
-                        "Polokwnae" if connection.vendor == "postgresql" else "Polokwane"
-                    )
+                    school_page.locator("[data-directory-query]").fill("100200300")
                     school_page.get_by_role("button", name="Polokwane Primary", exact=False).click()
                     expect(school_page.locator("[data-directory-selection]")).to_have_value(str(fixture.pk))
                     school_page.locator("#id_exam_body").select_option("IEB")

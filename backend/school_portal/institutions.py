@@ -83,6 +83,7 @@ def register_claim(data):
             raise ValidationError("Enter the unlisted institution details and its exam body.")
         institution = Institution.objects.create(
             identifier="PENDING-" + uuid.uuid4().hex,
+            reported_identifier=data.get("reported_identifier", ""),
             name=data["name"],
             town=data["town"],
             province=data["province"],

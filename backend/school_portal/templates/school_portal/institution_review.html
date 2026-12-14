@@ -1,6 +1,7 @@
 {% extends "admin/base_site.html" %}
 {% block content %}
 <p>Check the claimant’s connection to this institution before approval. Public schooling with IEB is permitted after review.</p>
+{% if reported_identifier %}<p>EMIS or official code supplied by the applicant (unverified): <strong>{{ reported_identifier }}</strong></p>{% endif %}
 <form method="post">
   {% csrf_token %}
   {% if offer_directory_picker %}{% include "school_portal/directory_widget.html" %}{% else %}<p>Directory: {{ entry }}</p>{% endif %}

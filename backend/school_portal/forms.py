@@ -1,3 +1,5 @@
+import re
+
 from django import forms
 from django.contrib.auth import password_validation
 from django.core.exceptions import ValidationError
@@ -10,8 +12,14 @@ class SchoolRegistrationForm(forms.Form):
     directory_entry = forms.ModelChoiceField(
         queryset=DirectoryEntry.objects.filter(present=True), required=False, widget=forms.HiddenInput
     )
-    unlisted = forms.BooleanField(required=False, label="My school or college is not listed")
-    name = forms.CharField(max_length=180, required=False)
+    unlisted = forms.BooleanField(required=False, label="Enter school or college details manually")
+    name = forms.CharField(max_length=180, required=False, label="School or college name")
+    reported_identifier = forms.CharField(
+        max_length=40,
+        required=False,
+        label="EMIS number or official campus/college code (if known)",
+        help_text="Leave blank if you don’t know it. Amaris will verify any number you enter.",
+    )
     town = forms.CharField(max_length=150, required=False)
     province = forms.ChoiceField(choices=Province.choices, required=False)
     sector = forms.ChoiceField(choices=Sector.choices, required=False)
@@ -42,11 +50,19 @@ class SchoolRegistrationForm(forms.Form):
                 self.add_error("password", error)
         selected, unlisted = data.get("directory_entry"), data.get("unlisted")
         if bool(selected) == bool(unlisted):
-            self.add_error(None, "Select an official directory record or mark the institution unlisted.")
+            self.add_error(None, "Select a directory result or choose to enter the details manually.")
         elif unlisted:
             for field in ("name", "town", "province", "sector", "exam_body"):
                 if not data.get(field):
-                    self.add_error(field, "Required for an unlisted institution.")
+                    self.add_error(field, "Required when entering details manually.")
+            code = data.get("reported_identifier", "").upper()
+            if code and data.get("sector") in {Sector.PUBLIC, Sector.INDEPENDENT}:
+                if not re.fullmatch(r"[0-9]{9}", code):
+                    self.add_error("reported_identifier", "Enter a nine-digit EMIS number.")
+            elif code and not re.fullmatch(r"[A-Z0-9_-]{2,40}", code):
+                self.add_error("reported_identifier", "Enter a valid campus or college code.")
+            if "reported_identifier" not in self.errors:
+                data["reported_identifier"] = code
         return data
 
 

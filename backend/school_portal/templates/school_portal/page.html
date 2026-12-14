@@ -14,6 +14,8 @@
 {% include "school_portal/directory_widget.html" with selected_entry=registration_form.directory_entry.value %}
 <p>{{ registration_form.unlisted }} {{ registration_form.unlisted.label_tag }}</p>
 <div data-unlisted-fields>
+<p>Can’t find your school or college? Enter its details below. An Amaris administrator must verify the institution before you can upload learners.</p>
+<p>{{ registration_form.reported_identifier.label_tag }} {{ registration_form.reported_identifier }}<br><small>{{ registration_form.reported_identifier.help_text }}</small></p>
 <p>{{ registration_form.name.label_tag }} {{ registration_form.name }}</p>
 <p>{{ registration_form.town.label_tag }} {{ registration_form.town }}</p>
 <p>{{ registration_form.province.label_tag }} {{ registration_form.province }}</p>

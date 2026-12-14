@@ -1,6 +1,6 @@
 from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import connection, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Case, Exists, OuterRef, Q, When
 from django.db.models.functions import Greatest
 
 from .models import DirectoryEntry, ExamBody
@@ -23,7 +23,14 @@ def autocomplete(term):
         )
         .exclude(source="MANUAL", official_match=True)
     )
-    literal = Q(name__icontains=term) | Q(town__icontains=term)
+    literal = Q(name__icontains=term) | Q(town__icontains=term) | Q(official_identifier__startswith=term.upper())
+    rows = rows.annotate(
+        code_rank=Case(
+            When(official_identifier=term.upper(), then=2),
+            When(official_identifier__startswith=term.upper(), then=1),
+            default=0,
+        )
+    )
     if connection.vendor == "postgresql":
         with transaction.atomic():
             with connection.cursor() as cursor:
@@ -47,11 +54,11 @@ def autocomplete(term):
                         TrigramWordSimilarity(term, "town"),
                     )
                 ).filter(literal | Q(name__trigram_word_similar=term) | Q(town__trigram_word_similar=term))
-                return [_result(row) for row in matched.order_by("-score", "name", "source_key")[:20]]
-    return [_result(row) for row in rows.filter(literal).order_by("name", "source_key")[:20]]
+                return [display_result(row) for row in matched.order_by("-code_rank", "-score", "name", "source_key")[:20]]
+    return [display_result(row) for row in rows.filter(literal).order_by("-code_rank", "name", "source_key")[:20]]
 
 
-def _result(row):
+def display_result(row):
     college = row.parent.name if row.parent_id else ""
     province = row.get_province_display()
     sector = row.get_sector_display()

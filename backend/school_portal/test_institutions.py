@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from .directory import autocomplete
 from .directory_import import DBE_URL, normalized_name, reconcile, tvet_codes
+from .forms import SchoolRegistrationForm
 from .institutions import grant_member_access, register_claim, verify_primary
 from .models import DirectoryEntry, ExamBody, Institution, SchoolMember, Sector
 from .uploads import require_access
@@ -71,6 +72,35 @@ class InstitutionDirectoryTests(TestCase):
 
     def mark_verified(self, member):
         SchoolMember.objects.filter(pk=member.pk).update(verified_at=timezone.now())
+
+    def test_directory_searches_and_ranks_official_identifiers(self):
+        other = DirectoryEntry.objects.create(
+            source="DBE", **entry_record(source_key="100200301", official_identifier="100200301", name="A School")
+        )
+        self.assertEqual({row["id"] for row in autocomplete("1002003")}, {str(self.entry.pk), str(other.pk)})
+        self.assertEqual(autocomplete("100200300")[0]["id"], str(self.entry.pk))
+        self.assertEqual(autocomplete("10"), [])
+
+    def test_reported_emis_is_unverified_even_if_it_matches_a_directory_record(self):
+        form = SchoolRegistrationForm(registration(
+            sector=Sector.PUBLIC, exam_body=ExamBody.CAPS, reported_identifier="100200300",
+        ))
+        self.assertTrue(form.is_valid(), form.errors)
+        member = register_claim(form.cleaned_data)
+        self.mark_verified(member)
+        self.assertEqual(member.school.reported_identifier, "100200300")
+        self.assertTrue(member.school.identifier.startswith("PENDING-"))
+        self.assertIsNone(member.school.directory_entry_id)
+        with self.assertRaises(PermissionDenied):
+            require_access(member.user, member.school)
+        self.assertEqual([row["id"] for row in autocomplete("100200300")], [str(self.entry.pk)])
+
+    def test_manual_emis_is_optional_and_rejects_invalid_input(self):
+        data = registration(sector=Sector.PUBLIC, exam_body=ExamBody.CAPS)
+        self.assertTrue(SchoolRegistrationForm(data).is_valid())
+        form = SchoolRegistrationForm({**data, "reported_identifier": "123ABC"})
+        self.assertFalse(form.is_valid())
+        self.assertIn("reported_identifier", form.errors)
 
     def test_directory_controls_sector_and_public_ieb_is_flagged_not_rejected(self):
         member = register_claim(registration(self.entry, exam_body=ExamBody.IEB))

@@ -18,7 +18,7 @@ from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_http_methods
 
 from .billing import issue_invoice, paid_school_summary
-from .directory import autocomplete
+from .directory import autocomplete, display_result
 from .forms import LearnerUploadForm, SchoolRegistrationForm
 from .institutions import grant_member_access, register_claim, request_access
 from .models import DirectoryEntry, Institution, LearnerEnrollment, SchoolInvoice, SchoolMember, UploadJob
@@ -99,7 +99,13 @@ def register(request):
                         else "The institution or contact already has a pending registration."
                     ),
                 )
-    return _page(request, title="Register a school or college", registration_form=form)
+    selected = getattr(form, "cleaned_data", {}).get("directory_entry")
+    return _page(
+        request,
+        title="Register a school or college",
+        registration_form=form,
+        selected_directory_label=display_result(selected)["label"] if selected else "",
+    )
 
 
 @require_http_methods(["GET", "POST"])

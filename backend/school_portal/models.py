@@ -42,6 +42,7 @@ class Institution(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=180)
     identifier = models.CharField(max_length=48, unique=True, validators=[identifier_validator])
+    reported_identifier = models.CharField(max_length=40, blank=True)
     province = models.CharField(max_length=3, choices=Province.choices)
     exam_body = models.CharField(max_length=4, choices=ExamBody.choices)
     sector = models.CharField(max_length=11, choices=Sector.choices, default=Sector.PUBLIC)

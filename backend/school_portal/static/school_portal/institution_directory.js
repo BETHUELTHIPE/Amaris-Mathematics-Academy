@@ -51,7 +51,12 @@
       const toggle = () => {
         fields.hidden = !unlisted.checked;
         search.disabled = unlisted.checked;
+        for (const field of fields.querySelectorAll("input, select, textarea")) {
+          field.disabled = !unlisted.checked;
+        }
         if (unlisted.checked) {
+          ++generation;
+          clearTimeout(delay);
           selected.value = "";
           search.value = "";
           results.replaceChildren();
