@@ -213,7 +213,7 @@ def main(mode):
 
             @worker_ready.connect(weak=False)
             def ready(**_):
-                print("STOCKHOLM_SCHOOL_PERSISTENT_WORKER_READY", flush=True)
+                print("STOCKHOLM_SCHOOL_PERSISTENT_WORKER_READY", file=sys.__stdout__, flush=True)
 
             # WARNING logging avoids logging task arguments. Operate only this queue.
             if mode == "smoke":
