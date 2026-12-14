@@ -1,0 +1,40 @@
+name: Unpaid registration Excel reports
+on:
+  push:
+    branches: [feat/unpaid-registration-reports-20261214]
+    paths: ['backend/registration_reports/**','backend/amaris_cms/settings.py','backend/requirements.txt','.github/workflows/qa-unpaid-registration-reports.yml']
+  pull_request:
+    paths: ['backend/registration_reports/**','.github/workflows/qa-unpaid-registration-reports.yml']
+permissions: {contents: read}
+jobs:
+  reports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: amaris_ci
+          POSTGRES_USER: amaris_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U amaris_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DJANGO_DEBUG: 'true'
+      DJANGO_SECRET_KEY: synthetic-registration-report-fixture
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      DATABASE_URL: postgresql://amaris_ci@127.0.0.1:5432/amaris_ci
+      DATABASE_SSL_REQUIRED: 'false'
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r backend/requirements.txt
+      - run: |
+          cd backend
+          python manage.py makemigrations registration_reports --check --dry-run
+          python manage.py test registration_reports --verbosity 2
