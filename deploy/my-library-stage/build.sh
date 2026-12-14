@@ -32,8 +32,14 @@ git cat-file -e "$release^{commit}"
 git cat-file -e "$frontend_base^{commit}"
 git cat-file -e "$backend_base^{commit}"
 if [[ "$component" == backend ]]; then
-    aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
-    docker pull "$base"
+    if [[ -n "${LIBRARY_RECOVERED_BACKEND_ID:-}" ]]; then
+        base=amaris-library-backend-base:recovered
+        recovered=$(docker image inspect --format '{{.Id}} {{.Architecture}}' "$base")
+        test "$recovered" = "$LIBRARY_RECOVERED_BACKEND_ID arm64"
+    else
+        aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+        docker pull "$base"
+    fi
     git archive HEAD backend/content/student_textbook_views.py backend/content/student_textbook_catalog.json backend/content/test_student_textbook_library.py | tar -x -C "$scratch"
     cp deploy/my-library-stage/patch.py "$scratch/patch.py"
     cat > "$scratch/Dockerfile" <<'DOCKER'
