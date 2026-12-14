@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .assistant_views import AmarisAssistantOnboardingView, AmarisAssistantView
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
+from .student_textbook_views import StudentTextbookListView, StudentTextbookFileView
 from .library_views import (
     LibraryDownloadView,
     LibraryListView,
@@ -100,6 +101,8 @@ urlpatterns = [
         TutorPersonnelDownloadView.as_view(),
         name="tutor-personnel-download",
     ),
+    path("student/library/textbooks/", StudentTextbookListView.as_view(), name="student-textbooks"),
+    path("student/library/textbooks/<slug:book_id>/", StudentTextbookFileView.as_view(), name="student-textbook-file"),
     path("student/library/", LibraryListView.as_view(), name="student-library"),
     path(
         "student/library/<uuid:resource_id>/download/", LibraryDownloadView.as_view(), name="student-library-download"
