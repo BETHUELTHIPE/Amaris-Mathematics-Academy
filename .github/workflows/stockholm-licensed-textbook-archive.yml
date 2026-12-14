@@ -1,0 +1,54 @@
+name: Archive licensed learner textbooks to private Stockholm staging S3
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stockholm-licensed-textbook-archive.yml
+concurrency:
+  group: stockholm-licensed-textbook-archive-v1
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  staging-archive:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.head_ref == 'ops/stockholm-licensed-textbook-archive-20261214' && github.event.pull_request.number == 611 && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Validate exact reviewed archive sources
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 7a26136cb882c23ff1a46da63e5039e431f46ca7
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = .github/workflows/stockholm-licensed-textbook-archive.yml
+          python3 -m py_compile scripts/download_reviewed_curriculum.py scripts/archive_stockholm_learner_textbooks.py
+          python3 -m venv "$RUNNER_TEMP/amaris-archive-venv"
+          "$RUNNER_TEMP/amaris-archive-venv/bin/python" -m pip -q install boto3==1.40.43
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Archive and verify privately without altering existing objects
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/amaris-archive-venv/bin/python" -u scripts/archive_stockholm_learner_textbooks.py
