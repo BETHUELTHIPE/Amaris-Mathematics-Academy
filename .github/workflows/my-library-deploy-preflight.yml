@@ -1,4 +1,4 @@
-name: My Library ECS deployment preflight (CloudFormation policy ownership)
+name: My Library ECS preflight (organization-approved student bucket check)
 on:
   push:
     branches: [ops/my-library-ecs-staging-20261214]
