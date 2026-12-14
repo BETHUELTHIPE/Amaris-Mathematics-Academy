@@ -54,6 +54,12 @@ def main():
         plan = cf.describe_change_set(ChangeSetName=change)
         assert not plan.get("NextToken")
         changes = [r["ResourceChange"] for r in plan["Changes"]]
+        print("SES_CHANGE_PLAN", json.dumps([
+            {k: r.get(k) for k in ("LogicalResourceId", "Action", "Replacement", "Scope")}
+            | {"targets": [{k: v.get("Target", {}).get(k) for k in ("Attribute", "Name", "RequiresRecreation")}
+                           for v in r.get("Details", [])]}
+            for r in changes
+        ]), flush=True)
         assert changes and all(
             r["LogicalResourceId"] in {"Source", "BackupRole", "BackupFunction"}
             and r["Action"] == "Modify" and r.get("Replacement") == "False"

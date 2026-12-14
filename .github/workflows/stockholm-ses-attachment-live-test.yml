@@ -69,3 +69,5 @@ jobs:
           python deploy/ecs/csv-staging-archive/build_template.py /tmp/amaris-ses-verify-template.yml
           aws cloudformation validate-template --template-body file:///tmp/amaris-ses-verify-template.yml --query Capabilities --output json
           python deploy/ecs/csv-staging-archive/ses_live_acceptance.py
+
+# Recheck the approved, replacement-protected plan with safe diagnostics.
