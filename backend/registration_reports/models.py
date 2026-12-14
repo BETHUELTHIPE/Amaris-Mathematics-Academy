@@ -36,3 +36,13 @@ class RegistrationReport(models.Model):
         ordering=["-period_end","kind"]
     def __str__(self):
         return f"{self.get_kind_display()} — {self.period_start} to {self.period_end}"
+
+
+class SalesFollowUp(models.Model):
+    account_id = models.UUIDField(db_index=True)
+    channel = models.CharField(max_length=5,choices=[("email","Email"),("phone","Telephone")])
+    outcome = models.CharField(max_length=16,choices=[("contacted","Contacted"),("no_answer","No answer"),("interested","Interested"),("not_interested","Not interested"),("requested_info","Requested information"),("do_not_contact","Do not contact")])
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering=["-recorded_at","-pk"]
