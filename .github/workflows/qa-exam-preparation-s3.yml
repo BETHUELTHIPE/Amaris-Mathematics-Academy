@@ -1,4 +1,4 @@
-name: Archive exam preparation topic acquisition registers in private staging S3
+name: Archive exam preparation registers and verified DBE May June question locators
 on:
   push:
     branches: [feat/ai-tutor-15-minute-topic-lessons-20261213]
@@ -81,7 +81,7 @@ jobs:
         run: |
           python -m pip install -q boto3 defusedxml
           python scripts/resolve_staging_curriculum_bucket.py
-      - name: Save topic acquisition registers including official midyear sittings
+      - name: Save and verify official question-to-topic source references
         run: |
           python scripts/archive_exam_preparation_registers.py --report curriculum-upload.json
       - uses: actions/upload-artifact@v4
