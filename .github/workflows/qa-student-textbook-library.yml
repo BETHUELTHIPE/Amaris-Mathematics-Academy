@@ -1,4 +1,4 @@
-name: Verify My Library original learner textbooks in private staging S3
+name: Verify My Library original files and signed download delivery in staging S3
 on:
   push:
     branches: [feat/ai-tutor-15-minute-topic-lessons-20261213]
