@@ -20,7 +20,7 @@ const select = "mt-1 block w-full rounded-lg border border-[#aebed4] bg-white p-
 
 type Item = {
   id: string; track: string; level: string; topic: string; status: "open" | "final" | "expired";
-  questions?: { number: number; question: string; source?: { year: number; paper_number: number; question_number: string; paper_title: string } }[];
+  questions?: { number: number; question: string; source?: { year: number; paper_number: number | "X" | "Y"; question_number: string; paper_title: string } }[];
   started_at: string; deadline_at: string; earned_marks: number | null; possible_marks: number; passed: boolean | null;
   review?: MarkReview;
   marked_at?: string | null;
@@ -34,7 +34,7 @@ type TopicMark = {
 };
 type TopicProgress = { days: number; topics: TopicMark[] };
 type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string; progress?: TopicProgress };
-type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[]; provenance?: { memo_title: string; year: number; paper_number: number; question_number: string } };
+type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[]; provenance?: { memo_title: string; year: number; paper_number: number | "X" | "Y"; question_number: string } };
 
 function ProgressiveCorrection({ item }: { item: Mistake }) {
   const [step, setStep] = useState(0);
