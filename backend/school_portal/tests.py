@@ -28,6 +28,7 @@ from .models import (
     UploadJob,
 )
 from .notifications import message
+from .tasks import deliver_learner_setup, notify_learner_upload, process_learner_upload
 from .uploads import confirm, intake, process
 from .validation import COLUMNS, UploadFormatError, is_minor, normalize_cell, validate_csv, xlsx_as_csv
 from .views import SPONSOR_SALT
@@ -81,6 +82,11 @@ class SchoolPortalTests(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             confirm(job_id=job.pk, confirmer=self.user, dispatch=Mock())
         return process(job.pk, storage=self.storage)
+
+    def test_school_tasks_have_an_explicit_dedicated_queue(self):
+        for task in (process_learner_upload, notify_learner_upload, deliver_learner_setup):
+            with self.subTest(task=task.name):
+                self.assertEqual(task.queue, "school_uploads")
 
     def test_all_provinces_and_default_catalogs(self):
         for p in Province.values:
