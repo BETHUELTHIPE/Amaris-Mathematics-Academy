@@ -121,19 +121,27 @@ def modify_fixture(user_id, tag, action):
     raise TimeoutError("Staging paid fixture operation timed out")
 
 
+def s3_textbook_host(url):
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme == "https" and not parsed.username and not parsed.password and not parsed.port
+        and bool(re.fullmatch(r"[a-z0-9-]+\.s3(?:\.eu-north-1)?\.amazonaws\.com", parsed.hostname or ""))
+    )
+
+
 def check_live_download(response, disposition, *, check_topic=False):
     if response.status != 302 or "no-store" not in response.headers.get("cache-control", ""):
         raise RuntimeError(f"The paid browser download endpoint returned HTTP {response.status}")
     url = response.headers["location"]
-    parsed = urlsplit(url)
-    if (parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".s3.eu-north-1.amazonaws.com")
-        or parsed.username or parsed.password or parsed.port):
+    if not s3_textbook_host(url):
         raise RuntimeError("Unexpected bookstore redirect host")
     digest = hashlib.sha256()
     saved = BytesIO()
     total = 0
     try:
         with urlopen(url, timeout=18) as pdf:
+            if not s3_textbook_host(pdf.url):
+                raise RuntimeError("The textbook response left the expected AWS S3 hostname")
             if not pdf.headers.get("Content-Disposition", "").lower().startswith(disposition):
                 raise RuntimeError("The textbook response did not match the requested view or download mode")
             if pdf.status != 200 or pdf.headers.get_content_type() != "application/pdf":
