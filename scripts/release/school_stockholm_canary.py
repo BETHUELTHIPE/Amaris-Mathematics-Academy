@@ -1,0 +1,179 @@
+"""Run a bounded, disposable S3 acceptance task on existing Stockholm ECS hosts."""
+
+import json
+import os
+import subprocess
+import time
+
+ACCOUNT = "110156539003"
+REGION = "eu-north-1"
+CLUSTER = "amaris-ecs-staging"
+WEB_SERVICE = "amaris-web-staging-stateless"
+STACK = "amaris-staging-school-pilot-storage"
+ROLE = f"arn:aws:iam::{ACCOUNT}:role/amaris-staging-school-pilot-runtime"
+DIGEST = "sha256:847032e54f5c3d01d39aa5563f5fbb19214c53de57ec8eb04cfebc93c00bc5db"
+IMAGE = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend@{DIGEST}"
+FAMILY = "amaris-staging-school-s3-canary"
+CONTAINER = "school-s3-check"
+
+CHECK = r"""
+import os, uuid
+from io import BytesIO
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import urlopen
+from django.core.files.base import ContentFile
+from openpyxl import Workbook
+from school_portal.uploads import upload_storage
+from school_portal.validation import xlsx_as_csv
+
+assert not any(os.environ.get(key) for key in (
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE",
+    "AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY", "AWS_S3_SESSION_PROFILE",
+))
+storage = upload_storage()
+assert storage.region_name == "eu-north-1" and storage.querystring_auth
+stem = f"school-uploads/schools/CANARY/{uuid.uuid4()}"
+workbook = Workbook()
+workbook.active.append(["first_name", "last_name", "date_of_birth", "grade",
+                        "learner_email", "learner_cell", "parent_name",
+                        "parent_email", "parent_cell"])
+workbook.active.append(["Synthetic", "Staging", "2000-01-02", "Grade 12",
+                        "nobody@example.test", "", "", "", ""])
+buffer = BytesIO()
+workbook.save(buffer)
+xlsx = buffer.getvalue()
+csv = xlsx_as_csv(xlsx)
+assert b"nobody@example.test" in csv
+for name, data in (("original.xlsx", xlsx), ("converted.csv", csv), ("original.csv", csv)):
+    key = f"{stem}/{name}"
+    assert storage.save(key, ContentFile(data)) == key
+    metadata = storage.connection.meta.client.head_object(Bucket=storage.bucket_name, Key=key)
+    assert metadata["ServerSideEncryption"] == "aws:kms"
+    assert metadata["SSEKMSKeyId"] == os.environ["SCHOOLS_UPLOAD_KMS_KEY"]
+    with storage.open(key, "rb") as file:
+        assert file.read() == data
+    presigned = storage.url(key)
+    assert parse_qs(urlsplit(presigned).query)["X-Amz-Expires"] == ["300"]
+    with urlopen(presigned, timeout=8) as response:
+        assert response.status == 200 and response.read() == data
+    try:
+        urlopen(presigned.split("?", 1)[0], timeout=8).close()
+    except HTTPError as exc:
+        assert exc.code == 403
+    else:
+        raise AssertionError("Unsigned file was accessible")
+print("STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED", flush=True)
+"""
+
+
+def aws(*args, payload=None):
+    command = ["aws", "--region", REGION, "--no-cli-pager", *args, "--output", "json"]
+    if payload is not None:
+        command.extend(["--cli-input-json", json.dumps(payload)])
+    return json.loads(subprocess.check_output(command, text=True))
+
+
+def main():
+    if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
+        raise SystemExit("Wrong account")
+    if os.environ.get("AWS_REGION") != REGION:
+        raise SystemExit("Wrong region")
+    stack = aws("cloudformation", "describe-stacks", "--stack-name", STACK)["Stacks"][0]
+    assert stack["StackStatus"] == "CREATE_COMPLETE"
+    values = {entry["OutputKey"]: entry["OutputValue"] for entry in stack["Outputs"]}
+    assert values["RuntimeRoleArn"] == ROLE
+    assert values["BucketName"] == f"amaris-staging-school-uploads-{ACCOUNT}-{REGION}"
+    assert values["KeyArn"].startswith(f"arn:aws:kms:{REGION}:{ACCOUNT}:key/")
+    service = aws("ecs", "describe-services", "--cluster", CLUSTER, "--services", WEB_SERVICE)["services"][0]
+    assert service["status"] == "ACTIVE" and service["pendingCount"] == 0 and service["runningCount"] >= 2
+    network = service["networkConfiguration"]["awsvpcConfiguration"]
+    assert network["subnets"] and network["securityGroups"]
+    assert network.get("assignPublicIp", "DISABLED") == "DISABLED"
+    base = aws("ecs", "describe-task-definition", "--task-definition", service["taskDefinition"])["taskDefinition"]
+    execution_role = base["executionRoleArn"]
+    assert execution_role.startswith(f"arn:aws:iam::{ACCOUNT}:role/")
+    backend = next(c for c in base["containerDefinitions"] if c["name"] == "backend")
+    logging = backend["logConfiguration"]
+    assert logging["logDriver"] == "awslogs"
+    assert logging["options"]["awslogs-region"] == REGION
+    log_group = logging["options"]["awslogs-group"]
+    assert "staging" in log_group and "production" not in log_group
+    revision = aws("ecs", "register-task-definition", payload={
+        "family": FAMILY,
+        "taskRoleArn": ROLE,
+        "executionRoleArn": execution_role,
+        "networkMode": "awsvpc",
+        "requiresCompatibilities": ["EC2"],
+        "runtimePlatform": {"cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX"},
+        "containerDefinitions": [{
+            "name": CONTAINER,
+            "image": IMAGE,
+            "cpu": 128,
+            "memory": 768,
+            "essential": True,
+            "entryPoint": ["python"],
+            "command": ["manage.py", "shell", "-c", CHECK],
+            "environment": [
+                {"name": name, "value": value} for name, value in {
+                    "DJANGO_DEBUG": "true",
+                    "DJANGO_SECRET_KEY": "only-a-disposable-synthetic-canary",
+                    "SUPABASE_DATABASE_REQUIRED": "false",
+                    "SCHOOLS_PORTAL_ENABLED": "false",
+                    "SCHOOLS_UPLOAD_BUCKET": values["BucketName"],
+                    "SCHOOLS_UPLOAD_KMS_KEY": values["KeyArn"],
+                    "AWS_REGION": REGION,
+                    "AWS_DEFAULT_REGION": REGION,
+                }.items()
+            ],
+            "logConfiguration": {"logDriver": "awslogs", "options": {
+                "awslogs-region": REGION,
+                "awslogs-group": log_group,
+                "awslogs-stream-prefix": FAMILY,
+            }},
+        }],
+        "tags": [{"key": "Environment", "value": "staging"}, {"key": "Feature", "value": "school-pilot"}],
+    })["taskDefinition"]["taskDefinitionArn"]
+    result = aws("ecs", "run-task", payload={
+        "cluster": CLUSTER,
+        "taskDefinition": revision,
+        "count": 1,
+        "launchType": "EC2",
+        "networkConfiguration": {"awsvpcConfiguration": {
+            "subnets": network["subnets"],
+            "securityGroups": network["securityGroups"],
+            "assignPublicIp": "DISABLED",
+        }},
+        "startedBy": FAMILY,
+        "clientToken": f"school-s3-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",
+    })
+    if result.get("failures") or len(result.get("tasks", [])) != 1:
+        raise SystemExit("ECS placement failed: " + str([f.get("reason") for f in result.get("failures", [])]))
+    task = result["tasks"][0]["taskArn"]
+    for _ in range(35):
+        current = aws("ecs", "describe-tasks", "--cluster", CLUSTER, "--tasks", task)["tasks"][0]
+        if current["lastStatus"] == "STOPPED":
+            container = next(c for c in current["containers"] if c["name"] == CONTAINER)
+            if container.get("exitCode") != 0:
+                # Startup/runtime messages may contain temporary URLs; output only statuses and reason codes.
+                print(json.dumps({"stopCode": current.get("stopCode"), "exitCode": container.get("exitCode")}))
+                raise SystemExit("School S3 acceptance task did not pass")
+            log_stream = f"{FAMILY}/{CONTAINER}/{task.rsplit('/', 1)[-1]}"
+            for _ in range(5):
+                try:
+                    log = aws("logs", "get-log-events", "--log-group-name", log_group, "--log-stream-name", log_stream)
+                except subprocess.CalledProcessError:
+                    time.sleep(5)
+                    continue
+                if any(e["message"] == "STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED" for e in log["events"]):
+                    print("STOCKHOLM_CSV_AND_XLSX_STORAGE_VERIFIED")
+                    return
+                time.sleep(5)
+            raise SystemExit("Canary exited successfully; verification marker could not be read")
+        time.sleep(8)
+    aws("ecs", "stop-task", "--cluster", CLUSTER, "--task", task, "--reason", "School S3 canary exceeded time limit")
+    raise SystemExit("School S3 canary timed out; stopped this task only")
+
+
+if __name__ == "__main__":
+    main()
