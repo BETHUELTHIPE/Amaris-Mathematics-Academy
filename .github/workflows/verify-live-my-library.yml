@@ -22,8 +22,8 @@ jobs:
         run: |
           set -euo pipefail
           for _ in $(seq 1 190); do
-            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49374674664/attempts/1")
-            jq -e '.head_sha == "93803cce0757e1043d0be23e03b6191dddd96953" and .run_attempt == 1' <<< "$result" >/dev/null
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49376224123/attempts/1")
+            jq -e '.head_sha == "93b7fa098aa7bd9ed73ca15873d74af5ca7ec481" and .run_attempt == 1' <<< "$result" >/dev/null
             case "$(jq -r .conclusion <<< "$result")" in
               success) exit 0 ;;
               null) sleep 8 ;;
