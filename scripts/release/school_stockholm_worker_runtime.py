@@ -125,6 +125,11 @@ def main(mode):
                 worker_send_task_events=False,
                 task_send_sent_event=False,
             )
+            stage = "initial_queue_guard"
+            if os.environ.get("SCHOOLS_REQUIRE_EMPTY_QUEUE") == "1":
+                from redis import Redis
+                with Redis.from_url(redis, socket_connect_timeout=6, socket_timeout=6, ssl_check_hostname=True) as client:
+                    assert not any(client.llen("school_uploads" + suffix) for suffix in ("", "\x06\x163", "\x06\x166", "\x06\x169"))
             stage = "worker_connection"
             with app.connection_for_read() as link:
                 link.ensure_connection(max_retries=0)
