@@ -1,0 +1,167 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stockholm synthetic-only CSV backup, with private versioned source/archive and optional admin SNS.
+Rules:
+  StockholmStagingOnly:
+    Assertions:
+      - Assert: !Equals [!Ref 'AWS::Region', eu-north-1]
+        AssertDescription: Stockholm staging only.
+      - Assert: !Equals [!Ref 'AWS::AccountId', '110156539003']
+        AssertDescription: The approved staging account only.
+Parameters:
+  AdminEmail:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^\s@,]+@[^\s@,]+\.[^\s@,]+$'
+    Description: Optional, separately approved staging recipient. Requires SNS confirmation.
+Conditions:
+  SubscribeAdmin: !Not [!Equals [!Ref AdminEmail, '']]
+Resources:
+  Source:
+    Type: AWS::S3::Bucket
+    DependsOn: AllowSourceS3
+    Properties:
+      BucketName: !Sub amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: 's3:ObjectCreated:*'
+            Function: !GetAtt BackupFunction.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - {Name: prefix, Value: csv-canary/}
+                  - {Name: suffix, Value: '.csv'}
+  RequireSourceTLS:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Source
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt Source.Arn, !Sub '${Source.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub amaris-csv-archive-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+  RequirePrivateTransport:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: NoUnencryptedTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt BackupBucket.Arn, !Sub '${BackupBucket.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      KmsMasterKeyId: alias/aws/sns
+  AdminSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: SubscribeAdmin
+    Properties:
+      Protocol: email
+      Endpoint: !Ref AdminEmail
+      TopicArn: !Ref Topic
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/amaris-staging-csv-archive
+      RetentionInDays: 14
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: archive-one-csv-prefix
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: 's3:GetObjectVersion'
+                Resource: !Sub arn:${AWS::Partition}:s3:::amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}/csv-canary/*
+              - Effect: Allow
+                Action: ['s3:PutObject', 's3:GetObject']
+                Resource: !Sub '${BackupBucket.Arn}/csv-backups/*'
+              - Effect: Allow
+                Action: 'sns:Publish'
+                Resource: !Ref Topic
+              - Effect: Allow
+                Action: ['kms:GenerateDataKey*', 'kms:Decrypt']
+                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'sns.${AWS::Region}.amazonaws.com'
+                    'kms:EncryptionContext:aws:sns:topicArn': !Ref Topic
+              - Effect: Allow
+                Action: ['logs:CreateLogStream', 'logs:PutLogEvents']
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${LogGroup}:log-stream:*'
+  BackupFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: amaris-staging-csv-archive
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt BackupRole.Arn
+      MemorySize: 256
+      Timeout: 60
+      Environment:
+        Variables:
+          ACCOUNT: !Ref 'AWS::AccountId'
+          SOURCE: !Sub amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}
+          ARCHIVE: !Ref BackupBucket
+          TOPIC: !Ref Topic
+      Code:
+        ZipFile: |
+          __HANDLER__
+  AllowSourceS3:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: 'lambda:InvokeFunction'
+      FunctionName: !Ref BackupFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref 'AWS::AccountId'
+      SourceArn: !Sub arn:${AWS::Partition}:s3:::amaris-csv-fixture-${AWS::AccountId}-${AWS::Region}
+Outputs:
+  StagingCSVInputBucket:
+    Value: !Ref Source
+  PrivateArchiveBucket:
+    Value: !Ref BackupBucket
+  NotificationTopic:
+    Value: !Ref Topic
+  ApprovedFailureInvocationTarget:
+    Value: !GetAtt BackupFunction.Arn

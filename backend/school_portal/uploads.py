@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from content.models import StudentRecord
 
+from .csv_backup_notice import report_csv_upload_failure
 from .models import GradeLevel, LearnerEnrollment, SchoolMember, UploadJob
 from .validation import MAX_BYTES, UploadFormatError, validate_csv, xlsx_as_csv
 
@@ -121,7 +122,10 @@ def intake(*, school, uploader, file, consent, storage=None):
         job.original_key = key
         job.save(update_fields=("original_key",))
     except Exception:
-        return _terminal(job, status=UploadJob.Status.FAILED, errors=[{"row": 0, "code": "storage_unavailable"}])
+        failed = _terminal(job, status=UploadJob.Status.FAILED, errors=[{"row": 0, "code": "storage_unavailable"}])
+        if ext == ".csv":
+            transaction.on_commit(lambda: report_csv_upload_failure(failed, "storage_unavailable"))
+        return failed
     if ext == ".xlsx":
         try:
             blob = xlsx_as_csv(blob)
@@ -134,9 +138,11 @@ def intake(*, school, uploader, file, consent, storage=None):
             job.converted_key, job.converted_sha256 = key, hashlib.sha256(blob).hexdigest()
             job.save(update_fields=("converted_key", "converted_sha256"))
         except Exception:
-            return _terminal(
+            failed = _terminal(
                 job, status=UploadJob.Status.FAILED, errors=[{"row": 0, "code": "conversion_storage_failed"}]
             )
+            transaction.on_commit(lambda: report_csv_upload_failure(failed, "conversion_storage_failed"))
+            return failed
     result = _data_for_validation(job, blob)
     return _terminal(
         job,
