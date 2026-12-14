@@ -22,11 +22,17 @@ from .models import StudentRecord
 
 class TopicInput(serializers.Serializer):
     attempt = serializers.UUIDField()
-    grade = serializers.IntegerField(min_value=7, max_value=12)
+    grade = serializers.IntegerField(min_value=2, max_value=12)
     subject = serializers.ChoiceField(choices=("mathematics", "mathematical-literacy"))
     language = serializers.ChoiceField(choices=("en", "af"), default="en")
-    curriculum = serializers.ChoiceField(choices=("caps", "ieb"), default="caps")
+    curriculum = serializers.ChoiceField(choices=("caps", "ieb", "ncv"), default="caps")
     topic = serializers.CharField(max_length=100)
+
+    def validate(self, attrs):
+        grade, curriculum = attrs["grade"], attrs["curriculum"]
+        if (curriculum == "ncv" and grade not in (2, 3, 4)) or (curriculum != "ncv" and (grade not in range(7, 13) or (grade < 10 and attrs["subject"] != "mathematics"))):
+            raise serializers.ValidationError("Select a valid curriculum, grade or NC(V) level and subject.")
+        return attrs
 
 
 def topic_sources(fields):
