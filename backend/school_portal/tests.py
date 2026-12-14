@@ -9,7 +9,7 @@ from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import InMemoryStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, TestCase, override_settings
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -29,6 +29,7 @@ from .models import (
 )
 from .notifications import message
 from .tasks import deliver_learner_setup, notify_learner_upload, process_learner_upload
+from .test_https_client import SchoolHTTPSClient
 from .uploads import confirm, intake, process
 from .validation import COLUMNS, UploadFormatError, is_minor, normalize_cell, validate_csv, xlsx_as_csv
 from .views import SPONSOR_SALT
@@ -54,6 +55,8 @@ def minor(email="", grade="CET Grade 12"):
     SCHOOLS_PORTAL_ENABLED=True, SCHOOLS_DEPLOYMENT_ENV="staging", SCHOOLS_PORTAL_ORIGIN="https://academy.example.test"
 )
 class SchoolPortalTests(TestCase):
+    client_class = SchoolHTTPSClient
+
     def setUp(self):
         self.school = Institution.objects.create(
             name="Example CET",
@@ -182,7 +185,7 @@ class SchoolPortalTests(TestCase):
         invoice = issue_invoice(self.school)
         self.assertEqual(invoice.total, Decimal("10800.00"))
         token = signing.dumps({"invoice": str(invoice.pk)}, salt=SPONSOR_SALT)
-        response = Client().get(reverse("school_portal:sponsor", args=[token]))
+        response = SchoolHTTPSClient().get(reverse("school_portal:sponsor", args=[token]))
         self.assertContains(response, "Example CET")
         for protected in (
             "a@example.test",

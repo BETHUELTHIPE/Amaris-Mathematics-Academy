@@ -65,3 +65,38 @@ jobs:
           if (( ${#tasks[@]} )); then
             aws ecs describe-tasks --cluster amaris-ecs-staging --tasks "${tasks[@]}" --query 'tasks[*].containers[?name==`backend`].{Status:lastStatus,Digest:imageDigest}' --output json
           fi
+      - name: Search other Stockholm staging repositories for the exact two rollback images
+        run: |
+          set -euo pipefail
+          cat >/tmp/check-rollback-mirrors.py <<'PY'
+          import json, re, subprocess
+          def aws(*args):
+              return json.loads(subprocess.check_output(["aws", *args, "--output", "json"], text=True))
+          service, = aws("ecs", "describe-services", "--cluster", "amaris-ecs-staging",
+                         "--services", "amaris-web-staging-stateless")["services"]
+          assert service["runningCount"] == service["desiredCount"] and service["desiredCount"] == 2
+          cfg = aws("ecs", "describe-task-definition", "--task-definition", service["taskDefinition"])["taskDefinition"]
+          repos = [i["repositoryName"] for i in aws("ecr", "describe-repositories")["repositories"]
+                   if re.fullmatch(r"amaris[-/].*stag(?:ing|e).*", i["repositoryName"])
+                   and not re.search(r"prod|release", i["repositoryName"])]
+          for container in cfg["containerDefinitions"]:
+              if container["name"] not in {"backend", "frontend"}:
+                  continue
+              image = container["image"]
+              match = re.fullmatch(r"110156539003\.dkr\.ecr\.eu-north-1\.amazonaws\.com/(.+)@(sha256:[0-9a-f]{64})", image)
+              if not match:
+                  print("UNVERIFIED_STAGING_IMAGE", container["name"])
+                  continue
+              origin, digest = match.groups()
+              hits = []
+              for repo in sorted(set(repos) | {origin}):
+                  args = ["aws", "ecr", "describe-images", "--repository-name", repo,
+                          "--image-ids", "imageDigest=" + digest, "--query", "imageDetails[0].imageDigest", "--output", "text"]
+                  check = subprocess.run(args, capture_output=True, text=True)
+                  if check.returncode == 0 and check.stdout.strip() == digest:
+                      hits.append(repo)
+                  elif "ImageNotFoundException" not in check.stderr and "RepositoryNotFoundException" not in check.stderr:
+                      raise RuntimeError("staging mirror inventory not fully authorized")
+              print("ROLLBACK_EXACT_IMAGE", container["name"], digest, "mirrors:", ",".join(hits) or "none")
+          PY
+          python /tmp/check-rollback-mirrors.py

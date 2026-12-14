@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 from django.contrib.auth import get_user_model
 from django.core.files.storage import InMemoryStorage
-from django.test import Client, TestCase, override_settings
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -12,6 +12,7 @@ from content.models import Enrollment, LiveClassBooking, StudentRecord
 
 from .billing import issue_invoice, record_payfast
 from .models import Institution, SchoolMember
+from .test_https_client import SchoolHTTPSClient
 from .tests import adult, file_rows
 from .uploads import confirm, intake, process
 
@@ -75,7 +76,7 @@ class SchoolAcademyBoundaryTests(TestCase):
 
     def test_paid_school_session_does_not_bypass_existing_academy_authorization(self):
         learner = self._covered_learner()
-        browser = Client(REMOTE_ADDR="192.0.2.121")
+        browser = SchoolHTTPSClient(REMOTE_ADDR="192.0.2.121")
         response = browser.post(
             reverse("school_portal:learner-login"),
             {"username": learner.account.username, "password": self.password},

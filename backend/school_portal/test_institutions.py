@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
-from django.test import Client, TestCase, override_settings
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -14,6 +14,7 @@ from .directory_import import DBE_URL, normalized_name, reconcile, tvet_codes
 from .forms import SchoolRegistrationForm
 from .institutions import grant_member_access, register_claim, verify_primary
 from .models import DirectoryEntry, ExamBody, Institution, SchoolMember, Sector
+from .test_https_client import SchoolHTTPSClient
 from .uploads import require_access
 
 SOURCE = {
@@ -193,7 +194,7 @@ class InstitutionDirectoryTests(TestCase):
                     town="Uniondale",
                 ),
             )
-        browser = Client(REMOTE_ADDR="192.0.2.41")
+        browser = SchoolHTTPSClient(REMOTE_ADDR="192.0.2.41")
         route = reverse("school_portal:directory-search")
         self.assertEqual(browser.get(route, {"q": "Un"}).json(), {"results": []})
         response = browser.get(route, {"q": "Uniondale"})
