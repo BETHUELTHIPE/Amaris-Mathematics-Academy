@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+from urllib.request import Request, urlopen
 from pathlib import Path
 
 from archive_ieb_curriculum_s3 import plan as ieb_plan
@@ -31,7 +32,8 @@ def main():
         counts[book["curriculum"]] = counts.get(book["curriculum"], 0) + 1
     report = {"expected_entries": len(books), "unique_original_files": len({row["sha256"] for row in books}),
               "by_curriculum": counts, "verified_entries": 0, "catalogue_saved": False,
-              "teacher_guides_excluded": len(originals) + len(ieb) - len(books), "ecs_activated": False}
+              "teacher_guides_excluded": len(originals) + len(ieb) - len(books), "ecs_activated": False,
+              "signed_read_download_probes": 0}
     if not args.plan:
         bucket = os.environ["AMARIS_MATH_CURRICULUM_BUCKET"]
         client = guard(bucket)
@@ -41,6 +43,26 @@ def main():
             head = client.head_object(Bucket=bucket, Key=book["key"], ExpectedBucketOwner=ACCOUNT)
             assert head["ContentType"] == ("application/pdf" if book["format"] == "pdf" else "application/epub+zip")
             report["verified_entries"] += 1
+        # Verify real S3 HTTP delivery using bounded byte-range requests.
+        # Never print signed URLs or download an entire textbook for a probe.
+        for fmt, mode in (("pdf", "inline"), ("pdf", "attachment"), ("epub", "attachment")):
+            book = next(row for row in books if row["format"] == fmt)
+            mime = "application/pdf" if fmt == "pdf" else "application/epub+zip"
+            signed = client.generate_presigned_url("get_object", Params={
+                "Bucket": bucket, "Key": book["key"], "ResponseContentType": mime,
+                "ResponseContentDisposition": f'{mode}; filename="textbook.{fmt}"',
+                "ResponseCacheControl": "private, no-store"}, ExpiresIn=120)
+            try:
+                with urlopen(Request(signed, headers={"Range": "bytes=0-15"}), timeout=25) as response:
+                    sample = response.read(17)
+                    assert response.status == 206 and len(sample) == 16
+                    assert response.headers.get("Content-Disposition", "").startswith(mode)
+                    assert response.headers.get_content_type() == mime
+                    assert response.headers.get("Content-Range") == f'bytes 0-15/{book["bytes"]}'
+                    assert sample.startswith(b"%PDF-" if fmt == "pdf" else b"PK")
+            except Exception:
+                raise RuntimeError("Signed textbook byte-range probe failed") from None
+            report["signed_read_download_probes"] += 1
         report["catalogue_key"] = save_metadata(client, bucket, "curriculum/v1/student-library/catalogue", document)
         report["catalogue_saved"] = True
         save_metadata(client, bucket, "curriculum/v1/student-library/verification", report)
