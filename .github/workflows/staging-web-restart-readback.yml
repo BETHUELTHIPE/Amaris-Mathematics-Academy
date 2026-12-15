@@ -70,8 +70,30 @@ jobs:
                          input=auth, check=True, stdout=subprocess.DEVNULL)
           for name, ref in sorted(configured.items()):
               digest = observed[name]
-              if not ref.startswith(registry + "/") or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
-                  raise SystemExit("Image is outside staging ECR or missing exact digest")
+              if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                  raise SystemExit(f"Running {name} image is missing an exact digest")
+              if not ref.startswith(registry + "/"):
+                  # The CMS sidecar may use the public official nginx image. No
+                  # credentials are supplied to the external registry.
+                  public = re.fullmatch(r"((?:docker.io/(?:library/)?|public.ecr.aws/docker/library/)?nginx)(?::[a-zA-Z0-9._-]+|@sha256:[a-f0-9]{64})", ref)
+                  if name != "cms" or not public:
+                      raise SystemExit(f"{name} is outside the approved staging image registries")
+                  repository = public.group(1)
+                  image = f"{repository}@{digest}"
+                  subprocess.run(["docker", "pull", "--platform", "linux/arm64", image],
+                                 check=True, stdout=subprocess.DEVNULL)
+                  if "@" in ref:
+                      if ref.split("@", 1)[1] != digest:
+                          raise SystemExit("Public CMS pin differs from running digest")
+                  else:
+                      subprocess.run(["docker", "pull", "--platform", "linux/arm64", ref],
+                                     check=True, stdout=subprocess.DEVNULL)
+                      digests = json.loads(subprocess.check_output(
+                          ["docker", "inspect", "--format", "{{json .RepoDigests}}", ref], text=True))
+                      if not any(x.endswith("@" + digest) for x in digests):
+                          raise SystemExit("Public CMS tag does not exactly match the running digest")
+                  print(f"RESTART_IMAGE_PULL_OK {name} pinned={'@' in ref}", flush=True)
+                  continue
               source = ref[len(registry) + 1:]
               repository = re.split(r"[:@]", source, maxsplit=1)[0]
               if "@" in source and source.split("@", 1)[1] != digest:
