@@ -28,6 +28,9 @@ jobs:
           python3 - <<'PY'
           import json
           import subprocess
+          import ssl
+          import socket
+          import urllib.request
           
           def aws(*args):
               return json.loads(subprocess.check_output(
@@ -87,4 +90,34 @@ jobs:
           report("STAGING_ROUTE_TYPES",
                  {"managed_nat_routes": sum(bool(r.get("NatGatewayId")) for r in routes),
                   "instance_routes": sum(bool(r.get("InstanceId")) for r in routes)})
+          placement = {x["containerInstanceArn"]: [] for x in hosts["containerInstances"]}
+          tasks = aws("ecs", "list-tasks", "--cluster", cluster, "--desired-status", "RUNNING")["taskArns"]
+          if tasks:
+              details = aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *tasks)
+              if details["failures"]:
+                  raise SystemExit("Placement readback incomplete")
+              for task in details["tasks"]:
+                  host = task.get("containerInstanceArn")
+                  if host not in placement:
+                      raise SystemExit("Task running on an unclassified host")
+                  placement[host].append(task["group"] if task["group"].startswith("service:") else "standalone-task")
+          by_id = {r["InstanceId"]: r for r in ec2}
+          report("RUNNING_PLACEMENT", [
+              {"type": by_id[h["ec2InstanceId"]]["InstanceType"], "fixed_ip": h["ec2InstanceId"] in fixed_ids,
+               "running_services": sorted(placement[h["containerInstanceArn"]]),
+               "is_nat_path": any(r.get("InstanceId") == h["ec2InstanceId"] or
+                                  r.get("NetworkInterfaceId") in ports[h["ec2InstanceId"]] for r in routes)}
+              for h in hosts["containerInstances"] if by_id[h["ec2InstanceId"]]["State"]["Name"] == "running"])
+          ssl_context = ssl.create_default_context()
+          for label, address in (("recent", "51.20.206.175"), ("previous", "16.171.164.5")):
+              try:
+                  with socket.create_connection((address, 443), timeout=5) as sock:
+                      with ssl_context.wrap_socket(sock, server_hostname=address) as secure:
+                          expiry = secure.getpeercert().get("notAfter")
+                  with urllib.request.urlopen("https://" + address + "/login",
+                                              context=ssl_context, timeout=8) as response:
+                      status = response.status
+                  report("STAGING_HTTPS", {"endpoint": label, "expires": expiry, "login": status})
+              except (OSError, ValueError) as exc:
+                  report("STAGING_HTTPS", {"endpoint": label, "failure": type(exc).__name__})
           PY
