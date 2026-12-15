@@ -1,0 +1,26 @@
+name: Validate Stockholm staging wake
+on:
+  push:
+    branches: ['ops/staging-power-preflight-20261215']
+    paths:
+      - 'infra/staging-wake/**'
+      - '.github/workflows/**staging-wake*.yml'
+  pull_request:
+    paths:
+      - 'infra/staging-wake/**'
+      - '.github/workflows/**staging-wake*.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s infra/staging-wake -v
+      - run: |
+          python3 -m venv /tmp/amaris-wake-cfn
+          /tmp/amaris-wake-cfn/bin/pip install 'cfn-lint==1.42.0'
+          /tmp/amaris-wake-cfn/bin/cfn-lint -r eu-north-1 -t infra/staging-wake/role.yml

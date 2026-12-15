@@ -1,0 +1,72 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Least privilege GitHub wake role for two Amaris Stockholm staging web hosts
+Parameters:
+  FirstWebHost:
+    Type: String
+    AllowedPattern: '^i-[0-9a-f]{17}$'
+  SecondWebHost:
+    Type: String
+    AllowedPattern: '^i-[0-9a-f]{17}$'
+Conditions:
+  StagingAccountAndRegion: !And
+    - !Equals [!Ref 'AWS::AccountId', '110156539003']
+    - !Equals [!Ref 'AWS::Region', eu-north-1]
+    - !Not [!Equals [!Ref FirstWebHost, !Ref SecondWebHost]]
+Resources:
+  WakeRole:
+    Type: AWS::IAM::Role
+    Condition: StagingAccountAndRegion
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                'token.actions.githubusercontent.com:aud': sts.amazonaws.com
+                'token.actions.githubusercontent.com:sub': 'repo:BETHUELTHIPE/Amaris-Mathematics-Academy:environment:staging-wake'
+      Policies:
+        - PolicyName: ReadStagingHostState
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeInstanceStatus
+                  - ec2:DescribeAddresses
+                  - ec2:DescribeRouteTables
+                  - autoscaling:DescribeAutoScalingInstances
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: eu-north-1
+        - PolicyName: StartExactWebHosts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ec2:StartInstances
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${FirstWebHost}'
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${SecondWebHost}'
+                Condition:
+                  StringEquals:
+                    'ec2:ResourceTag/AmarisStagingPowerRole': web
+              - Effect: Allow
+                Action: ecs:DescribeServices
+                Resource: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/amaris-ecs-staging/amaris-web-staging-stateless'
+              - Effect: Allow
+                Action: ecs:UpdateService
+                Resource: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/amaris-ecs-staging/amaris-web-staging-stateless'
+                Condition:
+                  ArnEquals:
+                    'ecs:cluster': !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/amaris-ecs-staging'
+Outputs:
+  StagingWakeRoleArn:
+    Condition: StagingAccountAndRegion
+    Value: !GetAtt WakeRole.Arn
