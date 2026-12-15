@@ -1,0 +1,90 @@
+name: Stockholm staging power-control preflight
+on:
+  push:
+    branches: ['ops/staging-power-preflight-20261215']
+    paths: ['.github/workflows/staging-power-preflight.yml']
+permissions:
+  contents: read
+concurrency:
+  group: amaris-staging-power-preflight
+  cancel-in-progress: false
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 5
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+          allowed-account-ids: '110156539003'
+      - name: Read only the Stockholm staging topology
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          
+          def aws(*args):
+              return json.loads(subprocess.check_output(
+                  ["aws", *args, "--region", "eu-north-1", "--output", "json", "--no-cli-pager"],
+                  text=True))
+          
+          def report(name, value):
+              print(name + "=" + json.dumps(value, sort_keys=True), flush=True)
+
+          if aws("sts", "get-caller-identity")["Account"] != "110156539003":
+              raise SystemExit("Unexpected account")
+          cluster = "amaris-ecs-staging"
+          arns = aws("ecs", "list-services", "--cluster", cluster)["serviceArns"]
+          if not arns or len(arns) > 10:
+              raise SystemExit("Unexpected staging service count")
+          services = aws("ecs", "describe-services", "--cluster", cluster, "--services", *arns)
+          if services["failures"]:
+              raise SystemExit("Service readback incomplete")
+          report("STAGING_SERVICES", [
+              {"name": s["serviceName"], "desired": s["desiredCount"], "running": s["runningCount"],
+               "pending": s["pendingCount"], "launch_type": s.get("launchType"),
+               "capacity_providers": [x["capacityProvider"] for x in s.get("capacityProviderStrategy", [])],
+               "target_groups": len(s["loadBalancers"])}
+              for s in services["services"]])
+          host_arns = aws("ecs", "list-container-instances", "--cluster", cluster)["containerInstanceArns"]
+          if not host_arns:
+              raise SystemExit("No active ECS hosts to inventory")
+          hosts = aws("ecs", "describe-container-instances", "--cluster", cluster,
+                      "--container-instances", *host_arns)
+          if hosts["failures"]:
+              raise SystemExit("ECS host readback incomplete")
+          ids = [x["ec2InstanceId"] for x in hosts["containerInstances"]]
+          ec2 = [x for group in aws("ec2", "describe-instances", "--instance-ids", *ids)["Reservations"]
+                 for x in group["Instances"]]
+          if len(ec2) != len(ids) or len({i["VpcId"] for i in ec2}) != 1:
+              raise SystemExit("Host VPC readback incomplete")
+          vpc = ec2[0]["VpcId"]
+          scaling = aws("autoscaling", "describe-auto-scaling-instances",
+                        "--instance-ids", *ids)["AutoScalingInstances"]
+          asg_ids = {x["InstanceId"] for x in scaling}
+          routing = aws("ec2", "describe-route-tables", "--filters",
+                        "Name=vpc-id,Values=" + vpc)["RouteTables"]
+          routes = [route for table in routing for route in table["Routes"]]
+          addresses = aws("ec2", "describe-addresses", "--filters",
+                          "Name=instance-id,Values=" + ",".join(ids))["Addresses"]
+          fixed_ids = {x.get("InstanceId") for x in addresses}
+          ports = {i["InstanceId"]: {n["NetworkInterfaceId"] for n in i["NetworkInterfaces"]} for i in ec2}
+          report("STAGING_HOSTS", [
+              {"type": i["InstanceType"], "state": i["State"]["Name"],
+               "root": i["RootDeviceType"], "asg_managed": i["InstanceId"] in asg_ids,
+               "elastic_ip_attached": i["InstanceId"] in fixed_ids,
+               "source_dest_check": i.get("SourceDestCheck"),
+               "target_of_vpc_route": any(r.get("InstanceId") == i["InstanceId"] or
+                                          r.get("NetworkInterfaceId") in ports[i["InstanceId"]]
+                                          for r in routes)}
+              for i in ec2])
+          report("STAGING_ROUTE_TYPES",
+                 {"managed_nat_routes": sum(bool(r.get("NatGatewayId")) for r in routes),
+                  "instance_routes": sum(bool(r.get("InstanceId")) for r in routes)})
+          PY
