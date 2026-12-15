@@ -1,0 +1,61 @@
+name: Staging wake dependency check
+on:
+  push:
+    branches: [ops/staging-wake-dependency-check-20261215]
+    paths: [.github/workflows/staging-wake-dependency-check.yml]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify repository identity format and compare the staging certificates
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, socket, ssl, urllib.request
+
+          request = urllib.request.Request(
+              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=sts.amazonaws.com",
+              headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=8) as response:
+                  token = json.load(response)["value"]
+              payload = token.split(".")[1]
+              claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+              prefix, suffix = claims.get("sub", "").split(":ref:", 1)
+              patterns = {
+                  "repo:BETHUELTHIPE@93348615/Amaris-Mathematics-Academy@1361449505": "immutable",
+                  "repo:BETHUELTHIPE/Amaris-Mathematics-Academy": "legacy",
+              }
+              print("OIDC repository identity:", patterns.get(prefix, "unexpected") if
+                    suffix == os.environ["GITHUB_REF"] and claims.get("aud") == "sts.amazonaws.com"
+                    else "unexpected")
+          except Exception as exc:
+              print("OIDC identity unavailable:", type(exc).__name__)
+          context = ssl.create_default_context()
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          client = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                               urllib.request.HTTPSHandler(context=context),
+                                               NoRedirect())
+          failed = False
+          for label, ip in (("preferred", "51.20.206.175"), ("fallback", "16.171.164.5")):
+              try:
+                  with socket.create_connection((ip, 443), timeout=6) as raw:
+                      with context.wrap_socket(raw, server_hostname=ip) as conn:
+                          peer = conn.getpeercert()
+                  with client.open("https://" + ip + "/login", timeout=8) as response:
+                      status = response.status
+                  print(f"{label}: trusted IP certificate expires {peer['notAfter']}; login HTTP {status}")
+                  failed |= status != 200
+              except (OSError, ValueError) as exc:
+                  print(f"{label}: verification failed ({type(exc).__name__})")
+                  failed = True
+          raise SystemExit(int(failed))
+          PY
