@@ -28,7 +28,7 @@ Resources:
             Condition:
               StringEquals:
                 'token.actions.githubusercontent.com:aud': sts.amazonaws.com
-                'token.actions.githubusercontent.com:sub': 'repo:BETHUELTHIPE/Amaris-Mathematics-Academy:environment:staging-wake'
+                'token.actions.githubusercontent.com:sub': 'repo:BETHUELTHIPE@93348615/Amaris-Mathematics-Academy@1361449505:environment:staging-wake'
       Policies:
         - PolicyName: ReadStagingHostState
           PolicyDocument:
