@@ -1,0 +1,94 @@
+name: Stockholm web restart image proof
+on:
+  push:
+    branches: ['ops/staging-web-restart-readback-20261215']
+    paths: ['.github/workflows/staging-web-restart-readback.yml']
+permissions:
+  contents: read
+concurrency:
+  group: amaris-staging-web-restart-readback
+  cancel-in-progress: false
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 5
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+          allowed-account-ids: '110156539003'
+      - name: Fresh-pull all images used by the two running web tasks
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          
+          account, region = "110156539003", "eu-north-1"
+          registry = f"{account}.dkr.ecr.{region}.amazonaws.com"
+          cluster, service = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          def aws(*args):
+              return json.loads(subprocess.check_output(
+                  ["aws", *args, "--region", region, "--output", "json", "--no-cli-pager"], text=True))
+          if aws("sts", "get-caller-identity")["Account"] != account:
+              raise SystemExit("Wrong account")
+          response = aws("ecs", "describe-services", "--cluster", cluster, "--services", service)
+          if response["failures"] or len(response["services"]) != 1:
+              raise SystemExit("No exact staging service")
+          active = response["services"][0]
+          definition = active["taskDefinition"]
+          if not (active["desiredCount"] == active["runningCount"] == 2 and not active["pendingCount"]
+                  and len(active["deployments"]) == 1 and active["deployments"][0]["rolloutState"] == "COMPLETED"
+                  and definition.startswith(f"arn:aws:ecs:{region}:{account}:task-definition/amaris-staging-")):
+              raise SystemExit("Staging is not steady; cannot prove a restart")
+          ids = aws("ecs", "list-tasks", "--cluster", cluster, "--service-name", service)["taskArns"]
+          if len(ids) != 2:
+              raise SystemExit("Expected two tasks")
+          tasks = aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *ids)
+          td = aws("ecs", "describe-task-definition", "--task-definition", definition)["taskDefinition"]
+          if td.get("runtimePlatform", {}).get("cpuArchitecture", "ARM64") != "ARM64":
+              raise SystemExit("Unexpected web task architecture")
+          configured = {c["name"]: c["image"] for c in td["containerDefinitions"]}
+          observed = {}
+          for task in tasks["tasks"]:
+              if task["taskDefinitionArn"] != definition or task["healthStatus"] != "HEALTHY":
+                  raise SystemExit("Task revision or health drift")
+              mapping = {c["name"]: c.get("imageDigest", "") for c in task["containers"]}
+              if set(mapping) != set(configured) or (observed and observed != mapping):
+                  raise SystemExit("Replica image drift")
+              observed = mapping
+          if tasks["failures"] or len(tasks["tasks"]) != 2:
+              raise SystemExit("Task readback incomplete")
+          auth = subprocess.check_output(["aws", "ecr", "get-login-password", "--region", region])
+          subprocess.run(["docker", "login", "--username", "AWS", "--password-stdin", registry],
+                         input=auth, check=True, stdout=subprocess.DEVNULL)
+          for name, ref in sorted(configured.items()):
+              digest = observed[name]
+              if not ref.startswith(registry + "/") or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                  raise SystemExit("Image is outside staging ECR or missing exact digest")
+              source = ref[len(registry) + 1:]
+              repository = re.split(r"[:@]", source, maxsplit=1)[0]
+              if "@" in source and source.split("@", 1)[1] != digest:
+                  raise SystemExit("Task definition digest is not running digest")
+              if "@" not in source:
+                  tag = source.split(":", 1)[1] if ":" in source else "latest"
+                  tagged = aws("ecr", "describe-images", "--registry-id", account, "--repository-name",
+                               repository, "--image-ids", "imageTag=" + tag)["imageDetails"]
+                  if len(tagged) != 1 or tagged[0]["imageDigest"] != digest:
+                      raise SystemExit("Mutable task tag does not resolve to the running image")
+              manifest = aws("ecr", "batch-get-image", "--registry-id", account, "--repository-name",
+                             repository, "--image-ids", "imageDigest=" + digest)
+              if manifest["failures"] or len(manifest["images"]) != 1:
+                  raise SystemExit("Running image is not recoverable from ECR")
+              image = f"{registry}/{repository}@{digest}"
+              subprocess.run(["docker", "pull", "--platform", "linux/arm64", image],
+                             check=True, stdout=subprocess.DEVNULL)
+              print(f"RESTART_IMAGE_PULL_OK {name} pinned={'@' in source}", flush=True)
+          print("RESTART_SIZE_TWO_REPLICAS_VERIFIED", flush=True)
+          PY
