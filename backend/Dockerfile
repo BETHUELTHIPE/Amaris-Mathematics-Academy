@@ -21,12 +21,12 @@ RUN apt-get update \
               golang.org/x/net@v0.60.0 \
               golang.org/x/text@v0.42.0 \
               google.golang.org/grpc@v1.83.2 \
-              github.com/klauspost/compress@v1.18.7 \
+              github.com/klauspost/compress@v1.20.2 \
     && test "$(go list -m -f '{{.Version}}' golang.org/x/crypto)" = "v0.57.0" \
     && test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = "v0.60.0" \
     && test "$(go list -m -f '{{.Version}}' golang.org/x/text)" = "v0.42.0" \
     && test "$(go list -m -f '{{.Version}}' google.golang.org/grpc)" = "v1.83.2" \
-    && test "$(go list -m -f '{{.Version}}' github.com/klauspost/compress)" = "v1.18.7" \
+    && test "$(go list -m -f '{{.Version}}' github.com/klauspost/compress)" = "v1.20.2" \
     && go get github.com/go-jose/go-jose/v4@v4.1.6 golang.org/x/net@v0.62.0 \
     && test "$(go list -m -f '{{.Version}}' github.com/go-jose/go-jose/v4)" = "v4.1.6" \
     && test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = "v0.62.0" \
