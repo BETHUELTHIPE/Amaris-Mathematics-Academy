@@ -15,6 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from .airflow_client import AirflowUnavailable, get_workflow, get_workflow_tasks, is_configured, monitored_dags
 from .celery_admin import task_inventory
+from .celery_history import recent_runs
 
 PROXY_PREFIX = "/admin/monitoring/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -138,6 +139,7 @@ class AmarisAdminSite(AdminSite):
                 "title": "Automated tasks",
                 "flower_enabled": settings.MONITORING_CONSOLE_ENABLED and bool(settings.MONITORING_FLOWER_URL),
                 **task_inventory(live=request.method == "GET" and request.GET.get("live") == "1"),
+                "history": recent_runs(request.GET) if request.method == "GET" else None,
             },
         )
 
