@@ -45,3 +45,81 @@ jobs:
           done
           aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless | jq -ce '.services[0]|{revision:(.taskDefinition|split("/")|last),runningCount,desiredCount,pendingCount,deployments:(.deployments|length)}'
           aws ecs list-service-deployments --cluster amaris-ecs-staging --service amaris-web-staging-stateless --max-results 3 | jq -ce '[.serviceDeployments[].status]'
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: Check baseline Celery worker inspection replies without reading payloads
+        run: |
+          python -m pip install -q 'boto3>=1.42,<2'
+          python - <<'PY'
+          import base64, json, pathlib, re, time
+          import boto3
+          from botocore.exceptions import ClientError
+          region = "eu-north-1"
+          cluster = "amaris-ecs-staging"
+          assert boto3.client("sts", region_name=region).get_caller_identity()["Account"] == "110156539003"
+          ecs, ssm = (boto3.client(x, region_name=region) for x in ("ecs", "ssm"))
+          svc = "amaris-web-staging-stateless"
+          service, = ecs.describe_services(cluster=cluster, services=[svc])["services"]
+          rev = service["taskDefinition"]
+          assert rev.endswith("/amaris-staging-admin-native-monitoring-full-candidate:11")
+          assert (service["runningCount"], service["desiredCount"], service["pendingCount"]) == (2, 2, 0)
+          tasks = ecs.describe_tasks(cluster=cluster, tasks=ecs.list_tasks(cluster=cluster, serviceName=svc)["taskArns"])["tasks"]
+          assert len(tasks) == 2 and all(t["taskDefinitionArn"] == rev and t["healthStatus"] == "HEALTHY" for t in tasks)
+          text = pathlib.Path("deploy/automated-tasks-staging/probe.py").read_text()
+          a = text.index('    from django.contrib.admin import site')
+          b = text.index('    project =', a)
+          text = text[:a] + '    from amaris_cms.celery import app\n' + text[b:]
+          a = text.index('    path = reverse(')
+          b = text.index('    except Exception as exc:', a)
+          text = text[:a] + """    report = {"tasks": len(app.tasks), "beat_entries": len(app.conf.beat_schedule or {})}
+              with app.connection_for_read(connect_timeout=1) as conn:
+                  conn.ensure_connection(max_retries=0)
+                  inspector = app.control.inspect(connection=conn, timeout=1.25)
+                  for name, call in (("registered", inspector.registered), ("active", lambda: inspector.active(safe=True)),
+                                     ("reserved", inspector.reserved), ("scheduled", inspector.scheduled)):
+                      try:
+                          result = call()
+                          report[name] = len(result or {})
+                      except Exception:
+                          report[name] = -1
+              import json
+              print("BASELINE_CELERY_DIAG " + json.dumps(report))
+
+          if __name__ == "__main__":
+              try:
+                  run()
+          """ + text[b:]
+          compile(text, "staging-inspect", "exec")
+          payload = base64.b64encode(text.encode()).decode()
+          for task in tasks:
+              host, = ecs.describe_container_instances(cluster=cluster, containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+              cid, = [c["runtimeId"] for c in task["containers"] if c["name"] == "backend" and c.get("imageDigest","").endswith("b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3")]
+              assert re.fullmatch(r"[a-f0-9]{64}", cid) and host["agentConnected"]
+              cmd = f"printf '%s' {payload} | base64 -d | timeout --kill-after=2 23 docker exec -i {cid} python -"
+              request = ssm.send_command(InstanceIds=[host["ec2InstanceId"]], DocumentName="AWS-RunShellScript",
+                  TimeoutSeconds=40, Parameters={"commands":[cmd],"executionTimeout":["30"]},
+                  Comment="Read-only staging Celery baseline worker metadata")
+              cid_command = request["Command"]["CommandId"]
+              for _ in range(18):
+                  try:
+                      row = ssm.get_command_invocation(CommandId=cid_command, InstanceId=host["ec2InstanceId"])
+                  except ClientError as exc:
+                      if exc.response["Error"]["Code"] != "InvocationDoesNotExist": raise
+                      time.sleep(2)
+                      continue
+                  if row["Status"] in ("Pending", "InProgress", "Delayed"):
+                      time.sleep(2)
+                      continue
+                  for line in row.get("StandardOutputContent","").splitlines():
+                      if line.startswith("BASELINE_CELERY_DIAG "):
+                          data = json.loads(line.removeprefix("BASELINE_CELERY_DIAG "))
+                          assert set(data) == {"tasks", "beat_entries", "registered", "active", "reserved", "scheduled"}
+                          assert all(type(v) is int for v in data.values())
+                          print("BASELINE_CELERY_DIAG", json.dumps(data))
+                      elif re.fullmatch(r"STAGING_AUTOMATED_TASKS_PRIVATE_GATE_FAILED [A-Za-z_]+", line):
+                          print(line)
+                  print("BASELINE_CELERY_COMMAND_STATUS", row["Status"])
+                  break
+              else:
+                  raise SystemExit("No baseline worker diagnostics received")
+          PY
