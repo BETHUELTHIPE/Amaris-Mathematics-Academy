@@ -1,0 +1,528 @@
+diff --git a/content/admin.py b/content/admin.py
+index ce21cf85..709d1d20 100644
+--- a/content/admin.py
++++ b/content/admin.py
+@@ -514,8 +514,8 @@ class PaymentInline(admin.TabularInline):
+ 
+ @admin.register(StudentRecord)
+ class StudentRecordAdmin(TimeStampedAdmin):
+-    list_display = ("email", "first_name", "last_name", "academic_level", "institution", "is_active")
+-    list_filter = ("is_active", "academic_level", "institution")
++    list_display = ("email", "first_name", "last_name", "curriculum", "academic_level", "institution", "is_active")
++    list_filter = ("is_active", "curriculum", "academic_level", "institution")
+     list_editable = ("is_active",)
+     search_fields = ("email", "first_name", "last_name", "mobile", "institution", "supabase_user_id")
+     readonly_fields = ("supabase_user_id", "email", "created_at", "updated_at")
+diff --git a/content/authentication.py b/content/authentication.py
+index 871f76ef..ae26757d 100644
+--- a/content/authentication.py
++++ b/content/authentication.py
+@@ -17,6 +17,7 @@ from rest_framework.authentication import BaseAuthentication, get_authorization_
+ from rest_framework.exceptions import APIException, AuthenticationFailed
+ 
+ from .models import StudentRecord
++from .student_curriculum import pin_scope
+ 
+ GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
+ GITHUB_OIDC_JWKS = "https://token.actions.githubusercontent.com/.well-known/jwks"
+@@ -120,6 +121,10 @@ class SupabaseStudentAuthentication(BaseAuthentication):
+         if not student.is_active:
+             raise AuthenticationFailed("This student profile is inactive.")
+ 
++        metadata = user_payload.get("user_metadata")
++        if isinstance(metadata, dict):
++            pin_scope(student, metadata.get("curriculum"), metadata.get("academic_level"))
++
+         principal = SupabaseStudentPrincipal(
+             student=student,
+             supabase_user_id=user_id,
+@@ -194,6 +199,7 @@ class SupabaseStudentAuthentication(BaseAuthentication):
+         )
+         if not student.is_active:
+             raise AuthenticationFailed("The synthetic student profile is inactive.")
++        pin_scope(student, "caps", "Grade 12")
+         principal = SupabaseStudentPrincipal(
+             student=student,
+             supabase_user_id=str(student_id),
+diff --git a/content/library_admin.py b/content/library_admin.py
+index 1ead1a45..3423705e 100644
+--- a/content/library_admin.py
++++ b/content/library_admin.py
+@@ -11,7 +11,7 @@ from .library_views import LibraryDownloadView
+ @admin.register(LibraryResource)
+ class LibraryResourceAdmin(admin.ModelAdmin):
+     list_display = ("title", "resource_type", "subject", "level", "is_published", "uploaded_by", "created_at")
+-    list_filter = ("resource_type", "is_published", "subject")
++    list_filter = ("resource_type", "curriculum", "is_published", "subject")
+     search_fields = ("title", "description", "subject", "level", "original_name")
+     readonly_fields = (
+         "uploaded_by",
+@@ -27,6 +27,7 @@ class LibraryResourceAdmin(admin.ModelAdmin):
+         "description",
+         "resource_type",
+         "subject",
++        "curriculum",
+         "level",
+         "file",
+         "sharing_permitted",
+diff --git a/content/library_models.py b/content/library_models.py
+index 349bf07c..d388be2e 100644
+--- a/content/library_models.py
++++ b/content/library_models.py
+@@ -8,6 +8,8 @@ from django.conf import settings
+ from django.core.exceptions import ValidationError
+ from django.db import models
+ 
++from .student_curriculum import CURRICULUM_CHOICES, valid_scope
++
+ LIBRARY_MAX_BYTES = 50 * 1024 * 1024
+ LIBRARY_TYPES = {
+     ".pdf": "application/pdf",
+@@ -68,6 +70,8 @@ def library_upload_path(instance, filename):
+ class LibraryResource(models.Model):
+     class Kind(models.TextChoices):
+         TEXTBOOK = "textbook", "Textbook"
++        PAST_PAPER = "past_paper", "Past exam paper"
++        MEMORANDUM = "memorandum", "Memorandum"
+         WORKSHEET = "worksheet", "Worksheet"
+         NOTES = "notes", "Study notes"
+         OTHER = "other", "Other document"
+@@ -77,7 +81,8 @@ class LibraryResource(models.Model):
+     description = models.TextField(blank=True, max_length=2000)
+     resource_type = models.CharField(max_length=20, choices=Kind.choices)
+     subject = models.CharField(max_length=100)
+-    level = models.CharField(max_length=100, help_text="For example Grade 12, N3 or MAT1512")
++    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
++    level = models.CharField(max_length=100, help_text="For example Grade 12 or NCV Level 3")
+     file = models.FileField(upload_to=library_upload_path, validators=[validate_library_file])
+     original_name = models.CharField(max_length=255, editable=False)
+     size_bytes = models.PositiveBigIntegerField(editable=False)
+@@ -97,6 +102,8 @@ class LibraryResource(models.Model):
+ 
+     def clean(self):
+         super().clean()
++        if self.curriculum and not valid_scope(self.curriculum, self.level):
++            raise ValidationError({"level": "Select a level for this curriculum."})
+         if not self.sharing_permitted:
+             raise ValidationError({"sharing_permitted": "Confirm permission to share this document with students."})
+ 
+diff --git a/content/library_views.py b/content/library_views.py
+index e5e05799..7f2970b7 100644
+--- a/content/library_views.py
++++ b/content/library_views.py
+@@ -17,11 +17,13 @@ from rest_framework.views import APIView
+ 
+ from .authentication import SupabaseStudentAuthentication
+ from .library_models import LibraryResource, validate_library_file
++from .student_curriculum import CURRICULUM_CHOICES, matching_documents, valid_scope
+ from .tutor_views import SupabaseTutorAuthentication
+ 
+ 
+ class LibraryWriteSerializer(serializers.ModelSerializer):
+     is_published = serializers.BooleanField(default=True)
++    curriculum = serializers.ChoiceField(choices=CURRICULUM_CHOICES)
+ 
+     class Meta:
+         model = LibraryResource
+@@ -30,6 +32,7 @@ class LibraryWriteSerializer(serializers.ModelSerializer):
+             "description",
+             "resource_type",
+             "subject",
++            "curriculum",
+             "level",
+             "file",
+             "sharing_permitted",
+@@ -51,6 +54,8 @@ class LibraryWriteSerializer(serializers.ModelSerializer):
+     def validate(self, attrs):
+         if not attrs.get("sharing_permitted"):
+             raise serializers.ValidationError({"sharing_permitted": "Confirm permission to share this document."})
++        if not valid_scope(attrs["curriculum"], attrs["level"]):
++            raise serializers.ValidationError({"level": "Select a level for this curriculum."})
+         return attrs
+ 
+ 
+@@ -65,6 +70,7 @@ class LibraryReadSerializer(serializers.ModelSerializer):
+             "description",
+             "resource_type",
+             "subject",
++            "curriculum",
+             "level",
+             "original_name",
+             "size_bytes",
+@@ -101,7 +107,10 @@ class PrivateLibraryView(APIView):
+         return response
+ 
+     def visible_resources(self):
+-        return LibraryResource.objects.filter(is_published=True)
++        return matching_documents(
++            LibraryResource.objects.filter(is_published=True, sharing_permitted=True),
++            self.request.user.student,
++        )
+ 
+     def serializer_context(self):
+         return {}
+diff --git a/content/migrations/0035_library_exam_document_types.py b/content/migrations/0035_library_exam_document_types.py
+new file mode 100644
+index 00000000..8bb1662a
+--- /dev/null
++++ b/content/migrations/0035_library_exam_document_types.py
+@@ -0,0 +1,23 @@
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++    dependencies = [("content", "0034_tutor_zoom_presence")]
++
++    operations = [
++        migrations.AlterField(
++            model_name="libraryresource",
++            name="resource_type",
++            field=models.CharField(
++                choices=[
++                    ("textbook", "Textbook"),
++                    ("past_paper", "Past exam paper"),
++                    ("memorandum", "Memorandum"),
++                    ("worksheet", "Worksheet"),
++                    ("notes", "Study notes"),
++                    ("other", "Other document"),
++                ],
++                max_length=20,
++            ),
++        ),
++    ]
+diff --git a/content/migrations/0036_student_curriculum_scope.py b/content/migrations/0036_student_curriculum_scope.py
+new file mode 100644
+index 00000000..594334bf
+--- /dev/null
++++ b/content/migrations/0036_student_curriculum_scope.py
+@@ -0,0 +1,49 @@
++# Generated by Django 5.2.17 on 2026-12-16 07:11
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++    dependencies = [
++        ("content", "0035_library_exam_document_types"),
++    ]
++
++    operations = [
++        migrations.AddField(
++            model_name="libraryresource",
++            name="curriculum",
++            field=models.CharField(
++                blank=True,
++                choices=[
++                    ("caps", "CAPS"),
++                    ("ieb", "IEB"),
++                    ("ncv", "NC(V)"),
++                    ("university", "University"),
++                    ("adult", "Adult learner"),
++                ],
++                default="",
++                max_length=16,
++            ),
++        ),
++        migrations.AddField(
++            model_name="studentrecord",
++            name="curriculum",
++            field=models.CharField(
++                blank=True,
++                choices=[
++                    ("caps", "CAPS"),
++                    ("ieb", "IEB"),
++                    ("ncv", "NC(V)"),
++                    ("university", "University"),
++                    ("adult", "Adult learner"),
++                ],
++                default="",
++                max_length=16,
++            ),
++        ),
++        migrations.AlterField(
++            model_name="libraryresource",
++            name="level",
++            field=models.CharField(help_text="For example Grade 12 or NCV Level 3", max_length=100),
++        ),
++    ]
+diff --git a/content/models.py b/content/models.py
+index 7dc96f6b..92a832b3 100644
+--- a/content/models.py
++++ b/content/models.py
+@@ -10,6 +10,7 @@ from django.utils import timezone
+ 
+ from .services.announcement_storage import announcement_files
+ from .services.course_media import course_files
++from .student_curriculum import CURRICULUM_CHOICES, valid_scope
+ 
+ 
+ class TimeStampedModel(models.Model):
+@@ -517,12 +518,18 @@ class StudentRecord(TimeStampedModel):
+     last_name = models.CharField(max_length=80)
+     mobile = models.CharField(max_length=30, blank=True)
+     institution = models.CharField(max_length=160, blank=True)
++    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
+     academic_level = models.CharField(max_length=100, blank=True)
+     is_active = models.BooleanField(default=True)
+ 
+     class Meta:
+         ordering = ["last_name", "first_name"]
+ 
++    def clean(self):
++        super().clean()
++        if self.curriculum and not valid_scope(self.curriculum, self.academic_level):
++            raise ValidationError({"academic_level": "Select a level for this curriculum."})
++
+     def __str__(self) -> str:
+         return f"{self.first_name} {self.last_name} ({self.email})"
+ 
+@@ -966,7 +973,6 @@ class WebVitalBucket(models.Model):
+ 
+ 
+ # Django discovers the recruitment models through this application module.
+-from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
+ from .library_models import LibraryResource  # noqa: E402,F401
+ 
+-from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
+\ No newline at end of file
++from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
+diff --git a/content/student_curriculum.py b/content/student_curriculum.py
+new file mode 100644
+index 00000000..d702cd67
+--- /dev/null
++++ b/content/student_curriculum.py
+@@ -0,0 +1,71 @@
++"""Server-owned scope for private student teaching material."""
++
++from django.db.models import Q
++from django.utils import timezone
++
++CURRICULUM_CHOICES = (
++    ("caps", "CAPS"),
++    ("ieb", "IEB"),
++    ("ncv", "NC(V)"),
++    ("university", "University"),
++    ("adult", "Adult learner"),
++)
++_GRADE_LEVELS = frozenset(f"Grade {grade}" for grade in range(7, 13))
++LEVELS = {
++    "caps": _GRADE_LEVELS,
++    "ieb": _GRADE_LEVELS,
++    "ncv": frozenset(f"NCV Level {level}" for level in range(2, 5)),
++    "university": frozenset(("University",)),
++    "adult": frozenset(("Adult learner",)),
++}
++_COURSE_LABELS = {
++    "caps": ("CAPS", "CAPS / IEB"),
++    "ieb": ("IEB", "CAPS / IEB"),
++    "ncv": ("NCV", "NC(V)"),
++    "university": ("University", "Higher Education"),
++    "adult": ("Adult", "Adult learner"),
++}
++
++
++def valid_scope(curriculum, level):
++    if not isinstance(curriculum, str) or not isinstance(level, str):
++        return False
++    return level in LEVELS.get(curriculum, ())
++
++
++def student_scope(student):
++    pair = (student.curriculum, student.academic_level)
++    return pair if valid_scope(*pair) else ("", "")
++
++
++def pin_scope(student, curriculum, level):
++    """First verified choice wins, even on concurrent requests."""
++    if valid_scope(curriculum, level) and not student.curriculum:
++        now = timezone.now()
++        updated = (
++            type(student)
++            .objects.filter(pk=student.pk, curriculum="")
++            .update(curriculum=curriculum, academic_level=level, updated_at=now)
++        )
++        if updated:
++            student.curriculum, student.academic_level, student.updated_at = curriculum, level, now
++        else:
++            student.refresh_from_db(fields=("curriculum", "academic_level", "updated_at"))
++    return student_scope(student)
++
++
++def matching_courses(queryset, student, *, prefix=""):
++    curriculum, level = student_scope(student)
++    if not curriculum:
++        return queryset.none()
++    allowed = Q()
++    for label in _COURSE_LABELS[curriculum]:
++        allowed |= Q(**{f"{prefix}curriculum__iexact": label})
++    return queryset.filter(allowed, **{f"{prefix}academic_level__iexact": level})
++
++
++def matching_documents(queryset, student):
++    curriculum, level = student_scope(student)
++    if not curriculum:
++        return queryset.none()
++    return queryset.filter(curriculum=curriculum, level=level)
+diff --git a/content/student_textbook_views.py b/content/student_textbook_views.py
+index e1235107..35cb8c94 100644
+--- a/content/student_textbook_views.py
++++ b/content/student_textbook_views.py
+@@ -10,7 +10,8 @@ from drf_spectacular.utils import extend_schema
+ from rest_framework.exceptions import NotFound, ValidationError
+ from rest_framework.response import Response
+ 
+-from .library_views import PrivateLibraryView, LibraryStorageUnavailable
++from .library_views import LibraryStorageUnavailable, PrivateLibraryView
++from .student_curriculum import student_scope
+ import boto3
+ from botocore.config import Config
+ 
+@@ -25,6 +26,17 @@ BY_ID = {row["id"]: row for row in BOOKS}
+ MIME = {"pdf": "application/pdf", "epub": "application/epub+zip"}
+ 
+ 
++def textbook_matches(row, student):
++    curriculum, level = student_scope(student)
++    if not curriculum or row["curriculum"] != curriculum:
++        return False
++    if curriculum not in ("caps", "ieb"):
++        # The archived NC(V) aliases only point to CAPS originals. Their
++        # level equivalence has not been reviewed for scoped student access.
++        return False
++    return level == f"Grade {row['level']}" and row["source_grade"] == row["level"]
++
++
+ def metadata(row):
+     return {k: v for k, v in row.items() if k not in ("key", "sha256")}
+ 
+@@ -32,7 +44,7 @@ def metadata(row):
+ @extend_schema(exclude=True)
+ class StudentTextbookListView(PrivateLibraryView):
+     def get(self, request):
+-        return Response({"books": [metadata(row) for row in BOOKS],
++        return Response({"books": [metadata(row) for row in BOOKS if textbook_matches(row, request.user.student)],
+                          "license_note": "Original unmodified editions. Retain original attribution and licence notices. IEB and NC(V) materials are supplementary, not complete official textbooks."})
+ 
+ 
+@@ -40,7 +52,7 @@ class StudentTextbookListView(PrivateLibraryView):
+ class StudentTextbookFileView(PrivateLibraryView):
+     def get(self, request, book_id):
+         row = BY_ID.get(book_id)
+-        if not row:
++        if not row or not textbook_matches(row, request.user.student):
+             raise NotFound("Textbook not found.")
+         mode = request.query_params.get("mode", "download")
+         if mode not in ("read", "download") or (mode == "read" and row["format"] != "pdf"):
+diff --git a/content/student_views.py b/content/student_views.py
+index ec63fb9f..5cf9db04 100644
+--- a/content/student_views.py
++++ b/content/student_views.py
+@@ -10,7 +10,7 @@ from django.utils import timezone
+ from drf_spectacular.types import OpenApiTypes
+ from drf_spectacular.utils import OpenApiResponse, extend_schema
+ from rest_framework import serializers, status
+-from rest_framework.exceptions import PermissionDenied
++from rest_framework.exceptions import APIException, PermissionDenied
+ from rest_framework.permissions import IsAuthenticated
+ from rest_framework.response import Response
+ from rest_framework.views import APIView
+@@ -41,6 +41,7 @@ from .services.course_entitlement import verified_course_purchase
+ from .services.course_media import lesson_playback_url
+ from .services.invoices import InvoiceArchiveError, archive_invoice_pdf, invoice_storage_path
+ from .services.payments import PaymentSecurityError, _payfast_mode, create_checkout, process_payfast_notification
++from .student_curriculum import CURRICULUM_CHOICES, matching_courses, pin_scope, student_scope, valid_scope
+ 
+ 
+ class CheckoutRequestSerializer(serializers.Serializer):
+@@ -95,11 +96,47 @@ class StudentAPIView(APIView):
+         return response
+ 
+ 
++class StudentCurriculumSerializer(serializers.Serializer):
++    curriculum = serializers.ChoiceField(choices=CURRICULUM_CHOICES)
++    academic_level = serializers.CharField(max_length=100)
++
++    def validate(self, attrs):
++        if not valid_scope(attrs["curriculum"], attrs["academic_level"]):
++            raise serializers.ValidationError({"academic_level": "Select a level for this curriculum."})
++        return attrs
++
++
++class CurriculumAlreadyAssigned(APIException):
++    status_code = 409
++    default_detail = "Your curriculum or level is already saved. Contact Amaris to change it."
++
++
++class StudentCurriculumView(StudentAPIView):
++    @extend_schema(responses=StudentCurriculumSerializer)
++    def get(self, request):
++        curriculum, level = student_scope(self.student)
++        return Response({"curriculum": curriculum, "academic_level": level})
++
++    @extend_schema(request=StudentCurriculumSerializer, responses=StudentCurriculumSerializer)
++    def post(self, request):
++        serializer = StudentCurriculumSerializer(data=request.data)
++        serializer.is_valid(raise_exception=True)
++        values = serializer.validated_data
++        wanted = values["curriculum"], values["academic_level"]
++        if pin_scope(self.student, *wanted) != wanted:
++            raise CurriculumAlreadyAssigned()
++        return Response(values)
++
++
+ def _paid_enrollments(student):
+-    return Enrollment.objects.filter(
+-        verified_course_purchase(),
+-        student=student,
+-        status__in=(Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED),
++    return matching_courses(
++        Enrollment.objects.filter(
++            verified_course_purchase(),
++            student=student,
++            status__in=(Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED),
++        ),
++        student,
++        prefix="course__",
+     )
+ 
+ 
+@@ -403,8 +440,8 @@ class AcceptanceSeedView(StudentAPIView):
+                 "title": "Synthetic Acceptance Mathematics",
+                 "short_description": "Synthetic release-acceptance course.",
+                 "description": "No real student, payment, or academic data is used.",
+-                "curriculum": "Synthetic",
+-                "academic_level": "Acceptance",
++                "curriculum": "CAPS",
++                "academic_level": "Grade 12",
+                 "price": "1.00",
+                 "status": Course.Status.PUBLISHED,
+                 "featured": False,
+@@ -519,7 +556,7 @@ class CheckoutView(StudentAPIView):
+         serializer.is_valid(raise_exception=True)
+         values = serializer.validated_data
+         course = get_object_or_404(
+-            Course,
++            matching_courses(Course.objects.all(), self.student),
+             slug=values["course_slug"],
+             status=Course.Status.PUBLISHED,
+             is_published=True,
+diff --git a/content/urls.py b/content/urls.py
+index 9db4bc34..56658677 100644
+--- a/content/urls.py
++++ b/content/urls.py
+@@ -29,6 +29,7 @@ from .student_views import (
+     ResumeView,
+     StudentCourseInvoiceDownloadView,
+     StudentCoursesView,
++    StudentCurriculumView,
+     StudentLessonView,
+     StudentNotificationsView,
+     StudentOrdersView,
+@@ -142,6 +143,7 @@ urlpatterns = [
+         name="student-acceptance-payment-complete",
+     ),
+     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
++    path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
+     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
+     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),
+     path(

@@ -1,0 +1,70 @@
+name: Rehearse grade migrations on the pinned Stockholm backend
+on:
+  push:
+    branches: [qa/student-grade-ecs-backend-rehearsal-20261216]
+    paths: [.github/workflows/student-grade-ecs-backend-rehearsal.yml, deploy/student-grade-stage/backend.patch]
+permissions: {}
+jobs:
+  rehearsal:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 16
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Validate a copy of the staged backend on isolated PostgreSQL
+        run: |
+          set -euo pipefail
+          account=110156539003
+          registry=$account.dkr.ecr.eu-north-1.amazonaws.com
+          image=$registry/amaris-staging-frontend@sha256:b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$account"
+          def="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          test "${def##*/}" = amaris-staging-admin-native-monitoring-full-candidate:11
+          deployed="$(aws ecs describe-task-definition --task-definition "$def" | jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .image')"
+          test "$deployed" = "$image"
+          scratch="$(mktemp -d)"
+          trap 'docker rm -f grade-backend grade-pg >/dev/null 2>&1 || true; docker network rm grade-isolated >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          docker pull "$image" >/dev/null
+          docker pull postgres:17-alpine >/dev/null
+          docker create --name grade-backend --network none "$image" >/dev/null
+          docker cp grade-backend:/app/content "$scratch/content"
+          (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch")
+          docker network create --internal grade-isolated >/dev/null
+          docker run -d --name grade-pg --network grade-isolated -e POSTGRES_DB=curriculum_ci -e POSTGRES_USER=curriculum_ci -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
+          for i in {1..20}; do docker exec grade-pg pg_isready -U curriculum_ci -d curriculum_ci >/dev/null 2>&1 && break; sleep 1; done
+          docker exec grade-pg pg_isready -U curriculum_ci -d curriculum_ci
+          args=(--rm --network grade-isolated -e DATABASE_URL=postgresql://curriculum_ci@grade-pg:5432/curriculum_ci
+            -e DATABASE_SSL_REQUIRED=false -e SUPABASE_DATABASE_REQUIRED=false -e DJANGO_DEBUG=true
+            -e DJANGO_SECRET_KEY=disposable-curriculum-fixture-only -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
+            --entrypoint python "$image" manage.py)
+          docker run "${args[@]}" migrate --noinput
+          cp backend/content/test_student_curriculum.py backend/content/test_student_api.py backend/content/test_library.py backend/content/test_student_textbook_library.py "$scratch/content/"
+          chmod -R a+rX "$scratch/content"
+          patched=(--volume "$scratch/content:/app/content:ro" "${args[@]}")
+          docker run "${patched[@]}" migrate --noinput
+          docker run "${patched[@]}" makemigrations --check --dry-run
+          docker run "${patched[@]}" test content.test_student_curriculum content.test_student_api content.test_library content.test_student_textbook_library --noinput
