@@ -100,7 +100,7 @@ jobs:
           from content.models import StudentRecord
           from content.library_models import LibraryResource
           StudentRecord.objects.create(supabase_user_id="00000000-0000-4000-8000-000000000019", email="schema-rollback@example.test", first_name="Rollback", last_name="Fixture")
-          LibraryResource.objects.create(title="Rollback fixture", subject="Mathematics", level="Grade 10", resource_type="textbook", file="fixture.pdf")
+          LibraryResource.objects.create(title="Rollback fixture", subject="Mathematics", level="Grade 10", resource_type="textbook", file="fixture.pdf", original_name="fixture.pdf", size_bytes=16, content_type="application/pdf")
           '
           dj amaris-grade:backend shell -c '
           from content.models import StudentRecord
