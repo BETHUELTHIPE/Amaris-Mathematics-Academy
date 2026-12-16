@@ -1,0 +1,72 @@
+name: Read back Automated tasks on both Stockholm staging replicas
+on:
+  push:
+    branches: [ops/automated-tasks-staging-rollout-20261216]
+    paths: [.github/workflows/automated-tasks-staging-readback.yml]
+permissions: {}
+jobs:
+  readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify exact live revision, two healthy targets and public login protection
+        run: |
+          set -euo pipefail
+          account=110156539003
+          cluster=amaris-ecs-staging
+          svc=amaris-web-staging-stateless
+          digest=sha256:acb90a780e603e4f0005c725cbe0d419fb095040cbfc5465ad1463e1902cdf75
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$account"
+          verified=
+          for _ in $(seq 1 48); do
+            aws ecs describe-services --cluster "$cluster" --services "$svc" | jq -e '.services[0]' > /tmp/state.json
+            revision="$(jq -er .taskDefinition /tmp/state.json)"
+            if jq -e '.status=="ACTIVE" and .desiredCount==2 and .runningCount==2 and .pendingCount==0 and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED"' /tmp/state.json >/dev/null &&
+               aws ecs describe-task-definition --task-definition "$revision" | jq -e --arg d "$digest" '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .image | endswith("@"+$d)' >/dev/null; then
+              verified=yes
+              break
+            fi
+            sleep 12
+          done
+          test "$verified" = yes
+          mapfile -t arns < <(aws ecs list-tasks --cluster "$cluster" --service-name "$svc" --desired-status RUNNING --query 'taskArns[]' --output text | tr '\t' '\n')
+          test "${#arns[@]}" -eq 2
+          aws ecs describe-tasks --cluster "$cluster" --tasks "${arns[@]}" | jq -e --arg t "$revision" --arg d "$digest" '.tasks | length==2 and all(.[]; .healthStatus=="HEALTHY" and .taskDefinitionArn==$t and any(.containers[]; .name=="backend" and .imageDigest==$d and .lastStatus=="RUNNING"))' >/dev/null
+          rule="$(jq -er '.loadBalancers[0].advancedConfiguration.productionListenerRule' /tmp/state.json)"
+          target="$(aws elbv2 describe-rules --rule-arns "$rule" | jq -er '.Rules[0].Actions[]|select(.Type=="forward")|if .ForwardConfig then [.ForwardConfig.TargetGroups[]|select((.Weight//1)>0)|.TargetGroupArn] | if length==1 then .[0] else error("multiple targets") end else .TargetGroupArn end')"
+          aws elbv2 describe-target-health --target-group-arn "$target" | jq -e '.TargetHealthDescriptions | map(select(.TargetHealth.State=="healthy" and .Target.Port==8080)) | length==2' >/dev/null
+          origin=
+          for x in https://51.20.206.175 https://16.171.164.5; do
+            if [ "$(curl -sS --max-time 7 -o /dev/null -w '%{http_code}' "$x/health/live/")" = 200 ] &&
+               [ "$(curl -sS --max-time 7 -o /dev/null -w '%{http_code}' "$x/login")" = 200 ] &&
+               [ "$(curl -sS --max-time 7 -o /dev/null -w '%{http_code}' "$x/admin/automated-tasks/")" = 302 ]; then
+              origin="$x"; break
+            fi
+          done
+          test -n "$origin"
+          printf 'STAGING_AUTOMATED_TASKS_READBACK_OK revision=%s replicas=2\n' "${revision##*/}"
