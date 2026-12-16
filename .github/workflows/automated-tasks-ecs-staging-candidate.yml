@@ -2,7 +2,7 @@ name: Seal the Automated tasks candidate for Stockholm staging
 on:
   push:
     branches: [qa/automated-tasks-ecs-staging-20261216]
-    paths: [.github/workflows/automated-tasks-ecs-staging-candidate.yml]
+    paths: [.github/workflows/automated-tasks-ecs-staging-candidate.yml, backend/amaris_cms/celery_admin.py]
 permissions: {}
 jobs:
   rehearsal:
