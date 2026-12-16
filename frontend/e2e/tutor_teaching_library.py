@@ -100,10 +100,10 @@ for key, level, uid, title in [
                         page = context.new_page()
                         page.goto(ORIGIN + "/tutor/dashboard/library")
                         expect(page.get_by_role("heading", name="Your approved teaching grades and levels")).to_be_visible()
-                        expect(page.get_by_text("CAPS Grade 10 Algebra")).to_be_visible()
-                        expect(page.get_by_text("NCV Level 3 Algebra")).to_be_visible()
-                        expect(page.get_by_text("IEB Grade 10 Algebra")).to_have_count(0)
-                        expect(page.get_by_text("CAPS Grade 12 Algebra")).to_have_count(0)
+                        expect(page.get_by_role("heading", name="CAPS Grade 10 Algebra", exact=True)).to_be_visible()
+                        expect(page.get_by_role("heading", name="NCV Level 3 Algebra", exact=True)).to_be_visible()
+                        expect(page.get_by_role("heading", name="IEB Grade 10 Algebra", exact=True)).to_have_count(0)
+                        expect(page.get_by_role("heading", name="CAPS Grade 12 Algebra", exact=True)).to_have_count(0)
                         page.get_by_text("Upload a document for students").click()
                         page.locator('select[name="curriculum"]').select_option("caps")
                         expect(page.locator('select[name="level"] option')).to_have_count(2)
@@ -121,7 +121,7 @@ for key, level, uid, title in [
                         page = context.new_page()
                         page.goto(ORIGIN + "/tutor/dashboard/library")
                         expect(page.get_by_text("No teaching grades or levels are assigned yet.", exact=False)).to_be_visible()
-                        expect(page.get_by_text("CAPS Grade 10 Algebra")).to_have_count(0)
+                        expect(page.get_by_role("heading", name="CAPS Grade 10 Algebra", exact=True)).to_have_count(0)
                     finally:
                         context.close()
                 finally:

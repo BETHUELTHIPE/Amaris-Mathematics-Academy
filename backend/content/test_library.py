@@ -198,7 +198,7 @@ class LibraryTests(TestCase):
         with self.captureOnCommitCallbacks():
             ok = self.request("get", reverse("tutor-library-download", args=[ncv.pk]), email=self.other.email)
             self.assertEqual(ok.status_code, 200)
-            ok.close()
+            self.assertIn(b"Synthetic", b"".join(ok.streaming_content))
         no_upload = self.request("post", reverse("tutor-library"), self.data(curriculum="ieb"), email=self.other.email)
         self.assertEqual(no_upload.status_code, 403)
 
