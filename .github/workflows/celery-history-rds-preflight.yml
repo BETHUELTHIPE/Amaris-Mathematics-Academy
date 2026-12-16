@@ -67,7 +67,7 @@ jobs:
               deployments = aws("ecs", "list-service-deployments", "--cluster", cluster, "--service", name, "--max-results", "2")["serviceDeployments"]
               print("CELERY_HISTORY_CURRENT_DEPLOYMENT", name, deployments[0]["status"] if deployments else "unknown")
           PY
-      - name: Read the exact synthetic task record from staging RDS
+      - name: Verify the synthetic task record from staging RDS
         run: |
           export RDS_CA_FILE="$RUNNER_TEMP/amaris-celery-history-ca.pem"
           curl --fail --silent --show-error https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem --output "$RDS_CA_FILE"
