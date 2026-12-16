@@ -18,6 +18,7 @@ class MathTutorAsset(models.Model):
     source = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT)
     kind = models.CharField(max_length=8, choices=Kind.choices)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+    curriculum = models.CharField(max_length=8, blank=True, default="")
     grade = models.CharField(max_length=24)
     topic = models.CharField(max_length=100)
     key = models.CharField(max_length=400, unique=True)

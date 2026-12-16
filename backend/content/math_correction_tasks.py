@@ -12,6 +12,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from .math_student_scope import student_scope
 from .math_activity_models import MathTutorActivity
 from .math_correction_quality import CorrectionRejected, ArtifactRejected, canonical_story, lesson_title, render_canonical_video, verify_video
 from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration as Generation
@@ -93,7 +94,10 @@ def _snapshot(row, *, lock=False):
     if lock:
         activities = activities.select_for_update(of=("self",))
     activity = activities.filter(pk=row.activity_id, student=row.student).first()
-    if activity is None:
+    scope = student_scope(row.student)
+    if (activity is None or scope is None or not scope.allows_activity(activity.track, activity.level)
+            or activity.photo is None or (activity.photo.curriculum, activity.photo.grade)
+            != (scope.curriculum, scope.grade_key)):
         raise CorrectionRejected("wrong_activity")
     scenes, current = canonical_story(activity)
     if current != row.context_digest:
@@ -111,7 +115,7 @@ def _publish(row, asset_id, key, digest, size):
                  "grade-" + activity.level if activity.track.startswith(("caps-", "ieb-")) else "tvet")
     asset = Asset.objects.create(
         id=asset_id, student=locked.student, generation=locked, source=activity.photo,
-        kind=Asset.Kind.LESSON, status=Asset.Status.READY, grade=grade, topic=activity.topic,
+        kind=Asset.Kind.LESSON, status=Asset.Status.READY, grade=grade, curriculum=activity.track.partition("-")[0], topic=activity.topic,
         key=key, mime="video/mp4", byte_count=size,
     )
     locked.stage = Generation.Stage.READY

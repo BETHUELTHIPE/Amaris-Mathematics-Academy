@@ -12,6 +12,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from .math_student_scope import student_scope
 from .math_topic_lesson import LESSON_SECONDS, TopicLessonRejected, generate_story
 from .math_topic_render import render_topic
 from .math_tutor_assets import MathTutorAsset as Asset
@@ -75,6 +76,9 @@ def sources(row):
         or not paid_access(row.student)
     ):
         raise TopicLessonRejected("Topic entitlement unavailable")
+    scope = student_scope(row.student)
+    if scope is None or not scope.allows_topic(row.topic_request):
+        raise TopicLessonRejected("Topic entitlement unavailable")
     curriculum, archive = topic_sources(row.topic_request)
     if (
         curriculum["release_sha256"] != row.topic_request["curriculum_hash"]
@@ -102,6 +106,7 @@ def publish(row, asset_id, key, digest, size, duration_ms):
         kind=Asset.Kind.LESSON,
         status=Asset.Status.READY,
         grade=topic_grade(locked.topic_request),
+        curriculum=locked.topic_request["curriculum"],
         topic=locked.topic_request["topic"],
         key=key,
         mime="video/mp4",
