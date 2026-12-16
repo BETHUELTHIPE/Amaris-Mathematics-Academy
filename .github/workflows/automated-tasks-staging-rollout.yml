@@ -44,7 +44,7 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/49762891036" | jq -e '.head_sha=="5d5ce8f1c77cd178e2963c900d0711e0aba5d80f" and .head_branch=="qa/automated-tasks-ecs-staging-20261216" and .conclusion=="success" and .event=="push" and .run_attempt==1' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/49762891036/attempts/1/jobs" | jq -e 'any(.jobs[]; .conclusion=="success" and (.steps | any(.name=="Test signed-in admin and an isolated Celery worker in the exact image" and .conclusion=="success")) and (.steps | any(.name=="Scan the exact Automated tasks backend" and .conclusion=="success")) and (.steps | any(.name=="Publish only the verified backend to private staging ECR" and .conclusion=="success")))' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/153302264744/logs" | grep 'STAGING_ROLLBACK_PULL_OK ' | grep -v 'echo ' > "$RUNNER_TEMP/pulls"
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/153303204868/logs" --allow-escape-sequences | grep 'STAGING_ROLLBACK_PULL_OK ' | grep -v 'echo ' > "$RUNNER_TEMP/pulls"
           grep -Fq 'STAGING_ROLLBACK_PULL_OK backend sha256:b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3' "$RUNNER_TEMP/pulls"
           grep -Fq 'STAGING_ROLLBACK_PULL_OK frontend sha256:dd30f74d2b42fa1006107055e28fb2e6c174406a200a52a747a32d7dddfb8ecc' "$RUNNER_TEMP/pulls"
           grep -Fq 'STAGING_ROLLBACK_PULL_OK cms sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3' "$RUNNER_TEMP/pulls"
