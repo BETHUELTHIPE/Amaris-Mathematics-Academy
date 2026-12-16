@@ -5,7 +5,7 @@ import { Check, LockKeyhole, ShieldCheck } from "lucide-react";
 import { registerAction } from "@/app/auth/actions";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
 import { getStudentIdentity } from "@/lib/auth";
@@ -16,8 +16,6 @@ import type { LocationValues } from "@/lib/location-data";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Student Registration" };
-
-const levels = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12", "TVET / College", "University", "Adult learner"];
 
 export default async function RegisterPage({ searchParams }: { searchParams: Promise<{ error?: string } & Partial<LocationValues>> }) {
   const student = await getStudentIdentity();
@@ -42,13 +40,11 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
         <div className="flex items-center gap-4"><span className="grid size-12 place-items-center rounded-2xl bg-[#edf3ff] text-[#1f5bbd]"><LockKeyhole className="size-6" /></span><div><h2 className="text-2xl font-semibold tracking-[-.03em]">Student details</h2><p className="mt-1 text-sm text-[#60708a]">All fields below are required.</p></div></div>
         {error && <Alert variant="destructive" className="mt-6"><AlertDescription>{error}</AlertDescription></Alert>}
         <form action={registerAction} className="mt-7 grid gap-5">
-          <SafeFormDraft draftKey="student-registration-v1" allowedFields={["firstName", "lastName", "email", "mobile", "academicLevel", "institution"]} />
+          <SafeFormDraft draftKey="student-registration-v1" allowedFields={["firstName", "lastName", "email", "mobile", "institution"]} />
           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="First name" name="firstName" autoComplete="given-name" /><AuthField label="Last name" name="lastName" autoComplete="family-name" /></div>
           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Email address" name="email" type="email" autoComplete="email" /><AuthField label="Mobile number" name="mobile" type="tel" autoComplete="tel" placeholder="071 234 5678" /></div>
           <LocationFields initial={location} draftKey="student-registration-v1" returnTo="/register" />
-          <div className="grid gap-5 sm:grid-cols-2">
-            <label className="grid gap-2 text-sm font-semibold text-[#263852]">Grade or academic level<NativeSelect name="academicLevel" required className="h-12 w-full bg-white"><NativeSelectOption value="">Select level</NativeSelectOption>{levels.map((level) => <NativeSelectOption key={level} value={level}>{level}</NativeSelectOption>)}</NativeSelect></label>
-          </div>
+          <StudentCurriculumFields />
           <AuthField label="School, college or university" name="institution" autoComplete="organization" />
           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Password" name="password" type="password" autoComplete="new-password" /><AuthField label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" /></div>
           <p className="-mt-2 text-xs leading-5 text-[#60708a]">Use 12–72 characters with uppercase, lowercase, a number and a symbol.</p>

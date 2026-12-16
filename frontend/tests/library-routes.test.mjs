@@ -172,7 +172,7 @@ test("Library cards render escaped metadata, role-specific downloads and tutor-o
 
 test("upload form renders labeled file input, sharing permission and required teaching metadata", () => {
   const html = renderToStaticMarkup(createElement(LibraryUpload));
-  for (const name of ["title", "resource_type", "subject", "level", "file", "sharing_permitted"]) assert.ok(html.includes(`name="${name}"`));
+  for (const name of ["title", "resource_type", "subject", "curriculum", "level", "file", "sharing_permitted"]) assert.ok(html.includes(`name="${name}"`));
   assert.match(html, /accept=".pdf,.docx,.xlsx,.pptx,.txt"/);
   assert.match(html, /Maximum 50 MB/);
   assert.match(html, /Upload to Library/);
@@ -201,12 +201,19 @@ test("student shelf shows named exam and memo filters, and previews PDFs but not
   assert.doesNotMatch(render("application/vnd.openxmlformats-officedocument.wordprocessingml.document"), /view=inline/);
 });
 
-test("official resources are explicitly external and offer both question paper and memorandum", () => {
-  const html = renderToStaticMarkup(createElement(OfficialLibrarySources));
-  for (const host of ["www.siyavula.com", "www.education.gov.za", "www.swgc.co.za"]) assert.ok(html.includes(`href="https://${host}/`));
-  assert.match(html, /Open question paper/);
-  assert.match(html, /Open memorandum/);
-  assert.match(html, /rel="noreferrer"/);
+test("only CAPS Grade 12 gets official matric paper and memo shortcuts", () => {
+  const render = (curriculum, academic_level, examOnly = false) => renderToStaticMarkup(createElement(OfficialLibrarySources, { scope: { curriculum, academic_level }, examOnly }));
+  const matric = render("caps", "Grade 12");
+  assert.match(matric, /href="https:\/\/www.siyavula.com\/read\/za\/mathematics\/grade-12"/);
+  assert.match(matric, /Open question paper/);
+  assert.match(matric, /Open memorandum/);
+  assert.match(matric, /rel="noreferrer"/);
+  const grade10 = render("caps", "Grade 10");
+  assert.match(grade10, /grade-10"/);
+  for (const value of [grade10, render("caps", "Grade 10", true), render("ieb", "Grade 12"), render("ncv", "NCV Level 3")]) {
+    assert.doesNotMatch(value, /education\.gov\.za|Grade 12 · November/);
+  }
+  assert.doesNotMatch(render("ieb", "Grade 10"), /siyavula\.com/);
 });
 
 test("the Tutor textbook section groups labelled editions and renders authenticated actions", () => {

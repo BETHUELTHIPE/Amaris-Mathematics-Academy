@@ -55,6 +55,7 @@ class LibraryTests(TestCase):
             "description": "Practice equations",
             "resource_type": "textbook",
             "subject": "Mathematics",
+            "curriculum": "caps",
             "level": "Grade 12",
             "file": self.file(),
             "sharing_permitted": "true",
@@ -66,6 +67,7 @@ class LibraryTests(TestCase):
             "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, email)),
             "email": email,
             "email_confirmed_at": "2026-10-01T12:00:00Z" if verified else None,
+            "user_metadata": {"curriculum": "caps", "academic_level": "Grade 12"},
         }
         with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=payload):
             return getattr(self.client, method)(
@@ -148,6 +150,25 @@ class LibraryTests(TestCase):
         result.close()
         LibraryResource.objects.filter(pk=obj.pk).update(content_type="application/vnd.ms-excel")
         self.assertEqual(self.request("get", route).status_code, 400)
+
+    def test_scope_applies_before_signing_to_same_grade_other_curriculum_and_other_levels(self):
+        caps = self.create()
+        ib = self.create(curriculum="ieb")
+        younger = self.create(level="Grade 11")
+        ncv = self.create(curriculum="ncv", level="NCV Level 3")
+        legacy = self.create()
+        LibraryResource.objects.filter(pk=legacy.pk).update(curriculum="")
+        result = self.request("get", reverse("student-library"), email="student@example.test")
+        self.assertEqual([entry["id"] for entry in result.data["results"]], [str(caps.pk)])
+        storage = LibraryResource._meta.get_field("file").storage
+        with patch.object(storage, "url") as sign:
+            for doc in (ib, younger, ncv, legacy):
+                for suffix in ("", "?view=inline"):
+                    route = reverse("student-library-download", args=[doc.pk]) + suffix
+                    denied = self.request("get", route, email="student@example.test")
+                    self.assertEqual(denied.status_code, 404)
+                    self.assertNotIn("Location", denied)
+            sign.assert_not_called()
 
     def test_cloud_download_is_signed_instead_of_public(self):
         obj = self.create()
@@ -269,7 +290,8 @@ class LibraryTests(TestCase):
                 title=f"Geometry {index}",
                 resource_type="worksheet",
                 subject="Mathematics",
-                level="Grade 10",
+                level="Grade 12",
+                curriculum="caps",
                 file=first.file.name,
                 size_bytes=first.size_bytes,
                 original_name="same.pdf",

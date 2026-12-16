@@ -19,11 +19,13 @@ from rest_framework.views import APIView
 from . import tutor_textbook_archive
 from .authentication import SupabaseStudentAuthentication
 from .library_models import LibraryResource, validate_library_file
+from .student_curriculum import CURRICULUM_CHOICES, matching_documents, valid_scope
 from .tutor_views import SupabaseTutorAuthentication
 
 
 class LibraryWriteSerializer(serializers.ModelSerializer):
     is_published = serializers.BooleanField(default=True)
+    curriculum = serializers.ChoiceField(choices=CURRICULUM_CHOICES)
 
     class Meta:
         model = LibraryResource
@@ -32,6 +34,7 @@ class LibraryWriteSerializer(serializers.ModelSerializer):
             "description",
             "resource_type",
             "subject",
+            "curriculum",
             "level",
             "file",
             "sharing_permitted",
@@ -53,6 +56,8 @@ class LibraryWriteSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         if not attrs.get("sharing_permitted"):
             raise serializers.ValidationError({"sharing_permitted": "Confirm permission to share this document."})
+        if not valid_scope(attrs["curriculum"], attrs["level"]):
+            raise serializers.ValidationError({"level": "Select a level for this curriculum."})
         return attrs
 
 
@@ -67,6 +72,7 @@ class LibraryReadSerializer(serializers.ModelSerializer):
             "description",
             "resource_type",
             "subject",
+            "curriculum",
             "level",
             "original_name",
             "size_bytes",
@@ -118,7 +124,10 @@ class PrivateLibraryView(APIView):
         return response
 
     def visible_resources(self):
-        return LibraryResource.objects.filter(is_published=True, sharing_permitted=True)
+        return matching_documents(
+            LibraryResource.objects.filter(is_published=True, sharing_permitted=True),
+            self.request.user.student,
+        )
 
     def serializer_context(self):
         return {}

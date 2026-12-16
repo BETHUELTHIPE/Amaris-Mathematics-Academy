@@ -47,7 +47,7 @@ const vite = await createServer({
   appType: "custom", configFile: false, root,
   plugins: [{
     name: "isolated-auth-dependencies", enforce: "pre",
-    resolveId(id) { if (id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/password-recovery" || id === "@/lib/password-recovery-proof") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubbed.has(id) || id === "test:auth-state") return "\0test:auth-state"; },
+    resolveId(id) { if (id === "@/lib/student-curriculum" || id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/password-recovery" || id === "@/lib/password-recovery-proof") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubbed.has(id) || id === "test:auth-state") return "\0test:auth-state"; },
     load(id) { if (id === "\0test:auth-state") return mockModule; },
   }],
   server: { middlewareMode: true, hmr: false, ws: false },
@@ -66,7 +66,7 @@ function registration(overrides = {}) {
   for (const [key, value] of Object.entries({
     firstName: " Synthetic ", lastName: " Student ", email: " Student@Example.test ",
     mobile: "0710000000", country: "ZA", city: "Pretoria", province: "Gauteng", institution: "Synthetic School",
-    academicLevel: "Grade 12", password: "Synthetic-Only-729!", confirmPassword: "Synthetic-Only-729!", terms: "on", ...overrides,
+    curriculum: "caps", academicLevel: "Grade 12", password: "Synthetic-Only-729!", confirmPassword: "Synthetic-Only-729!", terms: "on", ...overrides,
   })) form.set(key, value);
   return form;
 }
@@ -215,11 +215,29 @@ test("valid registration passes all profile fields and waits for email verificat
   assert.equal(url.searchParams.get("email"), "student@example.test");
   assert.deepEqual(state.signup.options.data, {
     first_name: "Synthetic", last_name: "Student", mobile: "0710000000", country: "ZA", city: "Pretoria", province: "Gauteng",
-    institution: "Synthetic School", academic_level: "Grade 12", terms_accepted_at: state.signup.options.data.terms_accepted_at,
+    institution: "Synthetic School", curriculum: "caps", academic_level: "Grade 12", terms_accepted_at: state.signup.options.data.terms_accepted_at,
   });
   assert.ok(Number.isFinite(Date.parse(state.signup.options.data.terms_accepted_at)));
   assert.equal(state.signup.options.emailRedirectTo, "https://academy.example.test/auth/confirm?next=/dashboard");
   assert.equal(state.mirrorCalls, undefined);
+});
+
+test("registration keeps CAPS, IEB and NC(V) selections distinct", async () => {
+  for (const [curriculum, academicLevel] of [["caps", "Grade 10"], ["ieb", "Grade 10"], ["ncv", "NCV Level 3"]]) {
+    const url = await redirectUrl(registerAction, registration({ curriculum, academicLevel }));
+    assert.equal(url.pathname, "/verify-email");
+    assert.equal(state.signup.options.data.curriculum, curriculum);
+    assert.equal(state.signup.options.data.academic_level, academicLevel);
+  }
+});
+
+test("registration rejects a level from another curriculum before signup", async () => {
+  for (const [curriculum, academicLevel] of [["caps", "Grade 13"], ["ieb", "NCV Level 2"], ["ncv", "Grade 10"], ["prototype", "Grade 10"]]) {
+    const url = await redirectUrl(registerAction, registration({ curriculum, academicLevel }));
+    assert.equal(url.pathname, "/register");
+    assert.match(url.searchParams.get("error"), /curriculum/i);
+    assert.equal(state.signup, undefined);
+  }
 });
 
 test("invalid details never reach the auth provider", async () => {

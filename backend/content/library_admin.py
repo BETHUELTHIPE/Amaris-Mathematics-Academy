@@ -11,7 +11,7 @@ from .library_views import LibraryDownloadView
 @admin.register(LibraryResource)
 class LibraryResourceAdmin(admin.ModelAdmin):
     list_display = ("title", "resource_type", "subject", "level", "is_published", "uploaded_by", "created_at")
-    list_filter = ("resource_type", "is_published", "subject")
+    list_filter = ("resource_type", "curriculum", "is_published", "subject")
     search_fields = ("title", "description", "subject", "level", "original_name")
     readonly_fields = (
         "uploaded_by",
@@ -27,6 +27,7 @@ class LibraryResourceAdmin(admin.ModelAdmin):
         "description",
         "resource_type",
         "subject",
+        "curriculum",
         "level",
         "file",
         "sharing_permitted",
