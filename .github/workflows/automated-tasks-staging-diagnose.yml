@@ -51,7 +51,7 @@ jobs:
         run: |
           python -m pip install -q 'boto3>=1.42,<2'
           python - <<'PY'
-          import base64, json, pathlib, re, time
+          import base64, json, pathlib, re, subprocess, time
           import boto3
           from botocore.exceptions import ClientError
           region = "eu-north-1"
@@ -71,24 +71,24 @@ jobs:
           text = text[:a] + '    from amaris_cms.celery import app\n' + text[b:]
           a = text.index('    path = reverse(')
           b = text.index('    except Exception as exc:', a)
-          text = text[:a] + """    report = {"tasks": len(app.tasks), "beat_entries": len(app.conf.beat_schedule or {})}
-              with app.connection_for_read(connect_timeout=1) as conn:
-                  conn.ensure_connection(max_retries=0)
-                  inspector = app.control.inspect(connection=conn, timeout=1.25)
-                  for name, call in (("registered", inspector.registered), ("active", lambda: inspector.active(safe=True)),
-                                     ("reserved", inspector.reserved), ("scheduled", inspector.scheduled)):
-                      try:
-                          result = call()
-                          report[name] = len(result or {})
-                      except Exception:
-                          report[name] = -1
-              import json
-              print("BASELINE_CELERY_DIAG " + json.dumps(report))
-
+          def gate_script():
+              original = subprocess.check_output(["git", "show", "2a8a7ea4ae7a9f28a80fc66da9a4257a040930f8:backend/amaris_cms/celery_admin.py"],text=True)
+              return """    import json
+              import types
+              module = types.ModuleType("amaris_cms.celery_admin_probe")
+              module.__package__ = "amaris_cms"
+              exec(compile(""" + repr(original) + """, "celery_admin_probe", "exec"), module.__dict__)
+              results = {}
+              for label, timeout in (("short", 0.5), ("revised", 1.25)):
+                  module.REPLY_TIMEOUT = timeout
+                  snapshot = module._snapshot()
+                  results[label] = {"state":snapshot["status"], "workers":snapshot["workers"], "response_counts":snapshot["responded"]}
+              print("BASELINE_CELERY_DIAG " + json.dumps(results))
           if __name__ == "__main__":
               try:
                   run()
-          """ + text[b:]
+          """
+          text = text[:a] + gate_script() + text[b:]
           compile(text, "staging-inspect", "exec")
           payload = base64.b64encode(text.encode()).decode()
           for task in tasks:
@@ -113,8 +113,8 @@ jobs:
                   for line in row.get("StandardOutputContent","").splitlines():
                       if line.startswith("BASELINE_CELERY_DIAG "):
                           data = json.loads(line.removeprefix("BASELINE_CELERY_DIAG "))
-                          assert set(data) == {"tasks", "beat_entries", "registered", "active", "reserved", "scheduled"}
-                          assert all(type(v) is int for v in data.values())
+                          assert set(data) == {"short", "revised"}
+                          assert all(v["state"] in {"reported", "partial", "unavailable"} and type(v["workers"]) is int for v in data.values())
                           print("BASELINE_CELERY_DIAG", json.dumps(data))
                       elif re.fullmatch(r"STAGING_AUTOMATED_TASKS_PRIVATE_GATE_FAILED [A-Za-z_]+", line):
                           print(line)
