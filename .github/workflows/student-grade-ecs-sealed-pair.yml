@@ -111,7 +111,17 @@ jobs:
           echo "ASSEMBLED=$scratch/live" >> "$GITHUB_ENV"
       - name: Build the same ARM64 frontend that would be shipped
         run: |
+          set -euo pipefail
+          dockerfile="$ASSEMBLED/deploy/aws/frontend.Dockerfile"
+          # Debian DLA-4990-1: refresh the two affected Bookworm packages and fail closed on stale mirrors.
+          grep -Fq 'libpam-modules libpam-modules-bin' "$dockerfile"
+          sed -i 's/libpam-modules libpam-modules-bin/login passwd libpam-modules libpam-modules-bin/' "$dockerfile"
           docker build --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" -t amaris-grade:frontend -f "$ASSEMBLED/deploy/aws/frontend.Dockerfile" "$ASSEMBLED/frontend"
+          docker run --rm --network none amaris-grade:frontend sh -ec '
+            for package in login passwd; do
+              dpkg --compare-versions "$(dpkg-query -W -f="\${Version}" "$package")" ge "1:4.13.1+dfsg1-0+deb12u1"
+            done
+          '
           test "$(docker image inspect --format '{{.Architecture}}' amaris-grade:backend)" = arm64
           test "$(docker image inspect --format '{{.Architecture}}' amaris-grade:frontend)" = arm64
       - uses: actions/setup-python@v5
