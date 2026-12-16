@@ -2,7 +2,7 @@ name: Assemble and verify the Stockholm grade-access image pair
 on:
   push:
     branches: [qa/student-grade-ecs-sealed-pair-20261216]
-    paths: [.github/workflows/student-grade-ecs-sealed-pair.yml]
+    paths: [.github/workflows/student-grade-ecs-sealed-pair.yml, deploy/student-grade-stage/restic.Dockerfile, frontend/e2e/grade_browser_sealed.py]
 permissions: {}
 jobs:
   rehearsal:
@@ -63,11 +63,33 @@ jobs:
           p.write_text(text.replace(old, old + new))
           PY
           chmod -R a+rX "$scratch/content"
+          mkdir "$scratch/builder"
+          docker build -f deploy/student-grade-stage/restic.Dockerfile -t amaris-grade:restic-build "$scratch/builder"
+          restic_container="$(docker create --network none amaris-grade:restic-build)"
+          docker cp "$restic_container:/out/restic" "$scratch/restic"
+          docker rm "$restic_container" >/dev/null
+          test -x "$scratch/restic"
           cat > "$scratch/Dockerfile" <<EOF
           FROM $image
           COPY --chown=amaris:amaris content/ /app/content/
+          COPY --chmod=0755 restic /usr/local/bin/restic
           EOF
           docker build --network none --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" --tag amaris-grade:backend "$scratch"
+      - name: Exercise encrypted backup and restore with disposable data
+        run: |
+          docker run --rm --network none --entrypoint sh amaris-grade:backend -ec '
+            export RESTIC_PASSWORD=disposable-image-qa-only
+            root="$(mktemp -d)"
+            mkdir "$root/sample"
+            printf "synthetic grade release restic smoke\n" > "$root/sample/probe.txt"
+            export RESTIC_REPOSITORY="$root/repository"
+            restic version
+            restic init
+            restic backup "$root/sample"
+            restic check
+            restic restore latest --target "$root/restored"
+            cmp "$root/sample/probe.txt" "$root/restored$root/sample/probe.txt"
+          '
       - name: Reconstruct the staging frontend and integrate the grade guard
         run: |
           set -euo pipefail
