@@ -51,6 +51,16 @@ jobs:
           db = databases[0]
           print("RDS managed master credentials:", bool(db.get("MasterUserSecret")))
           print("RDS managed CA:", db["CACertificateIdentifier"])
+          secret = db.get("MasterUserSecret", {}).get("SecretArn")
+          if secret:
+              probe = subprocess.run(["aws", "secretsmanager", "get-secret-value", "--secret-id", secret,
+                     "--query", "VersionId", "--output", "text"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              print("RDS master secret readable by existing staging automation:", not probe.returncode)
+          info = aws("ssm", "describe-instance-information")["InstanceInformationList"]
+          host_ids = {h["ec2InstanceId"] for h in instances}
+          print("Staging ECS hosts with online SSM:", sum(i["InstanceId"] in host_ids and i["PingStatus"] == "Online" for i in info))
+          import shutil
+          print("Session Manager plugin on runner:", bool(shutil.which("session-manager-plugin")))
           for svc in services:
               td = aws("ecs", "describe-task-definition", "--task-definition", svc["taskDefinition"])["taskDefinition"]
               print("Service:", svc["serviceName"], td["family"]+":"+str(td["revision"]), "running:", svc["runningCount"])
@@ -58,6 +68,10 @@ jobs:
                   names = [i["name"] for i in c.get("environment", []) if any(x in i["name"] for x in ("DATABASE", "RDS", "CELERY", "PG"))]
                   sec = [i["name"] for i in c.get("secrets", []) if any(x in i["name"] for x in ("DATABASE", "RDS", "CELERY", "PG"))]
                   print(" Container:", c["name"], "named settings:", names, "named secret settings:", sec)
+                  cmd = " ".join(c.get("entryPoint", [])+c.get("command", [])).lower()
+                  print("  ECS command declares Celery/Beat:", "celery" in cmd, "beat" in cmd or " -b" in cmd)
+                  print("  Backend image digest", c["image"].split("@")[-1] if "@" in c["image"] else "tagged")
+              print("  Execution role set:", bool(td.get("executionRoleArn")))
           try:
               secrets = aws("secretsmanager", "list-secrets", "--filters", "Key=name,Values=amaris")["SecretList"]
               candidates = [s["Name"] for s in secrets if "stag" in s["Name"].lower()]
