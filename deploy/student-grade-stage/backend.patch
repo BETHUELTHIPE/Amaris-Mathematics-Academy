@@ -518,11 +518,3 @@ index 9db4bc34..56658677 100644
      StudentLessonView,
      StudentNotificationsView,
      StudentOrdersView,
-@@ -142,6 +143,7 @@ urlpatterns = [
-         name="student-acceptance-payment-complete",
-     ),
-     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
-+    path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
-     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
-     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),
-     path(

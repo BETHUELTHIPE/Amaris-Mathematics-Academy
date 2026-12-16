@@ -53,6 +53,16 @@ jobs:
           docker create --name grade-backend --network none "$image" >/dev/null
           docker cp grade-backend:/app/content "$scratch/content"
           (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch")
+          python - "$scratch/content/urls.py" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          text = p.read_text()
+          old = '    path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),\n'
+          new = '    path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),\n'
+          assert text.count(old) == 1 and new not in text, "Exact student route anchor missing"
+          p.write_text(text.replace(old, old + new))
+          PY
           docker network create --internal grade-isolated >/dev/null
           docker run -d --name grade-pg --network grade-isolated -e POSTGRES_DB=curriculum_ci -e POSTGRES_USER=curriculum_ci -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
           for i in {1..20}; do docker exec grade-pg pg_isready -U curriculum_ci -d curriculum_ci >/dev/null 2>&1 && break; sleep 1; done
