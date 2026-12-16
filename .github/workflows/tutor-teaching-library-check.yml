@@ -52,3 +52,14 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: node --test tests/library-routes.test.mjs
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: Test signed-in Tutor Library with real Django and local fixture accounts
+        env:
+          DASHBOARD_AUTH_PORT: '8913'
+        run: |
+          python -m pip install -r ../backend/requirements.txt -r e2e/requirements.txt
+          python -m playwright install --with-deps chromium
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+          python -u e2e/tutor_teaching_library.py
