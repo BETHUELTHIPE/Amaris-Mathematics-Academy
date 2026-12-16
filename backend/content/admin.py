@@ -37,6 +37,7 @@ from .models import (
     StudentRecord,
     Testimonial,
     TutorAvailabilitySlot,
+    TutorTeachingScope,
     VideoAsset,
     VideoRequest,
     VideoRequestDocument,
@@ -1114,3 +1115,27 @@ class TutorAcademicRecordAdmin(admin.ModelAdmin):
         return False
 
 from . import tutor_personnel_admin  # noqa: E402,F401
+
+
+@admin.register(TutorTeachingScope)
+class TutorTeachingScopeAdmin(admin.ModelAdmin):
+    list_display = ("tutor", "curriculum", "level", "active", "updated_at")
+    list_filter = ("curriculum", "active")
+    list_select_related = ("tutor",)
+    autocomplete_fields = ("tutor",)
+    search_fields = ("tutor__email", "tutor__username", "level")
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False  # Deactivate to retain when the assignment was last updated.
