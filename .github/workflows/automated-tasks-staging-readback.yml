@@ -40,7 +40,7 @@ jobs:
           account=110156539003
           cluster=amaris-ecs-staging
           svc=amaris-web-staging-stateless
-          digest=sha256:acb90a780e603e4f0005c725cbe0d419fb095040cbfc5465ad1463e1902cdf75
+          digest=sha256:5d5e3f726f41056161a9785a9814dd4dc2ea2a4ca87ff992403e726d41bfb20c
           test "$(aws sts get-caller-identity --query Account --output text)" = "$account"
           verified=
           for _ in $(seq 1 48); do
