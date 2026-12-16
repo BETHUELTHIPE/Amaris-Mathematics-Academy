@@ -5,6 +5,8 @@ import urllib.request
 
 
 def run():
+    global CHECK_PHASE
+    CHECK_PHASE = "gunicorn"
     # Reuse this candidate's Gunicorn configuration without printing any of it.
     workers = []
     for process in Path("/proc").iterdir():
@@ -32,6 +34,7 @@ def run():
     from django.test import RequestFactory
     from django.urls import reverse
     from amaris_cms.celery import app
+    CHECK_PHASE = "staging_database"
     project = "atyhhjwwxgzeurnwayay"
     db = settings.DATABASES["default"]
     host = db["HOST"]
@@ -41,21 +44,27 @@ def run():
     ):
         raise RuntimeError("staging database guard")
     from urllib.parse import urlsplit
+    CHECK_PHASE = "staging_broker"
     broker = urlsplit(app.conf.broker_url)
     if not broker.hostname or broker.scheme not in ("redis", "rediss") or broker.path != "/14":
         raise RuntimeError("staging queue guard")
+    CHECK_PHASE = "admin_route"
     path = reverse("admin:amaris_automated_tasks")
     assert path == "/admin/automated-tasks/"
     factory = RequestFactory()
     admin = get_user_model()(username="synthetic-check", is_staff=True, is_superuser=True, is_active=True)
     request = factory.get(path + "?live=1", secure=True)
     request.user = admin
+    CHECK_PHASE = "admin_catalog"
     response = site.automated_tasks(request)
     context = response.context_data
-    assert response.status_code == 200
-    assert len(context["rows"]) > 6 and context["schedule_count"] >= 1
+    assert response.status_code == 200 and len(context["rows"]) > 6
+    assert int(context["schedule_count"]) == sum(len(row["schedules"]) for row in context["rows"])
+    CHECK_PHASE = "worker_inspection"
     assert context["snapshot"]["status"] == "reported" and context["snapshot"]["workers"] >= 1
+    CHECK_PHASE = "admin_render"
     assert response.render().content.count(b"Automated tasks") >= 1
+    CHECK_PHASE = "staff_denial"
     request.user = get_user_model()(username="synthetic-not-admin", is_staff=True, is_active=True)
     try:
         site.automated_tasks(request)
@@ -68,10 +77,11 @@ def run():
         def redirect_request(self, *args):
             return None
 
-    for port, suffix, statuses in [(8080, "/health/live/", {200}), (8080, path, {302})]:
+    for port, suffix, statuses in [(8080, "/health/live/", {200}), (8000, path, {302})]:
+        CHECK_PHASE = "proxy_health" if port == 8080 else "backend_login_guard"
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}{suffix}",
-            headers={"Host": "16.171.164.5", "X-Forwarded-Proto": "https"},
+            headers={"Host": "16.171.164.5", "X-Forwarded-Host": "16.171.164.5", "X-Forwarded-Proto": "https"},
         )
         try:
             with urllib.request.build_opener(NoRedirect).open(req, timeout=4) as res:
@@ -86,5 +96,5 @@ if __name__ == "__main__":
     try:
         run()
     except Exception as exc:
-        print("STAGING_AUTOMATED_TASKS_PRIVATE_GATE_FAILED " + type(exc).__name__)
+        print(f"STAGING_AUTOMATED_TASKS_PRIVATE_GATE_FAILED {CHECK_PHASE} {type(exc).__name__}")
         raise SystemExit(1) from None
