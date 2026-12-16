@@ -1,0 +1,64 @@
+name: Read current ECS staging grade-release baseline
+on:
+  push:
+    branches: [qa/student-grade-ecs-preflight-20261216]
+    paths: [.github/workflows/student-grade-ecs-preflight.yml]
+permissions: {}
+jobs:
+  read-baseline:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check steady ECS deployment and fresh rollback image pulls without mutating AWS
+        run: |
+          set -euo pipefail
+          account=110156539003
+          registry=$account.dkr.ecr.eu-north-1.amazonaws.com
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$account"
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          data="$(aws ecs describe-services --cluster "$cluster" --services "$service")"
+          echo "$data" | jq -ec '.services | select(length==1) | .[0] | {taskDefinition,desiredCount,runningCount,pendingCount, deploymentCount:(.deployments|length), circuitBreaker:(.deploymentConfiguration.deploymentCircuitBreaker.rollback // false), alarmRollback:(.deploymentConfiguration.alarms.rollback // false)}'
+          echo "$data" | jq -e '.services[0] | .status=="ACTIVE" and .desiredCount==2 and .runningCount==2 and .pendingCount==0 and (.deployments|length)==1' >/dev/null
+          def="$(echo "$data" | jq -er '.services[0].taskDefinition')"
+          [[ "$def" =~ :task-definition/amaris-staging- ]]
+          ids="$(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --query 'taskArns' --output text)"
+          test -n "$ids"
+          aws ecs describe-tasks --cluster "$cluster" --tasks $ids | jq -e --arg d "$def" '(.tasks|length)==2 and (.tasks|all(.lastStatus=="RUNNING" and .taskDefinitionArn==$d))' >/dev/null
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          refs="$(aws ecs describe-task-definition --task-definition "$def" | jq -er '.taskDefinition.containerDefinitions[]|select(.name=="backend" or .name=="frontend" or .name=="cms")|[.name,.image]|@tsv')"
+          test "$(wc -l <<< "$refs")" -eq 3
+          while IFS=$'\t' read -r name ref; do
+            [[ "$ref" == "$registry/"* || "$name" == cms ]]
+            [[ "$ref" =~ @sha256:[a-f0-9]{64}$ ]]
+            docker pull "$ref" >/dev/null
+            echo "LIVE_${name^^} ${ref##*@}"
+            docker image inspect "$ref" | jq -c '.[0].Config.Labels // {} | to_entries | map(select(.key|test("^org[.]opencontainers[.]image[.](revision$|amaris[.].*source$)"))) | from_entries'
+            if [[ "$name" == backend ]]; then
+              docker run --network none --rm --entrypoint python "$ref" -c 'from pathlib import Path; print("STAGING_IMAGE_CONTENT_MIGRATIONS", " ".join(p.name for p in sorted(Path("/app/content/migrations").glob("00*.py"))))'
+            fi
+          done <<< "$refs"
