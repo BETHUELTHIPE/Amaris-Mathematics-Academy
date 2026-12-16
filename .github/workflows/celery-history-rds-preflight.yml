@@ -28,7 +28,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Inspect existing staging database, worker and credential configuration
+      - name: Read current worker and web rollout state
         shell: bash
         run: |
           python3 - <<'PY'
@@ -40,43 +40,25 @@ jobs:
           services = aws("ecs", "describe-services", "--cluster", cluster, "--services",
                          "amaris-web-staging-stateless", "amaris-staging-singleton-jobs",
                          "amaris-staging-school-upload-worker")["services"]
-          assert len(services) == 3 and all(s["status"] == "ACTIVE" for s in services)
-          hosts = aws("ecs", "list-container-instances", "--cluster", cluster)["containerInstanceArns"]
-          instances = aws("ecs", "describe-container-instances", "--cluster", cluster, "--container-instances", *hosts)["containerInstances"]
-          vpcs = {i["VpcId"] for r in aws("ec2", "describe-instances", "--instance-ids", *[h["ec2InstanceId"] for h in instances])["Reservations"] for i in r["Instances"]}
-          assert len(vpcs) == 1
-          databases = [d for d in aws("rds", "describe-db-instances")["DBInstances"]
-                       if d["DBSubnetGroup"]["VpcId"] in vpcs and d["Engine"] == "postgres" and "staging" in d["DBInstanceIdentifier"]]
-          assert len(databases) == 1 and databases[0]["DBInstanceStatus"] == "available"
-          db = databases[0]
-          print("RDS managed master credentials:", bool(db.get("MasterUserSecret")))
-          print("RDS managed CA:", db["CACertificateIdentifier"])
-          secret = db.get("MasterUserSecret", {}).get("SecretArn")
-          if secret:
-              probe = subprocess.run(["aws", "secretsmanager", "get-secret-value", "--secret-id", secret,
-                     "--query", "VersionId", "--output", "text"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-              print("RDS master secret readable by existing staging automation:", not probe.returncode)
-          info = aws("ssm", "describe-instance-information")["InstanceInformationList"]
-          host_ids = {h["ec2InstanceId"] for h in instances}
-          print("Staging ECS hosts with online SSM:", sum(i["InstanceId"] in host_ids and i["PingStatus"] == "Online" for i in info))
-          import shutil
-          print("Session Manager plugin on runner:", bool(shutil.which("session-manager-plugin")))
           for svc in services:
+              name = svc["serviceName"]
+              running = aws("ecs", "list-tasks", "--cluster", cluster, "--service-name", name)["taskArns"]
+              live = aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *running)["tasks"] if running else []
               td = aws("ecs", "describe-task-definition", "--task-definition", svc["taskDefinition"])["taskDefinition"]
-              print("Service:", svc["serviceName"], td["family"]+":"+str(td["revision"]), "running:", svc["runningCount"])
-              for c in td["containerDefinitions"]:
-                  names = [i["name"] for i in c.get("environment", []) if any(x in i["name"] for x in ("DATABASE", "RDS", "CELERY", "PG"))]
-                  sec = [i["name"] for i in c.get("secrets", []) if any(x in i["name"] for x in ("DATABASE", "RDS", "CELERY", "PG"))]
-                  print(" Container:", c["name"], "named settings:", names, "named secret settings:", sec)
-                  cmd = " ".join(c.get("entryPoint", [])+c.get("command", [])).lower()
-                  print("  ECS command declares Celery/Beat:", "celery" in cmd, "beat" in cmd or " -b" in cmd)
-                  print("  Backend image digest", c["image"].split("@")[-1] if "@" in c["image"] else "tagged")
-              print("  Execution role set:", bool(td.get("executionRoleArn")))
-          try:
-              secrets = aws("secretsmanager", "list-secrets", "--filters", "Key=name,Values=amaris")["SecretList"]
-              candidates = [s["Name"] for s in secrets if "stag" in s["Name"].lower()]
-              families = {x for x in ("rds", "postgres", "airflow", "assistant", "database", "celery") if any(x in s.lower() for s in candidates)}
-              print("Staging secret purpose matches:", sorted(families))
-          except subprocess.CalledProcessError:
-              print("Secret metadata listing unavailable")
+              print("CELERY_HISTORY_READBACK", name, svc["taskDefinition"].split("/")[-1],
+                    "running", svc["runningCount"], "pending", svc["pendingCount"],
+                    "history_config", any(s["name"] == "CELERY_HISTORY_DATABASE_URL"
+                                          for c in td["containerDefinitions"] for s in c.get("secrets", [])),
+                    "health", [t.get("healthStatus") for t in live])
+              stopped = aws("ecs", "list-tasks", "--cluster", cluster, "--service-name", name,
+                            "--desired-status", "STOPPED")["taskArns"]
+              if stopped:
+                  states = aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *stopped[:10])["tasks"]
+                  current = [t for t in states if t["taskDefinitionArn"] == svc["taskDefinition"]]
+                  for task in current:
+                      reason = task.get("stoppedReason", "")
+                      print("CELERY_HISTORY_CURRENT_TASK_STOP", name, task.get("stopCode"),
+                            reason.split(":")[0] if "Error:" in reason else "")
+              deployments = aws("ecs", "list-service-deployments", "--cluster", cluster, "--service", name, "--max-results", "2")["serviceDeployments"]
+              print("CELERY_HISTORY_CURRENT_DEPLOYMENT", name, deployments[0]["status"] if deployments else "unknown")
           PY
