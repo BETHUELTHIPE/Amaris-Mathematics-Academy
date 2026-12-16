@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install --no-install-recommends -y ca-certificates
          "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic-${RESTIC_VERSION}.tar.gz" \
     && echo "${RESTIC_SOURCE_SHA256}  /tmp/restic.tar.gz" | sha256sum --check --strict \
     && tar -xzf /tmp/restic.tar.gz --strip-components=1 \
-    && go get golang.org/x/crypto@v0.57.0 golang.org/x/net@v0.64.0 golang.org/x/text@v0.42.0 \
+    && go get golang.org/x/crypto@v0.60.0 golang.org/x/net@v0.64.0 golang.org/x/text@v0.44.0 \
               google.golang.org/grpc@v1.83.2 github.com/klauspost/compress@v1.20.2 \
               github.com/go-jose/go-jose/v4@v4.1.6 \
     && test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = v0.64.0 \
