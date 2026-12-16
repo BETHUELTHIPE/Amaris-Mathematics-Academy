@@ -1,0 +1,71 @@
+name: Read-only Stockholm grade cutover preflight
+on:
+  push:
+    branches: [qa/student-grade-cutover-preflight-20261216]
+    paths: [.github/workflows/student-grade-cutover-preflight.yml]
+permissions: {}
+jobs:
+  inventory:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify current staging health and both ECR image sets
+        run: |
+          set -euo pipefail
+          account=110156539003
+          registry=$account.dkr.ecr.eu-north-1.amazonaws.com
+          repo="$registry/amaris-staging-frontend"
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$account"
+          srv="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless)"
+          jq -e '.services | length == 1 and .[0].status=="ACTIVE" and .[0].desiredCount==2 and .[0].runningCount==2 and .[0].pendingCount==0 and (.[0].deployments|length)==1' <<<"$srv" >/dev/null
+          revision="$(jq -er '.services[0].taskDefinition' <<<"$srv")"
+          test "${revision##*/}" = "amaris-staging-admin-native-monitoring-full-candidate:11"
+          td="$(aws ecs describe-task-definition --task-definition "$revision")"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          for item in backend frontend cms; do
+            image="$(jq -er --arg name "$item" '.taskDefinition.containerDefinitions[] | select(.name == $name) | .image' <<<"$td")"
+            [[ "$image" =~ ^"$repo"@sha256:[0-9a-f]{64}$ ]]
+            docker pull "$image" >/dev/null
+            echo "STAGING_ROLLBACK_PULL_OK $item ${image##*@}"
+          done
+          for digest in sha256:a66851f00d03f8113c16dfc139d8a4d765da696692bd71914cfa54364a492cc6 sha256:1e210aaaa00c24a27da76c0bc06759f3def3d5949828e3c0d01f6c68c81c59d7; do
+            docker pull "$repo@$digest" >/dev/null
+            echo "STAGING_CANDIDATE_PULL_OK $digest"
+          done
+          aws ecr get-lifecycle-policy --repository-name amaris-staging-frontend --query lifecyclePolicyText --output text | jq -e '.rules|length>0' >/dev/null
+      - name: Read only encrypted staging backup metadata
+        run: |
+          set -euo pipefail
+          account=110156539003
+          bucket="amaris-staging-db-recovery-$account-eu-north-1"
+          aws s3api get-bucket-versioning --bucket "$bucket" --expected-bucket-owner "$account" | jq -e '.Status=="Enabled"' >/dev/null
+          aws s3api get-public-access-block --bucket "$bucket" --expected-bucket-owner "$account" | jq -e '.PublicAccessBlockConfiguration | all(.[])' >/dev/null
+          key="$(aws s3api list-objects-v2 --bucket "$bucket" --expected-bucket-owner "$account" --prefix application/backup- | jq -er '[.Contents[]? | select(.Key | test("^application/backup-[0-9]+-[0-9]+[.]dump$"))] | max_by(.LastModified).Key')"
+          aws s3api head-object --bucket "$bucket" --expected-bucket-owner "$account" --key "$key" | jq -ce 'select(.ContentLength>0 and .VersionId!=null and (.ServerSideEncryption=="AES256" or .ServerSideEncryption=="aws:kms")) | {last_modified: .LastModified, bytes: .ContentLength, encrypted: true, versioned: true}'
+          printf 'STAGING_BACKUP_METADATA_ONLY history=%s\n' "${key##*/}"
