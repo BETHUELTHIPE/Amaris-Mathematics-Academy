@@ -92,7 +92,7 @@ index 349bf07c..d388be2e 100644
      resource_type = models.CharField(max_length=20, choices=Kind.choices)
      subject = models.CharField(max_length=100)
 -    level = models.CharField(max_length=100, help_text="For example Grade 12, N3 or MAT1512")
-+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
++    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="", db_default="")
 +    level = models.CharField(max_length=100, help_text="For example Grade 12 or NCV Level 3")
      file = models.FileField(upload_to=library_upload_path, validators=[validate_library_file])
      original_name = models.CharField(max_length=255, editable=False)
@@ -264,7 +264,7 @@ index 00000000..594334bf
 +                    ("university", "University"),
 +                    ("adult", "Adult learner"),
 +                ],
-+                default="",
++                default="", db_default="",
 +                max_length=16,
 +            ),
 +        ),
@@ -280,7 +280,7 @@ index 00000000..594334bf
 +                    ("university", "University"),
 +                    ("adult", "Adult learner"),
 +                ],
-+                default="",
++                default="", db_default="",
 +                max_length=16,
 +            ),
 +        ),
@@ -306,7 +306,7 @@ index 7dc96f6b..92a832b3 100644
      last_name = models.CharField(max_length=80)
      mobile = models.CharField(max_length=30, blank=True)
      institution = models.CharField(max_length=160, blank=True)
-+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
++    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="", db_default="")
      academic_level = models.CharField(max_length=100, blank=True)
      is_active = models.BooleanField(default=True)
  

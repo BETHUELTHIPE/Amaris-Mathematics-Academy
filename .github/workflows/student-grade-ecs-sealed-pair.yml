@@ -2,7 +2,7 @@ name: Assemble and verify the Stockholm grade-access image pair
 on:
   push:
     branches: [qa/student-grade-ecs-sealed-pair-20261216]
-    paths: [.github/workflows/student-grade-ecs-sealed-pair.yml, deploy/student-grade-stage/restic.Dockerfile, frontend/e2e/grade_browser_sealed.py]
+    paths: [.github/workflows/student-grade-ecs-sealed-pair.yml, deploy/student-grade-stage/restic.Dockerfile, deploy/student-grade-stage/backend.patch, frontend/e2e/grade_browser_sealed.py]
 permissions: {}
 jobs:
   rehearsal:
@@ -75,6 +75,40 @@ jobs:
           COPY --chmod=0755 restic /usr/local/bin/restic
           EOF
           docker build --network none --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" --tag amaris-grade:backend "$scratch"
+      - name: Verify old and new images share the forward schema on disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          docker pull postgres:17-alpine >/dev/null
+          trap 'docker rm -f grade-rollback-pg >/dev/null 2>&1 || true; docker network rm grade-rollback-net >/dev/null 2>&1 || true' EXIT
+          docker network create --internal grade-rollback-net >/dev/null
+          docker run -d --name grade-rollback-pg --network grade-rollback-net -e POSTGRES_DB=curriculum_ci -e POSTGRES_USER=curriculum_ci -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
+          for i in {1..25}; do docker exec grade-rollback-pg pg_isready -U curriculum_ci -d curriculum_ci -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 1; done
+          docker exec grade-rollback-pg pg_isready -U curriculum_ci -d curriculum_ci -h 127.0.0.1
+          old="110156539003.dkr.ecr.eu-north-1.amazonaws.com/amaris-staging-frontend@sha256:b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3"
+          dj() {
+            local image="$1"
+            shift
+            docker run --rm --network grade-rollback-net -e DATABASE_URL=postgresql://curriculum_ci@grade-rollback-pg:5432/curriculum_ci \
+              -e DATABASE_SSL_REQUIRED=false -e SUPABASE_DATABASE_REQUIRED=false -e DJANGO_DEBUG=true \
+              -e DJANGO_SECRET_KEY=disposable-curriculum-fixture-only -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
+              --entrypoint python "$image" manage.py "$@"
+          }
+          dj "$old" migrate --noinput
+          dj amaris-grade:backend migrate --noinput
+          dj amaris-grade:backend makemigrations --check --dry-run
+          dj "$old" shell -c '
+          from content.models import StudentRecord
+          from content.library_models import LibraryResource
+          StudentRecord.objects.create(supabase_user_id="00000000-0000-4000-8000-000000000019", email="schema-rollback@example.test", first_name="Rollback", last_name="Fixture")
+          LibraryResource.objects.create(title="Rollback fixture", subject="Mathematics", level="Grade 10", resource_type="textbook", file="fixture.pdf")
+          '
+          dj amaris-grade:backend shell -c '
+          from content.models import StudentRecord
+          from content.library_models import LibraryResource
+          assert StudentRecord.objects.get(email="schema-rollback@example.test").curriculum == ""
+          assert LibraryResource.objects.get(title="Rollback fixture").curriculum == ""
+          print("STAGING_OLD_IMAGE_WRITES_ON_FORWARD_SCHEMA_VERIFIED")
+          '
       - name: Exercise encrypted backup and restore with disposable data
         run: |
           docker run --rm --network none --entrypoint sh amaris-grade:backend -ec '
