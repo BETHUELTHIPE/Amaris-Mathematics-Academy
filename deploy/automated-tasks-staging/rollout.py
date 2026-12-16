@@ -195,6 +195,11 @@ def main():
                 raise
             if report["Status"] in ("Pending", "InProgress", "Delayed"):
                 return False
+            marker = next((line for line in report["StandardOutputContent"].splitlines() if re.fullmatch(
+                r"STAGING_AUTOMATED_TASKS_PRIVATE_GATE_FAILED [a-z_]+ [A-Za-z0-9_]+", line
+            )), "")
+            if marker:
+                print(marker, flush=True)
             check(report["Status"] == "Success" and "STAGING_AUTOMATED_TASKS_PRIVATE_GATE_OK" in report["StandardOutputContent"],
                   "Private admin or worker checks failed")
             return True
