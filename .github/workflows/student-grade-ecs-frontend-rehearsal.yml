@@ -1,0 +1,52 @@
+name: Test student grade journeys on the reconstructed Stockholm frontend
+on:
+  push:
+    branches: [qa/student-grade-ecs-frontend-rehearsal-20261216]
+    paths: [.github/workflows/student-grade-ecs-frontend-rehearsal.yml, deploy/student-grade-stage/frontend.patch]
+permissions: {contents: read}
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DASHBOARD_AUTH_PORT: '8913'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Reconstruct the staging frontend and integrate the grade guard
+        run: |
+          set -euo pipefail
+          ops=60909ef694714cc2b848fe2e638673374fd298b6
+          release=c7e859e52f9cba659ff5c2507236ce41959f0bb4
+          live=15ce75308c2d498c795ac8f2fe7733c694a76163
+          exams=f8d737d4d5da5984a2e1d5909299033f02e1f7a0
+          scratch="$(mktemp -d)"
+          mkdir "$scratch/live" "$scratch/support"
+          git archive "$live" frontend deploy/aws/frontend.Dockerfile | tar -x -C "$scratch/live"
+          git archive "$release" frontend/app/api/student-support frontend/app/dashboard/complaint-or-suggestion frontend/components/site/student-support-chat.tsx frontend/components/site/student-support-referral.tsx frontend/lib/auth.ts frontend/lib/private-upstream.ts | tar -x -C "$scratch/support"
+          git show "$ops:deploy/student-support-stage/package.py" > "$scratch/support.py"
+          python "$scratch/support.py" "$scratch/support/frontend" "$scratch/live/frontend"
+          git archive "$ops" frontend/app/dashboard/library/textbooks frontend/components/library/curriculum-textbook-shelf.tsx | tar -x -C "$scratch/live"
+          git archive "$exams" frontend/app/dashboard/exam-papers/page.tsx frontend/components/library/official-library-sources.tsx frontend/tests/student-exam-papers.test.mjs | tar -x -C "$scratch/live"
+          git show "$ops:deploy/my-library-stage/patch.py" > "$scratch/library.py"
+          python "$scratch/library.py" frontend "$scratch/live/frontend"
+          (cd "$scratch/live" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch")
+          ln -s "$GITHUB_WORKSPACE/backend" "$scratch/live/backend"
+          echo "ASSEMBLED=$scratch/live" >> "$GITHUB_ENV"
+      - name: Build and test the reconstructed ECS frontend
+        run: |
+          cd "$ASSEMBLED/frontend"
+          npm ci --include=dev --no-audit --no-fund
+          npm run typecheck
+          node --test tests/registration-actions.test.mjs tests/library-routes.test.mjs tests/student-exam-papers.test.mjs
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+      - name: Run signed-in browser tests through the reconstructed frontend and candidate Django
+        run: |
+          python -m pip install -r backend/requirements.txt -r frontend/e2e/requirements.txt
+          python -m playwright install --with-deps chromium
+          python -u "$ASSEMBLED/frontend/e2e/student_curriculum_scope.py"

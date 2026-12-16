@@ -1,0 +1,921 @@
+diff --git a/frontend/app/auth/actions.ts b/frontend/app/auth/actions.ts
+index 9f25fd1..8cc59bd 100644
+--- a/frontend/app/auth/actions.ts
++++ b/frontend/app/auth/actions.ts
+@@ -1,5 +1,6 @@
+ "use server";
+ 
++import { studentCurriculum } from "@/lib/student-curriculum";
+ import { parseLocation } from "@/lib/location-server";
+ import { redirect } from "next/navigation";
+ import { z } from "zod";
+@@ -33,13 +34,18 @@ const registrationSchema = z
+       .regex(/^\+?[0-9 ()-]{7,24}$/, "Enter a valid mobile number."),
+     province: z.string().trim().min(2).max(160),
+     institution: z.string().trim().min(2).max(120),
+-    academicLevel: z.string().trim().min(2).max(80),
++    curriculum: z.string(),
++    academicLevel: z.string(),
+     password: passwordSchema,
+     confirmPassword: z.string(),
+     termsAccepted: z.literal(true, {
+       message: "Accept the Terms and Privacy Policy to register.",
+     }),
+   })
++  .refine((values) => studentCurriculum(values.curriculum, values.academicLevel) !== null, {
++    path: ["academicLevel"],
++    message: "Choose a curriculum and a grade or level that belongs to it.",
++  })
+   .refine((values) => values.password === values.confirmPassword, {
+     path: ["confirmPassword"],
+     message: "The passwords do not match.",
+@@ -61,6 +67,7 @@ export async function registerAction(formData: FormData) {
+     mobile: formData.get("mobile"),
+     province: location.value.province,
+     institution: formData.get("institution"),
++    curriculum: formData.get("curriculum"),
+     academicLevel: formData.get("academicLevel"),
+     password: formData.get("password"),
+     confirmPassword: formData.get("confirmPassword"),
+@@ -91,6 +98,7 @@ export async function registerAction(formData: FormData) {
+           mobile: values.mobile,
+           ...location.value,
+           institution: values.institution,
++          curriculum: values.curriculum,
+           academic_level: values.academicLevel,
+           terms_accepted_at: new Date().toISOString(),
+         },
+diff --git a/frontend/app/dashboard/exam-papers/page.tsx b/frontend/app/dashboard/exam-papers/page.tsx
+index b465229..b2c1939 100644
+--- a/frontend/app/dashboard/exam-papers/page.tsx
++++ b/frontend/app/dashboard/exam-papers/page.tsx
+@@ -1,4 +1,6 @@
+ import type { Metadata } from "next";
++import { getStudentCurriculum } from "@/lib/student-api";
++import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
+ import { OfficialLibrarySources } from "@/components/library/official-library-sources";
+ import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
+ import { requireVerifiedStudent } from "@/lib/auth";
+@@ -11,13 +13,15 @@ export const metadata: Metadata = {
+ 
+ export default async function StudentExamPapersPage() {
+   await requireVerifiedStudent("/dashboard/exam-papers");
++  const scope = await getStudentCurriculum().catch(() => undefined);
+   return (
+     <StudentDashboardShell
+       active="exam-papers"
+       title="Past papers & memos"
+-      description="Choose an official exam archive, then open a question paper and its marking guidelines."
++      description="Open question papers and marking guidelines for your saved curriculum and level."
+     >
+-      <OfficialLibrarySources examOnly />
++      <StudentCurriculumContext scope={scope} />
++      {scope && <OfficialLibrarySources scope={scope} examOnly />}
+     </StudentDashboardShell>
+   );
+ }
+diff --git a/frontend/app/dashboard/learning-profile/actions.ts b/frontend/app/dashboard/learning-profile/actions.ts
+new file mode 100644
+index 0000000..bdbdfa7
+--- /dev/null
++++ b/frontend/app/dashboard/learning-profile/actions.ts
+@@ -0,0 +1,31 @@
++"use server";
++
++import { redirect } from "next/navigation";
++import { requireVerifiedStudent } from "@/lib/auth";
++import { getStudentCurriculum, saveStudentCurriculum } from "@/lib/student-api";
++import { studentCurriculum } from "@/lib/student-curriculum";
++
++const path = "/dashboard/learning-profile";
++function reject(message: string): never {
++  redirect(`${path}?error=${encodeURIComponent(message)}`);
++}
++
++export async function selectStudentCurriculum(form: FormData): Promise<never> {
++  await requireVerifiedStudent(path);
++  const scope = studentCurriculum(form.get("curriculum"), form.get("academicLevel"));
++  if (!scope) reject("Choose a curriculum and one of its available grades or levels.");
++  const existing = await getStudentCurriculum().catch(() => undefined);
++  if (existing === undefined) reject("Your profile is temporarily unavailable. Please try again.");
++  if (existing) redirect(path);
++
++  let saved = false;
++  try {
++    await saveStudentCurriculum(scope);
++    saved = true;
++  } catch {
++    // The request may have succeeded before the connection closed. A reload
++    // displays the saved assignment and does not retry the write automatically.
++  }
++  if (!saved) reject("We could not confirm the change. Check the saved profile before retrying.");
++  redirect("/dashboard");
++}
+diff --git a/frontend/app/dashboard/learning-profile/page.tsx b/frontend/app/dashboard/learning-profile/page.tsx
+new file mode 100644
+index 0000000..89ec6f1
+--- /dev/null
++++ b/frontend/app/dashboard/learning-profile/page.tsx
+@@ -0,0 +1,35 @@
++import type { Metadata } from "next";
++import Link from "next/link";
++import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
++import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
++import { requireVerifiedStudent } from "@/lib/auth";
++import { getStudentCurriculum } from "@/lib/student-api";
++import { curriculumDisplay } from "@/lib/student-curriculum";
++import { selectStudentCurriculum } from "./actions";
++
++export const dynamic = "force-dynamic";
++export const metadata: Metadata = { title: "Learning profile", robots: { index: false, follow: false } };
++
++export default async function LearningProfile({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
++  await requireVerifiedStudent("/dashboard/learning-profile");
++  const scope = await getStudentCurriculum().catch(() => undefined);
++  const { error } = await searchParams;
++
++  return <StudentDashboardShell active="overview" title="Learning profile" description="Your saved curriculum and level determine the learning materials you can access.">
++    <section className="grid gap-4 rounded-2xl border border-[#dce4ef] bg-white p-5">
++      {scope === undefined ? <p role="alert">Your learning profile is temporarily unavailable. Refresh this page to check again.</p>
++        : scope ? <>
++          <p className="text-lg font-semibold text-[#0b2347]">{curriculumDisplay(scope)}</p>
++          <p>Contact Amaris if your grade or curriculum needs to be corrected.</p>
++          <Link className="w-fit font-semibold text-[#1f5bbd] underline" href="/contact">Contact support</Link>
++        </> : <>
++          {error && <p role="alert" className="text-[#9b2525]">{error}</p>}
++          <p>Choose your current curriculum and grade or level. If it changes later, contact Amaris to update it.</p>
++          <form action={selectStudentCurriculum} className="grid gap-5">
++            <StudentCurriculumFields />
++            <button className="min-h-12 w-fit rounded-xl bg-[#0b2a5b] px-5 py-3 font-semibold text-white">Save learning profile</button>
++          </form>
++        </>}
++    </section>
++  </StudentDashboardShell>;
++}
+diff --git a/frontend/app/dashboard/library/page.tsx b/frontend/app/dashboard/library/page.tsx
+index 003daa9..fccc6af 100644
+--- a/frontend/app/dashboard/library/page.tsx
++++ b/frontend/app/dashboard/library/page.tsx
+@@ -1,8 +1,11 @@
+ import type { Metadata } from "next";
+ import { Suspense } from "react";
+ import { requireVerifiedStudent } from "@/lib/auth";
++import { getStudentCurriculum } from "@/lib/student-api";
++import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
+ import { getLibrary, type LibraryPage } from "@/lib/library-api";
+ import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
++import { OfficialLibrarySources } from "@/components/library/official-library-sources";
+ import { CurriculumTextbookShelf } from "@/components/library/curriculum-textbook-shelf";
+ import { LibraryShelf } from "@/components/library/library-shelf";
+ 
+@@ -33,12 +36,14 @@ async function StudentLibraryContent({ query }: { query: LibraryQuery }) {
+ 
+ export default async function StudentLibraryPage({ searchParams }: { searchParams: Promise<LibraryQuery> }) {
+   await requireVerifiedStudent("/dashboard/library");
+-  const query = await searchParams;
++  const [query, scope] = await Promise.all([searchParams, getStudentCurriculum().catch(() => undefined)]);
+   return <StudentDashboardShell active="library" title="My Library" description="Read and download open textbooks, worksheets and study notes from Amaris.">
+-    <CurriculumTextbookShelf />
+-    <h2 className="mt-8 mb-4 text-xl font-bold text-[#0b2347]">Tutor and academy resources</h2>
++    <StudentCurriculumContext scope={scope} />
++    {scope && <><CurriculumTextbookShelf scope={scope} />
++    <h2 className="mt-8 mb-4 text-xl font-bold text-[#0b2a5b]">Tutor and academy resources</h2>
+     <Suspense fallback={<LibrarySkeleton />}>
+       <StudentLibraryContent query={query} />
+     </Suspense>
++    <OfficialLibrarySources scope={scope} /></>}
+   </StudentDashboardShell>;
+ }
+diff --git a/frontend/app/dashboard/page.tsx b/frontend/app/dashboard/page.tsx
+index 831436f..359f0c3 100644
+--- a/frontend/app/dashboard/page.tsx
++++ b/frontend/app/dashboard/page.tsx
+@@ -15,7 +15,8 @@ import { StudentContactDetails } from "@/components/site/student-contact-details
+ import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
+ import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
+ import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visuals";
+-import { courses } from "@/lib/courses";
++import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
++import { getStudentCurriculum } from "@/lib/student-api";
+ import { getStudentCourses, getStudentOrders, getStudentVideoRequests } from "@/lib/student-api";
+ 
+ export const dynamic = "force-dynamic";
+@@ -139,7 +140,6 @@ async function StudentDashboardDetails({
+   coursesPage?: string;
+   videosPage?: string;
+ }) {
+-  const recommended = courses.slice(0, 2);
+   const [videoResult, ordersResult] = await pendingSecondary;
+   const videoRequestServiceAvailable = videoResult.status === "fulfilled";
+   const videoRequests = videoResult.status === "fulfilled" ? videoResult.value : [];
+@@ -224,22 +224,7 @@ async function StudentDashboardDetails({
+           <PrivatePagination basePath="/dashboard" anchor="requested-videos" queryKey="videos_page" current={videoHistory.current} totalPages={videoHistory.totalPages} preserve={{ courses_page: courseHistory.current }} />
+         </section>
+ 
+-        <section className="mt-8">
+-          <div className="flex flex-wrap items-end justify-between gap-2">
+-            <div><p className="eyebrow">Recommended next</p><h2 className="mt-2 text-2xl font-semibold">Popular starting points</h2></div>
+-            <Link href="/courses" className="text-sm font-bold text-[#1f5bbd]">View all</Link>
+-          </div>
+-          <div className="mt-5 grid gap-4 md:grid-cols-2">
+-            {recommended.map((course) => <Link key={course.slug} href={`/courses/${course.slug}`} className={`${styles.rowLink} min-w-0 rounded-xl border border-[#dce4ef] bg-white p-5 hover:border-[#aac3ec] hover:bg-[#f8fbff]`}>
+-              <div className="flex items-center justify-between">
+-                <span className="rounded-full bg-[#edf3ff] px-3 py-1 text-xs font-bold text-[#1f5bbd]">{course.curriculum}</span>
+-                <ArrowRight aria-hidden="true" className={`${styles.arrow} size-4 shrink-0 text-[#60708a]`} />
+-              </div>
+-              <h3 className="mt-5 break-words text-xl font-semibold [overflow-wrap:anywhere]">{course.title}</h3>
+-              <p className="mt-2 text-sm text-[#60708a]">{course.lessons} lessons · {course.hours} hours</p>
+-            </Link>)}
+-          </div>
+-        </section>
++
+   </>;
+ }
+ 
+@@ -251,7 +236,7 @@ export default async function DashboardPage({ searchParams }: {
+   const user = await requireVerifiedStudent("/dashboard");
+   const firstName = user.firstName;
+   const profileSaved = user.emailVerified;
+-  const { courses_page, videos_page } = await searchParams;
++  const [{ courses_page, videos_page }, scope] = await Promise.all([searchParams, getStudentCurriculum().catch(() => undefined)]);
+   return <StudentDashboardShell
+     active="overview"
+     title={`Welcome, ${firstName}.`}
+@@ -279,6 +264,7 @@ export default async function DashboardPage({ searchParams }: {
+       </div>
+     }
+   >
++    <StudentCurriculumContext scope={scope} />
+     <Suspense fallback={<StudentDashboardSkeleton />}>
+       <StudentDashboardContent coursesPage={courses_page} videosPage={videos_page} />
+     </Suspense>
+diff --git a/frontend/app/register/page.tsx b/frontend/app/register/page.tsx
+index 5df6b9a..0150df7 100644
+--- a/frontend/app/register/page.tsx
++++ b/frontend/app/register/page.tsx
+@@ -5,7 +5,7 @@ import { Check, LockKeyhole, ShieldCheck } from "lucide-react";
+ import { registerAction } from "@/app/auth/actions";
+ import { Alert, AlertDescription } from "@/components/ui/alert";
+ import { Input } from "@/components/ui/input";
+-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
++import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
+ import { Footer } from "@/components/site/footer";
+ import { Header } from "@/components/site/header";
+ import { getStudentIdentity } from "@/lib/auth";
+@@ -17,8 +17,6 @@ import type { LocationValues } from "@/lib/location-data";
+ export const dynamic = "force-dynamic";
+ export const metadata: Metadata = { title: "Student Registration" };
+ 
+-const levels = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12", "TVET / College", "University", "Adult learner"];
+-
+ export default async function RegisterPage({ searchParams }: { searchParams: Promise<{ error?: string } & Partial<LocationValues>> }) {
+   const student = await getStudentIdentity();
+   if (student?.emailVerified) redirect("/dashboard");
+@@ -42,13 +40,11 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
+         <div className="flex items-center gap-4"><span className="grid size-12 place-items-center rounded-2xl bg-[#edf3ff] text-[#1f5bbd]"><LockKeyhole className="size-6" /></span><div><h2 className="text-2xl font-semibold tracking-[-.03em]">Student details</h2><p className="mt-1 text-sm text-[#60708a]">All fields below are required.</p></div></div>
+         {error && <Alert variant="destructive" className="mt-6"><AlertDescription>{error}</AlertDescription></Alert>}
+         <form action={registerAction} className="mt-7 grid gap-5">
+-          <SafeFormDraft draftKey="student-registration-v1" allowedFields={["firstName", "lastName", "email", "mobile", "academicLevel", "institution"]} />
++          <SafeFormDraft draftKey="student-registration-v1" allowedFields={["firstName", "lastName", "email", "mobile", "institution"]} />
+           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="First name" name="firstName" autoComplete="given-name" /><AuthField label="Last name" name="lastName" autoComplete="family-name" /></div>
+           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Email address" name="email" type="email" autoComplete="email" /><AuthField label="Mobile number" name="mobile" type="tel" autoComplete="tel" placeholder="071 234 5678" /></div>
+           <LocationFields initial={location} draftKey="student-registration-v1" returnTo="/register" />
+-          <div className="grid gap-5 sm:grid-cols-2">
+-            <label className="grid gap-2 text-sm font-semibold text-[#263852]">Grade or academic level<NativeSelect name="academicLevel" required className="h-12 w-full bg-white"><NativeSelectOption value="">Select level</NativeSelectOption>{levels.map((level) => <NativeSelectOption key={level} value={level}>{level}</NativeSelectOption>)}</NativeSelect></label>
+-          </div>
++          <StudentCurriculumFields />
+           <AuthField label="School, college or university" name="institution" autoComplete="organization" />
+           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Password" name="password" type="password" autoComplete="new-password" /><AuthField label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" /></div>
+           <p className="-mt-2 text-xs leading-5 text-[#60708a]">Use 12–72 characters with uppercase, lowercase, a number and a symbol.</p>
+diff --git a/frontend/components/library/curriculum-textbook-shelf.tsx b/frontend/components/library/curriculum-textbook-shelf.tsx
+index cc433b3..9ab0bcd 100644
+--- a/frontend/components/library/curriculum-textbook-shelf.tsx
++++ b/frontend/components/library/curriculum-textbook-shelf.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { curriculumDisplay, type StudentCurriculum } from "@/lib/student-curriculum";
+ import { useEffect, useState } from "react";
+ import { BookOpen, Download, FolderOpen } from "lucide-react";
+ 
+@@ -10,11 +11,9 @@ const label = "text-sm font-semibold";
+ const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[#0b2a5b] px-4 py-2 text-sm font-semibold text-white";
+ const labels: Record<string,string> = {caps:"CAPS / DBE",ieb:"IEB",ncv:"NC(V)"};
+ 
+-export function CurriculumTextbookShelf() {
++export function CurriculumTextbookShelf({ scope }: { scope: StudentCurriculum }) {
+   const [books,setBooks] = useState<Book[]>([]);
+-  const [curriculum,setCurriculum] = useState("caps");
+-  const [level,setLevel] = useState("10");
+-  const [subject,setSubject] = useState("mathematics");
++  const [subject,setSubject] = useState("all");
+   const [language,setLanguage] = useState("all");
+   const [format,setFormat] = useState("all");
+   const [query,setQuery] = useState("");
+@@ -34,16 +33,14 @@ export function CurriculumTextbookShelf() {
+     }
+     void load(); return ()=>controller.abort();
+   },[]);
+-  const matches = books.filter(book=>book.curriculum===curriculum && book.level===Number(level) && book.subject===subject &&
++  const matches = books.filter(book=>(subject==="all" || book.subject===subject) &&
+     (language==="all"||book.language===language) && (format==="all"||book.format===format) &&
+     (!query.trim()||book.title.toLowerCase().includes(query.trim().toLowerCase())));
+   return <section aria-labelledby="open-textbooks" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6 text-[#0b2347]">
+     <h2 id="open-textbooks" className="flex items-center gap-2 text-xl font-bold"><FolderOpen aria-hidden="true" className="size-6"/> My textbooks</h2>
+-    <p className="text-sm">Read original open textbooks online or download a copy for offline learning. No AI Tutor purchase required.</p>
++    <p className="text-sm">{curriculumDisplay(scope)}. Read approved textbooks online or download a copy for offline learning.</p>
+     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+-      <label className={label}>Curriculum<select className={input} value={curriculum} onChange={e=>{setCurriculum(e.target.value);setLevel(e.target.value==="ncv"?"2":"10");setSubject("mathematics");}}>{Object.entries(labels).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
+-      <label className={label}>{curriculum==="ncv"?"NC(V) level":"Grade"}<select className={input} value={level} onChange={e=>{setLevel(e.target.value);if(curriculum!=="ncv"&&Number(e.target.value)<10)setSubject("mathematics");}}>{(curriculum==="ncv"?[2,3,4]:[7,8,9,10,11,12]).map(n=><option key={n} value={n}>{curriculum==="ncv"?"Level":"Grade"} {n}</option>)}</select></label>
+-      <label className={label}>Subject<select className={input} value={subject} onChange={e=>setSubject(e.target.value)}><option value="mathematics">Mathematics</option>{(curriculum==="ncv"||Number(level)>=10)&&<option value="mathematical-literacy">Mathematical Literacy</option>}</select></label>
++      <label className={label}>Subject<select className={input} value={subject} onChange={e=>setSubject(e.target.value)}><option value="all">All subjects</option><option value="mathematics">Mathematics</option><option value="mathematical-literacy">Mathematical Literacy</option></select></label>
+       <label className={label}>Language<select className={input} value={language} onChange={e=>setLanguage(e.target.value)}><option value="all">All languages</option><option value="en">English</option><option value="af">Afrikaans</option></select></label>
+       <label className={label}>Format<select className={input} value={format} onChange={e=>setFormat(e.target.value)}><option value="all">PDF and EPUB</option><option value="pdf">PDF</option><option value="epub">EPUB</option></select></label>
+       <label className={label}>Find textbook<input className={input} type="search" value={query} maxLength={150} onChange={e=>setQuery(e.target.value)} placeholder="Search title"/></label>
+@@ -51,7 +48,7 @@ export function CurriculumTextbookShelf() {
+     {loading&&<p role="status">Loading textbooks…</p>}
+     {error&&<p role="alert">{error}</p>}
+     {!loading&&!error&&<><p role="status">{matches.length} textbook file{matches.length===1?"":"s"} in this folder.</p>
+-    {!matches.length&&<p>No archived learner textbook matches this selection yet. Explore the publisher's original catalogue below.</p>}
++    {!matches.length&&<p>No approved textbook matches this selection for your level yet.</p>}
+     <div className="grid gap-3 xl:grid-cols-2">{matches.map(book=><article key={book.id} className="flex min-w-0 flex-col gap-2 rounded-xl border border-[#dce4ef] p-4">
+       <div className="flex items-center gap-2"><BookOpen aria-hidden="true" className="size-6 shrink-0"/><h3 className="break-words font-bold">{book.title}</h3></div>
+       <p className="text-sm">{book.publisher} · {book.language==="af"?"Afrikaans":"English"} · {book.format.toUpperCase()} · {(book.bytes/1048576).toFixed(1)} MB</p>
+@@ -59,6 +56,5 @@ export function CurriculumTextbookShelf() {
+       <p className="text-xs">Unmodified original. <a className="underline" href={book.license_url} target="_blank" rel="noreferrer">{book.license}</a> · <a className="underline" href={book.source_url} target="_blank" rel="noreferrer">Original publisher edition</a>.</p>
+       <div className="mt-auto flex flex-wrap gap-2">{book.format==="pdf"&&<a className={button} href={base+"/"+book.id+"?mode=read"} target="_blank" rel="noreferrer"><BookOpen aria-hidden="true" className="size-4"/>Read online</a>}<a className={button} href={base+"/"+book.id+"?mode=download"}><Download aria-hidden="true" className="size-4"/>Download {book.format.toUpperCase()}</a></div>
+     </article>)}</div></>}
+-    <p className="border-t pt-3 text-xs">Open textbooks remain freely available from <a href="https://www.siyavula.com/read" target="_blank" rel="noreferrer" className="underline">Siyavula's textbook catalogue</a>. Original author and licence notices remain inside the files.</p>
+   </section>;
+ }
+diff --git a/frontend/components/library/library-controls.tsx b/frontend/components/library/library-controls.tsx
+index 96bd14a..a8e3840 100644
+--- a/frontend/components/library/library-controls.tsx
++++ b/frontend/components/library/library-controls.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ import { useState, type FormEvent } from "react";
++import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
+ import { useRouter } from "next/navigation";
+ import { Upload, Eye, EyeOff } from "lucide-react";
+ 
+@@ -11,6 +12,7 @@ const fieldClass = "mt-2 min-h-12 w-full rounded-xl border border-[#cbd7e7] bg-w
+ export function LibraryUpload() {
+   const router = useRouter();
+   const [busy, setBusy] = useState(false);
++  const [uploadCount, setUploadCount] = useState(0);
+   const [notice, setNotice] = useState("");
+   const [failed, setFailed] = useState(false);
+   async function submit(event: FormEvent<HTMLFormElement>) {
+@@ -28,7 +30,7 @@ export function LibraryUpload() {
+       const response = await fetch("/api/library/upload", { method: "POST", body: data });
+       const body = await response.json() as Record<string, unknown>;
+       if (!response.ok) throw new Error(errorText(body));
+-      form.reset(); setNotice("Document uploaded. Students can now find it in their Library."); router.refresh();
++      form.reset(); setUploadCount(count => count + 1); setNotice("Document uploaded. Students in the selected curriculum and level can find it in their Library."); router.refresh();
+     } catch (error) {
+       setFailed(true); setNotice(error instanceof Error ? error.message : "The upload was not confirmed. Refresh the Library before retrying.");
+     } finally { setBusy(false); }
+@@ -40,8 +42,9 @@ export function LibraryUpload() {
+         <label className="text-sm font-semibold">Document title<input name="title" required maxLength={180} className={fieldClass} placeholder="e.g. Grade 12 Algebra Workbook" /></label>
+         <label className="text-sm font-semibold">Document type<select name="resource_type" required className={fieldClass}><option value="textbook">Textbook</option><option value="worksheet">Worksheet</option><option value="notes">Study notes</option><option value="other">Other document</option></select></label>
+         <label className="text-sm font-semibold">Subject<input name="subject" required maxLength={100} className={fieldClass} placeholder="e.g. Mathematics" /></label>
+-        <label className="text-sm font-semibold">Grade, level or module<input name="level" required maxLength={100} className={fieldClass} placeholder="e.g. Grade 12, N3 or MAT1512" /></label>
++
+       </div>
++      <StudentCurriculumFields key={uploadCount} levelField="level" />
+       <label className="text-sm font-semibold">Description (optional)<textarea name="description" maxLength={2000} rows={3} className={fieldClass} placeholder="Help students choose the right document." /></label>
+       <label className="text-sm font-semibold">Document<input type="file" name="file" required accept=".pdf,.docx,.xlsx,.pptx,.txt" className={`${fieldClass} file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ff] file:px-3 file:py-2 file:font-semibold`} aria-describedby="library-file-help" /></label>
+       <p id="library-file-help" className="text-sm text-[#60708a]">PDF, DOCX, XLSX, PPTX or TXT. Maximum 50 MB per document.</p>
+diff --git a/frontend/components/library/official-library-sources.tsx b/frontend/components/library/official-library-sources.tsx
+index 5297b68..ab6fa3c 100644
+--- a/frontend/components/library/official-library-sources.tsx
++++ b/frontend/components/library/official-library-sources.tsx
+@@ -1,26 +1,4 @@
+-const sources = [
+-  {
+-    title: "Open textbooks",
+-    publisher: "Siyavula",
+-    description: "CAPS Mathematics for Grades 7–12 and Mathematical Literacy where available.",
+-    url: "https://www.siyavula.com/read",
+-    action: "Browse textbooks",
+-  },
+-  {
+-    title: "CAPS Grade 12 past papers and memorandums",
+-    publisher: "Department of Basic Education",
+-    description: "Find Mathematics and Mathematical Literacy question papers and marking guidelines by year and sitting, including November and May/June where listed.",
+-    url: "https://www.education.gov.za/Examinations/NSCPastExaminationpapers/tabid/593/Default.aspx",
+-    action: "Browse exam papers and memos",
+-  },
+-  {
+-    title: "NC(V) past papers and memorandums",
+-    publisher: "South West Gauteng TVET College",
+-    description: "Browse the college’s available question papers and marking guidelines. This is not a complete archive.",
+-    url: "https://www.swgc.co.za/ncv/",
+-    action: "Browse NC(V) exam resources",
+-  },
+-] as const;
++import { curriculumDisplay, type StudentCurriculum } from "@/lib/student-curriculum";
+ 
+ const recent = [
+   {
+@@ -37,22 +15,21 @@ const recent = [
+ 
+ const linkStyle = "inline-flex min-h-11 items-center py-2 font-semibold text-[#1f5bbd] underline-offset-4 hover:underline";
+ 
+-export function OfficialLibrarySources({ examOnly = false }: { examOnly?: boolean } = {}) {
+-  const visibleSources = examOnly ? sources.filter(source => source.publisher !== "Siyavula") : sources;
++export function OfficialLibrarySources({ scope, examOnly = false }: { scope: StudentCurriculum; examOnly?: boolean }) {
++  const grade = scope.curriculum === "caps" ? /^Grade (7|8|9|10|11|12)$/.exec(scope.academic_level)?.[1] : null;
++  const isCapsMatric = grade === "12";
++  if (!isCapsMatric && (examOnly || !grade)) return <p className="rounded-2xl border border-[#dce4ef] bg-white p-5 text-sm text-[#465e7d]">No verified external {examOnly ? "exam papers or memos" : "learning resources"} are linked for {curriculumDisplay(scope)} yet.</p>;
+   return <section aria-labelledby="official-library-heading" className={examOnly ? "space-y-4" : "mt-8 space-y-4"}>
+     <div>
+       <h2 id="official-library-heading" className="text-xl font-semibold text-[#0b2a5b]">{examOnly ? "Official exam archives" : "Official learning resources"}</h2>
+       <p className="mt-1 text-sm text-[#60708a]">These links open the publisher’s website or PDF in a new tab. View or save the files there.</p>
+     </div>
+-    <div className={examOnly ? "grid gap-4 md:grid-cols-2" : "grid gap-4 lg:grid-cols-3"}>
+-      {visibleSources.map(source => <article key={source.url} className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5">
+-        <p className="text-xs font-semibold text-[#60708a]">{source.publisher}</p>
+-        <h3 className="mt-2 font-semibold text-[#0b2a5b]">{source.title}</h3>
+-        <p className="mt-2 text-sm leading-6 text-[#60708a]">{source.description}</p>
+-        <a href={source.url} target="_blank" rel="noreferrer" className={linkStyle}>{source.action}<span className="sr-only"> (opens in a new tab)</span></a>
+-      </article>)}
+-    </div>
+-    <div className="rounded-2xl border border-[#dce4ef] bg-white p-5">
++    {!examOnly && grade && <article className="rounded-2xl border border-[#dce4ef] bg-white p-5">
++      <p className="text-xs font-semibold text-[#60708a]">Siyavula</p>
++      <h3 className="mt-2 font-semibold text-[#0b2a5b]">CAPS Grade {grade} Mathematics</h3>
++      <a href={`https://www.siyavula.com/read/za/mathematics/grade-${grade}`} target="_blank" rel="noreferrer" className={linkStyle}>Open Grade {grade} textbook<span className="sr-only"> (opens in a new tab)</span></a>
++    </article>}
++    {isCapsMatric &&     <div className="rounded-2xl border border-[#dce4ef] bg-white p-5">
+       <h3 className="font-semibold text-[#0b2a5b]">Quick access: CAPS Grade 12 · November 2025</h3>
+       <ul className="mt-2 divide-y divide-[#dce4ef]">
+         {recent.map(item => <li key={item.paper} className="flex flex-wrap items-center gap-x-5 py-2">
+@@ -61,6 +38,6 @@ export function OfficialLibrarySources({ examOnly = false }: { examOnly?: boolea
+           <a href={item.memo} target="_blank" rel="noreferrer" className={linkStyle}>Open memorandum<span className="sr-only">: {item.title} (opens in a new tab)</span></a>
+         </li>)}
+       </ul>
+-    </div>
++    </div>}
+   </section>;
+ }
+diff --git a/frontend/components/site/student-curriculum-context.tsx b/frontend/components/site/student-curriculum-context.tsx
+new file mode 100644
+index 0000000..080b470
+--- /dev/null
++++ b/frontend/components/site/student-curriculum-context.tsx
+@@ -0,0 +1,11 @@
++import Link from "next/link";
++import { curriculumDisplay, type StudentCurriculum } from "@/lib/student-curriculum";
++
++export function StudentCurriculumContext({ scope }: { scope: StudentCurriculum | null | undefined }) {
++  return <section aria-label="Learning profile" className="mb-4 rounded-2xl border border-[#dce4ef] bg-white p-4 text-sm text-[#0b2347]">
++    {scope === undefined ? <p role="alert">Your learning profile is temporarily unavailable. Please try again shortly.</p>
++      : scope ? <p>Your learning profile: <strong>{curriculumDisplay(scope)}</strong>.</p>
++      : <><p>Choose your curriculum and grade or level to open the materials for your class.</p>
++        <Link className="mt-2 inline-flex min-h-11 items-center font-semibold text-[#1f5bbd] underline" href="/dashboard/learning-profile">Complete your learning profile</Link></>}
++  </section>;
++}
+diff --git a/frontend/components/site/student-curriculum-fields.tsx b/frontend/components/site/student-curriculum-fields.tsx
+new file mode 100644
+index 0000000..c089542
+--- /dev/null
++++ b/frontend/components/site/student-curriculum-fields.tsx
+@@ -0,0 +1,28 @@
++"use client";
++
++import { useState } from "react";
++import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
++import { curriculumLabels, curriculumLevels, type Curriculum } from "@/lib/student-curriculum";
++
++export function StudentCurriculumFields({ levelField = "academicLevel" }: { levelField?: string }) {
++  const [curriculum, setCurriculum] = useState<Curriculum | "">("");
++  const levelLabel = curriculum === "ncv" ? "NC(V) level"
++    : curriculum === "caps" || curriculum === "ieb" ? "Grade" : "Academic level";
++
++  return <div className="grid gap-5 sm:grid-cols-2">
++    <label className="grid gap-2 text-sm font-semibold text-[#263852]">Curriculum
++      <NativeSelect name="curriculum" required value={curriculum}
++        onChange={e => setCurriculum(e.target.value as Curriculum | "")} className="h-12 w-full bg-white">
++        <NativeSelectOption value="">Select curriculum</NativeSelectOption>
++        {Object.entries(curriculumLabels).map(([value, label]) => <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}
++      </NativeSelect>
++    </label>
++    <label className="grid gap-2 text-sm font-semibold text-[#263852]">{levelLabel}
++      <NativeSelect key={curriculum} name={levelField} required disabled={!curriculum}
++        defaultValue="" className="h-12 w-full bg-white">
++        <NativeSelectOption value="">{curriculum ? "Select " + levelLabel.toLowerCase() : "Select a curriculum first"}</NativeSelectOption>
++        {curriculum && curriculumLevels[curriculum].map(level => <NativeSelectOption key={level} value={level}>{level}</NativeSelectOption>)}
++      </NativeSelect>
++    </label>
++  </div>;
++}
+diff --git a/frontend/e2e/student_curriculum_scope.py b/frontend/e2e/student_curriculum_scope.py
+new file mode 100644
+index 0000000..905604d
+--- /dev/null
++++ b/frontend/e2e/student_curriculum_scope.py
+@@ -0,0 +1,153 @@
++"""Browser and Django acceptance with local storage and a loopback Auth fixture."""
++
++import os
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++from urllib.request import urlopen
++
++from playwright.sync_api import expect, sync_playwright
++
++import student_dashboard_speed as fixture
++
++ROOT = Path(__file__).resolve().parents[2]
++AUTH = fixture.AUTH_ORIGIN
++ORIGIN = "http://127.0.0.1:3011"
++API = "http://127.0.0.1:8912"
++KEY = "local-curriculum-acceptance-only"
++
++
++def launch(command, directory, env):
++    return subprocess.Popen(command, cwd=directory, env=env)
++
++
++def wait_http(url):
++    for _ in range(120):
++        try:
++            urlopen(url, timeout=1).close()
++            return
++        except OSError:
++            fixture.time.sleep(.25)
++    raise RuntimeError(f"Local acceptance service did not respond: {url}")
++
++
++def main():
++    from http.server import ThreadingHTTPServer
++    from threading import Thread
++
++    # These were issued for localhost, not by a live auth service.
++    fixture.SESSIONS["owner"]["user"]["user_metadata"].update(curriculum="caps", academic_level="Grade 10")
++    fixture.SESSIONS["other"]["user"]["user_metadata"].update(curriculum="ieb", academic_level="Grade 10")
++    _, legacy = list(fixture.student_sessions())[-1]
++    legacy["user"]["email_confirmed_at"] = "2026-12-01T00:00:00Z"
++    fixture.SESSIONS["legacy"] = legacy
++    del fixture.SESSIONS["unverified"]
++    auth = ThreadingHTTPServer(("127.0.0.1", fixture.AUTH_PORT), fixture.FixtureServer)
++    Thread(target=auth.serve_forever, daemon=True).start()
++    with tempfile.TemporaryDirectory() as temp:
++        # Do not inherit any real AWS, database, mail, or provider credentials.
++        env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "SYSTEMROOT") if k in os.environ}
++        env.update(DJANGO_DEBUG="1", DATABASE_URL=f"sqlite:///{temp}/db.sqlite3",
++                   DJANGO_SETTINGS_MODULE="curriculum_test_settings", PYTHONPATH=temp, SUPABASE_URL=AUTH,
++                   SUPABASE_PUBLISHABLE_KEY=KEY, SITE_URL=ORIGIN, CMS_API_URL=API + "/api/v1",
++                   HOST="127.0.0.1", PORT="3011",
++                   WRANGLER_LOG_PATH=f"{temp}/wrangler.log")
++        Path(temp, "curriculum_test_settings.py").write_text(
++            "from amaris_cms.settings import *\n"
++            "CACHES = {alias: {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', "
++            "'LOCATION': alias} for alias in CACHES}\n"
++            f"MEDIA_ROOT = {str(Path(temp, 'media'))!r}\n"
++        )
++        backend = ROOT / "backend"
++        subprocess.run([sys.executable, "manage.py", "migrate", "--noinput"], env=env, cwd=backend,
++                       check=True, stdout=subprocess.DEVNULL)
++        seed = r"""
++from django.core.files.uploadedfile import SimpleUploadedFile
++from content.library_models import LibraryResource
++for key, level, uid, title in [
++    ("caps", "Grade 10", "00000000-0000-4000-8000-000000000011", "CAPS Grade 10 Algebra"),
++    ("ieb", "Grade 10", "00000000-0000-4000-8000-000000000012", "IEB Grade 10 Algebra"),
++    ("ncv", "NCV Level 3", "00000000-0000-4000-8000-000000000013", "NCV Level 3 Algebra"),
++    ("caps", "Grade 12", "00000000-0000-4000-8000-000000000014", "CAPS Grade 12 Algebra"),
++]:
++    LibraryResource.objects.create(id=uid, title=title, subject="Mathematics", curriculum=key, level=level,
++        resource_type="worksheet", sharing_permitted=True,
++        file=SimpleUploadedFile("algebra.pdf", b"%PDF-1.4\nSynthetic\n%%EOF"))
++"""
++        subprocess.run([sys.executable, "manage.py", "shell", "-c", seed], env=env, cwd=backend,
++                       check=True, stdout=subprocess.DEVNULL)
++        processes = [
++            launch([sys.executable, "manage.py", "runserver", "127.0.0.1:8912", "--noreload"], backend, env),
++            launch(["node", ".output/server/index.mjs"], ROOT / "frontend", env),
++        ]
++        try:
++            wait_http(f"{API}/health/live/")
++            wait_http(ORIGIN + "/register")
++            chromium = os.getenv("CHROMIUM_EXECUTABLE")
++            with sync_playwright() as driver:
++                browser = driver.chromium.launch(executable_path=chromium, args=["--no-sandbox"])
++                context = fixture.signed_context(browser, ORIGIN, 390, 844, signed=False)
++                page = context.new_page()
++                page.goto(ORIGIN + "/register")
++                curriculum = page.locator('select[name="curriculum"]')
++                curriculum.select_option("caps")
++                expect(page.locator('select[name="academicLevel"]').locator("option")).to_have_count(7)
++                page.locator('select[name="academicLevel"]').select_option("Grade 10")
++                curriculum.select_option("ieb")
++                expect(page.locator('select[name="academicLevel"]')).to_have_value("")
++                curriculum.select_option("ncv")
++                expect(page.locator('select[name="academicLevel"]').locator("option")).to_have_count(4)
++                expect(page.locator('select[name="academicLevel"]').locator("option", has_text="NCV Level 3")).to_have_count(1)
++                context.close()
++
++                for who, title, allowed_end, denied_end in (
++                    ("owner", "CAPS Grade 10 Algebra", "11", "12"),
++                    ("other", "IEB Grade 10 Algebra", "12", "11"),
++                    ("legacy", "NCV Level 3 Algebra", "13", "14"),
++                ):
++                    ctx = fixture.signed_context(browser, ORIGIN, 390 if who != "other" else 1440, 844, who=who)
++                    page = ctx.new_page()
++                    if who == "legacy":
++                        page.goto(ORIGIN + "/dashboard/learning-profile")
++                        page.locator('select[name="curriculum"]').select_option("ncv")
++                        page.locator('select[name="academicLevel"]').select_option("NCV Level 3")
++                        page.get_by_role("button", name="Save learning profile").click()
++                        page.wait_for_url("**/dashboard")
++                    page.goto(ORIGIN + "/dashboard/library")
++                    expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
++                    for other_title in ("CAPS Grade 10 Algebra", "IEB Grade 10 Algebra", "NCV Level 3 Algebra",
++                                        "CAPS Grade 12 Algebra"):
++                        if other_title != title:
++                            expect(page.get_by_role("heading", name=other_title, exact=True)).to_have_count(0)
++                    file_prefix = f"{ORIGIN}/api/library/00000000-0000-4000-8000-0000000000"
++                    allowed = ctx.request.get(f"{file_prefix}{allowed_end}/download")
++                    assert allowed.status == 200 and allowed.body().startswith(b"%PDF-1.4")
++                    assert ctx.request.get(f"{file_prefix}{denied_end}/download?view=inline").status == 404
++                    textbook_route = f"{ORIGIN}/dashboard/library/textbooks"
++                    catalog = ctx.request.get(textbook_route)
++                    assert catalog.status == 200
++                    books = catalog.json()["books"]
++                    expected = {"owner": "caps", "other": "ieb"}.get(who)
++                    if expected:
++                        assert books and {(book["curriculum"], book["level"]) for book in books} == {(expected, 10)}
++                    else:
++                        assert not books
++                    other_curriculum = "ieb" if who == "owner" else "caps"
++                    denied_book = f"{other_curriculum}-caps-mathematics-7a-en-learner-pdf"
++                    denied = ctx.request.get(f"{textbook_route}/{denied_book}?mode=read", max_redirects=0)
++                    assert denied.status == 404 and not denied.headers.get("location")
++                    fixture.layout_fits(page)
++                    print(f"CURRICULUM_ACCESS_PASSED {who}", flush=True)
++                    ctx.close()
++                browser.close()
++        finally:
++            for proc in processes:
++                proc.terminate()
++            for proc in processes:
++                proc.wait(timeout=15)
++    auth.shutdown()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/frontend/lib/student-api.ts b/frontend/lib/student-api.ts
+index 8a5fd2f..14f01a0 100644
+--- a/frontend/lib/student-api.ts
++++ b/frontend/lib/student-api.ts
+@@ -1,3 +1,4 @@
++import { studentCurriculum, type StudentCurriculum } from "@/lib/student-curriculum";
+ import { cache } from "react";
+ import { env } from "cloudflare:workers";
+ import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
+@@ -206,6 +207,22 @@ async function studentFetch<T>(path: string, init: RequestInit = {}): Promise<T>
+   return response.json() as Promise<T>;
+ }
+ 
++export const getStudentCurriculum = cache(async (): Promise<StudentCurriculum | null> => {
++  const payload = await studentFetch<{ curriculum?: unknown; academic_level?: unknown }>("/student/curriculum/", { redirect: "manual" });
++  if (payload.curriculum === "" && payload.academic_level === "") return null;
++  const scope = studentCurriculum(payload.curriculum, payload.academic_level);
++  if (!scope) throw new Error("The saved learning profile could not be verified.");
++  return scope;
++});
++
++export async function saveStudentCurriculum(scope: StudentCurriculum): Promise<void> {
++  await studentFetch("/student/curriculum/", {
++    method: "POST",
++    redirect: "manual",
++    body: JSON.stringify(scope),
++  });
++}
++
+ async function checkoutKey(courseSlug: string): Promise<string> {
+   const student = await requireVerifiedStudent();
+   const bytes = new TextEncoder().encode(`${student.id}:${courseSlug}`);
+diff --git a/frontend/lib/student-curriculum.ts b/frontend/lib/student-curriculum.ts
+new file mode 100644
+index 0000000..976f070
+--- /dev/null
++++ b/frontend/lib/student-curriculum.ts
+@@ -0,0 +1,28 @@
++export const curriculumLabels = {
++  caps: "CAPS",
++  ieb: "IEB",
++  ncv: "NC(V)",
++  university: "University",
++  adult: "Adult learning",
++} as const;
++
++export type Curriculum = keyof typeof curriculumLabels;
++export type StudentCurriculum = { curriculum: Curriculum; academic_level: string };
++
++const schoolGrades = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"] as const;
++export const curriculumLevels: Record<Curriculum, readonly string[]> = {
++  caps: schoolGrades, ieb: schoolGrades,
++  ncv: ["NCV Level 2", "NCV Level 3", "NCV Level 4"],
++  university: ["University"], adult: ["Adult learner"],
++};
++
++export function studentCurriculum(curriculum: unknown, academic_level: unknown): StudentCurriculum | null {
++  if (typeof curriculum !== "string" || !Object.hasOwn(curriculumLevels, curriculum) ||
++      typeof academic_level !== "string" || !curriculumLevels[curriculum as Curriculum].includes(academic_level)) return null;
++  return { curriculum: curriculum as Curriculum, academic_level };
++}
++
++export function curriculumDisplay(scope: StudentCurriculum): string {
++  return scope.curriculum === "university" || scope.curriculum === "adult"
++    ? scope.academic_level : `${curriculumLabels[scope.curriculum]} · ${scope.academic_level}`;
++}
+diff --git a/frontend/tests/library-routes.test.mjs b/frontend/tests/library-routes.test.mjs
+index ac684ba..8e0f85e 100644
+--- a/frontend/tests/library-routes.test.mjs
++++ b/frontend/tests/library-routes.test.mjs
+@@ -15,10 +15,14 @@ const vite = await createServer({
+     name: "library-isolated-auth",
+     enforce: "pre",
+     resolveId(id) {
++      if (/\/lib\/auth(?:\.ts)?$/.test(id)) return "\0library-mock:verified-auth";
+       if (["server-only", "cloudflare:workers", "next/server", "next/navigation", "next/link"].includes(id) || id.endsWith("/lib/supabase/server") || id === "@/lib/supabase/server") return `\0library-mock:${id}`;
+     },
+     load(id) {
+       if (!id.startsWith("\0library-mock:")) return;
++      if (id.endsWith("verified-auth")) return `export async function getVerifiedStudentAccessToken() {
++        return globalThis.__libraryTest.user?.email_confirmed_at ? "synthetic-verified-token" : null;
++      }`;
+       if (id.endsWith("server-only")) return "export {};";
+       if (id.endsWith("cloudflare:workers")) return 'export const env = { CMS_API_URL: "https://cms.example.test/api/v1" };';
+       if (id.endsWith("next/navigation")) return 'export const useRouter = () => ({ refresh() {} });';
+@@ -35,6 +39,7 @@ const upload = await vite.ssrLoadModule("/app/api/library/upload/route.ts");
+ const publication = await vite.ssrLoadModule("/app/api/library/[id]/route.ts");
+ const download = await vite.ssrLoadModule("/app/api/library/[id]/download/route.ts");
+ const { boundedBody } = await vite.ssrLoadModule("/lib/library-http.ts");
++const { OfficialLibrarySources } = await vite.ssrLoadModule("/components/library/official-library-sources.tsx");
+ const { LibraryShelf } = await vite.ssrLoadModule("/components/library/library-shelf.tsx");
+ const { LibraryUpload } = await vite.ssrLoadModule("/components/library/library-controls.tsx");
+ const id = "b692f777-c486-4543-8d31-0d9b693e1e4a";
+@@ -42,7 +47,7 @@ const context = { params: Promise.resolve({ id }) };
+ const origin = "https://academy.example.test";
+ function form() {
+   const data = new FormData();
+-  for (const [key, value] of Object.entries({ title: "Algebra", subject: "Mathematics", level: "Grade 12", resource_type: "worksheet", sharing_permitted: "true", is_published: "true" })) data.set(key, value);
++  for (const [key, value] of Object.entries({ title: "Algebra", subject: "Mathematics", curriculum: "caps", level: "Grade 12", resource_type: "worksheet", sharing_permitted: "true", is_published: "true" })) data.set(key, value);
+   data.set("file", new File(["%PDF-1.7\nSynthetic"], "algebra.pdf", { type: "application/pdf" }));
+   return data;
+ }
+@@ -156,9 +161,25 @@ test("Library cards render escaped metadata, role-specific downloads and tutor-o
+ 
+ test("upload form renders labeled file input, sharing permission and required teaching metadata", () => {
+   const html = renderToStaticMarkup(createElement(LibraryUpload));
+-  for (const name of ["title", "resource_type", "subject", "level", "file", "sharing_permitted"]) assert.ok(html.includes(`name="${name}"`));
++  for (const name of ["title", "resource_type", "subject", "curriculum", "level", "file", "sharing_permitted"]) assert.ok(html.includes(`name="${name}"`));
+   assert.match(html, /accept=".pdf,.docx,.xlsx,.pptx,.txt"/);
+   assert.match(html, /Maximum 50 MB/);
+   assert.match(html, /Upload to Library/);
+   assert.match(html, /<summary/);
+ });
++
++test("only CAPS Grade 12 gets official matric paper and memo shortcuts", () => {
++  const render = (curriculum, academic_level, examOnly = false) => renderToStaticMarkup(createElement(OfficialLibrarySources, { scope: { curriculum, academic_level }, examOnly }));
++  const matric = render("caps", "Grade 12");
++  assert.match(matric, /href="https:\/\/www.siyavula.com\/read\/za\/mathematics\/grade-12"/);
++  assert.match(matric, /Open question paper/);
++  assert.match(matric, /Open memorandum/);
++  assert.match(matric, /rel="noreferrer"/);
++  const grade10 = render("caps", "Grade 10");
++  assert.match(grade10, /grade-10"/);
++  for (const value of [grade10, render("caps", "Grade 10", true), render("ieb", "Grade 12"), render("ncv", "NCV Level 3")]) {
++    assert.doesNotMatch(value, /education\.gov\.za|Grade 12 · November/);
++  }
++  assert.doesNotMatch(render("ieb", "Grade 10"), /siyavula\.com/);
++});
++
+diff --git a/frontend/tests/registration-actions.test.mjs b/frontend/tests/registration-actions.test.mjs
+index d6ec2b0..61f9ace 100644
+--- a/frontend/tests/registration-actions.test.mjs
++++ b/frontend/tests/registration-actions.test.mjs
+@@ -47,7 +47,7 @@ const vite = await createServer({
+   appType: "custom", configFile: false, root,
+   plugins: [{
+     name: "isolated-auth-dependencies", enforce: "pre",
+-    resolveId(id) { if (id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/password-recovery" || id === "@/lib/password-recovery-proof") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubbed.has(id) || id === "test:auth-state") return "\0test:auth-state"; },
++    resolveId(id) { if (id === "@/lib/student-curriculum" || id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/password-recovery" || id === "@/lib/password-recovery-proof") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubbed.has(id) || id === "test:auth-state") return "\0test:auth-state"; },
+     load(id) { if (id === "\0test:auth-state") return mockModule; },
+   }],
+   server: { middlewareMode: true, hmr: false, ws: false },
+@@ -66,7 +66,7 @@ function registration(overrides = {}) {
+   for (const [key, value] of Object.entries({
+     firstName: " Synthetic ", lastName: " Student ", email: " Student@Example.test ",
+     mobile: "0710000000", country: "ZA", city: "Pretoria", province: "Gauteng", institution: "Synthetic School",
+-    academicLevel: "Grade 12", password: "Synthetic-Only-729!", confirmPassword: "Synthetic-Only-729!", terms: "on", ...overrides,
++    curriculum: "caps", academicLevel: "Grade 12", password: "Synthetic-Only-729!", confirmPassword: "Synthetic-Only-729!", terms: "on", ...overrides,
+   })) form.set(key, value);
+   return form;
+ }
+@@ -215,13 +215,31 @@ test("valid registration passes all profile fields and waits for email verificat
+   assert.equal(url.searchParams.get("email"), "student@example.test");
+   assert.deepEqual(state.signup.options.data, {
+     first_name: "Synthetic", last_name: "Student", mobile: "0710000000", country: "ZA", city: "Pretoria", province: "Gauteng",
+-    institution: "Synthetic School", academic_level: "Grade 12", terms_accepted_at: state.signup.options.data.terms_accepted_at,
++    institution: "Synthetic School", curriculum: "caps", academic_level: "Grade 12", terms_accepted_at: state.signup.options.data.terms_accepted_at,
+   });
+   assert.ok(Number.isFinite(Date.parse(state.signup.options.data.terms_accepted_at)));
+   assert.equal(state.signup.options.emailRedirectTo, "https://academy.example.test/auth/confirm?next=/dashboard");
+   assert.equal(state.mirrorCalls, undefined);
+ });
+ 
++test("registration keeps CAPS, IEB and NC(V) selections distinct", async () => {
++  for (const [curriculum, academicLevel] of [["caps", "Grade 10"], ["ieb", "Grade 10"], ["ncv", "NCV Level 3"]]) {
++    const url = await redirectUrl(registerAction, registration({ curriculum, academicLevel }));
++    assert.equal(url.pathname, "/verify-email");
++    assert.equal(state.signup.options.data.curriculum, curriculum);
++    assert.equal(state.signup.options.data.academic_level, academicLevel);
++  }
++});
++
++test("registration rejects a level from another curriculum before signup", async () => {
++  for (const [curriculum, academicLevel] of [["caps", "Grade 13"], ["ieb", "NCV Level 2"], ["ncv", "Grade 10"], ["prototype", "Grade 10"]]) {
++    const url = await redirectUrl(registerAction, registration({ curriculum, academicLevel }));
++    assert.equal(url.pathname, "/register");
++    assert.match(url.searchParams.get("error"), /curriculum/i);
++    assert.equal(state.signup, undefined);
++  }
++});
++
+ test("invalid details never reach the auth provider", async () => {
+   for (const override of [{ terms: "" }, { confirmPassword: "different" }, { email: "invalid" }, { mobile: "bad" }]) {
+     const url = await redirectUrl(registerAction, registration(override));
+diff --git a/frontend/tests/student-exam-papers.test.mjs b/frontend/tests/student-exam-papers.test.mjs
+index 103f835..41cb8c0 100644
+--- a/frontend/tests/student-exam-papers.test.mjs
++++ b/frontend/tests/student-exam-papers.test.mjs
+@@ -7,7 +7,7 @@ import { after, test } from "node:test";
+ import { createServer } from "vite";
+ 
+ const root = fileURLToPath(new URL("..", import.meta.url));
+-const state = globalThis.__amarisExamPapersTest = { allowed: true, paths: [] };
++const state = globalThis.__amarisExamPapersTest = { allowed: true, paths: [], scope: { curriculum: "caps", academic_level: "Grade 12" } };
+ const vite = await createServer({
+   root, configFile: false, appType: "custom", esbuild: { jsx: "automatic" }, resolve: { alias: { "@": root } },
+   server: { middlewareMode: true, hmr: false, ws: false },
+@@ -16,11 +16,17 @@ const vite = await createServer({
+     enforce: "pre",
+     resolveId(id) {
+       if (id === "next/link") return "\0exam-papers:next/link";
++      if (/\/lib\/student-api(?:\.ts)?$/.test(id)) return "\0exam-papers:student-api";
+       if (/\/lib\/auth(?:\.ts)?$/.test(id)) return "\0exam-papers:lib/auth";
+       if (/\/components\/site\/student-dashboard-shell(?:\.tsx)?$/.test(id)) return "\0exam-papers:student-dashboard-shell";
+     },
+     load(id) {
+       if (!id.startsWith("\0exam-papers:")) return;
++      if (id.endsWith("student-api")) return `export async function getStudentCurriculum() {
++        const result = globalThis.__amarisExamPapersTest.scope;
++        if (result === undefined) throw new Error("fixture profile outage");
++        return result;
++      }`;
+       if (id.endsWith("lib/auth")) return `export async function requireVerifiedStudent(path) {
+         const state = globalThis.__amarisExamPapersTest;
+         state.paths.push(path); if (!state.allowed) throw new Error("fixture sign-in required");
+@@ -52,8 +58,7 @@ test("verified students see publisher links for past papers and corresponding me
+   assert.deepEqual(state.paths, ["/dashboard/exam-papers"]);
+   assert.match(html, /data-active="exam-papers"/);
+   assert.match(html, /<h1>Past papers &amp; memos<\/h1>/);
+-  assert.match(html, /www\.education\.gov\.za\/Examinations\/NSCPastExaminationpapers/);
+-  assert.match(html, /www\.swgc\.co\.za\/ncv/);
++  assert.match(html, /www\.education\.gov\.za\//);
+   assert.match(html, /Open question paper/);
+   assert.match(html, /Open memorandum/);
+   assert.match(html, /target="_blank" rel="noreferrer"/);
+@@ -66,3 +71,23 @@ test("the page respects the existing verified-student entry guard", async () =>
+   try { await assert.rejects(ExamPage(), /fixture sign-in required/); }
+   finally { state.allowed = true; }
+ });
++
++test("Grade 10 and NC(V) dashboards do not expose CAPS Grade 12 materials", async () => {
++  for (const scope of [{ curriculum: "caps", academic_level: "Grade 10" }, { curriculum: "ncv", academic_level: "NCV Level 3" }]) {
++    state.scope = scope;
++    const html = renderToStaticMarkup(await ExamPage());
++    assert.match(html, new RegExp(scope.academic_level));
++    assert.doesNotMatch(html, /education\.gov\.za|Open question paper|Grade 12/);
++  }
++});
++
++test("missing profile links to completion but an outage never offers reassignment", async () => {
++  state.scope = null;
++  const unassigned = renderToStaticMarkup(await ExamPage());
++  assert.match(unassigned, /dashboard\/learning-profile/);
++  assert.doesNotMatch(unassigned, /education\.gov\.za/);
++  state.scope = undefined;
++  const unavailable = renderToStaticMarkup(await ExamPage());
++  assert.match(unavailable, /temporarily unavailable/);
++  assert.doesNotMatch(unavailable, /education\.gov\.za|dashboard\/learning-profile/);
++});
