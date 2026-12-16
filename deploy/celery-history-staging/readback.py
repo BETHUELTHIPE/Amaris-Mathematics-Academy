@@ -47,7 +47,29 @@ def main():
                 print("RDS_CELERY_HISTORY_TLS_OK", flush=True)
                 for name, state, count in records:
                     print("RDS_CELERY_HISTORY_RECENT", name, state, count, flush=True)
-                print("RDS_RECENT_SUCCESS_COUNT", sum(count for _, state, count in records if state == "SUCCESS"))
+                matches = conn.execute("""
+                    SELECT task_id, state, first_seen_at, updated_at
+                    FROM amaris_celery.task_run
+                    WHERE task_name = 'celery.accumulate'
+                      AND task_id ~ '^celery-history-check-[a-f0-9-]{36}
+        except psycopg.Error as exc:
+            print("RDS Celery history connection failed", type(exc).__name__, exc.sqlstate or "unknown")
+            raise SystemExit(1) from None
+        finally:
+            tunnel.terminate()
+            tunnel.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    main()
+
+                      AND updated_at > now() - interval '20 minutes'
+                    ORDER BY updated_at DESC LIMIT 1
+                """).fetchone()
+                if matches:
+                    print("RDS_CELERY_SYNTHETIC", *matches)
+                else:
+                    print("RDS_CELERY_SYNTHETIC_PENDING")
         except psycopg.Error as exc:
             print("RDS Celery history connection failed", type(exc).__name__, exc.sqlstate or "unknown")
             raise SystemExit(1) from None
