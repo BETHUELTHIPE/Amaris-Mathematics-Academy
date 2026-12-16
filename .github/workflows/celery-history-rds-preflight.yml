@@ -1,0 +1,68 @@
+name: Read Celery history prerequisites in Stockholm staging
+on:
+  push:
+    branches: [ops/celery-history-rds-preflight-20261216]
+    paths: [.github/workflows/celery-history-rds-preflight.yml]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 5
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect existing staging database, worker and credential configuration
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          def aws(*args):
+              return json.loads(subprocess.check_output(["aws", *args, "--region", "eu-north-1", "--output", "json"], text=True))
+          assert aws("sts", "get-caller-identity")["Account"] == "110156539003"
+          cluster = "amaris-ecs-staging"
+          services = aws("ecs", "describe-services", "--cluster", cluster, "--services",
+                         "amaris-web-staging-stateless", "amaris-staging-singleton-jobs",
+                         "amaris-staging-school-upload-worker")["services"]
+          assert len(services) == 3 and all(s["status"] == "ACTIVE" for s in services)
+          hosts = aws("ecs", "list-container-instances", "--cluster", cluster)["containerInstanceArns"]
+          instances = aws("ecs", "describe-container-instances", "--cluster", cluster, "--container-instances", *hosts)["containerInstances"]
+          vpcs = {i["VpcId"] for r in aws("ec2", "describe-instances", "--instance-ids", *[h["ec2InstanceId"] for h in instances])["Reservations"] for i in r["Instances"]}
+          assert len(vpcs) == 1
+          databases = [d for d in aws("rds", "describe-db-instances")["DBInstances"]
+                       if d["DBSubnetGroup"]["VpcId"] in vpcs and d["Engine"] == "postgres" and "staging" in d["DBInstanceIdentifier"]]
+          assert len(databases) == 1 and databases[0]["DBInstanceStatus"] == "available"
+          db = databases[0]
+          print("RDS managed master credentials:", bool(db.get("MasterUserSecret")))
+          print("RDS managed CA:", db["CACertificateIdentifier"])
+          for svc in services:
+              td = aws("ecs", "describe-task-definition", "--task-definition", svc["taskDefinition"])["taskDefinition"]
+              print("Service:", svc["serviceName"], td["family"]+":"+str(td["revision"]), "running:", svc["runningCount"])
+              for c in td["containerDefinitions"]:
+                  names = [i["name"] for i in c.get("environment", []) if any(x in i["name"] for x in ("DATABASE", "RDS", "CELERY", "PG"))]
+                  sec = [i["name"] for i in c.get("secrets", []) if any(x in i["name"] for x in ("DATABASE", "RDS", "CELERY", "PG"))]
+                  print(" Container:", c["name"], "named settings:", names, "named secret settings:", sec)
+          try:
+              secrets = aws("secretsmanager", "list-secrets", "--filters", "Key=name,Values=amaris")["SecretList"]
+              candidates = [s["Name"] for s in secrets if "stag" in s["Name"].lower()]
+              families = {x for x in ("rds", "postgres", "airflow", "assistant", "database", "celery") if any(x in s.lower() for s in candidates)}
+              print("Staging secret purpose matches:", sorted(families))
+          except subprocess.CalledProcessError:
+              print("Secret metadata listing unavailable")
+          PY
