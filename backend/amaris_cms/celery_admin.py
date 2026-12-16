@@ -15,7 +15,7 @@ from .celery import app
 TASK_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z")
 SNAPSHOT_KEY = "admin:automated-tasks:worker-snapshot:v1"
 SNAPSHOT_TTL = 12
-REPLY_TIMEOUT = 0.5
+REPLY_TIMEOUT = 1.25
 _snapshot_cache = LocMemCache("amaris-celery-inspection", {"TIMEOUT": SNAPSHOT_TTL, "OPTIONS": {"MAX_ENTRIES": 2}})
 
 
@@ -59,7 +59,7 @@ def _snapshot():
     if isinstance(broker, str) and broker.split(":", 1)[0] in {"redis", "rediss", "sentinel"}:
         connection_options["transport_options"] = dict(
             app.conf.broker_transport_options or {},
-            socket_connect_timeout=1, socket_timeout=1, retry_on_timeout=False, max_retries=0,
+            socket_connect_timeout=1, socket_timeout=2, retry_on_timeout=False, max_retries=0,
         )
     try:
         with app.connection_for_read(**connection_options) as connection:
