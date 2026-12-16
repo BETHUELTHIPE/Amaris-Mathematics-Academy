@@ -26,6 +26,7 @@ jobs:
       DJANGO_SECRET_KEY: tutor-qa-local-only
       DATABASE_URL: postgresql://tutor_qa:tutor_qa_local@127.0.0.1:5432/tutor_qa
       DATABASE_SSL_REQUIRED: 'false'
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
       SUPABASE_DATABASE_REQUIRED: 'false'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
