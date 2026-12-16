@@ -18,6 +18,7 @@ from rest_framework.test import APIClient
 
 from .authentication import SupabaseStudentAuthentication
 from .library_models import LIBRARY_MAX_BYTES, LibraryResource, validate_library_file
+from .models import TutorTeachingScope
 
 
 @override_settings(
@@ -45,6 +46,12 @@ class LibraryTests(TestCase):
         self.other = get_user_model().objects.create_user("other", email="other@example.test")
         self.other.groups.add(Group.objects.get(name="Tutors"))
         self.root = get_user_model().objects.create_superuser("root", "root@example.test", "unit-test-password")
+        for curriculum, level in (
+            ("caps", "Grade 12"), ("caps", "Grade 11"), ("ieb", "Grade 12"), ("ncv", "NCV Level 3")
+        ):
+            TutorTeachingScope.objects.create(tutor=self.tutor, curriculum=curriculum, level=level)
+        TutorTeachingScope.objects.create(tutor=self.other, curriculum="caps", level="Grade 12")
+
 
     def file(self, name="algebra.pdf", content=b"%PDF-1.7\nSynthetic worksheet\n%%EOF"):
         return SimpleUploadedFile(name, content, content_type="application/octet-stream")
@@ -169,6 +176,62 @@ class LibraryTests(TestCase):
                     self.assertEqual(denied.status_code, 404)
                     self.assertNotIn("Location", denied)
             sign.assert_not_called()
+
+    def test_tutor_can_read_only_exact_active_teaching_scopes(self):
+        caps = self.create(title="CAPS allowed")
+        ieb = self.create(title="IEB same grade", curriculum="ieb")
+        younger = self.create(title="Different CAPS grade", level="Grade 11")
+        ncv = self.create(title="Approved NCV level", curriculum="ncv", level="NCV Level 3")
+        TutorTeachingScope.objects.create(tutor=self.other, curriculum="ncv", level="NCV Level 3")
+        listed = self.request("get", reverse("tutor-library"), email=self.other.email)
+        self.assertEqual({row["id"] for row in listed.data["results"]}, {str(caps.pk), str(ncv.pk)})
+        self.assertEqual(
+            listed.data["teaching_scopes"],
+            [{"curriculum": "caps", "level": "Grade 12"}, {"curriculum": "ncv", "level": "NCV Level 3"}],
+        )
+        for resource in (ieb, younger):
+            url = reverse("tutor-library-download", args=[resource.pk])
+            with patch.object(LibraryResource._meta.get_field("file").storage, "open") as opener:
+                self.assertEqual(self.request("get", url + "?view=inline", email=self.other.email).status_code, 404)
+                self.assertEqual(self.request("get", url, email=self.other.email).status_code, 404)
+                opener.assert_not_called()
+        with self.captureOnCommitCallbacks():
+            ok = self.request("get", reverse("tutor-library-download", args=[ncv.pk]), email=self.other.email)
+            self.assertEqual(ok.status_code, 200)
+            ok.close()
+        no_upload = self.request("post", reverse("tutor-library"), self.data(curriculum="ieb"), email=self.other.email)
+        self.assertEqual(no_upload.status_code, 403)
+
+    def test_no_scope_and_revoked_scope_do_not_disclose_even_own_document(self):
+        resource = self.create()
+        TutorTeachingScope.objects.filter(tutor=self.tutor).update(active=False)
+        listing = self.request("get", reverse("tutor-library"))
+        self.assertEqual(listing.data["results"], [])
+        self.assertEqual(listing.data["teaching_scopes"], [])
+        self.assertEqual(self.request("get", reverse("tutor-library-download", args=[resource.pk])).status_code, 404)
+        self.assertEqual(self.request("patch", reverse("tutor-library-update", args=[resource.pk]),
+                                      {"is_published": False}, format="json").status_code, 404)
+        self.assertEqual(self.request("post", reverse("tutor-library"), self.data()).status_code, 403)
+        self.assertTrue(LibraryResource.objects.get(pk=resource.pk).is_published)
+
+    def test_only_superusers_can_assign_and_revoke_teaching_scopes(self):
+        route = reverse("admin:content_tutorteachingscope_add")
+        self.client.force_login(self.root)
+        self.assertEqual(self.client.get(route, secure=True).status_code, 200)
+        result = self.client.post(
+            route, {"tutor": self.other.pk, "curriculum": "ieb", "level": "Grade 10", "active": "on"}, secure=True
+        )
+        self.assertEqual(result.status_code, 302)
+        scope = TutorTeachingScope.objects.get(tutor=self.other, curriculum="ieb")
+        self.assertTrue(scope.active)
+        self.client.post(reverse("admin:content_tutorteachingscope_change", args=[scope.pk]),
+                         {"tutor": self.other.pk, "curriculum": "ieb", "level": "Grade 10"}, secure=True)
+        scope.refresh_from_db()
+        self.assertFalse(scope.active)
+        self.other.is_staff = True
+        self.other.save(update_fields=["is_staff"])
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(route, secure=True).status_code, 403)
 
     def test_cloud_download_is_signed_instead_of_public(self):
         obj = self.create()

@@ -12,6 +12,7 @@ from rest_framework.test import APIClient
 
 from . import tutor_textbook_archive as archive
 from .authentication import SupabaseStudentAuthentication
+from .models import TutorTeachingScope
 
 
 @override_settings(ACADEMY_MEDIA_BUCKET=archive.BUCKET, ACADEMY_MEDIA_REGION=archive.REGION)
@@ -20,6 +21,9 @@ class TutorTextbookArchiveTests(TestCase):
     def setUpTestData(cls):
         tutor = get_user_model().objects.create_user(username="fixture-tutor", email="tutor@example.test")
         tutor.groups.add(Group.objects.create(name="Tutors"))
+        for grade in range(7, 13):
+            TutorTeachingScope.objects.create(tutor=tutor, curriculum="caps", level=f"Grade {grade}")
+
 
     def setUp(self):
         self.client = APIClient()
@@ -40,6 +44,20 @@ class TutorTextbookArchiveTests(TestCase):
         self.assertEqual(sum(book["bytes"] for book in books), 1020649400)
         self.assertNotIn("s3", str(books))
         self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    def test_archive_is_filtered_and_unassigned_book_never_signed(self):
+        TutorTeachingScope.objects.exclude(level__in=("Grade 9", "Grade 11")).update(active=False)
+        tutor = get_user_model().objects.get(username="fixture-tutor")
+        TutorTeachingScope.objects.create(tutor=tutor, curriculum="ieb", level="Grade 10")
+        listed = self.verified(reverse("tutor-library"))
+        self.assertEqual({book["grade"] for book in listed.data["archive_textbooks"]}, {9, 11})
+        allowed = next(uid for uid, book in archive.books().items() if book["grade"] == 9)
+        blocked = next(uid for uid, book in archive.books().items() if book["grade"] == 10)
+        with patch.object(archive, "signed_book_url", return_value="https://staging.example.test/short-lived") as sign:
+            self.assertEqual(self.verified(reverse("tutor-library-download", args=[blocked])).status_code, 404)
+            sign.assert_not_called()
+            self.assertEqual(self.verified(reverse("tutor-library-download", args=[allowed])).status_code, 302)
+            sign.assert_called_once()
 
     def test_unauthorized_and_student_routes_cannot_issue_archive_links(self):
         obj_id = next(iter(archive.books()))

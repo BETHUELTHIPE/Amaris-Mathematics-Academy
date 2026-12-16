@@ -1,0 +1,53 @@
+name: Verify Tutor Library teaching scopes
+on:
+  push:
+    branches: [feat/tutor-teaching-library-scope-20261216]
+permissions:
+  contents: read
+jobs:
+  django:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: tutor_qa
+          POSTGRES_PASSWORD: tutor_qa_local
+          POSTGRES_DB: tutor_qa
+        options: >-
+          --health-cmd pg_isready --health-interval 3s
+          --health-timeout 3s --health-retries 12
+        ports: [5432:5432]
+    defaults:
+      run: {working-directory: backend}
+    env:
+      DJANGO_DEBUG: 'true'
+      DJANGO_SECRET_KEY: tutor-qa-local-only
+      DATABASE_URL: postgresql://tutor_qa:tutor_qa_local@127.0.0.1:5432/tutor_qa
+      DATABASE_SSL_REQUIRED: 'false'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: python -m pip install -r requirements-dev.txt
+      - run: |
+          python manage.py migrate --noinput
+          python manage.py makemigrations --check --dry-run
+          python manage.py collectstatic --noinput --verbosity 0
+          python manage.py test content.test_library content.test_tutor_textbook_archive content.test_student_curriculum --noinput
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run: {working-directory: frontend}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: node --test tests/library-routes.test.mjs

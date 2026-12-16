@@ -533,6 +533,35 @@ class StudentRecord(TimeStampedModel):
         return f"{self.first_name} {self.last_name} ({self.email})"
 
 
+class TutorTeachingScope(TimeStampedModel):
+    """A Library grant assigned by an administrator, not tutor-supplied profile data."""
+
+    tutor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="approved_teaching_scopes"
+    )
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES)
+    level = models.CharField(max_length=100)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("tutor", "curriculum", "level")
+        constraints = [
+            models.UniqueConstraint(fields=("tutor", "curriculum", "level"), name="unique_tutor_teaching_scope"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not valid_scope(self.curriculum, self.level):
+            raise ValidationError({"level": "Select a valid grade or level for this curriculum."})
+        if self.active and self.tutor_id and not (
+            self.tutor.is_active and self.tutor.groups.filter(name="Tutors").exists()
+        ):
+            raise ValidationError({"tutor": "Choose an active member of the Tutors group."})
+
+    def __str__(self):
+        return f"{self.tutor} • {self.get_curriculum_display()} • {self.level}"
+
+
 # Tutor-selected sessions may run for whole hours up to one day.
 LIVE_CLASS_MAX_HOURS = 24
 

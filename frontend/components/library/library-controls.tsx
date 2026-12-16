@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from "react";
 import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
 import { useRouter } from "next/navigation";
+import type { LibraryTeachingScope } from "@/lib/library-api";
 import { Upload, Eye, EyeOff } from "lucide-react";
 
 function errorText(body: Record<string, unknown>): string {
@@ -9,7 +10,7 @@ function errorText(body: Record<string, unknown>): string {
 }
 const fieldClass = "mt-2 min-h-12 w-full rounded-xl border border-[#cbd7e7] bg-white px-4 py-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd]";
 
-export function LibraryUpload() {
+export function LibraryUpload({ teachingScopes }: { teachingScopes: LibraryTeachingScope[] }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [uploadCount, setUploadCount] = useState(0);
@@ -44,7 +45,7 @@ export function LibraryUpload() {
         <label className="text-sm font-semibold">Subject<input name="subject" required maxLength={100} className={fieldClass} placeholder="e.g. Mathematics" /></label>
 
       </div>
-      <StudentCurriculumFields key={uploadCount} levelField="level" />
+      <StudentCurriculumFields key={uploadCount} levelField="level" allowedScopes={teachingScopes} />
       <label className="text-sm font-semibold">Description (optional)<textarea name="description" maxLength={2000} rows={3} className={fieldClass} placeholder="Help students choose the right document." /></label>
       <label className="text-sm font-semibold">Document<input type="file" name="file" required accept=".pdf,.docx,.xlsx,.pptx,.txt" className={`${fieldClass} file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ff] file:px-3 file:py-2 file:font-semibold`} aria-describedby="library-file-help" /></label>
       <p id="library-file-help" className="text-sm text-[#60708a]">PDF, DOCX, XLSX, PPTX or TXT. Maximum 50 MB per document.</p>

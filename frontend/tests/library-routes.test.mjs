@@ -171,7 +171,9 @@ test("Library cards render escaped metadata, role-specific downloads and tutor-o
 });
 
 test("upload form renders labeled file input, sharing permission and required teaching metadata", () => {
-  const html = renderToStaticMarkup(createElement(LibraryUpload));
+  const html = renderToStaticMarkup(createElement(LibraryUpload, { teachingScopes: [{ curriculum: "caps", level: "Grade 10" }] }));
+  assert.match(html, /value="caps"/);
+  assert.doesNotMatch(html, /value="ieb"|value="ncv"/);
   for (const name of ["title", "resource_type", "subject", "curriculum", "level", "file", "sharing_permitted"]) assert.ok(html.includes(`name="${name}"`));
   assert.match(html, /accept=".pdf,.docx,.xlsx,.pptx,.txt"/);
   assert.match(html, /Maximum 50 MB/);

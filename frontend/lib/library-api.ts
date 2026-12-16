@@ -4,6 +4,8 @@ import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
 import { getVerifiedStudentAccessToken } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
+export type LibraryTeachingScope = { curriculum: string; level: string };
+
 export type LibraryRole = "student" | "tutor";
 export type LibraryResource = {
   id: string; title: string; description: string;
@@ -18,6 +20,7 @@ export type ArchivedTutorTextbook = {
 export type LibraryPage = {
   results: LibraryResource[]; count: number; page: number; page_size: number;
   archive_textbooks?: ArchivedTutorTextbook[];
+  teaching_scopes?: LibraryTeachingScope[];
 };
 export class LibraryError extends Error {
   constructor(public status: number, message: string) { super(message); }

@@ -4,12 +4,12 @@ from botocore.exceptions import BotoCoreError, ClientError
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Q
-from django.http import FileResponse, HttpResponseRedirect
+from django.http import FileResponse, Http404, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.utils.http import content_disposition_header
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
@@ -19,6 +19,7 @@ from rest_framework.views import APIView
 from . import tutor_textbook_archive
 from .authentication import SupabaseStudentAuthentication
 from .library_models import LibraryResource, validate_library_file
+from .models import TutorTeachingScope
 from .student_curriculum import CURRICULUM_CHOICES, matching_documents, valid_scope
 from .tutor_views import SupabaseTutorAuthentication
 
@@ -104,8 +105,14 @@ class TutorArchiveBookSerializer(serializers.Serializer):
     bytes = serializers.IntegerField()
 
 
+class TutorTeachingScopeSerializer(serializers.Serializer):
+    curriculum = serializers.ChoiceField(choices=CURRICULUM_CHOICES)
+    level = serializers.CharField()
+
+
 class TutorLibraryListResponseSerializer(LibraryListResponseSerializer):
     archive_textbooks = TutorArchiveBookSerializer(many=True)
+    teaching_scopes = TutorTeachingScopeSerializer(many=True)
 
 
 class LibraryPublicationSerializer(serializers.Serializer):
@@ -207,9 +214,27 @@ class LibraryStorageUnavailable(APIException):
 class TutorLibraryMixin:
     authentication_classes = (SupabaseTutorAuthentication,)
 
+    def teaching_scopes(self):
+        if not hasattr(self, "_teaching_scopes"):
+            pairs = TutorTeachingScope.objects.filter(tutor=self.request.user, active=True).values_list(
+                "curriculum", "level"
+            )
+            self._teaching_scopes = frozenset((c, level) for c, level in pairs if valid_scope(c, level))
+        return self._teaching_scopes
+
+    def can_view_archive_book(self, book):
+        # The verified Siyavula archive contains CAPS material only.
+        return ("caps", f"Grade {book['grade']}") in self.teaching_scopes()
+
     def visible_resources(self):
+        scopes = self.teaching_scopes()
+        if not scopes:
+            return LibraryResource.objects.none()
+        exact = Q()
+        for curriculum, level in sorted(scopes):
+            exact |= Q(curriculum=curriculum, level=level)
         return LibraryResource.objects.filter(
-            Q(is_published=True, sharing_permitted=True) | Q(uploaded_by=self.request.user)
+            Q(is_published=True, sharing_permitted=True) | Q(uploaded_by=self.request.user), exact
         )
 
     def serializer_context(self):
@@ -222,13 +247,21 @@ class TutorLibraryView(TutorLibraryMixin, LibraryListView):
     @extend_schema(responses=TutorLibraryListResponseSerializer)
     def get(self, request):
         response = super().get(request)
-        response.data["archive_textbooks"] = tutor_textbook_archive.summaries()
+        response.data["archive_textbooks"] = [
+            book for book in tutor_textbook_archive.summaries() if self.can_view_archive_book(book)
+        ]
+        response.data["teaching_scopes"] = [
+            {"curriculum": curriculum, "level": level} for curriculum, level in sorted(self.teaching_scopes())
+        ]
         return response
 
     @extend_schema(request=LibraryWriteSerializer, responses={201: LibraryReadSerializer})
     def post(self, request):
         serializer = LibraryWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        scope = (serializer.validated_data["curriculum"], serializer.validated_data["level"])
+        if scope not in self.teaching_scopes():
+            raise PermissionDenied("Contact Amaris Admin to teach this curriculum and level.")
         try:
             with transaction.atomic():
                 resource = serializer.save(uploaded_by=request.user)
@@ -242,6 +275,8 @@ class TutorLibraryDownloadView(TutorLibraryMixin, LibraryDownloadView):
         book = tutor_textbook_archive.books().get(resource_id) if tutor_textbook_archive.enabled() else None
         if book is None:
             return super().get(request, resource_id)
+        if not self.can_view_archive_book(book):
+            raise Http404
         inline = request.query_params.get("view") == "inline"
         if inline and book["format"] != "pdf":
             raise ValidationError({"detail": "Download this EPUB to open it with an ebook reader."})
@@ -257,7 +292,7 @@ class TutorLibraryUpdateView(TutorLibraryMixin, PrivateLibraryView):
 
     @extend_schema(request=LibraryPublicationSerializer, responses=LibraryReadSerializer)
     def patch(self, request, resource_id):
-        resource = get_object_or_404(LibraryResource, pk=resource_id, uploaded_by=request.user)
+        resource = get_object_or_404(self.visible_resources(), pk=resource_id, uploaded_by=request.user)
         serializer = LibraryPublicationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         resource.is_published = serializer.validated_data["is_published"]
