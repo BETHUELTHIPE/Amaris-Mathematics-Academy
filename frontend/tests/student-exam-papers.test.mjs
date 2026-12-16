@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 import { createServer } from "vite";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const state = globalThis.__amarisExamPapersTest = { allowed: true, paths: [] };
+const state = globalThis.__amarisExamPapersTest = { allowed: true, paths: [], scope: { curriculum: "caps", academic_level: "Grade 12" } };
 const vite = await createServer({
   root, configFile: false, appType: "custom", esbuild: { jsx: "automatic" }, resolve: { alias: { "@": root } },
   server: { middlewareMode: true, hmr: false, ws: false },
@@ -16,11 +16,17 @@ const vite = await createServer({
     enforce: "pre",
     resolveId(id) {
       if (id === "next/link") return "\0exam-papers:next/link";
+      if (/\/lib\/student-api(?:\.ts)?$/.test(id)) return "\0exam-papers:student-api";
       if (/\/lib\/auth(?:\.ts)?$/.test(id)) return "\0exam-papers:lib/auth";
       if (/\/components\/site\/student-dashboard-shell(?:\.tsx)?$/.test(id)) return "\0exam-papers:student-dashboard-shell";
     },
     load(id) {
       if (!id.startsWith("\0exam-papers:")) return;
+      if (id.endsWith("student-api")) return `export async function getStudentCurriculum() {
+        const result = globalThis.__amarisExamPapersTest.scope;
+        if (result === undefined) throw new Error("fixture profile outage");
+        return result;
+      }`;
       if (id.endsWith("lib/auth")) return `export async function requireVerifiedStudent(path) {
         const state = globalThis.__amarisExamPapersTest;
         state.paths.push(path); if (!state.allowed) throw new Error("fixture sign-in required");
@@ -52,8 +58,7 @@ test("verified students see publisher links for past papers and corresponding me
   assert.deepEqual(state.paths, ["/dashboard/exam-papers"]);
   assert.match(html, /data-active="exam-papers"/);
   assert.match(html, /<h1>Past papers &amp; memos<\/h1>/);
-  assert.match(html, /www\.education\.gov\.za\/Examinations\/NSCPastExaminationpapers/);
-  assert.match(html, /www\.swgc\.co\.za\/ncv/);
+  assert.match(html, /www\.education\.gov\.za\//);
   assert.match(html, /Open question paper/);
   assert.match(html, /Open memorandum/);
   assert.match(html, /target="_blank" rel="noreferrer"/);
@@ -65,4 +70,24 @@ test("the page respects the existing verified-student entry guard", async () => 
   state.allowed = false;
   try { await assert.rejects(ExamPage(), /fixture sign-in required/); }
   finally { state.allowed = true; }
+});
+
+test("Grade 10 and NC(V) dashboards do not expose CAPS Grade 12 materials", async () => {
+  for (const scope of [{ curriculum: "caps", academic_level: "Grade 10" }, { curriculum: "ncv", academic_level: "NCV Level 3" }]) {
+    state.scope = scope;
+    const html = renderToStaticMarkup(await ExamPage());
+    assert.match(html, new RegExp(scope.academic_level));
+    assert.doesNotMatch(html, /education\.gov\.za|Open question paper|Grade 12/);
+  }
+});
+
+test("missing profile links to completion but an outage never offers reassignment", async () => {
+  state.scope = null;
+  const unassigned = renderToStaticMarkup(await ExamPage());
+  assert.match(unassigned, /dashboard\/learning-profile/);
+  assert.doesNotMatch(unassigned, /education\.gov\.za/);
+  state.scope = undefined;
+  const unavailable = renderToStaticMarkup(await ExamPage());
+  assert.match(unavailable, /temporarily unavailable/);
+  assert.doesNotMatch(unavailable, /education\.gov\.za|dashboard\/learning-profile/);
 });

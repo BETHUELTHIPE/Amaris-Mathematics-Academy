@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .library_views import (
     LibraryDownloadView,
     LibraryListView,
@@ -17,6 +18,7 @@ from .live_class_views import (
 from .payfast_views import PayFastITNView
 from .paystack_views import paystack_webhook
 from .rum import collect_web_vitals
+from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
 from .student_views import (
     AcceptancePaymentCompleteView,
     AcceptanceSeedView,
@@ -26,6 +28,7 @@ from .student_views import (
     ResumeView,
     StudentCourseInvoiceDownloadView,
     StudentCoursesView,
+    StudentCurriculumView,
     StudentLessonView,
     StudentNotificationsView,
     StudentOrdersView,
@@ -36,10 +39,14 @@ from .tutor_application_views import (
     TutorApplicationView,
 )
 from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
-from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
-from .zoom_attendance_views import ZoomAttendanceWebhook
-from .tutor_personnel_views import TutorPersonnelListView, TutorContractAcceptView, TutorPersonnelDownloadView
-from .tutor_views import TutorAcademicBookingView, TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+from .tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
+from .tutor_views import (
+    TutorAcademicBookingView,
+    TutorDashboardView,
+    TutorEarningsView,
+    TutorSlotCreateView,
+    TutorSlotUpdateView,
+)
 from .video_request_views import (
     VideoRequestCheckoutView,
     VideoRequestInvoiceDownloadView,
@@ -63,6 +70,7 @@ from .views import (
     TestimonialViewSet,
     public_marketing_media,
 )
+from .zoom_attendance_views import ZoomAttendanceWebhook
 
 router = DefaultRouter()
 router.register("navigation", NavigationViewSet, basename="navigation")
@@ -79,6 +87,8 @@ urlpatterns = [
     path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
     path("tutor/personnel/<uuid:record_id>/accept/", TutorContractAcceptView.as_view(), name="tutor-personnel-accept"),
     path("tutor/personnel/<uuid:record_id>/download/", TutorPersonnelDownloadView.as_view(), name="tutor-personnel-download"),
+    path("student/library/textbooks/", StudentTextbookListView.as_view(), name="student-textbooks"),
+    path("student/library/textbooks/<slug:book_id>/", StudentTextbookFileView.as_view(), name="student-textbook-file"),
     path("student/library/", LibraryListView.as_view(), name="student-library"),
     path(
         "student/library/<uuid:resource_id>/download/", LibraryDownloadView.as_view(), name="student-library-download"
@@ -124,6 +134,7 @@ urlpatterns = [
         name="student-acceptance-payment-complete",
     ),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
+    path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),
     path(

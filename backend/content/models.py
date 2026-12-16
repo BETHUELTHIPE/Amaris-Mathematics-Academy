@@ -9,6 +9,7 @@ from django.db import models
 from django.utils import timezone
 
 from .services.course_media import course_files
+from .student_curriculum import CURRICULUM_CHOICES, valid_scope
 
 
 class TimeStampedModel(models.Model):
@@ -516,11 +517,17 @@ class StudentRecord(TimeStampedModel):
     last_name = models.CharField(max_length=80)
     mobile = models.CharField(max_length=30, blank=True)
     institution = models.CharField(max_length=160, blank=True)
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
     academic_level = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["last_name", "first_name"]
+
+    def clean(self):
+        super().clean()
+        if self.curriculum and not valid_scope(self.curriculum, self.academic_level):
+            raise ValidationError({"academic_level": "Select a level for this curriculum."})
 
     def __str__(self) -> str:
         return f"{self.first_name} {self.last_name} ({self.email})"
@@ -965,7 +972,6 @@ class WebVitalBucket(models.Model):
 
 
 # Django discovers the recruitment models through this application module.
-from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .library_models import LibraryResource  # noqa: E402,F401
-
+from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401

@@ -16,7 +16,8 @@ import { StudentContactDetails } from "@/components/site/student-contact-details
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
 import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visuals";
-import { courses } from "@/lib/courses";
+import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
+import { getStudentCurriculum } from "@/lib/student-api";
 import { getStudentCourses, getStudentOrders, getStudentVideoRequests } from "@/lib/student-api";
 
 export const dynamic = "force-dynamic";
@@ -140,7 +141,6 @@ async function StudentDashboardDetails({
   coursesPage?: string;
   videosPage?: string;
 }) {
-  const recommended = courses.slice(0, 2);
   const [videoResult, ordersResult] = await pendingSecondary;
   const videoRequestServiceAvailable = videoResult.status === "fulfilled";
   const videoRequests = videoResult.status === "fulfilled" ? videoResult.value : [];
@@ -225,22 +225,7 @@ async function StudentDashboardDetails({
           <PrivatePagination basePath="/dashboard" anchor="requested-videos" queryKey="videos_page" current={videoHistory.current} totalPages={videoHistory.totalPages} preserve={{ courses_page: courseHistory.current }} />
         </section>
 
-        <section className="mt-8">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div><p className="eyebrow">Recommended next</p><h2 className="mt-2 text-2xl font-semibold">Popular starting points</h2></div>
-            <Link href="/courses" className="text-sm font-bold text-[#1f5bbd]">View all</Link>
-          </div>
-          <div className="mt-5 grid gap-4 md:grid-cols-2">
-            {recommended.map((course) => <Link key={course.slug} href={`/courses/${course.slug}`} className={`${styles.rowLink} min-w-0 rounded-xl border border-[#dce4ef] bg-white p-5 hover:border-[#aac3ec] hover:bg-[#f8fbff]`}>
-              <div className="flex items-center justify-between">
-                <span className="rounded-full bg-[#edf3ff] px-3 py-1 text-xs font-bold text-[#1f5bbd]">{course.curriculum}</span>
-                <ArrowRight aria-hidden="true" className={`${styles.arrow} size-4 shrink-0 text-[#60708a]`} />
-              </div>
-              <h3 className="mt-5 break-words text-xl font-semibold [overflow-wrap:anywhere]">{course.title}</h3>
-              <p className="mt-2 text-sm text-[#60708a]">{course.lessons} lessons · {course.hours} hours</p>
-            </Link>)}
-          </div>
-        </section>
+
   </>;
 }
 
@@ -252,7 +237,7 @@ export default async function DashboardPage({ searchParams }: {
   const user = await requireVerifiedStudent("/dashboard");
   const firstName = user.firstName;
   const profileSaved = user.emailVerified;
-  const { courses_page, videos_page } = await searchParams;
+  const [{ courses_page, videos_page }, scope] = await Promise.all([searchParams, getStudentCurriculum().catch(() => undefined)]);
   return <StudentDashboardShell
     active="overview"
     title={`Welcome, ${firstName}.`}
@@ -279,6 +264,7 @@ export default async function DashboardPage({ searchParams }: {
       </div>
     }
   >
+    <StudentCurriculumContext scope={scope} />
     <section aria-labelledby="dashboard-exam-papers" className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-5">
       <div className="min-w-0">
         <h2 id="dashboard-exam-papers" className="font-semibold text-[#0b2347]">Past papers &amp; memos</h2>

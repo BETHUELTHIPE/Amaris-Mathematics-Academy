@@ -489,8 +489,8 @@ class PaymentInline(admin.TabularInline):
 
 @admin.register(StudentRecord)
 class StudentRecordAdmin(TimeStampedAdmin):
-    list_display = ("email", "first_name", "last_name", "academic_level", "institution", "is_active")
-    list_filter = ("is_active", "academic_level", "institution")
+    list_display = ("email", "first_name", "last_name", "curriculum", "academic_level", "institution", "is_active")
+    list_filter = ("is_active", "curriculum", "academic_level", "institution")
     list_editable = ("is_active",)
     search_fields = ("email", "first_name", "last_name", "mobile", "institution", "supabase_user_id")
     readonly_fields = ("supabase_user_id", "email", "created_at", "updated_at")
@@ -1085,8 +1085,6 @@ class WebVitalBucketAdmin(admin.ModelAdmin):
         }
         return TemplateResponse(request, "admin/content/webvitalbucket/report.html", context)
 from . import library_admin  # noqa: E402,F401
-
-
 from .tutor_academic_models import TutorAcademicRecord  # noqa: E402
 
 

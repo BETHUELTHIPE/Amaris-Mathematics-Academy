@@ -8,6 +8,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 
+from .student_curriculum import CURRICULUM_CHOICES, valid_scope
+
 LIBRARY_MAX_BYTES = 50 * 1024 * 1024
 LIBRARY_TYPES = {
     ".pdf": "application/pdf",
@@ -79,7 +81,8 @@ class LibraryResource(models.Model):
     description = models.TextField(blank=True, max_length=2000)
     resource_type = models.CharField(max_length=20, choices=Kind.choices)
     subject = models.CharField(max_length=100)
-    level = models.CharField(max_length=100, help_text="For example Grade 12, N3 or MAT1512")
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
+    level = models.CharField(max_length=100, help_text="For example Grade 12 or NCV Level 3")
     file = models.FileField(upload_to=library_upload_path, validators=[validate_library_file])
     original_name = models.CharField(max_length=255, editable=False)
     size_bytes = models.PositiveBigIntegerField(editable=False)
@@ -99,6 +102,8 @@ class LibraryResource(models.Model):
 
     def clean(self):
         super().clean()
+        if self.curriculum and not valid_scope(self.curriculum, self.level):
+            raise ValidationError({"level": "Select a level for this curriculum."})
         if not self.sharing_permitted:
             raise ValidationError({"sharing_permitted": "Confirm permission to share this document with students."})
 

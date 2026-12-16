@@ -154,12 +154,16 @@ class StudentJourneyApiTests(APITestCase):
             email="journey.student@example.test",
             first_name="Journey",
             last_name="Student",
+            curriculum="caps",
+            academic_level="Grade 10",
         )
         self.other = StudentRecord.objects.create(
             supabase_user_id=uuid.UUID("00000000-0000-4000-8000-000000000202"),
             email="other.journey@example.test",
             first_name="Other",
             last_name="Student",
+            curriculum="caps",
+            academic_level="Grade 10",
         )
         category = CourseCategory.objects.create(name="Journey", slug="journey")
         self.course = Course.objects.create(
@@ -168,8 +172,8 @@ class StudentJourneyApiTests(APITestCase):
             slug="journey-mathematics",
             short_description="Synthetic journey course",
             description="Synthetic journey course used only in automated tests.",
-            curriculum="Synthetic",
-            academic_level="Test",
+            curriculum="CAPS",
+            academic_level="Grade 10",
             price=Decimal("950.00"),
             status=Course.Status.PUBLISHED,
         )
@@ -207,6 +211,31 @@ class StudentJourneyApiTests(APITestCase):
             status=Payment.Status.PAID,
             gateway_verified_at=timezone.now(),
         )
+
+    def test_a_paid_student_cannot_browse_stream_resume_or_checkout_another_grade_or_curriculum(self):
+        self.authenticate()
+        self.verified_purchase()
+        self.assertEqual(len(self.client.get(reverse("student-courses"), secure=True).data), 1)
+        checks = (
+            ("get", "student-lesson", [self.course.slug, self.lesson.slug], {}),
+            ("get", "student-resume", [self.course.slug], {}),
+            ("patch", "student-progress", [], {
+                "course_slug": self.course.slug, "lesson_slug": self.lesson.slug, "position_seconds": 4
+            }),
+            ("post", "student-checkout", [], {
+                "course_slug": self.course.slug, "idempotency_key": "out-of-scope"
+            }),
+        )
+        for curriculum, level in (("CAPS", "Grade 11"), ("IEB", "Grade 10"), ("CAPS", "Grades 9–11")):
+            self.course.curriculum, self.course.academic_level = curriculum, level
+            self.course.save()
+            response = self.client.get(reverse("student-courses") + "?academic_level=Grade+10", secure=True)
+            self.assertEqual(response.data, [])
+            for method, route, args, data in checks:
+                action = getattr(self.client, method)
+                url = reverse(route, args=args)
+                response = action(url, data=data, format="json", secure=True) if data else action(url, secure=True)
+                self.assertEqual(response.status_code, 404, (route, response.status_code))
 
     def test_checkout_creation_and_status_polling_use_server_owned_facts(self):
         self.authenticate()

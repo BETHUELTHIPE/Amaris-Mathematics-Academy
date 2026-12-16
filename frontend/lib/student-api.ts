@@ -1,3 +1,4 @@
+import { studentCurriculum, type StudentCurriculum } from "@/lib/student-curriculum";
 import { fetchPrivateUpstream } from "@/lib/private-upstream";
 import { cache } from "react";
 import { env } from "cloudflare:workers";
@@ -205,6 +206,22 @@ async function studentFetch<T>(path: string, init: RequestInit = {}): Promise<T>
     throw new Error(`Student API request failed (${response.status}): ${body.slice(0, 180)}`);
   }
   return response.json() as Promise<T>;
+}
+
+export const getStudentCurriculum = cache(async (): Promise<StudentCurriculum | null> => {
+  const payload = await studentFetch<{ curriculum?: unknown; academic_level?: unknown }>("/student/curriculum/", { redirect: "manual" });
+  if (payload.curriculum === "" && payload.academic_level === "") return null;
+  const scope = studentCurriculum(payload.curriculum, payload.academic_level);
+  if (!scope) throw new Error("The saved learning profile could not be verified.");
+  return scope;
+});
+
+export async function saveStudentCurriculum(scope: StudentCurriculum): Promise<void> {
+  await studentFetch("/student/curriculum/", {
+    method: "POST",
+    redirect: "manual",
+    body: JSON.stringify(scope),
+  });
 }
 
 async function checkoutKey(courseSlug: string): Promise<string> {
