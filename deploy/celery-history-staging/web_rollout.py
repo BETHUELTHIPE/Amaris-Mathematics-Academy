@@ -160,6 +160,8 @@ def main():
     from rollout import add_history_setting
     add_history_setting(backend, "/app")
     candidate = ecs.register_task_definition(**payload)["taskDefinition"]["taskDefinitionArn"]
+    task_id = os.environ["CELERY_HISTORY_SMOKE_TASK_ID"]
+    check(re.fullmatch(r"celery-history-check-[a-f0-9-]{36}", task_id), "Unexpected synthetic task identifier")
     probe = base64.b64encode(Path(__file__).with_name("web_probe.py").read_bytes()).decode("ascii")
     print("STAGING_CELERY_HISTORY_WEB_RELEASE_PREFLIGHT_OK", flush=True)
 
@@ -182,7 +184,7 @@ def main():
         c, = [x for x in task["containers"] if x["name"] == "backend"]
         check(c.get("imageDigest") == NEW_DIGEST and re.fullmatch(r"[a-f0-9]{64}", c["runtimeId"]),
               "Candidate container identity proof failed")
-        cmd = f"printf '%s' {probe} | base64 -d | timeout --kill-after=2 26 docker exec -i {c['runtimeId']} python -"
+        cmd = f"printf '%s' {probe} | base64 -d | timeout --kill-after=2 26 docker exec -e CELERY_HISTORY_SMOKE_TASK_ID={task_id} -i {c['runtimeId']} python -"
         command = ssm.send_command(
             InstanceIds=[host], DocumentName="AWS-RunShellScript", TimeoutSeconds=45,
             Parameters={"commands": [cmd], "executionTimeout": ["35"]},

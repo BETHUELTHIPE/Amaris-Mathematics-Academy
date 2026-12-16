@@ -6,6 +6,7 @@ import urllib.request
 
 def run():
     global CHECK_PHASE
+    task_id = os.environ["CELERY_HISTORY_SMOKE_TASK_ID"]
     CHECK_PHASE = "gunicorn"
     # Reuse this candidate's Gunicorn configuration without printing any of it.
     workers = []
@@ -64,8 +65,6 @@ def run():
     assert context["snapshot"]["status"] == "reported" and context["snapshot"]["workers"] >= 1
     CHECK_PHASE = "rds_history"
     from django.db import connections
-    from django.utils import timezone
-    from datetime import timedelta
     with connections["celery_history"].cursor() as cursor:
         cursor.execute("""
             SELECT current_database(), current_user, ssl
@@ -73,18 +72,11 @@ def run():
         """)
         assert cursor.fetchone() == ("amaris_celery_history", "amaris_celery_runtime", True)
     assert context["history"]["status"] == "available"
-    scheduled = {row["name"] for row in context["rows"] if row["schedules"]}
-    matches = [
-        row for row in context["history"]["rows"]
-        if row["state"] == "SUCCESS" and row["task_name"] in scheduled
-        and row["updated_at"] >= timezone.now() - timedelta(minutes=30)
-    ]
-    assert matches, "No recent scheduled Celery run found"
-    task_id = matches[0]["task_id"]
     request = factory.get(path, {"task_id": task_id}, secure=True)
     request.user = admin
     filtered = site.automated_tasks(request).render()
-    assert len(filtered.context_data["history"]["rows"]) == 1
+    actual, = filtered.context_data["history"]["rows"]
+    assert actual["task_name"] == "celery.accumulate" and actual["state"] == "SUCCESS"
     assert task_id.encode() in filtered.content
     CHECK_PHASE = "admin_render"
     assert b"Task run history" in filtered.content

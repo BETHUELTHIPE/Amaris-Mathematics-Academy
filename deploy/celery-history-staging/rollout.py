@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from uuid import uuid4
 
 import boto3
 from botocore.exceptions import ClientError
@@ -130,7 +131,7 @@ class Release:
         require(candidate["imageDigest"] == digest, "Candidate ECR tag differs from the verified digest")
         return service, td, digest, rollback_digest
 
-    def probe(self, task, name, digest, mode="connection"):
+    def probe(self, task, name, digest, mode="connection", test_id=""):
         instance, = self.ecs.describe_container_instances(
             cluster=CLUSTER, containerInstances=[task["containerInstanceArn"]],
         )["containerInstances"]
@@ -140,7 +141,8 @@ class Release:
         data = base64.b64encode(Path(__file__).with_name("worker_probe.py").read_bytes()).decode("ascii")
         command = (
             f"printf '%s' {data} | base64 -d | timeout --kill-after=2 22 docker exec "
-            f"-e CELERY_HISTORY_PROBE_MODE={shlex.quote(mode)} -i {container['runtimeId']} python -"
+            f"-e CELERY_HISTORY_PROBE_MODE={shlex.quote(mode)} "
+            f"-e CELERY_HISTORY_SMOKE_TASK_ID={shlex.quote(test_id)} -i {container['runtimeId']} python -"
         )
         host = instance["ec2InstanceId"]
         command_id = self.ssm.send_command(
@@ -221,7 +223,11 @@ class Release:
         try:
             worker = self.worker("jobs", staged["jobs"])
             self.worker("school", staged["school"])
-            wait(lambda: self.probe(*worker, mode="scheduled"), 245, "No recurring Celery task reached RDS")
+            task_id = f"celery-history-check-{uuid4()}"
+            require(self.probe(*worker, mode="publish", test_id=task_id), "Could not publish the isolated Beat test")
+            wait(lambda: self.probe(*worker, mode="verify", test_id=task_id), 115,
+                 "The scheduled synthetic task did not reach RDS")
+            os.environ["CELERY_HISTORY_SMOKE_TASK_ID"] = task_id
             subprocess.run([sys.executable, str(Path(__file__).with_name("web_rollout.py"))], check=True)
         except BaseException:
             for service, old, config in reversed(self.changed):

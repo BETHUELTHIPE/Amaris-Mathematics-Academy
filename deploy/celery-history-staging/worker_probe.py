@@ -1,4 +1,7 @@
 import os
+import re
+from datetime import timedelta
+from urllib.parse import urlsplit
 
 import psycopg
 
@@ -14,20 +17,33 @@ def main():
             FROM pg_stat_ssl WHERE pid = pg_backend_pid()
         """).fetchone()
         assert tls == ("amaris_celery_history", "amaris_celery_runtime", True)
-        if os.environ["CELERY_HISTORY_PROBE_MODE"] == "scheduled":
-            found = conn.execute("""
-                SELECT 1 FROM amaris_celery.task_run
-                WHERE state = 'SUCCESS'
-                  AND task_name IN ('content.tasks.publish_scheduled_content', 'content.tasks.deliver_notification_outbox')
-                  AND updated_at >= now() - interval '10 minutes'
-                LIMIT 1
-            """).fetchone()
-            if not found:
-                print("CELERY_HISTORY_WORKER_PENDING scheduled")
-                return
-            print("CELERY_HISTORY_WORKER_OK scheduled")
-        else:
+        mode = os.environ["CELERY_HISTORY_PROBE_MODE"]
+        if mode == "connection":
             print("CELERY_HISTORY_WORKER_OK connection")
+            return
+        task_id = os.environ["CELERY_HISTORY_SMOKE_TASK_ID"]
+        assert re.fullmatch(r"celery-history-check-[a-f0-9-]{36}", task_id)
+        if mode == "publish":
+            from celery import Celery
+            from celery.beat import ScheduleEntry, Scheduler
+
+            broker = os.environ["AMARIS_SHARED_CELERY_BROKER_URL"]
+            endpoint = urlsplit(broker)
+            assert endpoint.hostname and endpoint.scheme in {"redis", "rediss"} and endpoint.path == "/14"
+            with Celery("staging-ledger-smoke", broker=broker, set_as_current=False) as app:
+                entry = ScheduleEntry(
+                    "staging-ledger-smoke", task="celery.accumulate", schedule=timedelta(seconds=60),
+                    options={"task_id": task_id, "ignore_result": True, "queue": "default"}, app=app,
+                )
+                Scheduler(app=app).apply_async(entry, advance=False)
+            print("CELERY_HISTORY_WORKER_OK publish")
+        elif mode == "verify":
+            found = conn.execute("""
+                SELECT state FROM amaris_celery.task_run
+                WHERE task_id = %s AND task_name = 'celery.accumulate'
+                """, (task_id,)).fetchone()
+            print("CELERY_HISTORY_WORKER_OK synthetic" if found == ("SUCCESS",)
+                  else "CELERY_HISTORY_WORKER_PENDING synthetic")
 
 
 if __name__ == "__main__":

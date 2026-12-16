@@ -81,5 +81,5 @@ jobs:
               printf 'CELERY_HISTORY_%s_ROLLBACK_TAG=%s\n' "${part^^}" "celery-history-rollback-$part-49779366599-1" >> "$GITHUB_ENV"
             fi
           done
-      - name: Roll the workers and verify recurring task history on both web candidates
+      - name: Roll the workers and verify a scheduled smoke task on both web candidates
         run: python -u deploy/celery-history-staging/rollout.py
