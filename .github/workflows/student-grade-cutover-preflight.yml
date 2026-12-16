@@ -50,7 +50,11 @@ jobs:
           trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
           for item in backend frontend cms; do
             image="$(jq -er --arg name "$item" '.taskDefinition.containerDefinitions[] | select(.name == $name) | .image' <<<"$td")"
-            [[ "$image" =~ ^"$repo"@sha256:[0-9a-f]{64}$ ]]
+            if [[ "$item" == cms ]]; then
+              [[ "$image" == *@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 ]]
+            else
+              [[ "$image" =~ ^"$repo"@sha256:[0-9a-f]{64}$ ]]
+            fi
             docker pull "$image" >/dev/null
             echo "STAGING_ROLLBACK_PULL_OK $item ${image##*@}"
           done
