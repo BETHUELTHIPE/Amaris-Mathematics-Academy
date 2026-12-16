@@ -1,0 +1,121 @@
+name: Assemble and verify the Stockholm grade-access image pair
+on:
+  push:
+    branches: [qa/student-grade-ecs-sealed-pair-20261216]
+    paths: [.github/workflows/student-grade-ecs-sealed-pair.yml]
+permissions: {}
+jobs:
+  rehearsal:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Assemble the backend from the pinned current ECS image
+        run: |
+          set -euo pipefail
+          account=110156539003
+          registry=$account.dkr.ecr.eu-north-1.amazonaws.com
+          image=$registry/amaris-staging-frontend@sha256:b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$account"
+          def="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          test "${def##*/}" = amaris-staging-admin-native-monitoring-full-candidate:11
+          deployed="$(aws ecs describe-task-definition --task-definition "$def" | jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .image')"
+          test "$deployed" = "$image"
+          scratch="$(mktemp -d)"
+          trap 'docker rm -f grade-backend grade-pg >/dev/null 2>&1 || true; docker network rm grade-isolated >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          docker pull "$image" >/dev/null
+          docker create --name grade-backend --network none "$image" >/dev/null
+          docker cp grade-backend:/app/content "$scratch/content"
+          (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch")
+          python - "$scratch/content/urls.py" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          text = p.read_text()
+          old = '    path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),\n'
+          new = '    path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),\n'
+          assert text.count(old) == 1 and new not in text, "Exact student route anchor missing"
+          p.write_text(text.replace(old, old + new))
+          PY
+          chmod -R a+rX "$scratch/content"
+          cat > "$scratch/Dockerfile" <<EOF
+          FROM $image
+          COPY --chown=amaris:amaris content/ /app/content/
+          EOF
+          docker build --network none --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" --tag amaris-grade:backend "$scratch"
+      - name: Reconstruct the staging frontend and integrate the grade guard
+        run: |
+          set -euo pipefail
+          ops=60909ef694714cc2b848fe2e638673374fd298b6
+          release=c7e859e52f9cba659ff5c2507236ce41959f0bb4
+          live=15ce75308c2d498c795ac8f2fe7733c694a76163
+          exams=f8d737d4d5da5984a2e1d5909299033f02e1f7a0
+          scratch="$(mktemp -d)"
+          mkdir "$scratch/live" "$scratch/support"
+          git archive "$live" frontend deploy/aws/frontend.Dockerfile | tar -x -C "$scratch/live"
+          git archive "$release" frontend/app/api/student-support frontend/app/dashboard/complaint-or-suggestion frontend/components/site/student-support-chat.tsx frontend/components/site/student-support-referral.tsx frontend/lib/auth.ts frontend/lib/private-upstream.ts | tar -x -C "$scratch/support"
+          git show "$ops:deploy/student-support-stage/package.py" > "$scratch/support.py"
+          python "$scratch/support.py" "$scratch/support/frontend" "$scratch/live/frontend"
+          git archive "$ops" frontend/app/dashboard/library/textbooks frontend/components/library/curriculum-textbook-shelf.tsx | tar -x -C "$scratch/live"
+          git archive "$exams" frontend/app/dashboard/exam-papers/page.tsx frontend/components/library/official-library-sources.tsx frontend/tests/student-exam-papers.test.mjs | tar -x -C "$scratch/live"
+          git show "$ops:deploy/my-library-stage/patch.py" > "$scratch/library.py"
+          python "$scratch/library.py" frontend "$scratch/live/frontend"
+          (cd "$scratch/live" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch")
+          echo "ASSEMBLED=$scratch/live" >> "$GITHUB_ENV"
+      - name: Build the same ARM64 frontend that would be shipped
+        run: |
+          docker build --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" -t amaris-grade:frontend -f "$ASSEMBLED/deploy/aws/frontend.Dockerfile" "$ASSEMBLED/frontend"
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-grade:backend)" = arm64
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-grade:frontend)" = arm64
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Browser-test the exact assembled ARM64 images
+        env:
+          DASHBOARD_AUTH_PORT: '8913'
+        run: |
+          python -m pip install -r frontend/e2e/requirements.txt
+          python -m playwright install --with-deps chromium
+          python -u frontend/e2e/grade_browser_sealed.py
+      - name: Scan the exact backend image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-grade:backend
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - name: Scan the exact frontend image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-grade:frontend
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
