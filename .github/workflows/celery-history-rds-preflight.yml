@@ -66,6 +66,34 @@ jobs:
                             reason.split(":")[0] if "Error:" in reason else "")
               deployments = aws("ecs", "list-service-deployments", "--cluster", cluster, "--service", name, "--max-results", "2")["serviceDeployments"]
               print("CELERY_HISTORY_CURRENT_DEPLOYMENT", name, deployments[0]["status"] if deployments else "unknown")
+              if name == "amaris-staging-singleton-jobs":
+                  import time
+                  for td_container in td["containerDefinitions"]:
+                      options = td_container.get("logConfiguration", {}).get("options", {})
+                      if not options.get("awslogs-group") or not options.get("awslogs-stream-prefix"):
+                          continue
+                      for task in live:
+                          parts = [options["awslogs-stream-prefix"], td_container["name"], task["taskArn"].split("/")[-1]]
+                          try:
+                              events = aws("logs", "get-log-events", "--log-group-name", options["awslogs-group"],
+                                           "--log-stream-name", "/".join(parts), "--start-time",
+                                           str(int((time.time() - 900) * 1000)), "--limit", "400")["events"]
+                          except subprocess.CalledProcessError:
+                              continue
+                          messages = [event["message"].lower() for event in events]
+                          for label, term in {
+                              "beat_start": "beat: starting", "beat_due": "scheduler: sending due task",
+                              "task_started": " received", "task_succeeded": " succeeded",
+                              "task_failed": " raised unexpected", "history_write_error": "could not persist celery task history",
+                              "signal_error": "signal handler", "tls_error": "certificate verify",
+                          }.items():
+                              print("CELERY_WORKER_LOG_COUNT", label, sum(term in msg for msg in messages))
+                          for msg in messages:
+                              if "scheduler: sending due task" in msg:
+                                  import re
+                                  parsed = re.search(r"\((content\.tasks\.[a-z0-9_]+)\)", msg)
+                                  if parsed:
+                                      print("CELERY_WORKER_BEAT_TASK", parsed[1])
           PY
       - name: Independently read recurring Celery run metadata from private RDS
         run: |
