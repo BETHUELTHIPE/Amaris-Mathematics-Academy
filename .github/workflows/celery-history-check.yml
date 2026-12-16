@@ -1,0 +1,56 @@
+name: Verify Celery run history in Django Admin
+on:
+  push:
+    branches: [feat/celery-task-history-rds-20261216]
+  pull_request:
+    paths:
+      - 'backend/amaris_cms/celery*'
+      - 'backend/amaris_cms/monitoring_admin.py'
+      - 'backend/templates/admin/amaris_automated_tasks.html'
+      - 'backend/ops/celery_history/**'
+      - 'backend/tests/*celery_history*.py'
+      - '.github/workflows/celery-history-check.yml'
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run: {working-directory: backend}
+    env:
+      DJANGO_DEBUG: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Check Python and existing admin behavior
+        run: |
+          ruff check amaris_cms/celery_history.py amaris_cms/celery_history_config.py tests/test_celery_history.py tests/celery_history_settings.py
+          python manage.py check
+          python manage.py test tests.test_celery_admin tests.test_monitoring_admin --noinput
+      - name: Verify Beat to PostgreSQL to signed-in Django Admin
+        run: |
+          set -eu
+          tls="$RUNNER_TEMP/celery-history-test-tls"
+          mkdir -p "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost -keyout "$tls/server.key" -out "$tls/server.crt"
+          chmod 600 "$tls/server.key"
+          sudo chown 999 "$tls/server.key"
+          docker run --rm -d --name celery-history-db --publish 127.0.0.1:55487:5432 \
+            --env POSTGRES_HOST_AUTH_METHOD=trust --mount "type=bind,source=$tls,target=/tls,readonly" postgres:17 \
+            -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
+          trap 'docker rm -f celery-history-db >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..30}; do
+            docker exec celery-history-db pg_isready -h 127.0.0.1 && break
+            sleep 1
+          done
+          docker exec -i celery-history-db psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 < ops/celery_history/schema.sql
+          DJANGO_SETTINGS_MODULE=tests.celery_history_settings \
+          CELERY_HISTORY_TEST_DATABASE=disposable \
+          CELERY_HISTORY_DATABASE_URL=postgresql://postgres@localhost:55487/postgres \
+          CELERY_HISTORY_CA_FILE="$tls/server.crt" \
+            python manage.py test tests.test_celery_history --noinput
