@@ -6,6 +6,7 @@ import { StudentCurriculumContext } from "@/components/site/student-curriculum-c
 import { getLibrary, type LibraryPage } from "@/lib/library-api";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { OfficialLibrarySources } from "@/components/library/official-library-sources";
+import { CurriculumTextbookShelf } from "@/components/library/curriculum-textbook-shelf";
 import { LibraryShelf } from "@/components/library/library-shelf";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +39,7 @@ export default async function StudentLibraryPage({ searchParams }: { searchParam
   const [query, scope] = await Promise.all([searchParams, getStudentCurriculum().catch(() => undefined)]);
   return <StudentDashboardShell active="library" title="Library" description="Find textbooks, past exam papers, memorandums and study documents.">
     <StudentCurriculumContext scope={scope} />
-    {scope && <><Suspense fallback={<LibrarySkeleton />}>
+    {scope && <><CurriculumTextbookShelf scope={scope} /><Suspense fallback={<LibrarySkeleton />}>
       <StudentLibraryContent query={query} />
     </Suspense>
     <OfficialLibrarySources scope={scope} /></>}

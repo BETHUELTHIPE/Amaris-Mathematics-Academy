@@ -124,6 +124,19 @@ for key, level, uid, title in [
                     allowed = ctx.request.get(f"{file_prefix}{allowed_end}/download")
                     assert allowed.status == 200 and allowed.body().startswith(b"%PDF-1.4")
                     assert ctx.request.get(f"{file_prefix}{denied_end}/download?view=inline").status == 404
+                    textbook_route = f"{ORIGIN}/dashboard/library/textbooks"
+                    catalog = ctx.request.get(textbook_route)
+                    assert catalog.status == 200
+                    books = catalog.json()["books"]
+                    expected = {"owner": "caps", "other": "ieb"}.get(who)
+                    if expected:
+                        assert books and {(book["curriculum"], book["level"]) for book in books} == {(expected, 10)}
+                    else:
+                        assert not books
+                    other_curriculum = "ieb" if who == "owner" else "caps"
+                    denied_book = f"{other_curriculum}-caps-mathematics-7a-en-learner-pdf"
+                    denied = ctx.request.get(f"{textbook_route}/{denied_book}?mode=read", max_redirects=0)
+                    assert denied.status == 404 and not denied.headers.get("location")
                     fixture.layout_fits(page)
                     print(f"CURRICULUM_ACCESS_PASSED {who}", flush=True)
                     ctx.close()
