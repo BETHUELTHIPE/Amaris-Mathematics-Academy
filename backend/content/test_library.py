@@ -147,7 +147,7 @@ class LibraryTests(TestCase):
         route = reverse("student-library-download", args=[obj.pk]) + "?view=inline"
         result = self.request("get", route)
         self.assertEqual(result["Content-Type"], "text/plain; charset=utf-8")
-        result.close()
+        self.assertEqual(b"".join(result.streaming_content), b"Hi, learner")
         LibraryResource.objects.filter(pk=obj.pk).update(content_type="application/vnd.ms-excel")
         self.assertEqual(self.request("get", route).status_code, 400)
 
