@@ -74,7 +74,13 @@ jobs:
           docker run "${args[@]}" migrate --noinput
           cp backend/content/test_student_curriculum.py backend/content/test_student_api.py backend/content/test_library.py backend/content/test_student_textbook_library.py "$scratch/content/"
           chmod -R a+rX "$scratch/content"
-          patched=(--volume "$scratch/content:/app/content:ro" "${args[@]}")
+          mkdir "$scratch/settings"
+          cat > "$scratch/settings/grade_ci_settings.py" <<'PYSET'
+          from amaris_cms.settings import *
+          CACHES = {alias: {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": alias} for alias in CACHES}
+          PYSET
+          patched=(--volume "$scratch/settings:/grade_settings:ro" -e DJANGO_SETTINGS_MODULE=grade_ci_settings
+            -e PYTHONPATH=/grade_settings --volume "$scratch/content:/app/content:ro" "${args[@]}")
           docker run "${patched[@]}" migrate --noinput
           docker run "${patched[@]}" makemigrations --check --dry-run
           docker run "${patched[@]}" test content.test_student_curriculum content.test_student_api content.test_library content.test_student_textbook_library --noinput

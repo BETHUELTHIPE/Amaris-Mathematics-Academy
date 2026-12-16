@@ -107,10 +107,19 @@ index 349bf07c..d388be2e 100644
              raise ValidationError({"sharing_permitted": "Confirm permission to share this document with students."})
  
 diff --git a/content/library_views.py b/content/library_views.py
-index e5e05799..7f2970b7 100644
 --- a/content/library_views.py
 +++ b/content/library_views.py
-@@ -17,11 +17,13 @@ from rest_framework.views import APIView
+@@ -9,19 +9,22 @@
+ from django.utils.http import content_disposition_header
+ from drf_spectacular.utils import extend_schema
+ from rest_framework import serializers
+-from rest_framework.exceptions import APIException
++from rest_framework.exceptions import APIException, ValidationError
+ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+ from rest_framework.permissions import IsAuthenticated
++from rest_framework.request import Request
+ from rest_framework.response import Response
+ from rest_framework.views import APIView
  
  from .authentication import SupabaseStudentAuthentication
  from .library_models import LibraryResource, validate_library_file
@@ -124,7 +133,7 @@ index e5e05799..7f2970b7 100644
  
      class Meta:
          model = LibraryResource
-@@ -30,6 +32,7 @@ class LibraryWriteSerializer(serializers.ModelSerializer):
+@@ -30,6 +33,7 @@
              "description",
              "resource_type",
              "subject",
@@ -132,7 +141,7 @@ index e5e05799..7f2970b7 100644
              "level",
              "file",
              "sharing_permitted",
-@@ -51,6 +54,8 @@ class LibraryWriteSerializer(serializers.ModelSerializer):
+@@ -51,6 +55,8 @@
      def validate(self, attrs):
          if not attrs.get("sharing_permitted"):
              raise serializers.ValidationError({"sharing_permitted": "Confirm permission to share this document."})
@@ -141,7 +150,7 @@ index e5e05799..7f2970b7 100644
          return attrs
  
  
-@@ -65,6 +70,7 @@ class LibraryReadSerializer(serializers.ModelSerializer):
+@@ -65,6 +71,7 @@
              "description",
              "resource_type",
              "subject",
@@ -149,7 +158,7 @@ index e5e05799..7f2970b7 100644
              "level",
              "original_name",
              "size_bytes",
-@@ -101,7 +107,10 @@ class PrivateLibraryView(APIView):
+@@ -101,7 +108,10 @@
          return response
  
      def visible_resources(self):
@@ -161,6 +170,42 @@ index e5e05799..7f2970b7 100644
  
      def serializer_context(self):
          return {}
+@@ -143,6 +153,13 @@
+     @extend_schema(responses={(200, "application/octet-stream"): bytes})
+     def get(self, request, resource_id):
+         resource = get_object_or_404(self.visible_resources(), pk=resource_id)
++        inline = isinstance(request, Request) and request.query_params.get("view") == "inline"
++        if inline and resource.content_type not in {"application/pdf", "text/plain"}:
++            raise ValidationError({"detail": "Download this file to open it in a compatible app."})
++        as_attachment = not inline
++        content_type = (
++            "text/plain; charset=utf-8" if inline and resource.content_type == "text/plain" else resource.content_type
++        )
+         storage = resource.file.storage
+         try:
+             if getattr(storage, "querystring_auth", False):
+@@ -150,16 +167,17 @@
+                 url = storage.url(
+                     resource.file.name,
+                     parameters={
+-                        "ResponseContentDisposition": content_disposition_header(True, resource.original_name),
+-                        "ResponseContentType": resource.content_type,
++                        "ResponseContentDisposition": content_disposition_header(as_attachment, resource.original_name),
++                        "ResponseContentType": content_type,
++                        "ResponseCacheControl": "private, no-store",
+                     },
+                 )
+                 return HttpResponseRedirect(url)
+             return FileResponse(
+                 resource.file.open("rb"),
+-                as_attachment=True,
++                as_attachment=as_attachment,
+                 filename=resource.original_name,
+-                content_type=resource.content_type,
++                content_type=content_type,
+             )
+         except (OSError, ValueError, BotoCoreError, ClientError) as exc:
+             raise LibraryStorageUnavailable from exc
 diff --git a/content/migrations/0035_library_exam_document_types.py b/content/migrations/0035_library_exam_document_types.py
 new file mode 100644
 index 00000000..8bb1662a
