@@ -1,4 +1,4 @@
-name: Seal Celery history candidates for Stockholm staging
+name: Recover rollback images and seal the Stockholm worker candidates
 on:
   push:
     branches: [qa/celery-history-ecs-staging-20261216]
@@ -10,12 +10,12 @@ jobs:
   candidate:
     name: Verify and publish ${{ matrix.part }} candidate
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 18
+    timeout-minutes: 23
     environment: {name: staging, deployment: false}
     strategy:
       fail-fast: false
       matrix:
-        part: [web, jobs, school]
+        part: [jobs, school]
     env:
       AWS_REGION: eu-north-1
       AWS_PAGER: ''
@@ -41,6 +41,17 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
+      - name: Recover and verify the running rollback image
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          python -m pip install 'boto3==1.40.43'
+          python -u deploy/celery-history-staging/restore.py
+          tag="celery-history-rollback-$CELERY_RELEASE_PART-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          digest="$(aws ecr describe-images --repository-name amaris-staging-frontend --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'CELERY_HISTORY_RECOVERED_BASE=%s\n' "$digest" >> "$GITHUB_ENV"
       - name: Overlay the ledger onto the exact staging image
         run: |
           set -euo pipefail

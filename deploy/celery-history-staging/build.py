@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -57,11 +58,15 @@ def main():
         image.startswith(f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/") and image.endswith("@" + digest),
         "Unexpected live staging base image",
     )
+    if recovered := os.environ.get("CELERY_HISTORY_RECOVERED_BASE"):
+        require(part in {"jobs", "school"} and re.fullmatch(r"sha256:[a-f0-9]{64}", recovered),
+                "Invalid restored worker image")
+        image = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend@{recovered}"
     subprocess.run(["docker", "pull", image], check=True)
     base = output("docker", "create", "--network", "none", image)
     try:
         workdir = output("docker", "image", "inspect", "--format", "{{.Config.WorkingDir}}", image)
-        require(workdir in {"/app", "/app/backend"}, "Unexpected Django image working directory")
+        require(workdir == "/app", "Unexpected Django image working directory")
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             overlay = root / "overlay"
