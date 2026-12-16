@@ -99,4 +99,5 @@ jobs:
         run: |
           export RDS_CA_FILE="$RUNNER_TEMP/amaris-celery-history-ca.pem"
           curl --fail --silent --show-error https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem --output "$RDS_CA_FILE"
+          python -u deploy/celery-history-staging/worker_readback.py
           python -u deploy/celery-history-staging/readback.py

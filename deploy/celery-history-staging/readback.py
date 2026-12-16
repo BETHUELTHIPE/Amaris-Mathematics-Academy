@@ -39,32 +39,15 @@ def main():
                     SELECT task_name, state, count(*)
                     FROM amaris_celery.task_run
                     WHERE updated_at >= now() - interval '30 minutes'
-                      AND task_name ~ '^[A-Za-z0-9_.]+
+                      AND task_name ~ '^[A-Za-z0-9_.]+$'
                     GROUP BY task_name, state
-                    ORDER BY task_name, state\n                    LIMIT 50
+                    ORDER BY task_name, state
+                    LIMIT 50
                 """).fetchall()
                 print("RDS_CELERY_HISTORY_TLS_OK", flush=True)
                 for name, state, count in records:
                     print("RDS_CELERY_HISTORY_RECENT", name, state, count, flush=True)
                 print("RDS_RECENT_SUCCESS_COUNT", sum(count for _, state, count in records if state == "SUCCESS"))
-        except psycopg.Error as exc:
-            print("RDS Celery history connection failed", type(exc).__name__, exc.sqlstate or "unknown")
-            raise SystemExit(1) from None
-        finally:
-            tunnel.terminate()
-            tunnel.wait(timeout=5)
-
-
-if __name__ == "__main__":
-    main()
-
-                    GROUP BY task_name, state
-                    ORDER BY task_name, state
-                """).fetchall()
-                print("RDS_CELERY_HISTORY_TLS_OK", flush=True)
-                for name, state, count in records:
-                    print("RDS_CELERY_HISTORY_RECENT", name, state, count, flush=True)
-                require(any(state == "SUCCESS" for _, state, _ in records), "No recent successful scheduled tasks in RDS")
         except psycopg.Error as exc:
             print("RDS Celery history connection failed", type(exc).__name__, exc.sqlstate or "unknown")
             raise SystemExit(1) from None
