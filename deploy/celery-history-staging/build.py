@@ -116,7 +116,21 @@ def main():
                 stage(template, current[:position] + section + current[position:])
                 copy_from_source("tests/test_celery_admin.py")
 
-            (root / "Dockerfile").write_text(f"FROM {image}\nCOPY overlay/ {workdir}/\n")
+            dockerfile = f"FROM {image}\nCOPY overlay/ {workdir}/\n"
+            if part in {"jobs", "school"}:
+                # Match the already validated Restic binary in the live web image.
+                verified_web = (
+                    f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/amaris-staging-frontend"
+                    "@sha256:5d5e3f726f41056161a9785a9814dd4dc2ea2a4ca87ff992403e726d41bfb20c"
+                )
+                subprocess.run(["docker", "pull", verified_web], check=True)
+                reference = output("docker", "create", "--network", "none", verified_web)
+                try:
+                    subprocess.run(["docker", "cp", f"{reference}:/usr/local/bin/restic", str(root / "restic")], check=True)
+                finally:
+                    subprocess.run(["docker", "rm", reference], check=True, stdout=subprocess.DEVNULL)
+                dockerfile += "COPY --chmod=0755 restic /usr/local/bin/restic\n"
+            (root / "Dockerfile").write_text(dockerfile)
             candidate = f"amaris-celery-history:{part}"
             subprocess.run([
                 "docker", "build", "--network", "none",
