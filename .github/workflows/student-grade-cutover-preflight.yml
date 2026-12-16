@@ -69,7 +69,7 @@ jobs:
           account=110156539003
           bucket="amaris-staging-db-recovery-$account-eu-north-1"
           aws s3api get-bucket-versioning --bucket "$bucket" --expected-bucket-owner "$account" | jq -e '.Status=="Enabled"' >/dev/null
-          aws s3api get-public-access-block --bucket "$bucket" --expected-bucket-owner "$account" | jq -e '.PublicAccessBlockConfiguration | all(.[])' >/dev/null
+          aws s3api get-public-access-block --bucket "$bucket" --expected-bucket-owner "$account" | jq -e '.PublicAccessBlockConfiguration | [.BlockPublicAcls,.IgnorePublicAcls,.BlockPublicPolicy,.RestrictPublicBuckets] | all(. == true)' >/dev/null
           key="$(aws s3api list-objects-v2 --bucket "$bucket" --expected-bucket-owner "$account" --prefix application/backup- | jq -er '[.Contents[]? | select(.Key | test("^application/backup-[0-9]+-[0-9]+[.]dump$"))] | max_by(.LastModified).Key')"
           aws s3api head-object --bucket "$bucket" --expected-bucket-owner "$account" --key "$key" | jq -ce 'select(.ContentLength>0 and .VersionId!=null and (.ServerSideEncryption=="AES256" or .ServerSideEncryption=="aws:kms")) | {last_modified: .LastModified, bytes: .ContentLength, encrypted: true, versioned: true}'
           printf 'STAGING_BACKUP_METADATA_ONLY history=%s\n' "${key##*/}"
