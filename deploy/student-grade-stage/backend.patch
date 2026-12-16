@@ -276,16 +276,6 @@ index 7dc96f6b..92a832b3 100644
      def __str__(self) -> str:
          return f"{self.first_name} {self.last_name} ({self.email})"
  
-@@ -966,7 +973,6 @@ class WebVitalBucket(models.Model):
- 
- 
- # Django discovers the recruitment models through this application module.
--from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
- from .library_models import LibraryResource  # noqa: E402,F401
- 
--from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
-\ No newline at end of file
-+from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
 diff --git a/content/student_curriculum.py b/content/student_curriculum.py
 new file mode 100644
 index 00000000..d702cd67
