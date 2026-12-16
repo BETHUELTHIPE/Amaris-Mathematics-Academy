@@ -1,0 +1,85 @@
+name: Deploy Celery history to Stockholm staging
+on:
+  push:
+    branches: [ops/celery-history-staging-rollout-20261216]
+    paths: [.github/workflows/celery-history-staging-rollout.yml]
+permissions:
+  id-token: write
+  contents: read
+  actions: read
+concurrency:
+  group: amaris-staging-single-web-release
+  cancel-in-progress: false
+jobs:
+  ecs:
+    runs-on: ubuntu-24.04
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 38
+    env:
+      AWS_PAGER: ''
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      CELERY_SOURCE_SHA: e81cec882c6a47c6e9959af87655f55409aa45b7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: python -m pip install 'boto3>=1.42,<2'
+      - name: Verify provenance of the PostgreSQL test and exact ARM64 candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs"
+          gh api "$api/49778474408" | jq -e --arg source "$CELERY_SOURCE_SHA" \
+            '.head_sha == $source and .event == "push" and .conclusion == "success"' >/dev/null
+          gh api "$api/49778750603" | jq -e '.head_sha == "ef644f82d97840c2709feda9b65d8840b3cfab94" and .run_attempt == 1' >/dev/null
+          for try in {1..42}; do
+            restore="$(gh api "$api/49779366599")"
+            jq -e '.head_sha == "10b7d63b18554664c33a98be43501db739ebc936" and .event == "push" and .run_attempt == 1' <<<"$restore" >/dev/null
+            if jq -e '.status == "completed"' <<<"$restore" >/dev/null; then break; fi
+            sleep 10
+          done
+          jq -e '.conclusion == "success"' <<<"$restore" >/dev/null
+          for part in web jobs school; do
+            run=49779366599
+            if [ "$part" = web ]; then run=49778750603; fi
+            gh api "$api/$run/attempts/1/jobs" | jq -e --arg part "$part" \
+              'any(.jobs[]; .name == ("Verify and publish " + $part + " candidate") and .conclusion == "success" and
+                any(.steps[]; .name == "Scan the candidate image" and .conclusion == "success") and
+                any(.steps[]; .name == "Publish exact checked image to private staging ECR" and .conclusion == "success"))' >/dev/null
+          done
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Resolve only the sealed Stockholm image digests
+        run: |
+          set -euo pipefail
+          repo=amaris-staging-frontend
+          for part in web jobs school; do
+            run=49779366599
+            if [ "$part" = web ]; then run=49778750603; fi
+            tag="celery-history-$part-$CELERY_SOURCE_SHA-$run-1"
+            digest="$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf 'CELERY_HISTORY_%s_DIGEST=%s\nCELERY_HISTORY_%s_TAG=%s\n' "${part^^}" "$digest" "${part^^}" "$tag" >> "$GITHUB_ENV"
+            if [ "$part" != web ]; then
+              printf 'CELERY_HISTORY_%s_ROLLBACK_TAG=%s\n' "${part^^}" "celery-history-rollback-$part-$run-1" >> "$GITHUB_ENV"
+            fi
+          done
+      - name: Roll the workers and verify recurring task history on both web candidates
+        run: python -u deploy/celery-history-staging/rollout.py
