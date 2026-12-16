@@ -36,14 +36,14 @@ jobs:
             '.head_sha == $source and .event == "push" and .conclusion == "success"' >/dev/null
           gh api "$api/49778750603" | jq -e '.head_sha == "ef644f82d97840c2709feda9b65d8840b3cfab94" and .run_attempt == 1' >/dev/null
           for try in {1..42}; do
-            restore="$(gh api "$api/49780530995")"
-            jq -e '.head_sha == "4a178a908e2f31b10fe4db66cfea3787a26c321c" and .event == "push" and .run_attempt == 1' <<<"$restore" >/dev/null
+            restore="$(gh api "$api/49780809873")"
+            jq -e '.head_sha == "efc31d9c009174aed6e6343edea8ad2e1220a3fa" and .event == "push" and .run_attempt == 1' <<<"$restore" >/dev/null
             if jq -e '.status == "completed"' <<<"$restore" >/dev/null; then break; fi
             sleep 10
           done
           jq -e '.conclusion == "success"' <<<"$restore" >/dev/null
           for part in web jobs school; do
-            run=49780530995
+            run=49780809873
             if [ "$part" = web ]; then run=49778750603; fi
             gh api "$api/$run/attempts/1/jobs" | jq -e --arg part "$part" \
               'any(.jobs[]; .name == ("Verify and publish " + $part + " candidate") and .conclusion == "success" and
@@ -71,7 +71,7 @@ jobs:
           set -euo pipefail
           repo=amaris-staging-frontend
           for part in web jobs school; do
-            run=49780530995
+            run=49780809873
             if [ "$part" = web ]; then run=49778750603; fi
             tag="celery-history-$part-$CELERY_SOURCE_SHA-$run-1"
             digest="$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
