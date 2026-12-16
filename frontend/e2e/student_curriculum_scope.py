@@ -50,7 +50,7 @@ def main():
         env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "SYSTEMROOT") if k in os.environ}
         env.update(DJANGO_DEBUG="1", DATABASE_URL=f"sqlite:///{temp}/db.sqlite3",
                    DJANGO_SETTINGS_MODULE="curriculum_test_settings", PYTHONPATH=temp, SUPABASE_URL=AUTH,
-                   SUPABASE_PUBLISHABLE_KEY=KEY, SITE_URL=ORIGIN, CMS_API_URL=API,
+                   SUPABASE_PUBLISHABLE_KEY=KEY, SITE_URL=ORIGIN, CMS_API_URL=API + "/api/v1",
                    HOST="127.0.0.1", PORT="3011",
                    WRANGLER_LOG_PATH=f"{temp}/wrangler.log")
         Path(temp, "curriculum_test_settings.py").write_text(
@@ -90,15 +90,15 @@ for key, level, uid, title in [
                 context = fixture.signed_context(browser, ORIGIN, 390, 844, signed=False)
                 page = context.new_page()
                 page.goto(ORIGIN + "/register")
-                curriculum = page.get_by_label("Curriculum", exact=True)
+                curriculum = page.locator('select[name="curriculum"]')
                 curriculum.select_option("caps")
-                expect(page.get_by_label("Grade", exact=True).locator("option")).to_have_count(7)
-                page.get_by_label("Grade", exact=True).select_option("Grade 10")
+                expect(page.locator('select[name="academicLevel"]').locator("option")).to_have_count(7)
+                page.locator('select[name="academicLevel"]').select_option("Grade 10")
                 curriculum.select_option("ieb")
-                expect(page.get_by_label("Grade", exact=True)).to_have_value("")
+                expect(page.locator('select[name="academicLevel"]')).to_have_value("")
                 curriculum.select_option("ncv")
-                expect(page.get_by_label("NC(V) level", exact=True).locator("option")).to_have_count(4)
-                expect(page.get_by_label("NC(V) level", exact=True).locator("option", has_text="NCV Level 3")).to_have_count(1)
+                expect(page.locator('select[name="academicLevel"]').locator("option")).to_have_count(4)
+                expect(page.locator('select[name="academicLevel"]').locator("option", has_text="NCV Level 3")).to_have_count(1)
                 context.close()
 
                 for who, title, allowed_end, denied_end in (
@@ -110,16 +110,16 @@ for key, level, uid, title in [
                     page = ctx.new_page()
                     if who == "legacy":
                         page.goto(ORIGIN + "/dashboard/learning-profile")
-                        page.get_by_label("Curriculum", exact=True).select_option("ncv")
-                        page.get_by_label("NC(V) level", exact=True).select_option("NCV Level 3")
+                        page.locator('select[name="curriculum"]').select_option("ncv")
+                        page.locator('select[name="academicLevel"]').select_option("NCV Level 3")
                         page.get_by_role("button", name="Save learning profile").click()
                         page.wait_for_url("**/dashboard")
                     page.goto(ORIGIN + "/dashboard/library")
-                    expect(page.get_by_text(title, exact=True)).to_be_visible()
+                    expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
                     for other_title in ("CAPS Grade 10 Algebra", "IEB Grade 10 Algebra", "NCV Level 3 Algebra",
                                         "CAPS Grade 12 Algebra"):
                         if other_title != title:
-                            expect(page.get_by_text(other_title, exact=True)).to_have_count(0)
+                            expect(page.get_by_role("heading", name=other_title, exact=True)).to_have_count(0)
                     file_prefix = f"{ORIGIN}/api/library/00000000-0000-4000-8000-0000000000"
                     allowed = ctx.request.get(f"{file_prefix}{allowed_end}/download")
                     assert allowed.status == 200 and allowed.body().startswith(b"%PDF-1.4")
