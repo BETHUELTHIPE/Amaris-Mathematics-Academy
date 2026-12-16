@@ -1,0 +1,106 @@
+name: Seal the Automated tasks candidate for Stockholm staging
+on:
+  push:
+    branches: [qa/automated-tasks-ecs-staging-20261216]
+    paths: [.github/workflows/automated-tasks-ecs-staging-candidate.yml]
+permissions: {}
+jobs:
+  rehearsal:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Assemble and check the currently running admin overlay
+        run: |
+          set -euo pipefail
+          account=110156539003
+          registry=$account.dkr.ecr.eu-north-1.amazonaws.com
+          repo="$registry/amaris-staging-frontend"
+          base="$repo@sha256:b650505f9ea9cf011d0b988d65297710767508ad346bba0742d7e0265737bdd3"
+          patched_restic="$repo@sha256:a66851f00d03f8113c16dfc139d8a4d765da696692bd71914cfa54364a492cc6"
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$account"
+          service="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless)"
+          jq -e '.services | length == 1 and .[0].status=="ACTIVE" and .[0].desiredCount==2 and .[0].runningCount==2 and .[0].pendingCount==0 and (.[0].deployments|length)==1' <<<"$service" >/dev/null
+          def="$(jq -er '.services[0].taskDefinition' <<<"$service")"
+          test "${def##*/}" = "amaris-staging-admin-native-monitoring-full-candidate:11"
+          live="$(aws ecs describe-task-definition --task-definition "$def" | jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .image')"
+          test "$live" = "$base"
+          scratch="$(mktemp -d)"
+          trap 'docker rm -f auto-stage-base auto-stage-restic >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          docker pull "$base" >/dev/null
+          docker pull "$patched_restic" >/dev/null
+          docker create --name auto-stage-base --network none "$base" >/dev/null
+          docker create --name auto-stage-restic --network none "$patched_restic" >/dev/null
+          for path in amaris_cms/monitoring_admin.py templates/admin/amaris_index.html templates/admin/amaris_monitoring.html; do
+            mkdir -p "$scratch/backend/$(dirname "$path")"
+            docker cp "auto-stage-base:/app/$path" "$scratch/backend/$path"
+          done
+          (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/automated-tasks-staging/admin-overlay.patch" && git apply "$GITHUB_WORKSPACE/deploy/automated-tasks-staging/admin-overlay.patch")
+          cp backend/amaris_cms/celery_admin.py "$scratch/backend/amaris_cms/"
+          cp backend/templates/admin/amaris_automated_tasks.html "$scratch/backend/templates/admin/"
+          docker cp auto-stage-restic:/usr/local/bin/restic "$scratch/restic"
+          chmod -R a+rX "$scratch/backend"
+          cat > "$scratch/Dockerfile" <<EOF
+          FROM $base
+          COPY --chown=amaris:amaris backend/ /app/
+          COPY --chmod=0755 restic /usr/local/bin/restic
+          EOF
+          docker build --network none --label "org.opencontainers.image.amaris.automated-tasks-source=$GITHUB_SHA" --tag amaris-automated-tasks:staging "$scratch"
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-automated-tasks:staging)" = arm64
+      - name: Test signed-in admin and an isolated Celery worker in the exact image
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          cp backend/tests/test_celery_admin.py "$scratch/test_celery_admin.py"
+          chmod a+rX "$scratch" "$scratch/test_celery_admin.py"
+          docker run --rm --network none -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=isolated-task-catalog-only \
+            -e DATABASE_URL=sqlite:////tmp/qa.sqlite3 -e SUPABASE_DATABASE_REQUIRED=false \
+            -v "$scratch/test_celery_admin.py:/app/tests/test_celery_admin.py:ro" \
+            --entrypoint python amaris-automated-tasks:staging manage.py test tests.test_celery_admin --noinput
+      - name: Scan the exact Automated tasks backend
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-automated-tasks:staging
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - name: Publish only the verified backend to private staging ECR
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          repo=amaris-staging-frontend
+          tag="automated-tasks-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          docker tag amaris-automated-tasks:staging "$registry/$repo:$tag"
+          docker push "$registry/$repo:$tag"
+          digest="$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "SEALED_AUTOMATED_TASKS_IMAGE $digest $tag"
