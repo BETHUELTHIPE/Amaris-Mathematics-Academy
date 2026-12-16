@@ -21,6 +21,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import BaseParser, JSONParser
 from rest_framework.response import Response
 
+from .math_student_scope import require_matching_scope, require_scope
 from .math_tutor_assets import MathTutorAsset as Asset
 from .math_tutor_quota import require_generation
 from .math_tutor_views import MathTutorBase, Unavailable, reserve_usage
@@ -54,8 +55,13 @@ def aws_storage():
         raise Unavailable("Private maths storage is temporarily unavailable.") from exc
 
 
+def scope_assets(rows, student):
+    scope = require_scope(student)
+    return rows.filter(student=student, curriculum=scope.curriculum, grade=scope.grade_key)
+
+
 def owner_asset(student, asset_id, **filters):
-    return get_object_or_404(Asset, id=asset_id, student=student, **filters)
+    return get_object_or_404(scope_assets(Asset.objects.all(), student), id=asset_id, **filters)
 
 
 def build_key(student, grade, topic, asset_id):
@@ -111,7 +117,7 @@ class MathVaultView(MathTutorBase):
         offset = int(raw)
         size = 40
         from .math_activity_review import MathActivityReview
-        rows = list(Asset.objects.filter(student=self.student, status=Asset.Status.READY).exclude(
+        rows = list(scope_assets(Asset.objects.all(), self.student).filter(status=Asset.Status.READY).exclude(
             generation__stage="ready",
             generation__activity__mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED),
         ).order_by("-created_at", "-pk")[offset:offset + size + 1])
@@ -129,6 +135,8 @@ class MathVaultView(MathTutorBase):
         if fields["size"] > allowed.get(fields["mime"], 0):
             raise ValidationError("Unsupported file type or size.")
         grade, topic, source, generation = fields["grade"], " ".join(fields["topic"].split()), None, None
+        scope = require_scope(self.student)
+        require_matching_scope(self.student, scope.curriculum, grade)
         if fields["kind"] == Asset.Kind.LESSON:
             from .math_tutor_views import read_solution_token
             signed = fields.get("solution_token", "")
@@ -136,7 +144,7 @@ class MathVaultView(MathTutorBase):
             generation = require_generation(self.student, fields.get("generation_id"), signed, lock=True)
             if generation.topic_request or (generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)):
                 raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
-            existing = Asset.objects.filter(generation=generation).first()
+            existing = scope_assets(Asset.objects.all(), self.student).filter(generation=generation).first()
             if existing:
                 if existing.status == Asset.Status.PENDING and (existing.byte_count != fields["size"] or existing.mime != fields["mime"]):
                     raise ValidationError("Retry the original recording for this lesson.")
@@ -155,7 +163,7 @@ class MathVaultView(MathTutorBase):
             )["UploadId"]
             try:
                 asset = Asset.objects.create(
-                    id=asset_id, student=self.student, source=source, generation=generation, kind=fields["kind"], grade=grade, topic=topic,
+                    id=asset_id, student=self.student, source=source, generation=generation, kind=fields["kind"], grade=grade, topic=topic, curriculum=scope.curriculum,
                     mime=fields["mime"], byte_count=fields["size"], key=key, upload_id=upload_id,
                 )
             except Exception:
@@ -182,7 +190,7 @@ class MathVaultPartView(MathTutorBase):
     def put(self, request, asset_id, part):
         self.allow_feature()
         bucket = assets_bucket()
-        asset = get_object_or_404(Asset.objects.select_for_update(), id=asset_id, student=self.student,
+        asset = get_object_or_404(scope_assets(Asset.objects.select_for_update(), self.student), id=asset_id,
                                   status=Asset.Status.PENDING)
         expected = min(PART_SIZE, asset.byte_count - (part - 1) * PART_SIZE)
         if part < 1 or expected <= 0:
@@ -232,7 +240,7 @@ class MathVaultFinishView(MathTutorBase):
     def post(self, request, asset_id):
         self.allow_feature()
         bucket = assets_bucket()
-        asset = get_object_or_404(Asset.objects.select_for_update(), id=asset_id, student=self.student)
+        asset = get_object_or_404(scope_assets(Asset.objects.select_for_update(), self.student), id=asset_id)
         if asset.status == Asset.Status.READY:
             return Response(_data(asset))
         if asset.generation_id and (asset.generation.topic_request or (asset.generation.activity_id and (
@@ -271,8 +279,10 @@ class MathVaultFinishView(MathTutorBase):
 
 
 @contextmanager
-def private_source(student, asset_id):
-    asset = owner_asset(student, asset_id, kind=Asset.Kind.SOURCE, status=Asset.Status.READY)
+def private_source(student, asset_id, *, staff_review=False):
+    # Staff review independently validates actor privilege and audited activity ownership.
+    rows = Asset.objects.filter(student=student) if staff_review else scope_assets(Asset.objects.all(), student)
+    asset = get_object_or_404(rows, id=asset_id, kind=Asset.Kind.SOURCE, status=Asset.Status.READY)
     with aws_storage():
         data = s3().get_object(Bucket=assets_bucket(), Key=asset.key)
         if data["ContentLength"] != asset.byte_count:

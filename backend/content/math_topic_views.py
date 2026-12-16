@@ -8,10 +8,11 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.exceptions import MethodNotAllowed, ValidationError
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
+from .math_student_scope import require_scope
 from .math_required_curriculum import CurriculumUnavailable, required_context
 from .math_topic_lesson import LESSON_SECONDS, archive_context
 from .math_tutor_assets import MathTutorAsset
@@ -95,6 +96,9 @@ class TopicLessonView(MathTutorBase):
         form = TopicInput(data=request.data)
         form.is_valid(raise_exception=True)
         fields = form.validated_data
+        scope = require_scope(self.student)
+        if not scope.allows_topic(fields):
+            raise PermissionDenied("Choose a topic in your registered curriculum and level.")
         # Canonical request uses the approved topic, not free-text identity.
         curriculum, archive = topic_sources(fields)
         metadata = {
@@ -123,8 +127,8 @@ class TopicLessonView(MathTutorBase):
                 stage=Generation.Stage.FAILED, render_claim=None, claimed_at=None
             )
             active = (
-                Generation.objects.filter(student=self.student)
-                .exclude(topic_request={})
+                Generation.objects.filter(student=self.student, topic_request__curriculum=scope.curriculum,
+                                          topic_request__grade=scope.level)
                 .exclude(stage__in=(Generation.Stage.READY, Generation.Stage.FAILED))
                 .first()
             )
@@ -147,7 +151,9 @@ class TopicLessonView(MathTutorBase):
 
     def get(self, request, generation_id=None):
         self.allow_topic()
-        rows = Generation.objects.filter(student=self.student).exclude(topic_request={})
+        scope = require_scope(self.student)
+        rows = Generation.objects.filter(student=self.student, topic_request__curriculum=scope.curriculum,
+                                         topic_request__grade=scope.level)
         if generation_id:
             return Response(topic_status(get_object_or_404(rows, pk=generation_id), self.student))
         return Response({"items": [topic_status(row, self.student) for row in rows.order_by("-created_at")[:20]]})

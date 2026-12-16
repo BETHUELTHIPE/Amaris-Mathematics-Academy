@@ -92,7 +92,7 @@ class MathActivityReviewAdmin(admin.ModelAdmin):
         if not review.activity.photo_id:
             return HttpResponse(status=404)
         try:
-            with private_source(review.activity.student, review.activity.photo_id) as (_, source):
+            with private_source(review.activity.student, review.activity.photo_id, staff_review=True) as (_, source):
                 image, _pages=prepare_document(source)
             data=image.get("image_url","")
             if not data.startswith("data:image/jpeg;base64,"):

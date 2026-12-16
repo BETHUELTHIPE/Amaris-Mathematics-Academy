@@ -24,6 +24,7 @@ from rest_framework.exceptions import APIException, PermissionDenied, Throttled,
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
+from .math_student_scope import require_matching_scope, require_scope
 from .models import LiveClassBooking, VideoRequest
 from .math_required_curriculum import CurriculumUnavailable, required_context
 from .math_tutor_quota import quota_status, require_generation, start_generation
@@ -280,6 +281,7 @@ class MathTutorBase(StudentAPIView):
             raise Unavailable()
         if not paid_access(self.student):
             raise PermissionDenied("AI Mathematics Tutor requires a verified Amaris payment.")
+        require_scope(self.student)
 
 
 @extend_schema(exclude=True)
@@ -288,7 +290,8 @@ class MathTutorView(MathTutorBase):
 
     def get(self, request):
         self.allow_feature()
-        return Response({"eligible": True, "presence": settings.AMARIS_MATH_TUTOR_PRESENCE_ENABLED,
+        scope = require_scope(self.student)
+        return Response({"eligible": True, "curriculum": scope.curriculum, "grade": scope.grade_key, "presence": settings.AMARIS_MATH_TUTOR_PRESENCE_ENABLED,
                          "topic_lessons": getattr(settings, "AMARIS_MATH_TOPIC_LESSONS_ENABLED", False),
                          "activities": getattr(settings, "AMARIS_MATH_ACTIVITY_ENABLED", False), "narration": bool(settings.AMARIS_MATH_TUTOR_SPEECH_MODEL), **quota_status(self.student)})
 
@@ -303,6 +306,7 @@ class MathTutorView(MathTutorBase):
         grade, topic = values["grade"], " ".join(values["topic"].split())
         if grade not in dict(GRADES) or not topic:
             raise ValidationError("Choose a grade and enter a topic.")
+        scope = require_matching_scope(self.student, values["reference_curriculum"], grade)
         curriculum = required_references(grade, topic, values)
         items = [{"type": "input_text", "text": question or ("Identify the first complete maths question visible and solve it." if asset_id else "Teach the exact server-selected topic for the selected grade and curriculum. Explain the concept, method, supported example and check progressively.")}]
         pages = None
@@ -326,7 +330,7 @@ class MathTutorView(MathTutorBase):
             narration = [step["narration"] for step in result["steps"]]
             if settings.AMARIS_MATH_TUTOR_SPEECH_MODEL:
                 result["solution_token"] = signing.dumps(
-                    {"student": self.student.pk, "narration": narration, "grade": grade, "topic": topic, "source": str(asset_id) if asset_id else None}, salt=SALT, compress=True
+                    {"student": self.student.pk, "narration": narration, "curriculum": scope.curriculum, "grade": grade, "topic": topic, "source": str(asset_id) if asset_id else None}, salt=SALT, compress=True
                 )
         if pages:
             result["pages"] = pages
@@ -338,6 +342,7 @@ def read_solution_token(student, token):
         result = signing.loads(token, salt=SALT, max_age=1800)
         if result["student"] != student.pk:
             raise signing.BadSignature
+        require_matching_scope(student, result.get("curriculum"), result.get("grade"))
         if result.get("activity"):
             from .math_activity_models import MathTutorActivity
             from .math_activity_review import MathActivityReview

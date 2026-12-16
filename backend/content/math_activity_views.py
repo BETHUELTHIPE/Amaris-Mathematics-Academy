@@ -20,12 +20,13 @@ from reportlab.lib.utils import ImageReader
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer
 from rest_framework import serializers
-from rest_framework.exceptions import APIException, Throttled, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, Throttled, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
 from .math_activity_bank import grade_items, passes
 from .math_exam_activity import TRACKS, issue, options, verify_issued
+from .math_student_scope import require_scope
 from .math_required_curriculum import CurriculumUnavailable
 from .math_activity_models import MathTutorActivity as Activity
 from .math_activity_review import MathActivityReview, mark_on_hold
@@ -263,9 +264,13 @@ class ActivityBase(MathTutorBase):
         if not getattr(settings, "AMARIS_MATH_ACTIVITY_ENABLED", False):
             raise Unavailable("Class activities are not enabled.")
 
+    def scope_rows(self, rows):
+        scope = require_scope(self.student)
+        return rows.filter(track__startswith=f"{scope.curriculum}-", level=str(scope.level))
+
     def lookup(self, activity):
         return get_object_or_404(
-            _ready_lesson(Activity.objects.select_related("student", "mark_review").filter(student=self.student)), pk=activity,
+            _ready_lesson(self.scope_rows(Activity.objects.select_related("student", "mark_review").filter(student=self.student))), pk=activity,
         )
 
 
@@ -298,9 +303,14 @@ class ActivityView(ActivityBase):
         self.allow_feature()
         now, day, reset = _clock()
         rows = Activity.objects.filter(student=self.student).select_related("mark_review")
-        return Response({"limit": LIMIT, "remaining": LIMIT - rows.filter(day=day).count(), "reset_at": reset.isoformat(),
+        remaining = LIMIT - rows.filter(day=day).count()
+        rows = self.scope_rows(rows)
+        scope = require_scope(self.student)
+        allowed = {track: {str(scope.level): levels[str(scope.level)]} for track, levels in options().items()
+                   if scope.allows_activity(track, str(scope.level)) and str(scope.level) in levels}
+        return Response({"limit": LIMIT, "remaining": remaining, "reset_at": reset.isoformat(),
                          "verified_correction_enabled": bool(getattr(settings, "AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)),
-                         "options": options(),
+                         "options": allowed,
                          "progress": _recent_progress(rows, day),
                          "history": [_summary(row, show_questions=_can_continue(row, now))
                                      for row in _ready_lesson(rows).order_by("-started_at")[:50]]})
@@ -312,6 +322,8 @@ class ActivityView(ActivityBase):
         form.is_valid(raise_exception=True)
         values = form.validated_data
         track, level, topic = (values[key] for key in ("track", "level", "topic"))
+        if not require_scope(self.student).allows_activity(track, level):
+            raise PermissionDenied("Choose an activity in your registered curriculum and level.")
         if topic not in options().get(track, {}).get(level, []):
             raise ValidationError("Choose an available subject, level and topic.")
         StudentRecord.objects.select_for_update().only("pk").get(pk=self.student.pk)
@@ -322,7 +334,7 @@ class ActivityView(ActivityBase):
             if (same.track, same.level, same.topic) != (track, level, topic):
                 raise ValidationError("This request belongs to an existing activity.")
             return Response(_summary(same, show_questions=_can_continue(same, now)))
-        if rows.filter(status=Activity.Status.OPEN, deadline_at__gt=now).exists():
+        if self.scope_rows(rows).filter(status=Activity.Status.OPEN, deadline_at__gt=now).exists():
             raise ValidationError("Finish your current activity before starting another one.")
         slots = set(rows.filter(day=day).values_list("slot", flat=True))
         if len(slots) >= LIMIT:
@@ -513,7 +525,7 @@ class ActivityCorrectionsView(ActivityBase):
         grade = ("ncv-level-" + row.level if row.track.startswith("ncv-") else
                  "grade-" + row.level if row.track.startswith(("caps-", "ieb-")) else "tvet")
         narration = [f"Question {item['number']}. {item['question']} {' '.join(item['steps'])}" for item in mistakes]
-        token = signing.dumps({"student": self.student.pk, "narration": narration, "grade": grade, "topic": row.topic,
+        token = signing.dumps({"student": self.student.pk, "narration": narration, "grade": grade, "curriculum": row.track.partition("-")[0], "topic": row.topic,
                                "source": str(row.photo_id), "activity": str(row.pk)}, salt=SALT, compress=True) if narration else None
         return Response({
             "mistakes": mistakes, "solution_token": token,

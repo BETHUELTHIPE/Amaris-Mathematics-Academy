@@ -10,6 +10,7 @@ from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
+from .math_tutor_vault import scope_assets
 from .math_activity_review import mark_on_hold
 from .math_lesson_watch_models import MathLessonWatch as Watch
 from .math_tutor_assets import MathTutorAsset as Asset
@@ -93,7 +94,7 @@ class MathLessonWatchView(MathTutorBase):
         if not getattr(settings, "AMARIS_MATH_CLASSROOM_WATCH_ENABLED", False):
             raise NotFound()
         asset = get_object_or_404(
-            Asset.objects.select_related("generation__activity"), pk=asset_id, student=self.student,
+            scope_assets(Asset.objects.select_related("generation__activity"), self.student), pk=asset_id,
             kind=Asset.Kind.LESSON, status=Asset.Status.READY, mime__in=("video/mp4", "video/webm"),
             generation__student=self.student, generation__activity__student=self.student,
             generation__activity__status="final",
