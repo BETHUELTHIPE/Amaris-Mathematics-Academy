@@ -130,10 +130,21 @@ def main():
                 finally:
                     subprocess.run(["docker", "rm", reference], check=True, stdout=subprocess.DEVNULL)
                 dockerfile += "COPY --chmod=0755 restic /usr/local/bin/restic\n"
+            if part == "jobs":
+                original_user = output("docker", "image", "inspect", "--format", "{{.Config.User}}", image) or "root"
+                require(re.fullmatch(r"[A-Za-z0-9_:-]+", original_user), "Unexpected Celery container user")
+                dockerfile += (
+                    "USER root\n"
+                    "RUN apt-get update "
+                    "&& apt-get install -y --no-install-recommends --only-upgrade libc-bin libc6 login.defs passwd "
+                    "&& rm -rf /var/lib/apt/lists/* "
+                    "&& /usr/local/bin/python -m pip install --no-deps --no-cache-dir Django==5.2.20\n"
+                    f"USER {original_user}\n"
+                )
             (root / "Dockerfile").write_text(dockerfile)
             candidate = f"amaris-celery-history:{part}"
             subprocess.run([
-                "docker", "build", "--network", "none",
+                "docker", "build", "--network", "default" if part == "jobs" else "none",
                 "--label", "org.opencontainers.image.revision=" + os.environ["CELERY_SOURCE_SHA"],
                 "-t", candidate, scratch,
             ], check=True)
