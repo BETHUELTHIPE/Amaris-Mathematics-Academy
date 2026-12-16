@@ -133,12 +133,14 @@ def main():
             if part == "jobs":
                 original_user = output("docker", "image", "inspect", "--format", "{{.Config.User}}", image) or "root"
                 require(re.fullmatch(r"[A-Za-z0-9_:-]+", original_user), "Unexpected Celery container user")
+                site_packages = "/usr/local/lib/python3.13/site-packages"
                 dockerfile += (
                     "USER root\n"
                     "RUN apt-get update "
                     "&& apt-get install -y --no-install-recommends --only-upgrade libc-bin libc6 login.defs passwd "
-                    "&& rm -rf /var/lib/apt/lists/* "
-                    "&& /usr/local/bin/python -m pip install --no-deps --no-cache-dir Django==5.2.20\n"
+                    f"&& rm -rf /var/lib/apt/lists/* {site_packages}/django {site_packages}/django-5.2.17.dist-info\n"
+                    f"COPY --from={verified_web} {site_packages}/django/ {site_packages}/django/\n"
+                    f"COPY --from={verified_web} {site_packages}/django-5.2.20.dist-info/ {site_packages}/django-5.2.20.dist-info/\n"
                     f"USER {original_user}\n"
                 )
             (root / "Dockerfile").write_text(dockerfile)
