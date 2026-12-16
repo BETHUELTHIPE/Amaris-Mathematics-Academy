@@ -54,4 +54,5 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install -q 'boto3>=1.42,<2'
+          python -m py_compile deploy/automated-tasks-staging/{probe,rollout}.py
           python -u deploy/automated-tasks-staging/rollout.py
