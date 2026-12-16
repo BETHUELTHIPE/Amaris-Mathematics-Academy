@@ -28,3 +28,12 @@ the worker control plane. Validate an ordinary staff account gets 403.
 No production changes, task dispatches, email sends or queue changes are
 needed for the read-only acceptance. If remote control is unavailable,
 the offline catalog should still display.
+
+The current Stockholm admin is based on a separate operations workspace.
+For that workspace, start from the exact running image, apply
+`deploy/automated-tasks-staging/admin-overlay.patch` only if its context
+matches, and copy the new `amaris_cms/celery_admin.py` and
+`templates/admin/amaris_automated_tasks.html`. The patch was checked
+against the known workspace source commit `94194f8c`, not applied to the
+running service. Do not replace the operations workspace files with
+their main-branch variants.
