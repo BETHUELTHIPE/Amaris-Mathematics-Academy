@@ -10,8 +10,13 @@ jobs:
   inventory:
     runs-on: ubuntu-latest
     environment: {name: staging, deployment: false}
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: python -m pip install 'psycopg[binary]==3.2.10' 'boto3==1.40.43'
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
         if: env.AWS_ROLE != ''
         with:
@@ -62,3 +67,8 @@ jobs:
               deployments = aws("ecs", "list-service-deployments", "--cluster", cluster, "--service", name, "--max-results", "2")["serviceDeployments"]
               print("CELERY_HISTORY_CURRENT_DEPLOYMENT", name, deployments[0]["status"] if deployments else "unknown")
           PY
+      - name: Independently read recurring Celery run metadata from private RDS
+        run: |
+          export RDS_CA_FILE="$RUNNER_TEMP/amaris-celery-history-ca.pem"
+          curl --fail --silent --show-error https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem --output "$RDS_CA_FILE"
+          python -u deploy/celery-history-staging/readback.py
