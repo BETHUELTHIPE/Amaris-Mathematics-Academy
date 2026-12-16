@@ -119,3 +119,20 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           vuln-type: 'os,library'
+      - name: Publish only the tested and scanned digest pair to private staging ECR
+        run: |
+          set -euo pipefail
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          repo=amaris-staging-frontend
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          for component in backend frontend; do
+            tag="student-grade-$component-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.amaris.grade-source"}}' "amaris-grade:$component")" = "$GITHUB_SHA"
+            docker tag "amaris-grade:$component" "$registry/$repo:$tag"
+            docker push "$registry/$repo:$tag"
+            digest="$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "SEALED_GRADE_IMAGE $component $digest $tag"
+            printf '%s\n' "- $component: $registry/$repo@$digest" >> "$GITHUB_STEP_SUMMARY"
+          done

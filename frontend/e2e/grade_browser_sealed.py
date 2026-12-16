@@ -46,8 +46,6 @@ def main():
     auth = ThreadingHTTPServer(("127.0.0.1", fixture.AUTH_PORT), fixture.FixtureServer)
     Thread(target=auth.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as temp:
-        # Local fixture only. Give the unprivileged Django image a writable disposable volume.
-        os.chmod(temp, 0o777)
         # Do not inherit any real AWS, database, mail, or provider credentials.
         env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "SYSTEMROOT") if k in os.environ}
         env.update(DJANGO_DEBUG="1", DATABASE_URL=f"sqlite:///{temp}/db.sqlite3",
@@ -63,6 +61,7 @@ def main():
         )
         backend = ROOT / "backend"
         container_base = ["docker", "run", "--rm", "--network", "host"]
+        fixture_user = ["--user", f"{os.getuid()}:{os.getgid()}"]
         dj = {
             "DJANGO_DEBUG": "true",
             "DJANGO_SECRET_KEY": "synthetic-local-container-only",
@@ -79,7 +78,8 @@ def main():
         settings.write_text(settings.read_text().replace(str(Path(temp, "media")), "/qa/media"))
         def django(*command):
             args = [arg for k, v in dj.items() for arg in ("-e", f"{k}={v}")]
-            return [*container_base, *args, "--volume", f"{temp}:/qa", "--entrypoint", "python",
+            name = ["--name", "amaris-grade-qa-web"] if command[0] == "runserver" else []
+            return [*container_base, *name, *fixture_user, *args, "--volume", f"{temp}:/qa", "--entrypoint", "python",
                     "amaris-grade:backend", "manage.py", *command]
         subprocess.run(django("migrate", "--noinput"), env=env, cwd=backend, check=True)
         seed = r"""
@@ -98,7 +98,7 @@ for key, level, uid, title in [
         subprocess.run(django("shell", "-c", seed), env=env, cwd=backend, check=True)
         processes = [
             launch(django("runserver", "127.0.0.1:8912", "--noreload"), backend, env),
-            launch([*container_base, "-e", f"SUPABASE_URL={AUTH}", "-e", f"SUPABASE_PUBLISHABLE_KEY={KEY}",
+            launch([*container_base, "--name", "amaris-grade-qa-frontend", "-e", f"SUPABASE_URL={AUTH}", "-e", f"SUPABASE_PUBLISHABLE_KEY={KEY}",
                     "-e", f"SITE_URL={ORIGIN}", "-e", f"CMS_API_URL={API}/api/v1", "-e", "HOST=127.0.0.1",
                     "-e", "PORT=3011", "amaris-grade:frontend"], ROOT / "frontend", env),
         ]
@@ -163,10 +163,17 @@ for key, level, uid, title in [
                     ctx.close()
                 browser.close()
         finally:
+            # Stop the actual containers, not just their foreground docker clients.
+            subprocess.run(
+                ["docker", "rm", "-f", "amaris-grade-qa-web", "amaris-grade-qa-frontend"],
+                check=False, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
             for proc in processes:
-                proc.terminate()
-            for proc in processes:
-                proc.wait(timeout=15)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
     auth.shutdown()
 
 
