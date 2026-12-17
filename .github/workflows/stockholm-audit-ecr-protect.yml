@@ -1,4 +1,4 @@
-name: Preview retention for tested Stockholm rollback images
+name: Protect tested Stockholm rollback images from expiration
 on:
   push:
     branches: [qa/stockholm-audit-ecr-protect-20261217]
@@ -87,5 +87,10 @@ jobs:
           before, after = preview(old), preview(new)
           assert not after.difference(before), "New policy adds expirations"
           assert not after.intersection(ids), "New policy would expire a protected image"
-          print("AUDIT_ECR_PREVIEW_SAFE", "protected="+str(len(ids)), "new_expirations=0", "apply=false")
+          current = json.loads(aws("ecr","get-lifecycle-policy","--repository-name",repo)["lifecyclePolicyText"])
+          assert current == old, "Retention policy changed after the preview, refusing to overwrite"
+          aws("ecr","put-lifecycle-policy","--repository-name",repo,"--lifecycle-policy-text",json.dumps(new))
+          installed = json.loads(aws("ecr","get-lifecycle-policy","--repository-name",repo)["lifecyclePolicyText"])
+          assert installed == new
+          print("AUDIT_ECR_ROLLBACK_RETENTION_VERIFIED", "protected="+str(len(ids)), "new_expirations=0")
           PY
