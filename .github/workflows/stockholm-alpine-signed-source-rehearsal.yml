@@ -104,7 +104,7 @@ jobs:
           FROM $image
           USER root
           RUN grep -Eq '^3\\.23\\.' /etc/alpine-release && apk upgrade --no-cache alpine-keys apk-tools && sed -i 's@/alpine/v3\\.23/@/alpine/v3.24/@g' /etc/apk/repositories && grep -Fq /v3.24/ /etc/apk/repositories && apk upgrade --no-cache --available && grep -Eq '^3\\.24\\.' /etc/alpine-release && apk info -v busybox ssl_client sqlite-libs
-          RUN --mount=type=bind,from=signed-fixes,source=/out,target=/signed-fixes,ro cd /signed-fixes && sha256sum -c SHA256SUMS && cp amaris-alpine-qa-signing.rsa.pub /etc/apk/keys/ && apk verify ./*.apk && apk add --no-cache --upgrade ./*.apk && rm /etc/apk/keys/amaris-alpine-qa-signing.rsa.pub && apk info -v busybox busybox-binsh ssl_client sqlite-libs
+          RUN --mount=type=bind,from=signed-fixes,source=/out,target=/signed-fixes,ro cd /signed-fixes && sha256sum -c SHA256SUMS && cp ./*.rsa.pub /etc/apk/keys/ && apk verify ./*.apk && apk add --no-cache --upgrade ./*.apk && for key in ./*.rsa.pub; do rm "/etc/apk/keys/\${key##*/}"; done && apk info -v busybox busybox-binsh ssl_client sqlite-libs
           USER $runtime_user
           COPY --chown=amaris:amaris content/ /app/content/
           COPY --chmod=0755 restic /usr/local/bin/restic

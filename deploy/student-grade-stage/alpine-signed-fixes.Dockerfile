@@ -23,7 +23,7 @@ RUN abuild-keygen -a -i -n \
 USER root
 RUN mkdir /out \
     && set -- /home/packagebuilder/.abuild/*.pub \
-    && test "$#" -eq 1 && cp "$1" /out/amaris-alpine-qa-signing.rsa.pub \
+    && test "$#" -eq 1 && cp "$1" /out/ \
     && for pkg in busybox-1.37.0-r35 busybox-binsh-1.37.0-r35 ssl_client-1.37.0-r35 sqlite-libs-3.54.1-r1; do \
        f="$(find /home/packagebuilder/packages -type f -name "$pkg.apk")"; \
        test -f "$f" && apk verify "$f" && cp "$f" /out/ || exit 1; \
