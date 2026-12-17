@@ -53,6 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install -q -r backend/requirements-dev.txt 'playwright==1.62.0'
+          python backend/manage.py collectstatic --noinput --verbosity 0
           python backend/manage.py makemigrations --check --dry-run
           python backend/manage.py test content.test_tutor_dashboard content.test_tutor_finance content.test_tutor_personnel content.test_tutor_admin_notifications content.test_tutor_applications content.test_live_classes --noinput
       - name: Browser journeys against packaged frontend and isolated Django
