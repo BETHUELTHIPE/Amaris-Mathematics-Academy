@@ -179,11 +179,36 @@ def video(browser,page,origin,ready,video_file):
     page.get_by_label("Lesson title").fill(TAG+" video")
     page.get_by_label("Video file").set_input_files(str(video_file))
     page.get_by_role("button",name="Upload for review").click()
+    native=True
     try:
-        page.get_by_text("Lesson video submitted for review.",exact=True).wait_for(timeout=27000)
+        page.get_by_text("Lesson video submitted for review.",exact=True).wait_for(timeout=12000)
     except Exception:
+        native=False
         print("TUTOR_S3_BLOCKED video browser request statuses="+",".join(map(str,statuses))+" S3 PUT="+str(STATE["video"].get("put_status"))+" client_errors="+",".join(faults[:8]))
-        return False
+        if statuses or STATE["video"].get("key"):
+            return False
+        # Distinguish a broken dashboard control from a broken storage
+        # pipeline. This runs the same browser-origin API with the selected
+        # synthetic file, and is reported separately from UI acceptance.
+        stages=page.get_by_label("Video file").evaluate("""async (input,title) => {
+          const file=input.files?.[0];
+          if(!file) return ["no_file"];
+          const call=async payload=>await fetch("/api/tutor-videos",{
+             method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)
+          });
+          const begin=await call({action:"start",provider:"s3",filename:file.name,title,size:file.size});
+          if(!begin.ok) return ["start",begin.status];
+          const ticket=await begin.json();
+          let upload;
+          try {upload=await fetch(ticket.url,{method:"PUT",headers:ticket.headers,body:file});}
+          catch {return ["put","browser_network_failure"];}
+          if(!upload.ok) return ["put",upload.status];
+          const finish=await call({action:"finish",provider:"s3",submission:ticket.submission,ticket:ticket.ticket});
+          return ["finish",finish.status];
+        }""",TAG+" video")
+        print("TUTOR_S3_BROWSER_API_STAGES "+str(stages))
+        if stages not in (["finish",200],["finish",201]):
+            return False
     assert STATE["video"].get("start_key")==STATE["video"]["key"]
     assert STATE["video"].get("put_status") in (200,201,204) and len(statuses)==2
     page.reload(wait_until="domcontentloaded")
@@ -196,8 +221,8 @@ def video(browser,page,origin,ready,video_file):
         assert r.status in (401,403,404,307,302) and TAG not in r.text()
     finally:
         guest.close()
-    print("TUTOR_S3_VIDEO_PASS browser start PUT finish and reload; exact SHA256 and byte length; encrypted; anonymous S3 read denied")
-    return True
+    print("TUTOR_S3_VIDEO_"+("UI_PASS" if native else "API_PASS_UI_FAILED")+" browser start PUT finish and reload; exact SHA256 and byte length; encrypted; anonymous S3 read denied")
+    return native
 
 def library(browser,page,origin,ready):
     page.goto(origin+"/tutor/dashboard/library",wait_until="domcontentloaded")
