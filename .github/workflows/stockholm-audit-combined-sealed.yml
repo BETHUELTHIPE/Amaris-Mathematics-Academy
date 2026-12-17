@@ -76,12 +76,17 @@ jobs:
           docker cp "$restic_container:/out/restic" "$scratch/restic"
           docker rm "$restic_container" >/dev/null
           test -x "$scratch/restic"
+          runtime_user="$(docker image inspect --format '{{.Config.User}}' "$image")"
+          [[ "$runtime_user" =~ ^[a-zA-Z0-9_:-]+$ ]]
           cat > "$scratch/Dockerfile" <<EOF
           FROM $image
+          USER root
+          RUN apk upgrade --no-cache busybox ssl_client sqlite-libs
+          USER $runtime_user
           COPY --chown=amaris:amaris content/ /app/content/
           COPY --chmod=0755 restic /usr/local/bin/restic
           EOF
-          docker build --network none --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" --tag amaris-grade:backend "$scratch"
+          docker build --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" --tag amaris-grade:backend "$scratch"
       - name: Verify old and new images share the forward schema on disposable PostgreSQL
         run: |
           set -euo pipefail
