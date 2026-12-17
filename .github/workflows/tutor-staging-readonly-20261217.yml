@@ -1,4 +1,4 @@
-name: Tutor journey on Stockholm staging (read only)
+name: Tutor dashboard tabs and profile on Stockholm staging (read only)
 on:
   push:
     branches: [qa/tutor-staging-readonly-20261217]
@@ -101,6 +101,24 @@ jobs:
                       page.set_viewport_size({"width":width,"height":900})
                       check(page.evaluate("() => document.documentElement.scrollWidth <= innerWidth + 2"), path + " layout " + str(width))
               check(reachable(page, origin, "/tutor/dashboard") and visible(page, "Student bookings"), "signed-in session persists and bookings are visible")
+              for tab, heading in (
+                  ("Performance", "Student performance"),
+                  ("Earnings", "Confirmed bank payments"),
+                  ("Teaching", "Teaching activity"),
+              ):
+                  try:
+                      page.get_by_role("link", name=tab, exact=True).click(timeout=6000)
+                      ok = visible(page, heading)
+                  except Exception:
+                      ok = False
+                  check(ok, "dashboard tab " + tab)
+              try:
+                  name_visible = page.get_by_role("heading", name=__import__("re").compile(r"^Welcome, .+")).first.is_visible()
+                  contact_visible = page.get_by_text(email, exact=True).count() > 0
+              except Exception:
+                  name_visible = contact_visible = False
+              check(name_visible, "tutor name rendered")
+              check(contact_visible, "signed-in tutor email rendered")
               auth.close()
               browser.close()
           if failures:
