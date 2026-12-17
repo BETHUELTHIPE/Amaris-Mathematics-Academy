@@ -1,4 +1,4 @@
-name: Restore-check the encrypted Stockholm staging backup
+name: Recheck recovery after matching the disposable PostgreSQL schema
 on:
   push:
     branches: [qa/stockholm-audit-db-restore-20261217]

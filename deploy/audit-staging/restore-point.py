@@ -87,8 +87,20 @@ for try in {1..35}; do
 done
 docker exec --user postgres "$name" pg_isready -q -d recovery_check -U postgres
 docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c 'CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;' >/dev/null
+if ! docker exec -i --user postgres "$name" pg_restore --list < "$work/app.dump" > "$work/toc" 2>"$work/toc.err"; then
+    echo 'BLOCKED: isolated PostgreSQL does not read this archive version'; exit 1
+fi
+# Only remove the default empty public schema from the already-created disposable database,
+# and only when pg_dump explicitly includes recreating it.
+if grep -Eq ' SCHEMA - public( |$)' "$work/toc"; then
+    docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c 'DROP SCHEMA public;' >/dev/null
+fi
 if ! timeout 100 docker exec -i --user postgres "$name" pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -d recovery_check < "$work/app.dump" >"$work/restore.out" 2>"$work/restore.err"; then
-    if grep -Eqi 'schema .+ does not exist|function .+ does not exist|extension .+ is not available|role .+ does not exist' "$work/restore.err"; then echo 'BLOCKED: restore needs additional platform schema prerequisites'; else echo 'BLOCKED: isolated PostgreSQL restore failed'; fi
+    if grep -Eqi 'schema .+ does not exist|function .+ does not exist|extension .+ is not available|role .+ does not exist' "$work/restore.err"; then echo 'BLOCKED: restore needs additional platform schema prerequisites'; elif grep -Eqi 'already exists' "$work/restore.err"; then echo 'BLOCKED: restore conflict with precreated database objects'
+    elif grep -Eqi 'unrecognized configuration parameter|unsupported version' "$work/restore.err"; then echo 'BLOCKED: archive requires a matching PostgreSQL major version'
+    elif grep -Eqi 'permission denied|must be (owner|superuser)' "$work/restore.err"; then echo 'BLOCKED: restore requires an unavailable database role'
+    elif grep -Eqi 'invalid input|check constraint|foreign key' "$work/restore.err"; then echo 'BLOCKED: restored application table constraint failed'
+    else echo 'BLOCKED: isolated PostgreSQL restore failed'; fi
     exit 1
 fi
 test "$(docker exec --user postgres "$name" psql -XAt -v ON_ERROR_STOP=1 -d recovery_check -c "select count(*) >= 2 from pg_catalog.pg_class where relname in ('django_migrations','content_studentrecord') and relkind='r'")" = t
