@@ -17,7 +17,7 @@ import django
 django.setup()
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from content.models import TutorApplication, TutorTeachingScope
+from content.models import TutorApplication
 from content.library_models import LibraryResource
 
 BODY=b"Amaris synthetic Tutor Library worksheet\n"
@@ -25,7 +25,6 @@ TITLE="Synthetic private Tutor Library AWS browser rehearsal"
 owner=get_user_model().objects.create_user(username="native-library-fixture",email=SESSIONS["owner"]["user"]["email"],first_name="Synthetic Tutor")
 owner.groups.add(Group.objects.create(name="Tutors"))
 TutorApplication.objects.create(supabase_user_id=SESSIONS["owner"]["user"]["id"],email=owner.email,full_name="Synthetic Tutor",phone="+27820000001")
-TutorTeachingScope.objects.create(tutor=owner,curriculum="caps",level="Grade 12")
 
 class Proxy(BaseHTTPRequestHandler):
     def log_message(self,*_args):
