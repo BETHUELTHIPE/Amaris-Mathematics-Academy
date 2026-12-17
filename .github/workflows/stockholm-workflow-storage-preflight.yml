@@ -1,0 +1,80 @@
+name: Read Stockholm dashboard upload storage guards
+on:
+  push:
+    branches: [qa/stockholm-workflow-storage-preflight-20261217]
+    paths: [.github/workflows/stockholm-workflow-storage-preflight.yml]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 6
+    env:
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_PAGER: ''
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify read-only storage posture for the live staging application
+        run: |
+          python3 -u - <<'PY'
+          import json, re, subprocess
+
+          def aws(*args):
+              p = subprocess.run(["aws",*args,"--region","eu-north-1","--output","json"],capture_output=True,text=True,timeout=18)
+              return json.loads(p.stdout) if not p.returncode else None
+
+          owner = "110156539003"
+          assert aws("sts","get-caller-identity")["Account"] == owner
+          cluster = "amaris-ecs-staging"
+          service = "amaris-web-staging-stateless"
+          row, = aws("ecs","describe-services","--cluster",cluster,"--services",service)["services"]
+          assert row["taskDefinition"].endswith("amaris-staging-admin-native-monitoring-full-candidate:15") and row["runningCount"] == row["desiredCount"] == 2
+          td = aws("ecs","describe-task-definition","--task-definition",row["taskDefinition"])["taskDefinition"]
+          backend, = [c for c in td["containerDefinitions"] if c["name"] == "backend"]
+          approved = {"PERSONNEL_STORAGE_BUCKET", "TUTOR_PERSONNEL_S3_BUCKET", "STUDENT_STORAGE_BUCKET_NAME",
+                      "CMS_STORAGE_BUCKET_NAME", "AWS_STORAGE_BUCKET_NAME", "AMARIS_MATH_TUTOR_S3_BUCKET",
+                      "STAGING_PRIVATE_MEDIA_BUCKET", "PRIVATE_VIDEO_STORAGE_BUCKET_NAME", "VIDEO_STORAGE_BUCKET_NAME"}
+          configured = {}
+          for entry in backend.get("environment", []):
+              name, value = entry["name"], entry.get("value","")
+              if name not in approved and not re.fullmatch(r"(AMARIS_)?(STUDENT|TUTOR|CMS|PRIVATE|VIDEO|MATH_TUTOR)[A-Z0-9_]*BUCKET(?:_NAME)?",name):
+                  continue
+              if re.fullmatch(r"amaris[a-z0-9.-]*stag(?:ing)?[a-z0-9.-]+",value):
+                  configured[name] = value
+                  print("UPLOAD_STORAGE_STAGING_BINDING", name)
+              else:
+                  print("UPLOAD_STORAGE_NONMATCHING_BINDING_NOT_READ", name)
+          for item in backend.get("secrets",[]):
+              n=item["name"]
+              if n in approved or n=="AMARIS_RUNTIME_ENV":
+                  print("UPLOAD_STORAGE_SECRET_BINDING_PRESENT", n)
+          for index,bucket in enumerate(sorted(set(configured.values())),start=1):
+              args = ("--bucket",bucket,"--expected-bucket-owner",owner)
+              location = aws("s3api","get-bucket-location",*args)
+              public = aws("s3api","get-public-access-block",*args)
+              status = aws("s3api","get-bucket-policy-status",*args)
+              enc = aws("s3api","get-bucket-encryption",*args)
+              blocks = (public or {}).get("PublicAccessBlockConfiguration",{})
+              print("UPLOAD_STORAGE_BUCKET",index, "stockholm="+str((location or {}).get("LocationConstraint")=="eu-north-1"),
+                    "all_public_blocks="+str(len(blocks)==4 and all(blocks.values())),
+                    "policy_public="+str((status or {}).get("PolicyStatus",{}).get("IsPublic","no-policy-or-unreadable")),
+                    "encrypted="+str(bool((enc or {}).get("ServerSideEncryptionConfiguration",{}).get("Rules"))))
+          print("UPLOAD_STORAGE_SCOPE", "task-def-visible-buckets="+str(len(set(configured.values()))), "read-only")
+          PY
