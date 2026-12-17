@@ -1,4 +1,4 @@
-name: Rotate the Stockholm staging Django administrator credential
+name: Diagnose the encrypted Stockholm staging credential update
 
 on:
   push:
@@ -37,223 +37,34 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Rotate the existing Django password and synchronize the staging credential
-        env:
-          REPLACEMENT: ${{ secrets.STAGING_DJANGO_ADMIN_PASSWORD }}
+      - name: Check the existing parameter without overwriting it
         run: |
           python3 -u - <<'PY'
-          import http.cookiejar
           import json
-          import subprocess
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-          from html.parser import HTMLParser
-
-          class LoginForm(HTMLParser):
-              csrf = ""
-              has_password = False
-
-              def handle_starttag(self, tag, attrs):
-                  if tag != "input":
-                      return
-                  fields = dict(attrs)
-                  if fields.get("name") == "csrfmiddlewaretoken":
-                      self.csrf = fields.get("value", "")
-                  if fields.get("name") == "password" and fields.get("type") == "password":
-                      self.has_password = True
-
-          class AdminRedirect(urllib.request.HTTPRedirectHandler):
-              def __init__(self, origin):
-                  self.origin = urllib.parse.urlsplit(origin)
-
-              def redirect_request(self, req, fp, code, msg, headers, newurl):
-                  url = urllib.parse.urlsplit(newurl)
-                  if (url.scheme, url.netloc) != (self.origin.scheme, self.origin.netloc) or not url.path.startswith("/admin/"):
-                      raise urllib.error.URLError("Unexpected redirect outside staging Django Admin")
-                  return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-          def read_form(browser, login_url):
-              with browser.open(login_url, timeout=12) as response:
-                  assert response.status == 200
-                  assert urllib.parse.urlsplit(response.geturl()).path == "/admin/login/"
-                  form = LoginForm()
-                  form.feed(response.read(512_000).decode("utf-8"))
-                  assert form.csrf and form.has_password
-                  return form
-
-          def post(browser, origin, path, fields, referer):
-              request = urllib.request.Request(
-                  origin + path,
-                  data=urllib.parse.urlencode(fields).encode(),
-                  headers={"Origin": origin, "Referer": referer},
-              )
-              return browser.open(request, timeout=15)
-
-          path = "/admin/login/?next=/admin/"
-          for origin in ("https://51.20.206.175", "https://16.171.164.5"):
-              cookies = http.cookiejar.CookieJar()
-              browser = urllib.request.build_opener(
-                  AdminRedirect(origin), urllib.request.HTTPCookieProcessor(cookies)
-              )
-              try:
-                  form = read_form(browser, origin + path)
-                  break
-              except (OSError, ValueError, AssertionError):
-                  print(f"Staging login form unavailable with verified HTTPS at {origin}.")
-          else:
-              raise SystemExit("BLOCKED: no known staging endpoint returned a trusted HTTPS login form.")
-
-          import hmac
-          import os
           import re
+          import subprocess
 
-          parameter_name = "/amaris/aws-staging/admin/personnel-django-login"
-          expected_user = "amaris-staging-personnel-admin"
-          change = "/admin/password_change/"
-          done = "/admin/password_change/done/"
-
-          class PasswordChange(HTMLParser):
-              def __init__(self):
-                  super().__init__()
-                  self.inputs = {}
-
-              def handle_starttag(self, tag, attrs):
-                  a = dict(attrs)
-                  if tag == "input" and a.get("name") in ("csrfmiddlewaretoken", "old_password", "new_password1", "new_password2"):
-                      self.inputs[a["name"]] = a.get("value", "")
-
-          def without_secrets(message):
-              raise SystemExit(message)
-
-          def aws(args, content=None):
-              result = subprocess.run(["aws", "ssm", *args, "--output", "json"], input=content,
-                  text=True, capture_output=True, timeout=25, check=False)
-              return json.loads(result.stdout) if not result.returncode else None
-
-          def get_parameter():
-              value = aws(["get-parameter", "--name", parameter_name, "--with-decryption"])
-              if value is None:
-                  return None
-              saved = value["Parameter"]
-              assert saved["Name"] == parameter_name and saved["Type"] == "SecureString"
-              account = json.loads(saved["Value"])
-              assert account["username"] == expected_user
-              assert isinstance(account["password"], str) and account["password"]
-              return saved, account
-
-          def new_browser():
-              jar = http.cookiejar.CookieJar()
-              return urllib.request.build_opener(AdminRedirect(origin), urllib.request.HTTPCookieProcessor(jar)), jar
-
-          def login(secret):
-              browser, jar = new_browser()
-              form = read_form(browser, origin + path)
-              with post(browser, origin, path, {"username": expected_user, "password": secret,
-                  "csrfmiddlewaretoken": form.csrf, "next": "/admin/"}, origin + path) as response:
-                  if urllib.parse.urlsplit(response.geturl()).path != "/admin/":
-                      return None
-                  assert b"/admin/logout/" in response.read(512_000)
-              return browser, jar
-
-          def form_for(session):
-              browser, _ = session
-              with browser.open(origin + change, timeout=12) as reply:
-                  assert urllib.parse.urlsplit(reply.geturl()).path == change
-                  parser = PasswordChange()
-                  parser.feed(reply.read(512_000).decode())
-              assert set(parser.inputs) == {"old_password", "new_password1", "new_password2", "csrfmiddlewaretoken"}
-              assert parser.inputs["csrfmiddlewaretoken"]
-              return parser.inputs["csrfmiddlewaretoken"]
-
-          def change_password(session, current, new, csrf):
-              try:
-                  with post(session[0], origin, change, {"old_password": current, "new_password1": new,
-                      "new_password2": new, "csrfmiddlewaretoken": csrf}, origin + change) as response:
-                      return urllib.parse.urlsplit(response.geturl()).path == done
-              except (OSError, ValueError):
-                  return False
-
-          def verify(session):
-              browser, jar = session
-              with browser.open(origin + "/admin/automated-tasks/", timeout=15) as response:
-                  assert response.status == 200 and urllib.parse.urlsplit(response.geturl()).path == "/admin/automated-tasks/"
-              csrf = next(c.value for c in jar if c.name == "csrftoken")
-              with post(browser, origin, "/admin/logout/", {"csrfmiddlewaretoken": csrf}, origin + "/admin/") as reply:
-                  assert reply.status == 200
-              with browser.open(origin + "/admin/", timeout=12) as reply:
-                  assert urllib.parse.urlsplit(reply.geturl()).path == "/admin/login/"
-
-          def main():
-              replacement = os.environ.pop("REPLACEMENT", "")
-              if not replacement or len(replacement) < 14 or not re.search(r"[A-Za-z]", replacement) or not re.search(r"[^A-Za-z\s]", replacement):
-                  without_secrets("BLOCKED: replacement staging secret is missing or did not pass validation")
-              initial = get_parameter()
-              if initial is None:
-                  without_secrets("BLOCKED: existing encrypted staging credential could not be read")
-              saved, account = initial
-              old_password = account["password"]
-              if hmac.compare_digest(old_password.encode(), replacement.encode()):
-                  current = login(replacement)
-                  assert current is not None
-                  verify(current)
-                  print("STAGING_ADMIN_ALREADY_SYNCHRONIZED_AND_VERIFIED")
-                  return
-
-              authorized = login(old_password)
-              if authorized is None:
-                  without_secrets("BLOCKED: existing staging sign-in failed before any change")
-              csrf = form_for(authorized)
-              inventory = aws(["describe-parameters", "--parameter-filters", "Key=Name,Option=Equals,Values=" + parameter_name])
-              matches = [] if not inventory else [x for x in inventory["Parameters"] if x["Name"] == parameter_name]
-              if len(matches) != 1 or matches[0]["Type"] != "SecureString" or not matches[0].get("KeyId"):
-                  without_secrets("BLOCKED: existing encryption settings could not be verified; nothing changed")
-              meta = matches[0]
-              latest = get_parameter()
-              if latest is None or latest[0]["Version"] != saved["Version"]:
-                  without_secrets("BLOCKED: staging credential changed during preflight; nothing changed")
-              print("STAGING_ROTATION_PREFLIGHT_OK")
-
-              accepted = change_password(authorized, old_password, replacement, csrf)
-              rotated = login(replacement)
-              if rotated is None:
-                  if login(old_password) is not None:
-                      without_secrets("BLOCKED: Django rejected the replacement; the original login still works")
-                  without_secrets("CHECK_REQUIRED: neither credential verified; AWS parameter was not changed")
-              if not accepted:
-                  print("STAGING_DJANGO_CHANGE_CONFIRMED_BY_NEW_SIGNIN")
-              request = {"Name": parameter_name, "Value": json.dumps({**account, "password": replacement}),
-                         "Type": "SecureString", "KeyId": meta["KeyId"], "Overwrite": True}
-              try:
-                  response = aws(["put-parameter", "--cli-input-json", "file:///dev/stdin"], json.dumps(request))
-              except (subprocess.TimeoutExpired, OSError, ValueError):
-                  response = None
-              try:
-                  readback = get_parameter()
-              except (subprocess.TimeoutExpired, OSError, ValueError):
-                  readback = None
-              if readback is None:
-                  without_secrets("CHECK_REQUIRED: Django accepted the new password, but the encrypted AWS credential could not be verified")
-              snapshot, stored = readback
-              if not hmac.compare_digest(stored["password"].encode(), replacement.encode()):
-                  if hmac.compare_digest(stored["password"].encode(), old_password.encode()):
-                      restored = change_password(rotated, replacement, old_password, form_for(rotated))
-                      recovered = login(old_password)
-                      if recovered is not None:
-                          verify(recovered)
-                          without_secrets("ROLLED_BACK: AWS credential update did not apply; original staging sign-in restored and verified")
-                      without_secrets("CHECK_REQUIRED: the AWS credential stayed unchanged but Django rollback could not be verified")
-                  without_secrets("CHECK_REQUIRED: the encrypted credential changed unexpectedly; no automatic overwrite attempted")
-              assert snapshot["Version"] > saved["Version"], "The encrypted staging credential version did not advance"
-              independent = login(stored["password"])
-              assert independent is not None, "Encrypted credential readback did not sign in"
-              verify(independent)
-              print("STAGING_ADMIN_ROTATION_VERIFIED: encrypted credential readback, signed-in Automated tasks, and logout passed")
-
-          try:
-              main()
-          except AssertionError as error:
-              without_secrets(str(error) or "CHECK_REQUIRED: a staging assertion failed; inspect before retrying")
-          except (KeyError, OSError, ValueError, StopIteration, subprocess.SubprocessError):
-              without_secrets("CHECK_REQUIRED: staging request did not complete; inspect current state before retrying")
+          name = "/amaris/aws-staging/admin/personnel-django-login"
+          def call(args, data=None):
+              return subprocess.run(["aws","ssm",*args,"--output","json"], input=data,
+                                    timeout=20, text=True, capture_output=True, check=False)
+          original = call(["get-parameter","--name",name,"--with-decryption"])
+          assert not original.returncode
+          initial = json.loads(original.stdout)["Parameter"]
+          assert initial["Name"] == name and initial["Type"] == "SecureString"
+          meta = call(["describe-parameters","--parameter-filters","Key=Name,Option=Equals,Values=" + name])
+          assert not meta.returncode
+          selected, = json.loads(meta.stdout)["Parameters"]
+          assert selected["Name"] == name
+          probe = call(["put-parameter","--cli-input-json","file:///dev/stdin"],
+                       json.dumps({"Name":name,"Type":"SecureString","KeyId":selected["KeyId"],
+                                   "Value":initial["Value"],"Overwrite":False}))
+          match = re.search(r"An error occurred \(([A-Za-z0-9]+)\)", probe.stderr)
+          code = match.group(1) if match else "CLI_INPUT_ERROR" if "Error parsing parameter" in probe.stderr else "UNCLASSIFIED"
+          allowed = {"ParameterAlreadyExists","AccessDenied","AccessDeniedException","InvalidKeyId","ValidationException","CLI_INPUT_ERROR"}
+          print("STAGING_PARAMETER_PROBE=" + (code if code in allowed else "UNCLASSIFIED"))
+          after = call(["get-parameter","--name",name])
+          assert not after.returncode and json.loads(after.stdout)["Parameter"]["Version"] == initial["Version"]
+          assert probe.returncode
+          print("STAGING_PARAMETER_VERSION_UNCHANGED")
           PY
