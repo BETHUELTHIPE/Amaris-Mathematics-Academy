@@ -104,7 +104,17 @@ jobs:
                   anchor="from django.core.files.uploadedfile import"
                   assert t.count(anchor)==1
                   t=t.replace(anchor,"from django.core.files.storage import storages\n"+anchor)
-              tests.write_text(t.replace(old,'storages["default"]'))
+              t=t.replace(old,'storages["default"]')
+          # Freshly required curriculum is synthetic fixture input only; preserve every prior assertion.
+          if '"curriculum": "caps"' not in t:
+              anchor='            "subject": "Mathematics",\n'
+              assert t.count(anchor)==1
+              t=t.replace(anchor,anchor+'            "curriculum": "caps",\n')
+          if '"user_metadata"' not in t:
+              anchor='            "email_confirmed_at": "2026-10-01T12:00:00Z" if verified else None,\n'
+              assert t.count(anchor)==1
+              t=t.replace(anchor,anchor+'            "user_metadata": {"curriculum": "caps", "academic_level": "Grade 12"},\n')
+          tests.write_text(t)
           PY
           git show 2af856771526635e729c15130674f68907d7f1ea:backend/content/test_library.py > "$scratch/content/test_audit_tutor_library.py"
           # Preserve the exact live migration lineage and append only the storage-state change.
