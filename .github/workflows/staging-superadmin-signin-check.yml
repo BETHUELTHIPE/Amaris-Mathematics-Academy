@@ -1,4 +1,4 @@
-name: Set up the requested Stockholm staging Django admin
+name: Check the requested Stockholm staging admin account
 
 on:
   push:
@@ -37,9 +37,8 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Check and set up the requested account
+      - name: Check whether the intended staging account already exists
         env:
-          STAGING_NEW_PASSWORD: ${{ secrets.STAGING_DJANGO_ADMIN_PASSWORD }}
           STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_DJANGO_ADMIN_EMAIL || vars.STAGING_DJANGO_ADMIN_EMAIL }}
         run: |
           python3 -u - <<'PY'
@@ -151,11 +150,6 @@ jobs:
               return sorted(link for link in fields(raw).links if re.fullmatch(r"/admin/auth/user/[0-9]+/change/", link))
           
           def perform():
-              password = os.environ.pop("STAGING_NEW_PASSWORD", "")
-              if not password:
-                  raise SystemExit("BLOCKED: STAGING_DJANGO_ADMIN_PASSWORD is not available to this staging job.")
-              if len(password) < 14 or password.isalpha() or password.isdigit():
-                  raise SystemExit("BLOCKED: the staging password did not pass the strength check. Use 14+ characters with a mix of letters and numbers or symbols.")
               email = os.environ.pop("STAGING_ADMIN_EMAIL", "").strip().casefold()
               if not email:
                   with urllib.request.build_opener(AdminRedirect(origin)).open(origin + "/api/v1/settings/", timeout=12) as result:
@@ -163,7 +157,7 @@ jobs:
                   candidates = [v.strip().casefold() for k, v in site.items() if "email" in k.lower() and isinstance(v, str)]
                   email = next((v for v in candidates if hashlib.sha256(v.encode()).hexdigest() == "dff017c2f812483ad01fbb1988d70e420ffd574b53b88c51a1c97d6a4f314d8d"), "")
               assert hashlib.sha256(email.encode()).hexdigest() == "dff017c2f812483ad01fbb1988d70e420ffd574b53b88c51a1c97d6a4f314d8d", "No matching staging admin email source"
-              print("PASS: new credential is available and the intended address matched.")
+              print("PASS: the intended address matched the staging configuration.")
 
               proc = subprocess.run(
                   ["aws", "ssm", "get-parameter", "--name", "/amaris/aws-staging/admin/personnel-django-login", "--with-decryption",
@@ -182,47 +176,13 @@ jobs:
               final, raw = page(browser, origin + search)
               assert final == users and "result_list" in raw or final == users and "changelist-search" in raw, "User administration is unavailable"
               matches = exact_user_paths(raw)
-              if matches:
-                  print("BLOCKED: an account already matches this email; existing credentials and roles were left unchanged.")
-                  raise SystemExit(2)
-              add = users + "add/"
-              final, raw = page(browser, origin + add)
-              a = fields(raw).fields
-              required = {"csrfmiddlewaretoken", "username", "password1", "password2"}
-              assert final == add and required.issubset(a), "Unexpected Django user creation form"
-              payload = {"username": email, "password1": password, "password2": password,
-                         "csrfmiddlewaretoken": a["csrfmiddlewaretoken"]["value"], "_continue": "1"}
-              if "email" in a:
-                  payload["email"] = email
-              if "usable_password" in a:
-                  payload["usable_password"] = "true"
-              print("PASS: no matching record and the expected staging user form is available.")
-              target = write_form(browser, add, payload)
-              assert re.fullmatch(r"/admin/auth/user/[0-9]+/change/", target), "Creation did not confirm a new user; inspect before retrying"
-              final, raw = page(browser, origin + target)
-              a = fields(raw).fields
-              assert final == target and a["username"].get("value") == email, "New user identity did not match"
-              assert not any("checked" in a[k] for k in ("is_staff", "is_superuser")), "Unexpected privileges before setup"
-              data = {k:a[k].get("value","") for k in ("csrfmiddlewaretoken","username","first_name","last_name",
-                        "last_login_0","last_login_1","date_joined_0","date_joined_1") if k in a}
-              assert all(k in data for k in ("csrfmiddlewaretoken", "date_joined_0", "date_joined_1")), "Unsupported user change form"
-              data.update(email=email, is_active="on", is_staff="on", is_superuser="on", _continue="1")
-              assert write_form(browser, target, data) == target, "Permission save response did not match"
-              _, raw = page(browser, origin + target)
-              a = fields(raw).fields
-              assert a["email"].get("value", "").casefold() == email
-              assert all("checked" in a[k] for k in ("is_active", "is_staff", "is_superuser")), "Expected role flags were not saved"
-              print("PASS: staging Django saved the intended active superuser.")
-              
-              fresh_cookies = http.cookiejar.CookieJar()
-              fresh = urllib.request.build_opener(AdminRedirect(origin), urllib.request.HTTPCookieProcessor(fresh_cookies))
-              verify_session(fresh, email, password)
-              csrf = next(c.value for c in fresh_cookies if c.name == "csrftoken")
-              with post(fresh, origin, "/admin/logout/", {"csrfmiddlewaretoken": csrf}, origin + "/admin/") as response:
-                  assert response.status == 200
-              final, _ = page(fresh, origin + "/admin/")
-              assert final == "/admin/login/"
-              print("PASS: the new staging superuser signed in, opened Automated tasks, and signed out.")
+              print("STAGING_ADMIN_MATCHES=" + str(len(matches)))
+              if len(matches) == 1:
+                  final, raw = page(browser, origin + matches[0])
+                  a = fields(raw).fields
+                  assert final == matches[0] and a["email"].get("value", "").casefold() == email
+                  print("STAGING_MATCH_IS_MANAGED=" + str(a["username"].get("value") == "amaris-staging-personnel-admin"))
+                  print("STAGING_MATCH_IS_ACTIVE_SUPERUSER=" + str(all("checked" in a[k] for k in ("is_active", "is_staff", "is_superuser"))))
 
           try:
               perform()
