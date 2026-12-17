@@ -83,7 +83,14 @@ try:
             with page.expect_download(timeout=45_000) as download:
                 page.get_by_role("link",name="Download "+TITLE).click()
             assert download.value.path().read_bytes()==BODY
-            print("Real browser received exact fixture bytes through private S3.",flush=True)
+            u=urlsplit(download.value.url)
+            assert u.scheme=="https" and u.hostname.endswith(".amazonaws.com")
+            try:
+                with urlopen(urlunsplit((u.scheme,u.netloc,u.path,"","")),timeout=10):
+                    raise AssertionError("Unsigned S3 access was unexpectedly allowed")
+            except HTTPError as exc:
+                assert exc.code in (401,403), "Unexpected unsigned S3 response"
+            print("Real browser received exact fixture bytes through private S3; unsigned access denied.",flush=True)
 finally:
     for s in servers:
         s.shutdown()
