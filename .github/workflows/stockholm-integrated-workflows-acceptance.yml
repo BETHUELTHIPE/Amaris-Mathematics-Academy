@@ -80,6 +80,12 @@ jobs:
             > "$scratch/s3-routing.patch"
           test -s "$scratch/s3-routing.patch"
           (cd "$scratch" && git apply -p2 --check s3-routing.patch && git apply -p2 s3-routing.patch)
+          # Preserve the exact live migration lineage and append only the storage-state change.
+          model_migration="$scratch/content/migrations/0034_library_storage_routing.py"
+          test -f "$scratch/content/migrations/0036_student_curriculum_scope.py"
+          grep -Fq '0033_student_curriculum_scope' "$model_migration"
+          sed 's/0033_student_curriculum_scope/0036_student_curriculum_scope/' "$model_migration" > "$scratch/content/migrations/0037_library_storage_routing.py"
+          rm "$model_migration"
           chmod -R a+rX "$scratch/content" "$scratch/amaris_cms"
           mkdir "$scratch/builder"
           docker build -f deploy/student-grade-stage/restic.Dockerfile -t amaris-grade:restic-build "$scratch/builder"
