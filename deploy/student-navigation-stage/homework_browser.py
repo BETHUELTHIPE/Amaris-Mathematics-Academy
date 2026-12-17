@@ -139,10 +139,14 @@ def browser_check(origin, logins, tag, ids, other_tag):
             form.locator('input[name="email"]').fill(logins[role][0])
             form.locator('input[name="password"]').fill(logins[role][1])
             form.locator('button[type="submit"]').first.click()
-            page.wait_for_url(lambda u:urlsplit(u).path=="/dashboard",timeout=25000)
+            try:
+                page.wait_for_url(lambda u:urlsplit(u).path=="/dashboard",timeout=22000)
+            except Exception:
+                print("STUDENT_HOMEWORK_TEST_LOGIN_BLOCKED",role,flush=True)
+                raise
+            print("STUDENT_HOMEWORK_TEST_LOGIN_OK",role,flush=True)
             return page
         owner = login("owner")
-        other = login("other")
         response = owner.goto(origin+route,wait_until="domcontentloaded")
         print("STUDENT_HOMEWORK_OWNER_PAGE", response.status,flush=True)
         form = owner.locator('form').filter(has=owner.locator('input[type="file"][name="file"]'))
@@ -169,6 +173,7 @@ def browser_check(origin, logins, tag, ids, other_tag):
         expect(owner.get_by_text("Submitted: "+name)).to_be_visible()
         print("STUDENT_HOMEWORK_BROWSER_UPLOAD_OK",flush=True)
         action("readback",ids,tag,other_tag)
+        other = login("other")
         denial = other.goto(origin+route,wait_until="domcontentloaded")
         assert not other.get_by_role("heading",name="Your homework").is_visible()
         status = other.evaluate("""async (reference) => {
