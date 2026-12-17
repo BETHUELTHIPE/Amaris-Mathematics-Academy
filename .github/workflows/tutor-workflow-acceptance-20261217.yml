@@ -29,6 +29,9 @@ jobs:
       TUTOR_DJANGO_PORT: '8001'
       TUTOR_WORKFLOWS_ONLY: 'true'
       HOST: 127.0.0.1
+      SITE_URL: http://127.0.0.1:3000
+      PORT: '3000'
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
     services:
       postgres:
         image: postgres:17-alpine
@@ -60,14 +63,14 @@ jobs:
         run: |
           set -euo pipefail
           python -m playwright install --with-deps chromium
-          docker build -f deploy/aws/frontend.Dockerfile -t tutor-remaining:qa frontend
+          (cd frontend && npm ci --include=dev --no-audit --no-fund && npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3 && NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts)
           python backend/manage.py migrate --noinput --verbosity 0
           python backend/manage.py collectstatic --noinput --verbosity 0
           python backend/manage.py runserver 127.0.0.1:8001 --noreload > "$RUNNER_TEMP/tutor-django-remaining.log" 2>&1 &
           backend=$!
-          trap 'kill "$backend" 2>/dev/null || true; docker rm -f tutor-remaining >/dev/null 2>&1 || true' EXIT
-          docker run -d --network host --name tutor-remaining -e SITE_URL=http://127.0.0.1:3000 -e PORT=3000 \
-            -e HOST -e CMS_API_URL -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY tutor-remaining:qa
+          NODE_ENV=production node frontend/.output/server/index.mjs > "$RUNNER_TEMP/tutor-frontend-remaining.log" 2>&1 &
+          frontend=$!
+          trap 'kill "$backend" "$frontend" 2>/dev/null || true' EXIT
           curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
           curl -sS --retry 10 --retry-all-errors --retry-delay 1 -o /dev/null http://127.0.0.1:8001/api/v1/
           python -u frontend/e2e/tutor_workflow_remaining.py

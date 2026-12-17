@@ -106,7 +106,7 @@ try:
             bad=page.get_by_role("article").filter(has_text="Booking LCB-QA-UNVERIFIED")
             expect(good.get_by_text("verified-synthetic-student@example.test",exact=False)).to_be_visible()
             expect(bad.get_by_text("unverified-synthetic-student@example.test",exact=False)).to_have_count(0)
-            expect(bad.get_by_role("link",name="Join Zoom",exact=False)).to_have_count(0)
+            expect(bad.locator('a[href="https://zoom.example.test/j/998001"]')).to_have_count(0)
             good.get_by_text("Record attendance, assessment and homework").click()
             good.locator('[name="attendance"]').select_option("attended")
             good.locator('[name="score"]').fill("0")
