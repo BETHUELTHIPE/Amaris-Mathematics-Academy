@@ -1,0 +1,40 @@
+name: Check staging rollback image retention rules
+on:
+  push:
+    branches: [qa/stockholm-audit-ecr-retention-20261217]
+    paths: [.github/workflows/stockholm-audit-ecr-retention.yml]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 5
+    env:
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_PAGER: ''
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect the staging ECR expiration policy without changes
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          test "$account" = 110156539003
+          aws ecr get-lifecycle-policy --repository-name amaris-staging-frontend --query lifecyclePolicyText --output text | jq -c '.rules[] | {priority:.rulePriority, rule:.selection, action:.action.type}'
+          aws ecr describe-images --repository-name amaris-staging-frontend --filter tagStatus=TAGGED --query 'imageDetails[].{tags:imageTags,date:imagePushedAt}' --output json | jq -c '[.[] | select(any(.tags[]?; startswith("workflow-audit-rollback-") or startswith("celery-history-web-"))) ]'
