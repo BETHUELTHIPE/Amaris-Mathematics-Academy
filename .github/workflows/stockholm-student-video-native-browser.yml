@@ -1,0 +1,104 @@
+name: Student video attachments browser with Stockholm staging S3 (synthetic only)
+on:
+  push:
+    branches: [qa/qa/stockholm-student-video-native-browser-20261217]
+permissions: {contents: read, id-token: write}
+concurrency:
+  group: amaris-student-native-s3-browser
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    environment: {name: staging, deployment: false}
+    env:
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_student_video_e2e
+      DJANGO_DEBUG: 'true'
+      DATABASE_SSL_REQUIRED: 'false'
+      DJANGO_SECRET_KEY: tutor-isolated-qa-only
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: synthetic-dashboard-key
+      CMS_API_URL: http://127.0.0.1:8000/api/v1
+      TUTOR_DJANGO_PORT: '8001'
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      PAYFAST_MODE: sandbox
+      HOST: 127.0.0.1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_PAGER: ''
+      PYTHONPATH: ${{ github.workspace }}/deploy/student-native-browser:${{ github.workspace }}/backend
+      DJANGO_SETTINGS_MODULE: student_video_ecs_bridge
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_student_video_e2e
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_student_video_e2e" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify this is the approved synthetic acceptance run
+        run: grep -Fx 'authorize-student-synthetic-only' deploy/student-native-browser/execute-authorized.flag
+      - name: Verify Stockholm role target and private bucket without reading user files
+        run: python -u deploy/student-native-browser/target.py
+      - name: Build isolated frontend and install Chromium
+        run: |
+          set -euo pipefail
+          python -m pip install -q -r backend/requirements-dev.txt 'playwright==1.62.0'
+          python -m playwright install --with-deps chromium
+          docker build -f deploy/aws/frontend.Dockerfile -t student-native-s3:qa frontend
+      - name: Real browser upload to exact candidate with ECS-role native S3 transport
+        run: |
+          set -euo pipefail
+          python backend/manage.py migrate --noinput --verbosity 0
+          python backend/manage.py collectstatic --noinput --verbosity 0
+          python backend/manage.py runserver 127.0.0.1:8001 --noreload > "$RUNNER_TEMP/tutor-django.log" 2>&1 &
+          backend=$!
+          trap 'kill "$backend" 2>/dev/null || true; docker rm -f student-native-browser >/dev/null 2>&1 || true' EXIT
+          docker run -d --network host --name student-native-browser -e SITE_URL=http://127.0.0.1:3000 -e PORT=3000 \
+            -e HOST -e CMS_API_URL -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY student-native-s3:qa
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+          curl -sS --retry 10 --retry-all-errors --retry-delay 1 -o /dev/null http://127.0.0.1:8001/api/v1/
+          status=0
+          python -u frontend/e2e/student_video_native_s3_browser.py || status=$?
+          if [ "$status" -ne 0 ]; then
+            grep -E 'native ECS S3 operation denied|isolated operation did not pass' "$RUNNER_TEMP/tutor-django.log" || true
+            exit "$status"
+          fi
+      - name: Verify and remove only the unique synthetic S3 object version
+        if: always()
+        run: python -u deploy/student-native-browser/cleanup.py
