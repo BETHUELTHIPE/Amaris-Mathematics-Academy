@@ -121,7 +121,7 @@ jobs:
           for label,(bucket,key) in json.loads(sys.argv[2]).items():
               stage="put"
               try:
-                  data=("Stockholm staging isolated synthetic "+label+"\n").encode()
+                  data=("Stockholm staging isolated synthetic "+label).encode()
                   args=dict(Bucket=bucket,Key=key,ExpectedBucketOwner="110156539003")
                   s3.put_object(**args,Body=data,ContentType="application/pdf",ServerSideEncryption="AES256",IfNoneMatch="*")
                   stage="get"
