@@ -156,6 +156,7 @@ jobs:
           python "$scratch/library.py" frontend "$scratch/live/frontend"
           (cd "$scratch/live" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch")
           (cd "$scratch/live/frontend" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-frontend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-frontend.patch")
+          (cd "$scratch/live/frontend" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/student-audit-csp.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/student-audit-csp.patch")
           echo "ASSEMBLED=$scratch/live" >> "$GITHUB_ENV"
       - name: Build the same ARM64 frontend that would be shipped
         run: |
@@ -181,6 +182,11 @@ jobs:
           python -m pip install -r frontend/e2e/requirements.txt
           python -m playwright install --with-deps chromium
           python -u frontend/e2e/grade_browser_sealed.py
+      - name: Check the exact ECS image’s checkout and lesson response protections
+        run: |
+          docker run --rm --network none --entrypoint node \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/deploy/student-grade-stage/ecs-student-response-policy.mjs,target=/app/audit-response-policy.mjs,readonly" \
+            amaris-grade:frontend /app/audit-response-policy.mjs
       - name: Scan the exact backend image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
