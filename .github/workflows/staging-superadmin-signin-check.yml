@@ -1,4 +1,4 @@
-name: Verify existing staging Django super admin sign-in
+name: Set up the requested Stockholm staging Django admin
 
 on:
   push:
@@ -11,6 +11,7 @@ jobs:
   sign-in:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    concurrency: amaris-staging-django-admin-setup
     environment:
       name: staging
       deployment: false
@@ -36,7 +37,10 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Verify live sign-in using the existing encrypted staging credential
+      - name: Check and set up the requested account
+        env:
+          STAGING_NEW_PASSWORD: ${{ secrets.STAGING_DJANGO_ADMIN_PASSWORD }}
+          STAGING_ADMIN_EMAIL: ${{ secrets.STAGING_DJANGO_ADMIN_EMAIL || vars.STAGING_DJANGO_ADMIN_EMAIL }}
         run: |
           python3 -u - <<'PY'
           import http.cookiejar
@@ -101,39 +105,127 @@ jobs:
           else:
               raise SystemExit("BLOCKED: no known staging endpoint returned a trusted HTTPS login form.")
 
-          print(f"PASS: staging Django Admin login form on {origin}.")
-          credential_result = subprocess.run(
-              ["aws", "ssm", "get-parameter", "--name",
-               "/amaris/aws-staging/admin/personnel-django-login", "--with-decryption",
-               "--query", "Parameter", "--output", "json"],
-              capture_output=True, text=True, check=False, timeout=30,
-          )
-          if credential_result.returncode:
-              raise SystemExit("BLOCKED: staging AWS role could not read the existing encrypted admin credential.")
-          parameter = json.loads(credential_result.stdout)
-          assert parameter["Type"] == "SecureString"
-          credential = json.loads(parameter["Value"])
-          assert credential["username"] == "amaris-staging-personnel-admin" and credential["password"]
+          import hashlib
+          import html
+          import os
+          import re
 
-          with post(browser, origin, path, {
-              "username": credential["username"], "password": credential["password"],
-              "csrfmiddlewaretoken": form.csrf, "next": "/admin/",
-          }, origin + path) as response:
-              assert response.status == 200
-              assert urllib.parse.urlsplit(response.geturl()).path == "/admin/", "Existing credential did not open Django Admin."
-              assert b"/admin/logout/" in response.read(512_000)
-          print("PASS: the existing staging admin credential signed in to Django Admin.")
+          class Fields(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.fields = {}
+                  self.links = set()
+
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == "input" and "name" in a:
+                      self.fields[a["name"]] = a
+                  if tag == "a" and "href" in a:
+                      self.links.add(a["href"])
+
+          def page(browser, url):
+              with browser.open(url, timeout=15) as response:
+                  return urllib.parse.urlsplit(response.geturl()).path, response.read(1_500_000).decode()
+
+          def fields(raw):
+              parser = Fields()
+              parser.feed(raw)
+              return parser
+
+          def verify_session(browser, username, password):
+              form = read_form(browser, origin + path)
+              with post(browser, origin, path, {
+                  "username": username, "password": password,
+                  "csrfmiddlewaretoken": form.csrf, "next": "/admin/",
+              }, origin + path) as response:
+                  assert urllib.parse.urlsplit(response.geturl()).path == "/admin/", "Django Admin login was not accepted"
+                  assert b"/admin/logout/" in response.read(512_000)
+              final, _ = page(browser, origin + "/admin/automated-tasks/")
+              assert final == "/admin/automated-tasks/", "Superuser-only page did not open"
+
+          def write_form(browser, target, data):
+              with post(browser, origin, target, data, origin + target) as response:
+                  return urllib.parse.urlsplit(response.geturl()).path
+
+          def exact_user_paths(raw):
+              return sorted(link for link in fields(raw).links if re.fullmatch(r"/admin/auth/user/[0-9]+/change/", link))
+          
+          def perform():
+              password = os.environ.pop("STAGING_NEW_PASSWORD", "")
+              if len(password) < 14 or password.isalnum() and (password.isalpha() or password.isdigit()):
+                  raise SystemExit("BLOCKED: the staging secret is missing or did not pass the password strength check.")
+              email = os.environ.pop("STAGING_ADMIN_EMAIL", "").strip().casefold()
+              if not email:
+                  with urllib.request.build_opener(AdminRedirect(origin)).open(origin + "/api/v1/settings/", timeout=12) as result:
+                      site = json.load(result)
+                  candidates = [v.strip().casefold() for k, v in site.items() if "email" in k.lower() and isinstance(v, str)]
+                  email = next((v for v in candidates if hashlib.sha256(v.encode()).hexdigest() == "dff017c2f812483ad01fbb1988d70e420ffd574b53b88c51a1c97d6a4f314d8d"), "")
+              assert hashlib.sha256(email.encode()).hexdigest() == "dff017c2f812483ad01fbb1988d70e420ffd574b53b88c51a1c97d6a4f314d8d", "No matching staging admin email source"
+              print("PASS: new credential is available and the intended address matched.")
+
+              proc = subprocess.run(
+                  ["aws", "ssm", "get-parameter", "--name", "/amaris/aws-staging/admin/personnel-django-login", "--with-decryption",
+                   "--query", "Parameter", "--output", "json"],
+                  capture_output=True, text=True, check=False, timeout=30)
+              assert proc.returncode == 0, "Could not obtain existing staging operator session"
+              parameter = json.loads(proc.stdout)
+              assert parameter["Type"] == "SecureString"
+              credential = json.loads(parameter["Value"])
+              assert credential["username"] == "amaris-staging-personnel-admin"
+              verify_session(browser, credential["username"], credential["password"])
+              del proc, parameter, credential
+              
+              users = "/admin/auth/user/"
+              search = users + "?" + urllib.parse.urlencode({"q": email})
+              final, raw = page(browser, origin + search)
+              assert final == users and "result_list" in raw or final == users and "changelist-search" in raw, "User administration is unavailable"
+              matches = exact_user_paths(raw)
+              if matches:
+                  print("BLOCKED: an account already matches this email; existing credentials and roles were left unchanged.")
+                  raise SystemExit(2)
+              add = users + "add/"
+              final, raw = page(browser, origin + add)
+              a = fields(raw).fields
+              required = {"csrfmiddlewaretoken", "username", "password1", "password2"}
+              assert final == add and required.issubset(a), "Unexpected Django user creation form"
+              payload = {"username": email, "password1": password, "password2": password,
+                         "csrfmiddlewaretoken": a["csrfmiddlewaretoken"]["value"], "_continue": "1"}
+              if "email" in a:
+                  payload["email"] = email
+              if "usable_password" in a:
+                  payload["usable_password"] = "true"
+              print("PASS: no matching record and the expected staging user form is available.")
+              target = write_form(browser, add, payload)
+              assert re.fullmatch(r"/admin/auth/user/[0-9]+/change/", target), "Creation did not confirm a new user; inspect before retrying"
+              final, raw = page(browser, origin + target)
+              a = fields(raw).fields
+              assert final == target and a["username"].get("value") == email, "New user identity did not match"
+              assert not any("checked" in a[k] for k in ("is_staff", "is_superuser")), "Unexpected privileges before setup"
+              data = {k:a[k].get("value","") for k in ("csrfmiddlewaretoken","username","first_name","last_name",
+                        "last_login_0","last_login_1","date_joined_0","date_joined_1") if k in a}
+              assert all(k in data for k in ("csrfmiddlewaretoken", "date_joined_0", "date_joined_1")), "Unsupported user change form"
+              data.update(email=email, is_active="on", is_staff="on", is_superuser="on", _continue="1")
+              assert write_form(browser, target, data) == target, "Permission save response did not match"
+              _, raw = page(browser, origin + target)
+              a = fields(raw).fields
+              assert a["email"].get("value", "").casefold() == email
+              assert all("checked" in a[k] for k in ("is_active", "is_staff", "is_superuser")), "Expected role flags were not saved"
+              print("PASS: staging Django saved the intended active superuser.")
+              
+              fresh_cookies = http.cookiejar.CookieJar()
+              fresh = urllib.request.build_opener(AdminRedirect(origin), urllib.request.HTTPCookieProcessor(fresh_cookies))
+              verify_session(fresh, email, password)
+              csrf = next(c.value for c in fresh_cookies if c.name == "csrftoken")
+              with post(fresh, origin, "/admin/logout/", {"csrfmiddlewaretoken": csrf}, origin + "/admin/") as response:
+                  assert response.status == 200
+              final, _ = page(fresh, origin + "/admin/")
+              assert final == "/admin/login/"
+              print("PASS: the new staging superuser signed in, opened Automated tasks, and signed out.")
 
           try:
-              with browser.open(origin + "/admin/automated-tasks/", timeout=15) as response:
-                  assert response.status == 200
-                  assert urllib.parse.urlsplit(response.geturl()).path == "/admin/automated-tasks/"
-              print("PASS: the account opened the superuser-only Automated tasks page.")
-          finally:
-              csrf = next(cookie.value for cookie in cookies if cookie.name == "csrftoken")
-              with post(browser, origin, "/admin/logout/", {"csrfmiddlewaretoken": csrf}, origin + "/admin/") as response:
-                  assert response.status == 200
-              with browser.open(origin + "/admin/", timeout=15) as response:
-                  assert urllib.parse.urlsplit(response.geturl()).path == "/admin/login/"
-              print("PASS: sign-out invalidated the test session.")
+              perform()
+          except AssertionError as e:
+              raise SystemExit(str(e) or "Validation failed; verify the current account state before retrying.") from None
+          except (KeyError, ValueError, OSError, StopIteration):
+              raise SystemExit("Staging request or form changed; verify the current account state before retrying.") from None
           PY
