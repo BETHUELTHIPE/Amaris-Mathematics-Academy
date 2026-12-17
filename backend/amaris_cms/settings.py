@@ -304,6 +304,29 @@ if ACADEMY_MEDIA_BUCKET:
         },
     }
 
+# Route only new Dashboard Library documents to AWS. Keep the alias configured
+# for existing AWS objects even if the write flag is turned off.
+AMARIS_TUTOR_LIBRARY_AWS_WRITES = env_bool("AMARIS_TUTOR_LIBRARY_AWS_WRITES", False)
+_tutor_library_bucket = os.getenv("AMARIS_TUTOR_LIBRARY_S3_BUCKET", "").strip()
+_tutor_library_region = os.getenv("AMARIS_TUTOR_LIBRARY_S3_REGION", "eu-north-1").strip()
+if AMARIS_TUTOR_LIBRARY_AWS_WRITES and not _tutor_library_bucket:
+    raise RuntimeError("Tutor Library AWS writes require a private AWS S3 bucket.")
+if _tutor_library_bucket:
+    STORAGES["tutor_library_aws"] = {
+        "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+        "OPTIONS": {
+            "bucket_name": _tutor_library_bucket,
+            "region_name": _tutor_library_region,
+            "endpoint_url": f"https://s3.{_tutor_library_region}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            "querystring_expire": 300,
+            "file_overwrite": True,
+        },
+    }
+
 # Homework is an independent private AWS bucket. Never reuse Supabase endpoint
 # or credentials for the AWS primary. The ECS task role supplies AWS credentials.
 HOMEWORK_S3_BUCKET = os.getenv("AMARIS_HOMEWORK_S3_BUCKET", "").strip()

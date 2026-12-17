@@ -1,0 +1,39 @@
+"""Route Dashboard Library documents without changing existing CMS storage."""
+
+from django.core.files.storage import Storage, default_storage, storages
+from django.core.files.storage.handler import InvalidStorageError
+from django.utils.deconstruct import deconstructible
+
+AWS_LIBRARY_PREFIX = "tutor-library/v1/"
+
+
+@deconstructible
+class RoutedLibraryStorage(Storage):
+    def backend_for(self, name):
+        if not name.startswith(AWS_LIBRARY_PREFIX):
+            return default_storage
+        try:
+            return storages["tutor_library_aws"]
+        except InvalidStorageError as exc:
+            raise OSError("Private AWS Tutor Library storage is not configured.") from exc
+
+    def _open(self, name, mode="rb"):
+        return self.backend_for(name).open(name, mode)
+
+    def _save(self, name, content):
+        return self.backend_for(name).save(name, content)
+
+    def exists(self, name):
+        return self.backend_for(name).exists(name)
+
+    def size(self, name):
+        return self.backend_for(name).size(name)
+
+    def delete(self, name):
+        return self.backend_for(name).delete(name)
+
+    def url(self, name, **kwargs):
+        storage = self.backend_for(name)
+        if not getattr(storage, "querystring_auth", False):
+            raise NotImplementedError("Use the authenticated Library download view.")
+        return storage.url(name, **kwargs)
