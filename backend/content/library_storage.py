@@ -20,8 +20,10 @@ class RoutedLibraryStorage(Storage):
     def _open(self, name, mode="rb"):
         return self.backend_for(name).open(name, mode)
 
-    def _save(self, name, content):
-        return self.backend_for(name).save(name, content)
+    def save(self, name, content, max_length=None):
+        # Delegate validation and uniqueness to the real storage. AWS keys are
+        # randomized by upload_to and need no preflight HEAD/ListBucket check.
+        return self.backend_for(name).save(name, content, max_length=max_length)
 
     def exists(self, name):
         return self.backend_for(name).exists(name)

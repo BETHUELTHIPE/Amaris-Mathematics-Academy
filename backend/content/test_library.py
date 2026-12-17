@@ -7,6 +7,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from botocore.exceptions import ClientError
+from django.conf import settings
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
@@ -348,8 +349,6 @@ class LibraryTests(TestCase):
             "BACKEND": "django.core.files.storage.FileSystemStorage",
             "OPTIONS": {"location": aws_dir.name},
         }
-        from django.conf import settings
-
         with override_settings(STORAGES={**settings.STORAGES, "tutor_library_aws": aws}):
             with override_settings(AMARIS_TUTOR_LIBRARY_AWS_WRITES=True):
                 doc = self.create(file=self.file("aws.pdf", b"%PDF-1.7\nNew AWS bytes\n%%EOF"), is_published="false")
@@ -363,9 +362,8 @@ class LibraryTests(TestCase):
             owner = self.request("get", route)
             self.assertEqual(b"".join(owner.streaming_content), b"%PDF-1.7\nNew AWS bytes\n%%EOF")
             route = reverse("student-library-download", args=[legacy.pk])
-            self.assertIn(b"Synthetic worksheet", b"".join(
-                self.request("get", route, email="student@example.test").streaming_content
-            ))
+            response = self.request("get", route, email="student@example.test")
+            self.assertIn(b"Synthetic worksheet", b"".join(response.streaming_content))
 
     @override_settings(AMARIS_TUTOR_LIBRARY_AWS_WRITES=True)
     def test_aws_write_failure_does_not_fall_back_to_default_cms(self):
