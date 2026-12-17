@@ -30,7 +30,17 @@ s3.head_bucket(Bucket=BUCKET, ExpectedBucketOwner=ACCOUNT)
 args = {"Bucket": BUCKET, "ExpectedBucketOwner": ACCOUNT}
 assert all(s3.get_public_access_block(**args)["PublicAccessBlockConfiguration"].values())
 assert s3.get_bucket_versioning(**args)["Status"] == "Enabled"
-assert s3.get_bucket_encryption(**args)["ServerSideEncryptionConfiguration"]["Rules"][0]["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] == "AES256"
+encryption, = s3.get_bucket_encryption(**args)["ServerSideEncryptionConfiguration"]["Rules"]
+sse = encryption["ApplyServerSideEncryptionByDefault"]
+algorithm = sse["SSEAlgorithm"]
+assert algorithm in ("AES256", "aws:kms")
+params = {"ServerSideEncryption": algorithm}
+upload_headers = ["-H", "x-amz-server-side-encryption: " + algorithm]
+kms_key = sse.get("KMSMasterKeyID")
+if algorithm == "aws:kms" and kms_key:
+    params["SSEKMSKeyId"] = kms_key
+    upload_headers.extend(["-H", "x-amz-server-side-encryption-aws-kms-key-id: " + kms_key])
+print("AUDIT_BACKUP_BUCKET_ENCRYPTION_SELECTED", algorithm)
 assert s3.get_bucket_ownership_controls(**args)["OwnershipControls"]["Rules"] == [{"ObjectOwnership":"BucketOwnerEnforced"}]
 try:
     assert not s3.get_bucket_policy_status(**args)["PolicyStatus"]["IsPublic"]
@@ -40,7 +50,7 @@ except ClientError as e:
 key = f"application/backup-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}.dump"
 # Short-lived, object-specific write-only URL; never print it. No DB password leaves the live task.
 url = s3.generate_presigned_url("put_object", Params={"Bucket": BUCKET, "Key": key,
-    "ServerSideEncryption": "AES256", "IfNoneMatch": "*"}, ExpiresIn=420, HttpMethod="PUT")
+    "IfNoneMatch": "*", **params}, ExpiresIn=420, HttpMethod="PUT")
 tasks = ecs.list_tasks(cluster=CLUSTER, serviceName=SERVICE, desiredStatus="RUNNING")["taskArns"]
 assert len(tasks) == 2
 task = ecs.describe_tasks(cluster=CLUSTER, tasks=[tasks[0]])["tasks"][0]
@@ -84,7 +94,7 @@ test -s "$work/app.dump"
 if ! docker exec -i "$backend" pg_restore --list < "$work/app.dump" > "$work/list" 2>"$work/restore.err"; then echo 'BLOCKED: archive catalogue could not be read'; exit 1; fi
 grep -Eq 'TABLE DATA .*(content_studentrecord|auth_user)' "$work/list" || { echo 'BLOCKED: expected application tables are missing'; exit 1; }
 digest=$(sha256sum "$work/app.dump" | cut -d ' ' -f1)
-status=$(curl --fail --silent --show-error --max-time 120 -X PUT -H 'x-amz-server-side-encryption: AES256' -H 'If-None-Match: *' --upload-file "$work/app.dump" """ + shlex.quote(url) + """ -o "$work/upload-response" -w '%{http_code}' 2>"$work/upload.err") || { echo 'BLOCKED: private encrypted backup upload failed'; exit 1; }
+status=$(curl --fail --silent --show-error --max-time 120 -X PUT """ + shlex.join(upload_headers) + """ -H 'If-None-Match: *' --upload-file "$work/app.dump" """ + shlex.quote(url) + """ -o "$work/upload-response" -w '%{http_code}' 2>"$work/upload.err") || { echo 'BLOCKED: private encrypted backup upload failed'; exit 1; }
 [[ "$status" == 200 ]] || { echo "BLOCKED: S3 PUT returned HTTP $status"; exit 1; }
 printf 'PASS: staging dump uploaded; bytes=%s sha256=%s\n' "$(wc -c < "$work/app.dump")" "$digest"
 """
@@ -113,6 +123,8 @@ else:
     ssm.cancel_command(CommandId=command)
     raise SystemExit("BLOCKED: backup command timeout")
 head = s3.head_object(**args, Key=key)
-assert head["ServerSideEncryption"] == "AES256" and head["ContentLength"] == int(match.group(1)) and head.get("VersionId")
+assert head["ServerSideEncryption"] == algorithm and head["ContentLength"] == int(match.group(1)) and head.get("VersionId")
+if kms_key and kms_key.startswith("arn:"):
+    assert head.get("SSEKMSKeyId") == kms_key
 print("AUDIT_VERSIONED_STAGING_BACKUP", key, head["LastModified"].isoformat(), head["ContentLength"], match.group(2))
 print("AUDIT_BACKUP_CATALOGUE_OK: full restore not run; no database archive or credentials entered the runner")

@@ -2,7 +2,7 @@ name: Create a private Stockholm staging database recovery point
 on:
   push:
     branches: [qa/stockholm-audit-db-recovery-20261217]
-    paths: [.github/workflows/stockholm-audit-db-recovery.yml]
+    paths: [.github/workflows/stockholm-audit-db-recovery.yml, deploy/audit-staging/recovery-point.py]
 permissions:
   contents: read
   id-token: write
