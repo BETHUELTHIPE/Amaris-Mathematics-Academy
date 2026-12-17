@@ -1,4 +1,4 @@
-name: Read private storage destinations from Stockholm Django
+name: Verify multipart browser storage configuration on Stockholm staging
 on:
   push:
     branches: [qa/stockholm-workflow-storage-runtime-20261217]
@@ -95,5 +95,11 @@ jobs:
                     "all_public_blocks="+str(len(flags)==4 and all(flags.values())),
                     "policy_public="+str((policy or {}).get("PolicyStatus",{}).get("IsPublic","no-policy-or-unreadable")),
                     "encrypted="+str(bool((enc or {}).get("ServerSideEncryptionConfiguration",{}).get("Rules"))))
+              if name == "ACADEMY_MEDIA_BUCKET":
+                  cors = aws("s3api","get-bucket-cors",*args)
+                  for site in ("https://51.20.206.175","https://16.171.164.5"):
+                      rules = [rule for rule in (cors or {}).get("CORSRules",[]) if ("*" in rule.get("AllowedOrigins",[]) or site in rule.get("AllowedOrigins",[])) and "PUT" in rule.get("AllowedMethods",[])]
+                      print("UPLOAD_RUNTIME_MULTIPART_CORS",site,"put="+str(bool(rules)),
+                            "etag_exposed="+str(any("etag" in [v.lower() for v in rule.get("ExposeHeaders",[])] for rule in rules)))
           print("UPLOAD_RUNTIME_STORAGE_INVENTORY_DONE")
           PY
