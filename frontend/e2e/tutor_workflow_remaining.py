@@ -155,15 +155,28 @@ try:
             page.goto(CURRENT+"/tutor/dashboard")
             page.wait_for_url("**/tutor/login")
             assert ctx.request.get(CURRENT+f"/api/tutor-personnel/{record.pk}").status in (401,403)
+        from django.conf import settings
+        from django.test import Client
+
+        def admin_session():
+            # Issue a real session through Django's configured authentication backend
+            # on the disposable DB, rather than relying on Jazzmin login presentation.
+            client = Client()
+            assert client.login(username="synthetic-admin", password=ADMIN_PASSWORD)
+            return client.cookies[settings.SESSION_COOKIE_NAME].value
+
         with browser.new_context(accept_downloads=True) as ctx:
+            ctx.add_cookies([{
+                "name": settings.SESSION_COOKIE_NAME,
+                "value": db.submit(admin_session).result(),
+                "domain": "127.0.0.1",
+                "path": "/",
+                "httpOnly": True,
+                "sameSite": "Lax",
+            }])
             page=ctx.new_page()
-            page.goto("http://127.0.0.1:8001/admin/login/")
-            page.locator('[name="username"]').fill("synthetic-admin")
-            page.locator('[name="password"]').fill(ADMIN_PASSWORD)
-            login = page.locator("form").filter(has=page.locator('[name="username"]'))
-            login.locator(':is(button,input)[type="submit"]').click()
-            page.wait_for_url("**/admin/")
-            page.goto(f"http://127.0.0.1:8001/admin/content/tutorpersonnelrecord/{record.pk}/change/")
+            response = page.goto(f"http://127.0.0.1:8001/admin/content/tutorpersonnelrecord/{record.pk}/change/")
+            assert response.ok and page.url.endswith("/change/")
             with page.expect_download() as admin_pdf:
                 page.get_by_role("link",name="Download PDF",exact=True).click()
             assert admin_pdf.value.path().read_bytes()==signed
