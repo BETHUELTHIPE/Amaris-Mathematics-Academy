@@ -1,0 +1,25 @@
+name: Verify Node CSP parity for private student routes
+on:
+  push:
+    branches: [qa/student-ecs-csp-parity-20261217]
+    paths: [.github/workflows/student-ecs-csp-parity.yml, frontend/nitro.config.ts, frontend/e2e/ecs-student-response-policy.mjs]
+permissions: {contents: read}
+jobs:
+  browser_policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build the ECS application and exercise HTTP responses without external services
+        working-directory: frontend
+        run: |
+          npm ci --include=dev --no-audit --no-fund
+          npm run typecheck
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+          node e2e/ecs-student-response-policy.mjs
