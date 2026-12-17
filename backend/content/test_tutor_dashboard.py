@@ -91,6 +91,7 @@ class TutorSelfServiceTests(TestCase):
         self.assertEqual(own.status_code, 200)
         self.assertEqual(own.data["tutor"]["cell"], "+27820000001")
         self.assertIn("no-store", own["Cache-Control"])
+        self.assertIn("Authorization", own["Vary"])
         # A different verified tutor must not see the phone, even when the
         # test token has the same subject identifier.
         other = self.request("get", route, email=self.other_tutor.email)
