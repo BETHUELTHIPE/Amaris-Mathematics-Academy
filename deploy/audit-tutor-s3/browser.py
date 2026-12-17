@@ -289,14 +289,24 @@ def acceptance(email,password,ready):
     with sync_playwright() as runtime:
         browser=runtime.chromium.launch()
         origin=None
-        for o in ORIGINS:
+        safe=[]
+        for index,o in enumerate(ORIGINS):
             try:
                 with build_opener(NoRedirect()).open(o+"/tutor/login",timeout=8) as v:
-                    if v.status==200 and v.geturl()==o+"/tutor/login":
-                        origin=o
-                        break
-            except OSError:
-                pass
+                    assert v.status==200 and v.geturl()==o+"/tutor/login"
+                safe.append(o)
+                req=Request(o+"/api/tutor-videos",method="POST",data=b"",headers={"Origin":o,"Content-Type":"text/plain"})
+                try:
+                    with build_opener(NoRedirect()).open(req,timeout=8) as reply:
+                        answer=reply.status
+                except HTTPError as e:
+                    answer=e.code
+                print("TUTOR_S3_PUBLIC_ORIGIN_GUARD",index,answer)
+                if answer==415 and origin is None:
+                    origin=o
+            except (OSError,AssertionError):
+                continue
+        origin=origin or next(iter(safe),None)
         assert origin
         context,page=sign_in(browser,origin,email,password)
         try:
