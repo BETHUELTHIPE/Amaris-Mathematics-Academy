@@ -1,0 +1,45 @@
+name: Read-only Stockholm student response policy audit
+on:
+  push:
+    branches: [qa/student-staging-cache-audit-20261217]
+    paths: [.github/workflows/student-staging-cache-audit.yml]
+permissions: {}
+jobs:
+  headers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Verify live response headers and check for development preview markers
+        run: |
+          python3 -u - <<'PY'
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+          from urllib.error import HTTPError
+          from concurrent.futures import ThreadPoolExecutor
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          protected=("/dashboard","/dashboard/account","/dashboard/library","/documents/invoice",
+                     "/book-online-live-class","/request-a-video","/api/auth-state",
+                     "/api/v1/student/courses/","/api/v1/student/orders/","/api/v1/student/library/")
+          pages=("/",)+protected
+          hosts=("https://51.20.206.175","https://16.171.164.5")
+          def probe(pair):
+              origin,path=pair
+              try:
+                  result=build_opener(NoRedirect()).open(Request(origin+path,headers={"User-Agent":"Amaris-staging-readonly-headers"}),timeout=12)
+              except HTTPError as e:
+                  result=e
+              except OSError:
+                  return origin,path,"transport_unavailable","","","",False
+              with result:
+                  headers=result.headers
+                  body=result.read(1000000).lower() if path=="/" else b""
+                  policy=headers.get("content-security-policy","")
+                  return (origin,path,result.status,headers.get("cache-control","").lower(),headers.get("vary",""),
+                          ("frame-ancestors 'none'" in policy, "object-src 'none'" in policy),b"codex-preview" in body)
+          with ThreadPoolExecutor(max_workers=3) as pool:
+              results=list(pool.map(probe,[(host,p) for host in hosts for p in pages]))
+          for origin,path,status,cache,vary,csp,marker in results:
+              print("STUDENT_STAGING_SECURITY_HEADER",origin,path,status,"cache="+repr(cache),
+                    "vary-cookie="+str("cookie" in vary.lower()),"csp="+str(csp),"preview_marker="+str(marker))
+          PY
