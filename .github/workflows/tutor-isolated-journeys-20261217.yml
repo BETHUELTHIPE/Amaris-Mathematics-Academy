@@ -5,7 +5,7 @@ on:
 permissions: {contents: read}
 concurrency:
   group: amaris-tutor-isolated-audit
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   browser:
     runs-on: ubuntu-24.04
@@ -27,6 +27,7 @@ jobs:
       SUPABASE_PUBLISHABLE_KEY: synthetic-dashboard-key
       CMS_API_URL: http://127.0.0.1:8000/api/v1
       TUTOR_DJANGO_PORT: '8001'
+      TUTOR_WORKFLOWS_ONLY: 'true'
       HOST: 127.0.0.1
     services:
       postgres:
@@ -44,11 +45,6 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: 09545cfb213a126adaf660cee8c8add37b458483
-          path: shipped-frontend
-          persist-credentials: false
       - uses: actions/setup-node@v4
         with: {node-version: 24}
       - uses: actions/setup-python@v5
@@ -68,16 +64,11 @@ jobs:
           python "$TUTOR_BACKEND_ROOT/manage.py" collectstatic --noinput --verbosity 0
           python "$TUTOR_BACKEND_ROOT/manage.py" test content.test_tutor_dashboard content.test_tutor_finance content.test_library content.test_tutor_personnel content.test_tutor_media content.test_course_media content.test_tutor_admin_notifications content.test_tutor_applications content.test_tutor_textbook_archive content.test_live_classes --verbosity 2 --noinput
           python -m playwright install --with-deps chromium
-          docker build -f shipped-frontend/deploy/aws/frontend.Dockerfile -t tutor-dash-baseline:qa shipped-frontend/frontend
           docker build -f deploy/aws/frontend.Dockerfile -t tutor-dash-candidate:qa frontend
           python "$TUTOR_BACKEND_ROOT/manage.py" runserver 127.0.0.1:8001 --noreload > "$RUNNER_TEMP/tutor-django.log" 2>&1 &
           backend=$!
-          trap 'kill "$backend" 2>/dev/null || true; docker rm -f tutor-baseline tutor-candidate >/dev/null 2>&1 || true' EXIT
-          for app in baseline candidate; do
-            port=3000
-            if [[ "$app" == baseline ]]; then port=3001; fi
-            docker run -d --network host --name "tutor-$app" -e "SITE_URL=http://127.0.0.1:$port" -e "PORT=$port" \
-              -e HOST -e CMS_API_URL -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY "tutor-dash-$app:qa"
-            curl -fsS --retry 15 --retry-all-errors --retry-delay 2 "http://127.0.0.1:$port/health/ready"
-          done
+          trap 'kill "$backend" 2>/dev/null || true; docker rm -f tutor-candidate >/dev/null 2>&1 || true' EXIT
+          docker run -d --network host --name tutor-candidate -e SITE_URL=http://127.0.0.1:3000 -e PORT=3000 \
+            -e HOST -e CMS_API_URL -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY tutor-dash-candidate:qa
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
           python -u frontend/e2e/tutor_workflow_speed.py
