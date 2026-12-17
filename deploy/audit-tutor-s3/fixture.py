@@ -1,0 +1,87 @@
+import hashlib
+import json
+import re
+from uuid import UUID
+import boto3
+
+inherit_staging_gunicorn()
+import django
+django.setup()
+from django.conf import settings
+from content.models import VideoAsset
+from content.library_models import LibraryResource
+from content.services.course_media import s3_client
+from botocore.exceptions import ClientError
+from django.db import transaction
+
+def checked_bucket(bucket, client):
+    assert re.fullmatch(r"[a-z0-9-]{3,63}",bucket)
+    assert "stag" in bucket or "eu-north-1" in bucket
+    account = "110156539003"
+    # This request cannot reach a bucket in another account.
+    client.head_bucket(Bucket=bucket,ExpectedBucketOwner=account)
+    return bucket
+
+def has_object(client,bucket,key):
+    try:
+        return client.head_object(Bucket=bucket,Key=key,ExpectedBucketOwner="110156539003")
+    except ClientError as e:
+        if str(e.response.get("Error",{}).get("Code")) in {"404","NoSuchKey","NotFound"}:
+            return None
+        raise
+
+tag=PAYLOAD["tag"]
+assert re.fullmatch(r"Tutor S3 QA [0-9a-f]{20}",tag)
+action=PAYLOAD["action"]
+if action=="preflight":
+    raw=getattr(settings,"ACADEMY_MEDIA_BUCKET","") or ""
+    video=checked_bucket(raw,s3_client()) if raw else ""
+    engine=LibraryResource._meta.get_field("file").storage
+    lib=""
+    if engine.__class__.__module__.startswith("storages.backends.s3") and getattr(engine,"bucket_name",""):
+        lib=checked_bucket(engine.bucket_name,engine.connection.meta.client)
+    print("AUDIT_JSON "+json.dumps({"video_bucket":video,"library_bucket":lib}))
+else:
+    assert PAYLOAD["kind"]=="video"
+    state=PAYLOAD["state"]
+    bucket=state["bucket"]
+    assert bucket==settings.ACADEMY_MEDIA_BUCKET
+    client=s3_client()
+    key=state.get("key","")
+    assert not key or re.fullmatch(r"academy-media/videos/[a-f0-9]{32}\.mp4",key)
+    # The browser intercept hears the exact signed target emitted by this same
+    # account in this attempt. It never accepts an operator-provided object key.
+    sid=state.get("id")
+    if sid:
+        assert str(UUID(sid))==sid
+    query=VideoAsset.objects.filter(pk=sid,title=tag+" video",provider="s3",aws_media_key=key,is_live=False) if sid and key else VideoAsset.objects.none()
+    if action=="verify":
+        row=query.get()
+        assert row.submitted_by_id is not None and row.submitted_by.groups.filter(name="Tutors").exists()
+        obj=client.get_object(Bucket=bucket,Key=key,ExpectedBucketOwner="110156539003")
+        assert int(obj["ContentLength"])==state["length"] and obj["ContentType"]=="video/mp4" and obj["ServerSideEncryption"] in ("AES256","aws:kms")
+        with obj["Body"] as stream:
+            data=stream.read(state["length"]+1)
+        assert len(data)==state["length"] and hashlib.sha256(data).hexdigest()==state["digest"]
+        print("AUDIT_JSON "+json.dumps({"verified":True}))
+    elif action=="cleanup":
+        if key:
+            head=has_object(client,bucket,key)
+            if head:
+                assert head["ContentLength"]==state["length"]
+                obj=client.get_object(Bucket=bucket,Key=key,ExpectedBucketOwner="110156539003")
+                with obj["Body"] as stream:
+                    data=stream.read(state["length"]+1)
+                assert hashlib.sha256(data).hexdigest()==state["digest"]
+                args={"Bucket":bucket,"Key":key,"ExpectedBucketOwner":"110156539003"}
+                if head.get("VersionId"):
+                    args["VersionId"]=head["VersionId"]
+                client.delete_object(**args)
+                assert has_object(client,bucket,key) is None
+        with transaction.atomic():
+            if sid and VideoAsset.objects.filter(pk=sid).exists():
+                assert query.count()==1
+                query.delete()
+        print("AUDIT_JSON "+json.dumps({"clean":True}))
+    else:
+        raise RuntimeError("Unknown staging fixture action")
