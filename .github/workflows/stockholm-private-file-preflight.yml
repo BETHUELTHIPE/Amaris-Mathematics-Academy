@@ -1,7 +1,7 @@
-name: Check Stockholm dashboard file storage access
+name: Identify scope of Stockholm S3 role denials
 on:
   push:
-    branches: [qa/stockholm-private-file-policy-check-20261217]
+    branches: [qa/stockholm-private-file-policy-detail-20261217]
     paths: [.github/workflows/stockholm-private-file-preflight.yml]
 permissions:
   contents: read
@@ -99,5 +99,15 @@ jobs:
                                  "--context-entries","ContextKeyName=aws:SecureTransport,ContextKeyValues=true,ContextKeyType=boolean",
                                  "ContextKeyName=s3:x-amz-server-side-encryption,ContextKeyValues=AES256,ContextKeyType=string")
                       print(label,prefix,actor,{x["EvalActionName"]:(x["EvalDecision"],x.get("MissingContextValues",[])) for x in (result or {}).get("EvaluationResults",[])} or "IAM simulation unavailable")
+                      for e in (result or {}).get("EvaluationResults",[]):
+                          if e["EvalDecision"]=="explicitDeny":
+                              matched=[(m.get("SourcePolicyType"),m.get("SourcePolicyId","").rsplit("/",1)[-1]) for m in e.get("MatchedStatements",[])]
+                              assert all(re.fullmatch(r"[A-Za-z0-9_+=,.@:-]{1,160}",n) for _,n in matched)
+                              print("DENY_SOURCE",label,prefix,actor,e["EvalActionName"],matched)
+          for actor,role in roles.items():
+              name=role.rsplit("/",1)[-1]
+              detail=aws("iam","get-role","--role-name",name)
+              if detail:
+                  print("ROLE_HAS_BOUNDARY",actor,bool(detail.get("Role",{}).get("PermissionsBoundary")))
           print("Read-only preflight complete; policy simulation is not a live permission test.")
           PY
