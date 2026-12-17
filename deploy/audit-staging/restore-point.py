@@ -124,7 +124,25 @@ echo "AUDIT_RESTORE_EXTENSION pg_trgm $schema"
 awk -v schema="$schema" '!(/ SCHEMA - public( |$)/ || (schema=="extensions" && / SCHEMA - extensions( |$)/))' "$work/toc" > "$work/toc.filtered"
 docker cp "$work/toc.filtered" "$name":/tmp/audit-toc
 docker exec "$name" chmod 0644 /tmp/audit-toc
-if ! timeout 100 docker exec -i --user postgres "$name" pg_restore --use-list=/tmp/audit-toc --exit-on-error --single-transaction --no-owner --no-privileges -d recovery_check < "$work/app.dump" >"$work/restore.out" 2>"$work/restore.err"; then
+restored=0
+for missing in {1..8}; do
+    if timeout 55 docker exec -i --user postgres "$name" pg_restore --use-list=/tmp/audit-toc --exit-on-error --single-transaction --no-owner --no-privileges -d recovery_check < "$work/app.dump" >"$work/restore.out" 2>"$work/restore.err"; then
+        restored=1
+        break
+    fi
+    role="$(python3 - "$work/restore.err" <<'ISOLATED_ROLE_IDENTIFIER'
+import re,sys
+from pathlib import Path
+msg = Path(sys.argv[1]).read_text(errors="replace")
+m = re.search(r'ERROR:\\s+role "([A-Za-z_][A-Za-z_0-9]{0,62})" does not exist', msg)
+if m:
+    print(m.group(1))
+ISOLATED_ROLE_IDENTIFIER
+)"
+    [[ "$role" =~ ^[A-Za-z_][A-Za-z_0-9]{0,62}$ ]] || break
+    docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c "CREATE ROLE \\"$role\\" NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB;" >/dev/null 2>"$work/role.err"
+done
+if [[ "$restored" != 1 ]]; then
     python3 - "$work/restore.err" <<'SAFE_RESTORE_DIAGNOSTIC'
 import sys
 from pathlib import Path
