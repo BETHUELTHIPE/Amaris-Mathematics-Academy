@@ -1,0 +1,101 @@
+diff --git a/content/test_tutor_dashboard.py b/content/test_tutor_dashboard.py
+--- a/content/test_tutor_dashboard.py
++++ b/content/test_tutor_dashboard.py
+@@ -13,7 +13,7 @@
+ from rest_framework.test import APIClient
+ 
+ from content.authentication import SupabaseStudentAuthentication
+-from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
++from content.models import LiveClassBooking, StudentRecord, TutorApplication, TutorAvailabilitySlot
+ 
+ 
+ class TutorSelfServiceTests(TestCase):
+@@ -80,6 +80,25 @@ def test_requires_verified_supabase_account_and_explicit_tutors_group(self):
+         self.assertEqual(allowed.data["tutor"]["email"], self.tutor.email)
+         self.assertEqual(StudentRecord.objects.count(), 0)
+ 
++    def test_phone_comes_only_from_the_verified_tutor_application(self):
++        route = reverse("tutor-dashboard")
++        self.assertEqual(self.request("get", route).data["tutor"]["cell"], "")
++        application = TutorApplication.objects.create(
++            supabase_user_id=self.payload()["id"], email=self.tutor.email,
++            full_name="Tutor A", phone="+27820000001",
++        )
++        own = self.request("get", route)
++        self.assertEqual(own.status_code, 200)
++        self.assertEqual(own.data["tutor"]["cell"], "+27820000001")
++        self.assertIn("no-store", own["Cache-Control"])
++        # A different verified tutor must not see the phone, even when the
++        # test token has the same subject identifier.
++        other = self.request("get", route, email=self.other_tutor.email)
++        self.assertEqual(other.data["tutor"]["cell"], "")
++        application.supabase_user_id = uuid.uuid4()
++        application.save(update_fields=["supabase_user_id"])
++        self.assertEqual(self.request("get", route).data["tutor"]["cell"], "")
++
+     def test_ambiguous_approved_email_is_denied(self):
+         duplicate = get_user_model().objects.create_user(username="duplicate", email=self.tutor.email)
+         duplicate.groups.add(self.group)
+diff --git a/content/tutor_views.py b/content/tutor_views.py
+--- a/content/tutor_views.py
++++ b/content/tutor_views.py
+@@ -7,6 +7,7 @@
+ from __future__ import annotations
+ 
+ from datetime import timedelta
++from uuid import UUID
+ 
+ from django.contrib.auth import get_user_model
+ from django.core.exceptions import ValidationError as DjangoValidationError
+@@ -21,7 +22,7 @@
+ from rest_framework.views import APIView
+ 
+ from .authentication import SupabaseStudentAuthentication
+-from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorAvailabilitySlot
++from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorApplication, TutorAvailabilitySlot
+ from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
+ 
+ TUTOR_GROUP = "Tutors"
+@@ -60,7 +61,11 @@ def authenticate(self, request):
+         )
+         if len(users) != 1:
+             raise AuthenticationFailed("Tutor access has not been approved for this account.")
+-        return users[0], {"provider": "supabase", "role": "tutor"}
++        try:
++            subject_id = UUID(str(payload["id"]))
++        except (TypeError, ValueError):
++            subject_id = None
++        return users[0], {"provider": "supabase", "role": "tutor", "subject_id": subject_id}
+ 
+     def authenticate_header(self, request):
+         return "Bearer"
+@@ -154,9 +159,21 @@ class TutorBookingResponseSerializer(serializers.Serializer):
+     zoom_joined_at = serializers.DateTimeField(allow_null=True)
+ 
+ 
++def tutor_contact_cell(request):
++    """Only reuse the signed-in tutor's own previously supplied contact number."""
++    subject_id = (request.auth or {}).get("subject_id")
++    if not subject_id:
++        return ""
++    return (
++        TutorApplication.objects.filter(supabase_user_id=subject_id, email__iexact=request.user.email)
++        .values_list("phone", flat=True).first() or ""
++    )
++
++
+ class TutorIdentitySerializer(serializers.Serializer):
+     name = serializers.CharField()
+     email = serializers.EmailField()
++    cell = serializers.CharField(allow_blank=True)
+ 
+ 
+ class TutorSummarySerializer(serializers.Serializer):
+@@ -462,6 +479,7 @@ def get(self, request):
+                 "tutor": {
+                     "name": request.user.get_full_name().strip() or request.user.username,
+                     "email": request.user.email,
++                    "cell": tutor_contact_cell(request),
+                 },
+                 "rate_per_hour": f"{LIVE_CLASS_PRICE:.2f}",
+                 "max_hours": LIVE_CLASS_MAX_HOURS,
