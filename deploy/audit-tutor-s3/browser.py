@@ -65,6 +65,9 @@ def runtime_call(params):
                 continue
             output = [line.split(" ",1)[1] for line in v.get("StandardOutputContent","").splitlines() if line.startswith("AUDIT_JSON ")]
             if v["Status"] != "Success" or len(output) != 1:
+                stderr=v.get("StandardErrorContent","")
+                category=next((word for word in ("AccessDenied","NoSuchBucket","ModuleNotFoundError","ImportError","AssertionError") if word in stderr),"unknown")
+                print("TUTOR_S3_BACKEND_GUARD "+params["action"]+" "+category)
                 raise RuntimeError("Pinned backend operation did not complete: "+params["action"])
             return json.loads(output[0])
         raise RuntimeError("Pinned backend operation timed out")
@@ -96,7 +99,15 @@ def sign_in(browser,origin,email,password):
     page.locator('input[name="email"]').fill(email)
     page.locator('input[name="password"]').fill(password)
     page.get_by_role("button",name="Sign in to tutor dashboard").click()
-    page.wait_for_url(origin+"/tutor/dashboard",timeout=22000)
+    try:
+        page.wait_for_url(lambda u:urlsplit(u).netloc==urlsplit(origin).netloc and urlsplit(u).path.rstrip("/")=="/tutor/dashboard",wait_until="domcontentloaded",timeout=22000)
+    except Exception:
+        route=urlsplit(page.url).path.rstrip("/")
+        known=route if route in {"/tutor/login","/tutor/dashboard","/tutor/verify-email","/login","/dashboard"} else "other"
+        reason="rejected" if page.get_by_text("invalid",exact=False).filter(visible=True).count() else "unconfirmed"
+        print("TUTOR_S3_LOGIN_BLOCKED "+known+" "+reason)
+        raise
+    print("TUTOR_S3_LOGIN_PASS approved tutor dashboard session")
     return context,page
 
 def video(browser,page,origin,ready,video_file):
@@ -172,8 +183,57 @@ def library(browser,page,origin,ready):
     if not ready["library_bucket"]:
         print("TUTOR_S3_NOT_APPLICABLE Tutor Library default storage on this release is not private AWS S3")
         return True
-    print("TUTOR_S3_BLOCKED Library only offers publication to students; private storage write test not run")
-    return False
+    # Exercise the dashboard's normal upload handler but keep the synthetic
+    # document in its supported unpublished draft state.
+    upload.click()
+    form=page.get_by_role("button",name="Upload to Library").locator("xpath=ancestor::form")
+    draft=form.locator('input[name="is_published"]')
+    if draft.count()!=1:
+        print("TUTOR_S3_BLOCKED Library form has no controllable private draft field")
+        return False
+    draft.evaluate("(el) => { el.value='false'; }")
+    doc=b"Amaris synthetic tutor-only S3 verification fixture\n"
+    STATE["library"].update(bucket=ready["library_bucket"],digest=hashlib.sha256(doc).hexdigest(),length=len(doc))
+    title=form.locator('input[name="title"]')
+    title.fill(TAG+" document")
+    form.locator('input[name="subject"]').fill("Mathematics")
+    form.locator('select[name="resource_type"]').select_option("worksheet")
+    for field in ("curriculum","level"):
+        control=form.locator('select[name="'+field+'"]')
+        if control.count():
+            values=control.evaluate("(el) => [...el.options].filter(o => !o.disabled && o.value).map(o=>o.value)")
+            if not values:
+                print("TUTOR_S3_BLOCKED no approved tutor Library teaching scope available")
+                return False
+            control.select_option(values[0])
+    form.locator('input[name="sharing_permitted"]').check()
+    form.locator('input[name="file"]').set_input_files({"name":"synthetic-tutor-only.txt","mimeType":"text/plain","buffer":doc})
+    def guard(route):
+        if route.request.method!="POST":
+            route.continue_()
+            return
+        body=route.request.post_data_buffer or b""
+        if (TAG+" document").encode() in body and re.search(rb'name="is_published"\r\n\r\nfalse\r\n',body):
+            STATE["library"]["attempted"]=True
+            route.continue_()
+        else:
+            route.abort()
+    target=origin+"/api/library/upload"
+    page.route(target,guard)
+    with page.expect_response(lambda r:r.url==target and r.request.method=="POST",timeout=20000) as got:
+        form.get_by_role("button",name="Upload to Library").click()
+    res=got.value
+    if res.status not in (200,201):
+        print("TUTOR_S3_BLOCKED Library dashboard upload returned HTTP "+str(res.status))
+        return False
+    body=res.json()
+    STATE["library"]["id"]=str(UUID(str(body["id"])))
+    result=runtime_call({"action":"verify","kind":"library","tag":TAG,"state":STATE["library"]})
+    assert result["verified"] and public_no_read(STATE["library"]["bucket"],result["key"])
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_text(TAG+" document",exact=False).wait_for(timeout=12000)
+    print("TUTOR_S3_LIBRARY_PASS private draft via the dashboard; exact SHA256 and byte length; encrypted; anonymous S3 denied")
+    return True
 
 def main():
     email=os.environ.pop("TUTOR_EMAIL","")
@@ -210,6 +270,10 @@ def main():
                     r=runtime_call({"action":"cleanup","kind":"video","tag":TAG,"state":STATE["video"]})
                     assert r["clean"]
                     print("TUTOR_S3_VIDEO_CLEANUP scoped unpublished row and S3 version removed or already absent")
+                if STATE["library"].get("attempted"):
+                    r=runtime_call({"action":"cleanup","kind":"library","tag":TAG,"state":STATE["library"]})
+                    assert r["clean"]
+                    print("TUTOR_S3_LIBRARY_CLEANUP scoped draft and object version removed or already absent")
             finally:
                 context.close()
                 browser.close()

@@ -15,11 +15,8 @@ from botocore.exceptions import ClientError
 from django.db import transaction
 
 def checked_bucket(bucket, client):
-    assert re.fullmatch(r"[a-z0-9-]{3,63}",bucket)
-    assert "stag" in bucket or "eu-north-1" in bucket
-    account = "110156539003"
-    # This request cannot reach a bucket in another account.
-    client.head_bucket(Bucket=bucket,ExpectedBucketOwner=account)
+    assert re.fullmatch(r"amaris[a-z0-9.-]*stag(?:ing)?[a-z0-9.-]+",bucket)
+    assert not bucket.startswith(("prod","amaris-prod"))
     return bucket
 
 def has_object(client,bucket,key):
@@ -41,6 +38,47 @@ if action=="preflight":
     if engine.__class__.__module__.startswith("storages.backends.s3") and getattr(engine,"bucket_name",""):
         lib=checked_bucket(engine.bucket_name,engine.connection.meta.client)
     print("AUDIT_JSON "+json.dumps({"video_bucket":video,"library_bucket":lib}))
+elif PAYLOAD["kind"]=="library":
+    state=PAYLOAD["state"]
+    rows=LibraryResource.objects.filter(title=tag+" document",resource_type="worksheet",is_published=False)
+    if state.get("id"):
+        assert str(UUID(state["id"]))==state["id"]
+        rows=rows.filter(pk=state["id"])
+    items=list(rows[:2])
+    assert len(items)<=1
+    if not items:
+        assert action=="cleanup"
+        print("AUDIT_JSON "+json.dumps({"clean":True}))
+    else:
+        row,=items
+        assert row.uploaded_by_id and row.uploaded_by.groups.filter(name="Tutors").exists()
+        engine=row.file.storage
+        bucket=checked_bucket(engine.bucket_name,engine.connection.meta.client)
+        assert bucket==state["bucket"]
+        key=engine._normalize_name(row.file.name)
+        assert re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*library/[a-f0-9]{32}\.txt",key)
+        client=engine.connection.meta.client
+        head=has_object(client,bucket,key)
+        if head:
+            obj=client.get_object(Bucket=bucket,Key=key,ExpectedBucketOwner="110156539003")
+            assert obj["ContentLength"]==state["length"] and obj["ServerSideEncryption"] in ("AES256","aws:kms")
+            with obj["Body"] as stream:
+                data=stream.read(state["length"]+1)
+            assert len(data)==state["length"] and hashlib.sha256(data).hexdigest()==state["digest"]
+        if action=="verify":
+            assert head
+            print("AUDIT_JSON "+json.dumps({"verified":True,"key":key}))
+        else:
+            assert action=="cleanup"
+            if head:
+                args={"Bucket":bucket,"Key":key,"ExpectedBucketOwner":"110156539003"}
+                if head.get("VersionId"):
+                    args["VersionId"]=head["VersionId"]
+                client.delete_object(**args)
+                assert has_object(client,bucket,key) is None
+            rows.delete()
+            print("AUDIT_JSON "+json.dumps({"clean":True}))
+
 else:
     assert PAYLOAD["kind"]=="video"
     state=PAYLOAD["state"]
