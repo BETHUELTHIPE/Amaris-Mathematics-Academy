@@ -28,6 +28,9 @@ jobs:
       CMS_API_URL: http://127.0.0.1:8000/api/v1
       EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
       PAYFAST_MODE: sandbox
+      PAYFAST_LIVE_CLASS_RETURN_URL: https://127.0.0.1:3443/book-online-live-class/confirmation
+      PAYFAST_LIVE_CLASS_CANCEL_URL: https://127.0.0.1:3443/book-online-live-class
+      PAYFAST_NOTIFY_URL: https://127.0.0.1:3443/api/v1/payments/payfast/notify/
       HOST: 127.0.0.1
       PYTHONPATH: ${{ github.workspace }}/deploy/homework-browser-browser:${{ github.workspace }}/backend
       DJANGO_SETTINGS_MODULE: homework_browser_settings
