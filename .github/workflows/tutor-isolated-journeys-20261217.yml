@@ -1,0 +1,83 @@
+name: Tutor workflow and performance audit (synthetic only)
+on:
+  push:
+    branches: [qa/tutor-isolated-journeys-20261217]
+permissions: {contents: read}
+concurrency:
+  group: amaris-tutor-isolated-audit
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_tutor_speed_e2e
+      DJANGO_DEBUG: 'true'
+      DATABASE_SSL_REQUIRED: 'false'
+      DJANGO_SECRET_KEY: tutor-isolated-qa-only
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: synthetic-dashboard-key
+      CMS_API_URL: http://127.0.0.1:8000/api/v1
+      TUTOR_DJANGO_PORT: '8001'
+      HOST: 127.0.0.1
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_tutor_speed_e2e
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_tutor_speed_e2e" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 09545cfb213a126adaf660cee8c8add37b458483
+          path: shipped-frontend
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - name: Verify frontend types and affected route contracts
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          node --test tests/tutor-portal-contract.test.mjs tests/dashboard-streaming-performance.test.mjs tests/private-dashboard-pagination.test.mjs
+      - name: Run packaged tutor frontend workflows against the exact candidate backend source
+        run: |
+          set -euo pipefail
+          export TUTOR_BACKEND_ROOT="$PWD/backend"
+          python -m pip install --quiet -r "$TUTOR_BACKEND_ROOT/requirements-dev.txt" 'playwright==1.60.0'
+          python "$TUTOR_BACKEND_ROOT/manage.py" migrate --noinput
+          python "$TUTOR_BACKEND_ROOT/manage.py" collectstatic --noinput --verbosity 0
+          python "$TUTOR_BACKEND_ROOT/manage.py" test content.test_tutor_dashboard content.test_tutor_finance content.test_library content.test_tutor_personnel content.test_tutor_media content.test_course_media content.test_tutor_admin_notifications content.test_tutor_applications content.test_tutor_textbook_archive content.test_live_classes --verbosity 2 --noinput
+          python -m playwright install --with-deps chromium
+          docker build -f shipped-frontend/deploy/aws/frontend.Dockerfile -t tutor-dash-baseline:qa shipped-frontend/frontend
+          docker build -f deploy/aws/frontend.Dockerfile -t tutor-dash-candidate:qa frontend
+          python "$TUTOR_BACKEND_ROOT/manage.py" runserver 127.0.0.1:8001 --noreload > "$RUNNER_TEMP/tutor-django.log" 2>&1 &
+          backend=$!
+          trap 'kill "$backend" 2>/dev/null || true; docker rm -f tutor-baseline tutor-candidate >/dev/null 2>&1 || true' EXIT
+          for app in baseline candidate; do
+            port=3000
+            if [[ "$app" == baseline ]]; then port=3001; fi
+            docker run -d --network host --name "tutor-$app" -e "SITE_URL=http://127.0.0.1:$port" -e "PORT=$port" \
+              -e HOST -e CMS_API_URL -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY "tutor-dash-$app:qa"
+            curl -fsS --retry 15 --retry-all-errors --retry-delay 2 "http://127.0.0.1:$port/health/ready"
+          done
+          python -u frontend/e2e/tutor_workflow_speed.py
