@@ -26,6 +26,7 @@ DELAY = float(os.environ.get("TUTOR_FIXTURE_API_DELAY", "0.5"))
 NAME = "Tutor Performance Fixture"
 VIDEO = "Private tutor video fixture"
 CONTRACT = "Private practice employment agreement"
+CELL = "+27820000001"
 BACKEND = int(os.environ.get("TUTOR_DJANGO_PORT", "8001"))
 
 
@@ -101,6 +102,9 @@ def workflows(browser, owner, run_db):
         result = page.goto(CURRENT + "/tutor/dashboard")
         assert result and "no-store" in result.headers.get("cache-control", "")
         expect(page.get_by_role("heading", name=f"Welcome, {NAME}.")).to_be_visible()
+        contacts = page.locator('dl[aria-label="Your private contact details"]')
+        expect(contacts.get_by_text(owner.email, exact=True)).to_be_visible()
+        expect(contacts.get_by_text(CELL, exact=True)).to_be_visible()
         page.get_by_role("link", name="Performance", exact=True).click()
         expect(page.get_by_role("heading", name="Student performance")).to_be_visible()
         page.get_by_role("link", name="Earnings", exact=True).click()
@@ -156,6 +160,9 @@ def workflows(browser, owner, run_db):
         expect(page.get_by_role("listitem").filter(has_text=VIDEO)).to_contain_text("Awaiting review")
     with signed_context(browser, CURRENT, 320, 720, who="other") as ctx:
         page = ctx.new_page()
+        page.goto(CURRENT + "/tutor/dashboard")
+        expect(page.get_by_role("heading", name="Tutor access requires approval")).to_be_visible()
+        assert CELL not in page.content() and owner.email not in page.content()
         page.goto(CURRENT + "/tutor/dashboard/videos")
         expect(page.get_by_role("alert").filter(has_text="Tutor access requires academy approval")).to_be_visible()
         assert VIDEO not in page.content()
@@ -167,6 +174,7 @@ def workflows(browser, owner, run_db):
         for route in ("", "/videos", "/library", "/personnel"):
             page.goto(CURRENT + "/tutor/dashboard" + route)
             page.wait_for_url("**/tutor/login")
+            assert CELL not in page.content() and owner.email not in page.content()
     print("PASS: timetable publish/edit/pause, tabs and earnings, Library upload/hide, personnel leave and video ownership, including revoked/anonymous denial.")
 
 
@@ -183,12 +191,14 @@ def main():
     django.setup()
     from django.contrib.auth import get_user_model
     from django.contrib.auth.models import Group
-    from content.models import TutorTeachingScope, VideoAsset
+    from content.models import TutorApplication, TutorTeachingScope, VideoAsset
     from content.tutor_personnel_models import TutorPersonnelRecord
     owner = get_user_model().objects.create_user(username="tutor-performance-fixture", email="owner@example.test",
                                                  first_name="Tutor Performance", last_name="Fixture")
     owner.groups.add(Group.objects.create(name="Tutors"))
     TutorTeachingScope.objects.create(tutor=owner, curriculum="caps", level="Grade 12")
+    TutorApplication.objects.create(supabase_user_id=SESSIONS["owner"]["user"]["id"],
+                                    email=owner.email, full_name=NAME, phone=CELL)
     VideoAsset.objects.create(title=VIDEO, provider="s3", aws_media_key="private/test-fixture.mp4", submitted_by=owner)
     TutorPersonnelRecord.objects.create(tutor=owner, kind="contract", body=CONTRACT)
     servers = [ThreadingHTTPServer(("127.0.0.1", AUTH_PORT), FixtureServer),
