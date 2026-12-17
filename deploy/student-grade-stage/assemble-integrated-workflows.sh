@@ -80,6 +80,15 @@ search_start=t.index("    def test_search_type_filter_and_bounded_pagination(")
 search_end=t.find("\n    def ",search_start+1)
 assert search_end>search_start
 search_fixture=t[search_start:search_end]
+# In this retained staging fixture the pagination rows were previously Grade 10
+# while the reader and the initial book are Grade 12. The scope regression
+# is tested separately; pagination must use rows the reader can see.
+mismatch='                level="Grade 10",'
+if mismatch in search_fixture:
+    assert search_fixture.count(mismatch)==1
+    search_fixture=search_fixture.replace(mismatch,'                level="Grade 12",')
+t=t[:search_start]+search_fixture+t[search_end:]
+search_end=search_start+len(search_fixture)
 if 'curriculum="caps"' not in search_fixture:
     anchor='        url = reverse("student-library")\n'
     assert search_fixture.count(anchor)==1, "Pagination fixture page lookup moved"
