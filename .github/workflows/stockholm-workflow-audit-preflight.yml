@@ -1,0 +1,90 @@
+name: Read Stockholm student and tutor audit release baseline
+on:
+  push:
+    branches: [qa/stockholm-workflow-audit-preflight-20261217]
+    paths: [.github/workflows/stockholm-workflow-audit-preflight.yml]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 8
+    env:
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_PAGER: ''
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify live revisions and read-only rollback inventory
+        env:
+          AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+        run: |
+          python3 -u - <<'PY'
+          import json, re, subprocess
+
+          def aws(*args):
+              p = subprocess.run(["aws", *args, "--region", "eu-north-1", "--output", "json"],
+                                 capture_output=True, text=True, timeout=25)
+              if p.returncode:
+                  return None
+              return json.loads(p.stdout)
+
+          assert aws("sts", "get-caller-identity")["Account"] == "110156539003"
+          cluster = "amaris-ecs-staging"
+          names = ["amaris-web-staging-stateless", "amaris-staging-singleton-jobs", "amaris-staging-school-upload-worker"]
+          services = aws("ecs", "describe-services", "--cluster", cluster, "--services", *names)
+          assert services and len(services["services"]) == len(names)
+          known = {}
+          for svc in services["services"]:
+              name = svc["serviceName"]
+              assert name in names
+              print("AUDIT_SERVICE", name, svc["taskDefinition"].split("/")[-1], svc["runningCount"], svc["desiredCount"], svc["pendingCount"])
+              listing = aws("ecs", "list-tasks", "--cluster", cluster, "--service-name", name)["taskArns"]
+              if not listing:
+                  continue
+              for task in aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *listing)["tasks"]:
+                  print("AUDIT_TASK", name, task["taskDefinitionArn"].split("/")[-1], task["lastStatus"], task.get("healthStatus","UNKNOWN"))
+                  for container in task.get("containers", []):
+                      ref = container.get("image", "")
+                      digest = container.get("imageDigest", "")
+                      name_of_image = container["name"]
+                      m = re.fullmatch(r"110156539003\.dkr\.ecr\.eu-north-1\.amazonaws\.com/([a-z0-9._/-]+)(?::[^@]+)?(?:@sha256:[0-9a-f]+)?", ref)
+                      if not m or not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+                          print("AUDIT_ROLLBACK_IMAGE_UNVERIFIED", name, name_of_image)
+                          continue
+                      key = (m.group(1), digest)
+                      if key not in known:
+                          final = aws("ecr", "batch-get-image", "--repository-name", key[0], "--image-ids", "imageDigest=" + key[1])
+                          known[key] = bool(final and any(x["imageId"].get("imageDigest") == digest for x in final.get("images", [])))
+                      print("AUDIT_ROLLBACK_MANIFEST", name, name_of_image, digest, "FOUND" if known[key] else "MISSING_OR_UNREADABLE")
+
+          bucket = "amaris-staging-db-recovery-110156539003-eu-north-1"
+          inventory = aws("s3api", "list-objects-v2", "--bucket", bucket, "--prefix", "application/",
+                          "--expected-bucket-owner", "110156539003")
+          recent = sorted((x for x in (inventory or {}).get("Contents", []) if x["Size"] > 0),
+                          key=lambda x:x["LastModified"], reverse=True)
+          if not recent:
+              print("AUDIT_BACKUP_NOT_VERIFIED")
+          else:
+              head = aws("s3api", "head-object", "--bucket", bucket, "--key", recent[0]["Key"],
+                         "--expected-bucket-owner", "110156539003")
+              print("AUDIT_LATEST_BACKUP_METADATA", recent[0]["LastModified"],
+                    "ENCRYPTED" if (head or {}).get("ServerSideEncryption") else "ENCRYPTION_UNVERIFIED",
+                    "VERSIONED" if (head or {}).get("VersionId") not in (None, "null") else "VERSION_UNVERIFIED")
+          PY
