@@ -130,12 +130,35 @@ jobs:
           docker cp "$restic_container:/out/restic" "$scratch/restic"
           docker rm "$restic_container" >/dev/null
           test -x "$scratch/restic"
+          # Alpine upstream's signed ARM64 mirror is lagging behind the already
+          # patched stable-tree recipes. Fetch those immutable packaging commits.
+          aports="$scratch/builder/aports"
+          git init -q "$aports"
+          git -C "$aports" remote add origin https://github.com/alpinelinux/aports.git
+          git -C "$aports" config remote.origin.promisor true
+          git -C "$aports" config remote.origin.partialclonefilter blob:none
+          git -C "$aports" config extensions.partialClone origin
+          busybox_src=6886ccb041fe43c9cf0f1a76ad3d9a1f2a24785c
+          sqlite_src=89bcb58d7a77890bb005e6d62cb20731fa2c0c02
+          git -C "$aports" fetch --no-tags --depth=1 --filter=blob:none origin "$busybox_src" "$sqlite_src"
+          git -C "$aports" sparse-checkout set main/busybox main/sqlite
+          git -C "$aports" checkout --detach "$busybox_src"
+          git -C "$aports" checkout "$sqlite_src" -- main/sqlite
+          grep -Fx 'pkgrel=35' "$aports/main/busybox/APKBUILD"
+          grep -Fx 'pkgrel=1' "$aports/main/sqlite/APKBUILD"
+          rm -rf "$aports/.git"
+          docker build --build-arg EXACT_AMARIS_BASE="$image" \
+            -f "$GITHUB_WORKSPACE/deploy/student-grade-stage/alpine-signed-fixes.Dockerfile" \
+            -t amaris-grade:alpine-signed-fixes "$scratch/builder"
+          printf 'ALPINE_APORTS_BUSYBOX=%s\nALPINE_APORTS_SQLITE=%s\n' "$busybox_src" "$sqlite_src"
           runtime_user="$(docker image inspect --format '{{.Config.User}}' "$image")"
           [[ "$runtime_user" =~ ^[a-zA-Z0-9_:-]+$ ]]
           cat > "$scratch/Dockerfile" <<EOF
+          FROM amaris-grade:alpine-signed-fixes AS signed-fixes
           FROM $image
           USER root
           RUN grep -Eq '^3\\.23\\.' /etc/alpine-release && apk upgrade --no-cache alpine-keys apk-tools && sed -i 's@/alpine/v3\\.23/@/alpine/v3.24/@g' /etc/apk/repositories && grep -Fq /v3.24/ /etc/apk/repositories && apk upgrade --no-cache --available && grep -Eq '^3\\.24\\.' /etc/alpine-release && apk info -v busybox ssl_client sqlite-libs
+          RUN --mount=type=bind,from=signed-fixes,source=/out,target=/signed-fixes,ro cd /signed-fixes && sha256sum -c SHA256SUMS && cp ./*.rsa.pub /etc/apk/keys/ && apk verify ./*.apk && apk add --no-cache --upgrade ./*.apk && for key in ./*.rsa.pub; do rm "/etc/apk/keys/\${key##*/}"; done && apk info -v busybox busybox-binsh ssl_client sqlite-libs
           USER $runtime_user
           COPY --chown=amaris:amaris content/ /app/content/
           COPY --chown=amaris:amaris amaris_cms/ /app/amaris_cms/
