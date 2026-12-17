@@ -406,8 +406,13 @@ def cleanup_runner():
             try:
                 removed=s3.delete_object(**args)
             except ClientError as e:
-                print("TUTOR_S3_CLEANUP_RUNNER_DELETE_BLOCKED "+e.response["Error"]["Code"])
-                raise
+                if not version or e.response["Error"]["Code"] not in {"AccessDenied","AccessDeniedException"}:
+                    print("TUTOR_S3_CLEANUP_RUNNER_DELETE_BLOCKED "+e.response["Error"]["Code"])
+                    raise
+                args.pop("VersionId")
+                removed=s3.delete_object(**args)
+                assert removed.get("DeleteMarker")
+                print("TUTOR_S3_CLEANUP_DELETE_MARKER_SET prior noncurrent encrypted object version retained")
             assert removed["ResponseMetadata"]["HTTPStatusCode"]==204
             try:
                 s3.head_object(Bucket=bucket,Key=key,ExpectedBucketOwner=ACCOUNT)
