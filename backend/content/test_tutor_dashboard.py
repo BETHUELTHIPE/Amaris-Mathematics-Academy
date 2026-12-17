@@ -162,6 +162,11 @@ class TutorSelfServiceTests(TestCase):
         self.assertEqual(refused.status_code, 400)
         booking.status = LiveClassBooking.Status.CONFIRMED
         booking.save(update_fields=["status"])
+        unverified = self.request("get", reverse("tutor-dashboard")).data["bookings"][0]
+        self.assertFalse(unverified["student_email"])
+        self.assertFalse(unverified["zoom_join_url"])
+        booking.gateway_verified_at = timezone.now()
+        booking.save(update_fields=["gateway_verified_at"])
         confirmed = self.request("get", reverse("tutor-dashboard")).data
         self.assertEqual(confirmed["bookings"][0]["student_email"], student.email)
         self.assertEqual(confirmed["bookings"][0]["student_name"], "Private Student")

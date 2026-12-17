@@ -1,0 +1,72 @@
+name: Tutor attendance, settled earnings and signed PDF E2E
+on:
+  push:
+    branches: [qa/tutor-workflow-acceptance-20261217]
+permissions: {contents: read}
+concurrency:
+  group: amaris-tutor-remaining-workflows-audit
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_tutor_remaining
+      DJANGO_DEBUG: 'true'
+      DATABASE_SSL_REQUIRED: 'false'
+      DJANGO_SECRET_KEY: tutor-isolated-qa-only
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: synthetic-dashboard-key
+      CMS_API_URL: http://127.0.0.1:8000/api/v1
+      TUTOR_DJANGO_PORT: '8001'
+      TUTOR_WORKFLOWS_ONLY: 'true'
+      HOST: 127.0.0.1
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_tutor_remaining
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_tutor_remaining" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - name: Verify tutor backend regressions with disposable PostgreSQL and in-memory email
+        run: |
+          set -euo pipefail
+          python -m pip install -q -r backend/requirements-dev.txt 'playwright==1.62.0'
+          python backend/manage.py makemigrations --check --dry-run
+          python backend/manage.py test content.test_tutor_dashboard content.test_tutor_finance content.test_tutor_personnel content.test_tutor_admin_notifications content.test_tutor_applications content.test_live_classes --noinput
+      - name: Browser journeys against packaged frontend and isolated Django
+        run: |
+          set -euo pipefail
+          python -m playwright install --with-deps chromium
+          docker build -f deploy/aws/frontend.Dockerfile -t tutor-remaining:qa frontend
+          python backend/manage.py migrate --noinput --verbosity 0
+          python backend/manage.py collectstatic --noinput --verbosity 0
+          python backend/manage.py runserver 127.0.0.1:8001 --noreload > "$RUNNER_TEMP/tutor-django-remaining.log" 2>&1 &
+          backend=$!
+          trap 'kill "$backend" 2>/dev/null || true; docker rm -f tutor-remaining >/dev/null 2>&1 || true' EXIT
+          docker run -d --network host --name tutor-remaining -e SITE_URL=http://127.0.0.1:3000 -e PORT=3000 \
+            -e HOST -e CMS_API_URL -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY tutor-remaining:qa
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+          curl -sS --retry 10 --retry-all-errors --retry-delay 1 -o /dev/null http://127.0.0.1:8001/api/v1/
+          python -u frontend/e2e/tutor_workflow_remaining.py

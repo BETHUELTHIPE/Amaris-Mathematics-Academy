@@ -294,3 +294,35 @@ class ProductionTutorFinanceTests(TestCase):
         self.assertEqual(TutorPayout.objects.get().state, TutorPayout.State.AWAITING_PROVIDER)
         self.assertEqual(email_tutor_payout_receipt.run(), 0)
         self.assertEqual(len(mail.outbox), 0)
+
+    def test_only_verified_private_payouts_are_paginated(self):
+        self.checkout()
+        book = TutorEarning.objects.get()
+        now = timezone.now()
+        TutorPayout.objects.create(earning=book, state=TutorPayout.State.PAID, confirmed_at=now)
+        for i in range(10):
+            earning = TutorEarning.objects.create(
+                tutor=self.tutor, contract=self.contract, service=self.contract.service,
+                source_reference=f"synthetic-ledger-{i}", service_label="Synthetic service",
+                gross=Decimal("250.00"), tutor_percent=Decimal("60.00"), tutor_amount=Decimal("150.00"),
+                academy_amount=Decimal("100.00"), payment_verified_at=now,
+            )
+            TutorPayout.objects.create(
+                earning=earning, state=TutorPayout.State.PAID if i < 9 else TutorPayout.State.PROCESSING,
+                provider_reference=f"SYNTHETIC-TRANSFER-{i}", confirmed_at=now + timedelta(minutes=i),
+            )
+        client = APIClient()
+        client.force_authenticate(user=self.tutor)
+        first = client.get("/api/v1/tutor/earnings/", secure=True).data
+        self.assertEqual(first["paid_out"], Decimal("1350.00"))
+        self.assertEqual(first["outstanding"], Decimal("300.00"))
+        self.assertEqual(first["payment_history"]["total_pages"], 2)
+        self.assertEqual(len(first["payment_history"]["payments"]), 8)
+        one = first["payment_history"]["payments"][0]
+        self.assertEqual(set(one), {"reference", "amount", "service", "settled_at"})
+        self.assertEqual(one["reference"], "SYNTHETIC-TRANSFER-8")
+        second = client.get("/api/v1/tutor/earnings/?payments_page=2", secure=True).data["payment_history"]
+        self.assertEqual(second["payments"][0]["reference"], "SYNTHETIC-TRANSFER-0")
+        another = get_user_model().objects.create_user(username="empty-other-tutor")
+        client.force_authenticate(user=another)
+        self.assertEqual(client.get("/api/v1/tutor/earnings/?payments_page=😀", secure=True).data["payment_history"]["payments"], [])

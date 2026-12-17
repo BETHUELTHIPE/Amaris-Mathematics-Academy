@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.core.paginator import Paginator
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -297,6 +298,19 @@ class TutorEarningsCategorySerializer(serializers.Serializer):
     earned = serializers.DecimalField(max_digits=12, decimal_places=2)
 
 
+class ConfirmedTutorPaymentSerializer(serializers.Serializer):
+    reference = serializers.CharField()
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    service = serializers.CharField()
+    settled_at = serializers.DateTimeField()
+
+
+class ConfirmedTutorPaymentHistorySerializer(serializers.Serializer):
+    payments = ConfirmedTutorPaymentSerializer(many=True)
+    page = serializers.IntegerField()
+    total_pages = serializers.IntegerField()
+
+
 class TutorEarningsResponseSerializer(serializers.Serializer):
     currency = serializers.CharField()
     categories = serializers.DictField(child=TutorEarningsCategorySerializer())
@@ -307,6 +321,7 @@ class TutorEarningsResponseSerializer(serializers.Serializer):
     classes_attended = serializers.IntegerField()
     bank_account_mask = serializers.CharField()
     recipient_verified = serializers.BooleanField()
+    payment_history = ConfirmedTutorPaymentHistorySerializer()
 
 
 class TutorEarningsView(TutorOnlyAPIView):
@@ -320,11 +335,25 @@ class TutorEarningsView(TutorOnlyAPIView):
 
     @extend_schema(responses={200: TutorEarningsResponseSerializer})
     def get(self, request):
-        from content.services.tutor_finance import tutor_dashboard_stats
+        from content.services.tutor_finance import confirmed_tutor_payouts, tutor_dashboard_stats
         from content.tutor_finance_models import TutorPaymentProfile
 
         stats = tutor_dashboard_stats(request.user)
         profile = TutorPaymentProfile.objects.filter(tutor=request.user).first()
+        ledger = confirmed_tutor_payouts(request.user).select_related("earning").order_by("-confirmed_at", "-pk")
+        pages = Paginator(ledger, 8)
+        selection = request.query_params.get("payments_page", "1")
+        number = int(selection) if selection.isascii() and selection.isdecimal() and len(selection) <= 6 else 1
+        page = pages.page(max(1, min(number, pages.num_pages)))
+        payments = ConfirmedTutorPaymentSerializer([
+            {
+                "reference": item.provider_reference,
+                "amount": item.earning.tutor_amount,
+                "service": item.earning.get_service_display(),
+                "settled_at": item.confirmed_at,
+            }
+            for item in page
+        ], many=True).data
         return Response(
             {
                 "currency": "ZAR",
@@ -338,6 +367,7 @@ class TutorEarningsView(TutorOnlyAPIView):
                     ("****" + profile.account_last_four) if profile and profile.account_last_four else ""
                 ),
                 "recipient_verified": bool(profile and profile.is_active and profile.recipient_verified_at),
+                "payment_history": {"payments": payments, "page": page.number, "total_pages": pages.num_pages},
             }
         )
 
@@ -428,11 +458,11 @@ class TutorDashboardView(TutorOnlyAPIView):
         items = []
         for booking in bookings:
             # Unverified payments never disclose student contact details or Zoom links.
-            paid = booking.status in (
+            paid = bool(booking.gateway_verified_at and booking.status in (
                 LiveClassBooking.Status.CONFIRMED,
                 LiveClassBooking.Status.COMPLETED,
-            )
-            academic_editable = bool(paid and booking.gateway_verified_at and booking.slot.ends_at <= now)
+            ))
+            academic_editable = bool(paid and booking.slot.ends_at <= now)
             academic_record = getattr(booking, "academic_record", None) if academic_editable else None
             items.append(
                 {

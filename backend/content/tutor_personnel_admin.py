@@ -1,6 +1,15 @@
+from io import BytesIO
+
 from django import forms
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
+from django.http import FileResponse, HttpResponse, HttpResponseNotAllowed
+from django.shortcuts import get_object_or_404
+from django.urls import path, reverse
+from django.utils.html import format_html
 from django.utils import timezone
+
+from .services.tutor_personnel import digest
 from .tutor_personnel_models import TutorPersonnelRecord as Record
 
 
@@ -24,7 +33,7 @@ class ContractIssueForm(forms.ModelForm):
 
 @admin.register(Record)
 class TutorPersonnelAdmin(admin.ModelAdmin):
-    list_display = ("id", "tutor", "kind", "status", "submitted_at", "primary_at", "backup_at", "emailed_at")
+    list_display = ("id", "tutor", "kind", "status", "submitted_at", "primary_at", "backup_at", "emailed_at", "download_pdf_link")
     list_filter = ("kind", "status")
     actions = ("approve_requests", "decline_requests")
 
@@ -46,10 +55,36 @@ class TutorPersonnelAdmin(admin.ModelAdmin):
     def get_fields(self, request, obj=None):
         if obj is None:
             return ("tutor", "body")
-        return ("id", "tutor", "kind", "status", "body", "start_date", "end_date", "signed_name", "tutor_email", "issued_by", "created_at", "submitted_at", "reviewed_by", "reviewed_at", "primary_at", "backup_at", "emailed_at", "attempts", "retry_at")
+        return ("id", "tutor", "kind", "status", "body", "start_date", "end_date", "signed_name", "tutor_email", "issued_by", "created_at", "submitted_at", "reviewed_by", "reviewed_at", "primary_at", "backup_at", "emailed_at", "attempts", "retry_at", "download_pdf_link")
 
     def get_readonly_fields(self, request, obj=None):
         return self.get_fields(request, obj) if obj else ()
+
+    @admin.display(description="Signed PDF")
+    def download_pdf_link(self, obj):
+        if not obj.submitted_at or not obj.sha256:
+            return "Not submitted"
+        url = reverse("admin:content_tutorpersonnelrecord_pdf", args=(obj.pk,))
+        return format_html('<a href="{}">Download PDF</a>', url)
+
+    def get_urls(self):
+        return [
+            path("<uuid:object_id>/signed-pdf/", self.admin_site.admin_view(self.download_pdf), name="content_tutorpersonnelrecord_pdf"),
+        ] + super().get_urls()
+
+    def download_pdf(self, request, object_id):
+        if not self.has_module_permission(request):
+            raise PermissionDenied
+        if request.method != "GET":
+            return HttpResponseNotAllowed(["GET"])
+        row = get_object_or_404(Record.objects.only("id", "pdf", "sha256", "submitted_at"), pk=object_id, submitted_at__isnull=False)
+        data = bytes(row.pdf or b"")
+        if not data.startswith(b"%PDF-") or digest(data) != row.sha256:
+            return HttpResponse("The document could not be verified.", status=503, content_type="text/plain")
+        response = FileResponse(BytesIO(data), as_attachment=True, filename=f"{row}.pdf", content_type="application/pdf")
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
 
     def get_form(self, request, obj=None, **kwargs):
         if obj is None:

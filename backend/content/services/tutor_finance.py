@@ -194,6 +194,15 @@ def refresh_eligible_earnings():
     return ready
 
 
+def confirmed_tutor_payouts(tutor):
+    """Records marked settled by the trusted payout path, restricted to the tutor."""
+    return TutorPayout.objects.filter(
+        earning__tutor=tutor,
+        state=TutorPayout.State.PAID,
+        confirmed_at__isnull=False,
+    ).exclude(provider_reference="").exclude(earning__state=TutorEarning.State.REVERSED)
+
+
 def tutor_dashboard_stats(tutor):
     """Only aggregate service/category totals and this tutor's own payout ledger."""
     earnings = TutorEarning.objects.filter(tutor=tutor).exclude(state=TutorEarning.State.REVERSED)
@@ -226,10 +235,8 @@ def tutor_dashboard_stats(tutor):
         categories[service]["students"] = len(student_ids)
     unique_students = len(set().union(*people.values()))
     total = sum((Decimal(str(row["earned"])) for row in categories.values()), Decimal("0"))
-    sent = earnings.filter(state=TutorEarning.State.PAID).aggregate(value=Sum("tutor_amount"))["value"] or Decimal("0")
-    awaiting = earnings.exclude(state=TutorEarning.State.PAID).aggregate(value=Sum("tutor_amount"))["value"] or Decimal(
-        "0"
-    )
+    sent = confirmed_tutor_payouts(tutor).aggregate(value=Sum("earning__tutor_amount"))["value"] or Decimal("0")
+    awaiting = total - sent
     attended = LiveClassBooking.objects.filter(
         slot__tutor=tutor,
         status=LiveClassBooking.Status.COMPLETED,
