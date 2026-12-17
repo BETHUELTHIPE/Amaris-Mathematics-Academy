@@ -160,7 +160,8 @@ try:
             page.goto("http://127.0.0.1:8001/admin/login/")
             page.locator('[name="username"]').fill("synthetic-admin")
             page.locator('[name="password"]').fill(ADMIN_PASSWORD)
-            page.locator('input[type="submit"]').click()
+            login = page.locator("form").filter(has=page.locator('[name="username"]'))
+            login.locator(':is(button,input)[type="submit"]').click()
             page.wait_for_url("**/admin/")
             page.goto(f"http://127.0.0.1:8001/admin/content/tutorpersonnelrecord/{record.pk}/change/")
             with page.expect_download() as admin_pdf:
