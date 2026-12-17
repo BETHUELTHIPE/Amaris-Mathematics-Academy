@@ -60,6 +60,7 @@ jobs:
       - name: Real Chromium chooses a tutor slot and reviews a sandbox checkout
         run: |
           set -euo pipefail
+          python backend/manage.py test --noinput content.test_live_classes
           python backend/manage.py migrate --noinput --verbosity 0
           python backend/manage.py collectstatic --noinput --verbosity 0
           python backend/manage.py runserver 127.0.0.1:8001 --noreload > "$RUNNER_TEMP/tutor-django.log" 2>&1 &

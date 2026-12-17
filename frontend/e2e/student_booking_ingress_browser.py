@@ -76,7 +76,10 @@ def main():
     tutor = get_user_model().objects.create_user(username="isolated-booking-tutor",first_name="Synthetic",last_name="Tutor")
     starts=timezone.now()+timedelta(days=5)
     slot=TutorAvailabilitySlot.objects.create(tutor=tutor,programme="caps",subject="mathematics",level="Grade 10",
-                                             starts_at=starts,ends_at=starts+timedelta(hours=1),is_active=True)
+                                             starts_at=starts,ends_at=starts+timedelta(hours=1),is_active=True,
+                                             zoom_join_url="https://zoom.example.test/j/123456789")
+    TutorAvailabilitySlot.objects.create(tutor=tutor,programme="caps",subject="mathematics",level="Grade 10",
+                                          starts_at=starts+timedelta(hours=2),ends_at=starts+timedelta(hours=3),is_active=True)
     topic="Synthetic isolated student booking"
     tls=ThreadingHTTPServer(("127.0.0.1",3443),TLSProxy)
     cert=Path(os.environ["RUNNER_TEMP"],"homework-local.crt")
@@ -99,9 +102,10 @@ def main():
                 page.locator('select[name="topic"]').select_option(label="Another chapter / assignment / exam question")
                 page.locator('input[name="customTopic"]').fill(topic)
                 page.get_by_role("button",name="Show available tutor times").click()
-                page.get_by_role("link",name="Choose this slot").click()
-                expect(page.get_by_role("heading",name="Choose how to pay")).to_be_visible()
-                page.get_by_role("link",name="PayFast",exact=False).click()
+                slots=page.get_by_role("link",name="Choose this slot")
+                expect(slots).to_have_count(1)
+                assert f"slot={slot.pk}&" in slots.get_attribute("href")
+                slots.click()
                 expect(page.get_by_role("heading",name="Confirm your tutor slot")).to_be_visible()
                 pay=page.get_by_role("button",name="Pay R250.00 with PayFast")
                 expect(pay).to_be_visible()
@@ -110,10 +114,11 @@ def main():
                 assert payform.locator('input[name="amount"]').get_attribute("value")=="250.00"
                 assert payform.locator('input[name="signature"]').get_attribute("value")
                 assert payform.locator('input[name="m_payment_id"]').get_attribute("value")
+                assert "zoom.example.test" not in page.content()
             browser.close()
         booking=LiveClassBooking.objects.get(student=student,slot=slot,topic=topic)
         assert booking.amount==Decimal("250.00") and not booking.gateway_verified_at and not booking.paid_at
-        assert not booking.zoom_join_url and not booking.invoice_number
+        assert not booking.invoice_number and not booking.confirmation_sent_at
         print("Real Chromium reserved the chosen tutor slot and verified server-signed R250.00 PayFast sandbox review. No payment, invoice, email or Zoom meeting issued.",flush=True)
     finally:
         for server in servers: server.shutdown()

@@ -315,6 +315,21 @@ class LiveClassBookingTests(TestCase):
         self.assertEqual(slot["price"], "250.00")
         self.assertNotIn("zoom_join_url", slot)
 
+    def test_public_availability_hides_slots_not_ready_for_zoom_checkout(self):
+        unready = TutorAvailabilitySlot.objects.create(
+            tutor=self.slot.tutor, programme=self.slot.programme,
+            subject=self.slot.subject, level=self.slot.level,
+            starts_at=self.slot.ends_at + timedelta(hours=1),
+            ends_at=self.slot.ends_at + timedelta(hours=2),
+            is_active=True, zoom_join_url="",
+        )
+        response = self.client.get(reverse("live-class-slots"), secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([slot["id"] for slot in response.json()], [self.slot.pk])
+        unready.refresh_from_db()
+        self.assertTrue(unready.is_active)
+        self.assertEqual(unready.zoom_join_url, "")
+
     def test_public_availability_ignores_expired_holds_without_writing_booking_state(self):
         checkout = self.checkout(key="expired-read-only-slot-001")
         booking = LiveClassBooking.objects.get(reference=checkout.booking_reference)

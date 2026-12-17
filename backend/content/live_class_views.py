@@ -69,6 +69,8 @@ class LiveClassSlotView(APIView):
                 is_active=True,
                 starts_at__gt=now,
             )
+            # Checkout cannot reserve a session without a provisioned Zoom link.
+            .exclude(zoom_join_url="")
             .select_related("tutor")
             .exclude(
                 Q(bookings__status=LiveClassBooking.Status.CONFIRMED)
