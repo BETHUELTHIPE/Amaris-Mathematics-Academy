@@ -133,11 +133,271 @@ jobs:
           sed 's/0033_student_curriculum_scope/0036_student_curriculum_scope/' "$model_migration" > "$scratch/content/migrations/0037_library_storage_routing.py"
           rm "$model_migration"
           git diff 2af856771526635e729c15130674f68907d7f1ea 4440bf611088a151a6d5e8e4c104ccd12be1d926 -- \
-            backend/content/services/tutor_finance.py backend/content/tutor_personnel_admin.py backend/content/tutor_views.py \
-            backend/content/test_tutor_dashboard.py backend/content/test_tutor_finance.py backend/content/test_tutor_personnel.py > "$scratch/tutor-remaining.patch"
+            backend/content/services/tutor_finance.py backend/content/tutor_personnel_admin.py \
+            backend/content/test_tutor_dashboard.py backend/content/test_tutor_personnel.py > "$scratch/tutor-remaining.patch"
           git diff 87e6030c1cd484899eedcdea4269a2f608c955ff^ 87e6030c1cd484899eedcdea4269a2f608c955ff -- \
             backend/content/live_class_views.py backend/content/test_live_classes.py > "$scratch/booking-readiness.patch"
           (cd "$scratch" && git apply -p2 --check tutor-remaining.patch && git apply -p2 tutor-remaining.patch)
+          # Preserve the earlier profile imports, rebase only the known new paginator import.
+          sed -i '/^from django.contrib.auth import get_user_model$/a from django.core.paginator import Paginator' "$scratch/content/tutor_views.py"
+          test "$(grep -c '^from django.core.paginator import Paginator
+          chmod -R a+rX "$scratch/content" "$scratch/amaris_cms"
+          mkdir "$scratch/builder"
+          docker build -f deploy/student-grade-stage/restic.Dockerfile -t amaris-grade:restic-build "$scratch/builder"
+          restic_container="$(docker create --network none amaris-grade:restic-build)"
+          docker cp "$restic_container:/out/restic" "$scratch/restic"
+          docker rm "$restic_container" >/dev/null
+          test -x "$scratch/restic"
+          # Alpine upstream's signed ARM64 mirror is lagging behind the already
+          # patched stable-tree recipes. Fetch those immutable packaging commits.
+          aports="$scratch/builder/aports"
+          git init -q "$aports"
+          git -C "$aports" remote add origin https://github.com/alpinelinux/aports.git
+          git -C "$aports" config remote.origin.promisor true
+          git -C "$aports" config remote.origin.partialclonefilter blob:none
+          git -C "$aports" config extensions.partialClone origin
+          busybox_src=6886ccb041fe43c9cf0f1a76ad3d9a1f2a24785c
+          sqlite_src=89bcb58d7a77890bb005e6d62cb20731fa2c0c02
+          git -C "$aports" fetch --no-tags --depth=1 --filter=blob:none origin "$busybox_src" "$sqlite_src"
+          git -C "$aports" sparse-checkout set main/busybox main/sqlite
+          git -C "$aports" checkout --detach "$busybox_src"
+          git -C "$aports" checkout "$sqlite_src" -- main/sqlite
+          grep -Fx 'pkgrel=35' "$aports/main/busybox/APKBUILD"
+          grep -Fx 'pkgrel=1' "$aports/main/sqlite/APKBUILD"
+          rm -rf "$aports/.git"
+          docker build --build-arg EXACT_AMARIS_BASE="$image" \
+            -f "$GITHUB_WORKSPACE/deploy/student-grade-stage/alpine-signed-fixes.Dockerfile" \
+            -t amaris-grade:alpine-signed-fixes "$scratch/builder"
+          printf 'ALPINE_APORTS_BUSYBOX=%s\nALPINE_APORTS_SQLITE=%s\n' "$busybox_src" "$sqlite_src"
+          runtime_user="$(docker image inspect --format '{{.Config.User}}' "$image")"
+          [[ "$runtime_user" =~ ^[a-zA-Z0-9_:-]+$ ]]
+          cat > "$scratch/Dockerfile" <<EOF
+          FROM amaris-grade:alpine-signed-fixes AS signed-fixes
+          FROM $image
+          USER root
+          RUN grep -Eq '^3\\.23\\.' /etc/alpine-release && apk upgrade --no-cache alpine-keys apk-tools && sed -i 's@/alpine/v3\\.23/@/alpine/v3.24/@g' /etc/apk/repositories && grep -Fq /v3.24/ /etc/apk/repositories && apk upgrade --no-cache --available && grep -Eq '^3\\.24\\.' /etc/alpine-release && apk info -v busybox ssl_client sqlite-libs
+          RUN --mount=type=bind,from=signed-fixes,source=/out,target=/signed-fixes,ro cd /signed-fixes && sha256sum -c SHA256SUMS && cp ./*.rsa.pub /etc/apk/keys/ && apk verify ./*.apk && apk add --no-cache --upgrade ./*.apk && for key in ./*.rsa.pub; do rm "/etc/apk/keys/\${key##*/}"; done && apk info -v busybox busybox-binsh ssl_client sqlite-libs
+          USER $runtime_user
+          COPY --chown=amaris:amaris content/ /app/content/
+          COPY --chown=amaris:amaris amaris_cms/ /app/amaris_cms/
+          COPY --chmod=0755 restic /usr/local/bin/restic
+          EOF
+          docker build --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" --tag amaris-grade:backend "$scratch"
+      - name: Verify old and new images share the forward schema on disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          docker pull postgres:17-alpine >/dev/null
+          trap 'docker rm -f grade-rollback-pg >/dev/null 2>&1 || true; docker network rm grade-rollback-net >/dev/null 2>&1 || true' EXIT
+          docker network create --internal grade-rollback-net >/dev/null
+          docker run -d --name grade-rollback-pg --network grade-rollback-net -e POSTGRES_DB=curriculum_ci -e POSTGRES_USER=curriculum_ci -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
+          for i in {1..25}; do docker exec grade-rollback-pg pg_isready -U curriculum_ci -d curriculum_ci -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 1; done
+          docker exec grade-rollback-pg pg_isready -U curriculum_ci -d curriculum_ci -h 127.0.0.1
+          old="$AUDIT_BACKEND_BASE"
+          dj() {
+            local image="$1"
+            shift
+            docker run --rm --network grade-rollback-net -e DATABASE_URL=postgresql://curriculum_ci@grade-rollback-pg:5432/curriculum_ci \
+              -e DATABASE_SSL_REQUIRED=false -e SUPABASE_DATABASE_REQUIRED=false -e DJANGO_DEBUG=true \
+              -e DJANGO_SECRET_KEY=disposable-curriculum-fixture-only -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend \
+              --entrypoint python "$image" manage.py "$@"
+          }
+          dj "$old" migrate --noinput
+          dj amaris-grade:backend migrate --noinput
+          dj amaris-grade:backend makemigrations --check --dry-run
+          dj amaris-grade:backend collectstatic --noinput --verbosity 0
+          dj amaris-grade:backend test content.test_tutor_dashboard content.test_library content.test_audit_tutor_library content.test_video_requests content.test_live_classes content.test_tutor_finance content.test_audit_tutor_finance content.test_tutor_personnel --noinput
+          dj "$old" shell -c '
+          from content.models import StudentRecord
+          from content.library_models import LibraryResource
+          StudentRecord.objects.create(supabase_user_id="00000000-0000-4000-8000-000000000019", email="schema-rollback@example.test", first_name="Rollback", last_name="Fixture")
+          LibraryResource.objects.create(title="Rollback fixture", subject="Mathematics", level="Grade 10", resource_type="textbook", file="fixture.pdf", original_name="fixture.pdf", size_bytes=16, content_type="application/pdf")
+          '
+          dj amaris-grade:backend shell -c '
+          from content.models import StudentRecord
+          from content.library_models import LibraryResource
+          assert StudentRecord.objects.get(email="schema-rollback@example.test").curriculum == ""
+          assert LibraryResource.objects.get(title="Rollback fixture").curriculum == ""
+          print("STAGING_OLD_IMAGE_WRITES_ON_FORWARD_SCHEMA_VERIFIED")
+          '
+      - name: Exercise encrypted backup and restore with disposable data
+        run: |
+          docker run --rm --network none --entrypoint sh amaris-grade:backend -ec '
+            export RESTIC_PASSWORD=disposable-image-qa-only
+            root="$(mktemp -d)"
+            mkdir "$root/sample"
+            printf "synthetic grade release restic smoke\n" > "$root/sample/probe.txt"
+            export RESTIC_REPOSITORY="$root/repository"
+            restic version
+            restic init
+            restic backup "$root/sample"
+            restic check
+            restic restore latest --target "$root/restored"
+            cmp "$root/sample/probe.txt" "$root/restored$root/sample/probe.txt"
+          '
+      - name: Reconstruct the staging frontend and integrate the grade guard
+        run: |
+          set -euo pipefail
+          ops=60909ef694714cc2b848fe2e638673374fd298b6
+          release=c7e859e52f9cba659ff5c2507236ce41959f0bb4
+          live=15ce75308c2d498c795ac8f2fe7733c694a76163
+          exams=f8d737d4d5da5984a2e1d5909299033f02e1f7a0
+          scratch="$(mktemp -d)"
+          mkdir "$scratch/live" "$scratch/support"
+          git archive "$live" frontend deploy/aws/frontend.Dockerfile | tar -x -C "$scratch/live"
+          git archive "$release" frontend/app/api/student-support frontend/app/dashboard/complaint-or-suggestion frontend/components/site/student-support-chat.tsx frontend/components/site/student-support-referral.tsx frontend/lib/auth.ts frontend/lib/private-upstream.ts | tar -x -C "$scratch/support"
+          git show "$ops:deploy/student-support-stage/package.py" > "$scratch/support.py"
+          python "$scratch/support.py" "$scratch/support/frontend" "$scratch/live/frontend"
+          git archive "$ops" frontend/app/dashboard/library/textbooks frontend/components/library/curriculum-textbook-shelf.tsx | tar -x -C "$scratch/live"
+          git archive "$exams" frontend/app/dashboard/exam-papers/page.tsx frontend/components/library/official-library-sources.tsx frontend/tests/student-exam-papers.test.mjs | tar -x -C "$scratch/live"
+          git show "$ops:deploy/my-library-stage/patch.py" > "$scratch/library.py"
+          python "$scratch/library.py" frontend "$scratch/live/frontend"
+          (cd "$scratch/live" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch")
+          (cd "$scratch/live/frontend" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-frontend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-frontend.patch")
+          (cd "$scratch/live/frontend" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/student-audit-csp.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/student-audit-csp.patch")
+          git diff 2af856771526635e729c15130674f68907d7f1ea 11be2985b663a7492f6caab79b3cc9456f665b49 -- 'frontend/app/api/homework/[reference]/route.ts' > "$scratch/homework-https.patch"
+          test -s "$scratch/homework-https.patch"
+          test -f "$scratch/live/frontend/lib/assistant-request-origin.ts"
+          (cd "$scratch/live" && git apply --check "$scratch/homework-https.patch" && git apply "$scratch/homework-https.patch")
+          echo "ASSEMBLED=$scratch/live" >> "$GITHUB_ENV"
+      - name: Build the same ARM64 frontend that would be shipped
+        run: |
+          set -euo pipefail
+          dockerfile="$ASSEMBLED/deploy/aws/frontend.Dockerfile"
+          # Debian DLA-4990-1: refresh the two affected Bookworm packages and fail closed on stale mirrors.
+          grep -Fq 'libpam-modules libpam-modules-bin' "$dockerfile"
+          sed -i 's/libpam-modules libpam-modules-bin/login passwd libpam-modules libpam-modules-bin/' "$dockerfile"
+          docker build --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" -t amaris-grade:frontend -f "$ASSEMBLED/deploy/aws/frontend.Dockerfile" "$ASSEMBLED/frontend"
+          docker run --rm --network none amaris-grade:frontend sh -ec '
+            for package in login passwd; do
+              dpkg --compare-versions "$(dpkg-query -W -f="\${Version}" "$package")" ge "1:4.13.1+dfsg1-0+deb12u1"
+            done
+          '
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-grade:backend)" = arm64
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-grade:frontend)" = arm64
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Browser-test the exact assembled ARM64 images
+        env:
+          DASHBOARD_AUTH_PORT: '8913'
+        run: |
+          python -m pip install -r frontend/e2e/requirements.txt
+          python -m playwright install --with-deps chromium
+          python -u frontend/e2e/grade_browser_sealed.py
+      - name: Check the exact ECS image’s checkout and lesson response protections
+        run: |
+          docker run --rm --network none --entrypoint node \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/deploy/student-grade-stage/ecs-student-response-policy.mjs,target=/app/audit-response-policy.mjs,readonly" \
+            amaris-grade:frontend /app/audit-response-policy.mjs
+      - name: Scan the exact backend image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-grade:backend
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - name: Scan the exact frontend image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-grade:frontend
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - name: Record locally tested image IDs without publishing
+        run: |
+          for component in backend frontend; do
+            printf 'AUDIT_CANDIDATE_IMAGE %s ' "$component"
+            docker image inspect "amaris-grade:$component" --format '{{.Id}} {{.Architecture}}'
+          done
+ "$scratch/content/tutor_views.py")" = 1
+          cat > "$scratch/tutor-view-payments.patch" <<'TUTOR_PATCH'
+          diff --git a/backend/content/tutor_views.py b/backend/content/tutor_views.py
+          --- a/backend/content/tutor_views.py
+          +++ b/backend/content/tutor_views.py
+          @@ -297,6 +298,19 @@ class TutorEarningsCategorySerializer(serializers.Serializer):
+               earned = serializers.DecimalField(max_digits=12, decimal_places=2)
+           
+           
+          +class ConfirmedTutorPaymentSerializer(serializers.Serializer):
+          +    reference = serializers.CharField()
+          +    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+          +    service = serializers.CharField()
+          +    settled_at = serializers.DateTimeField()
+          +
+          +
+          +class ConfirmedTutorPaymentHistorySerializer(serializers.Serializer):
+          +    payments = ConfirmedTutorPaymentSerializer(many=True)
+          +    page = serializers.IntegerField()
+          +    total_pages = serializers.IntegerField()
+          +
+          +
+           class TutorEarningsResponseSerializer(serializers.Serializer):
+               currency = serializers.CharField()
+               categories = serializers.DictField(child=TutorEarningsCategorySerializer())
+          @@ -307,6 +321,7 @@ class TutorEarningsResponseSerializer(serializers.Serializer):
+               classes_attended = serializers.IntegerField()
+               bank_account_mask = serializers.CharField()
+               recipient_verified = serializers.BooleanField()
+          +    payment_history = ConfirmedTutorPaymentHistorySerializer()
+           
+           
+           class TutorEarningsView(TutorOnlyAPIView):
+          @@ -320,11 +335,25 @@ def finalize_response(self, request, response, *args, **kwargs):
+           
+               @extend_schema(responses={200: TutorEarningsResponseSerializer})
+               def get(self, request):
+          -        from content.services.tutor_finance import tutor_dashboard_stats
+          +        from content.services.tutor_finance import confirmed_tutor_payouts, tutor_dashboard_stats
+                   from content.tutor_finance_models import TutorPaymentProfile
+           
+                   stats = tutor_dashboard_stats(request.user)
+                   profile = TutorPaymentProfile.objects.filter(tutor=request.user).first()
+          +        ledger = confirmed_tutor_payouts(request.user).select_related("earning").order_by("-confirmed_at", "-pk")
+          +        pages = Paginator(ledger, 8)
+          +        selection = request.query_params.get("payments_page", "1")
+          +        number = int(selection) if selection.isascii() and selection.isdecimal() and len(selection) <= 6 else 1
+          +        page = pages.page(max(1, min(number, pages.num_pages)))
+          +        payments = ConfirmedTutorPaymentSerializer([
+          +            {
+          +                "reference": item.provider_reference,
+          +                "amount": item.earning.tutor_amount,
+          +                "service": item.earning.get_service_display(),
+          +                "settled_at": item.confirmed_at,
+          +            }
+          +            for item in page
+          +        ], many=True).data
+                   return Response(
+                       {
+                           "currency": "ZAR",
+          @@ -338,6 +367,7 @@ def get(self, request):
+                               ("****" + profile.account_last_four) if profile and profile.account_last_four else ""
+                           ),
+                           "recipient_verified": bool(profile and profile.is_active and profile.recipient_verified_at),
+          +                "payment_history": {"payments": payments, "page": page.number, "total_pages": pages.num_pages},
+                       }
+                   )
+           
+          @@ -428,11 +458,11 @@ def get(self, request):
+                   items = []
+                   for booking in bookings:
+                       # Unverified payments never disclose student contact details or Zoom links.
+          -            paid = booking.status in (
+          +            paid = bool(booking.gateway_verified_at and booking.status in (
+                           LiveClassBooking.Status.CONFIRMED,
+                           LiveClassBooking.Status.COMPLETED,
+          -            )
+          -            academic_editable = bool(paid and booking.gateway_verified_at and booking.slot.ends_at <= now)
+          +            ))
+          +            academic_editable = bool(paid and booking.slot.ends_at <= now)
+                       academic_record = getattr(booking, "academic_record", None) if academic_editable else None
+                       items.append(
+                           {
+          TUTOR_PATCH
+          (cd "$scratch" && git apply -p2 --check tutor-view-payments.patch && git apply -p2 tutor-view-payments.patch)
+          git show 4440bf611088a151a6d5e8e4c104ccd12be1d926:backend/content/test_tutor_finance.py > "$scratch/content/test_audit_tutor_finance.py"
           (cd "$scratch" && git apply -p2 --check booking-readiness.patch && git apply -p2 booking-readiness.patch)
           chmod -R a+rX "$scratch/content" "$scratch/amaris_cms"
           mkdir "$scratch/builder"
@@ -203,7 +463,7 @@ jobs:
           dj amaris-grade:backend migrate --noinput
           dj amaris-grade:backend makemigrations --check --dry-run
           dj amaris-grade:backend collectstatic --noinput --verbosity 0
-          dj amaris-grade:backend test content.test_tutor_dashboard content.test_library content.test_audit_tutor_library content.test_video_requests content.test_live_classes content.test_tutor_finance content.test_tutor_personnel --noinput
+          dj amaris-grade:backend test content.test_tutor_dashboard content.test_library content.test_audit_tutor_library content.test_video_requests content.test_live_classes content.test_tutor_finance content.test_audit_tutor_finance content.test_tutor_personnel --noinput
           dj "$old" shell -c '
           from content.models import StudentRecord
           from content.library_models import LibraryResource
