@@ -65,6 +65,8 @@ task = sorted(active,key=lambda row:row["taskArn"])[-1]
 host, = ecs.describe_container_instances(cluster=CLUSTER,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
 instance = host["ec2InstanceId"]
 assert re.fullmatch(r"i-[a-f0-9]+",instance)
+live_id, = [c["runtimeId"] for c in task["containers"] if c["name"] == "backend"]
+assert re.fullmatch(r"[a-f0-9]{64}", live_id)
 remote = """set -euo pipefail
 umask 077
 command -v docker >/dev/null
@@ -90,15 +92,39 @@ docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check
 if ! docker exec -i --user postgres "$name" pg_restore --list < "$work/app.dump" > "$work/toc" 2>"$work/toc.err"; then
     echo 'BLOCKED: isolated PostgreSQL does not read this archive version'; exit 1
 fi
-# Only remove the default empty public schema from the already-created disposable database,
-# and only when pg_dump explicitly includes recreating it.
-if grep -Eq ' SCHEMA - public( |$)' "$work/toc"; then
-    docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c 'DROP SCHEMA public;' >/dev/null
-fi
-# Supabase manages pg_trgm outside the application schema. Recreate that
-# dependency only inside the disposable database; never touch the source.
-docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c 'CREATE SCHEMA IF NOT EXISTS extensions; CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;' >/dev/null
-if ! timeout 100 docker exec -i --user postgres "$name" pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -d recovery_check < "$work/app.dump" >"$work/restore.out" 2>"$work/restore.err"; then
+# Inspect only the extension namespace on the exact source. It supplies the
+# platform dependency for the separate temporary DB; source access is read-only.
+if ! docker exec -i """ + live_id + """ python - > "$work/trgm.schema" 2>"$work/metadata.err" <<'VERIFY_TRGM_SOURCE'
+import os
+from urllib.parse import urlsplit
+import psycopg
+for line in os.environ.get("AMARIS_RUNTIME_ENV", "").splitlines():
+    key, eq, value = line.partition("=")
+    if eq:
+        os.environ.setdefault(key, value)
+url = os.environ["DATABASE_URL"]
+p = urlsplit(url)
+ref = "atyhhjwwxgzeurnwayay"
+assert p.path == "/postgres"
+assert p.hostname == f"db.{ref}.supabase.co" or (p.hostname.endswith(".pooler.supabase.com") and (p.username or "").endswith("." + ref))
+with psycopg.connect(url, options="-c default_transaction_read_only=on -c statement_timeout=5000", connect_timeout=6) as db:
+    with db.cursor() as cur:
+        cur.execute("select n.nspname from pg_extension e join pg_namespace n on n.oid=e.extnamespace where e.extname='pg_trgm'")
+        row = cur.fetchone()
+        assert row and row[0] in ("public","extensions")
+        print(row[0])
+VERIFY_TRGM_SOURCE
+then echo 'BLOCKED: source extension namespace could not be verified'; exit 1; fi
+schema="$(cat "$work/trgm.schema")"
+[[ "$schema" == public || "$schema" == extensions ]]
+docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c "CREATE SCHEMA IF NOT EXISTS $schema; CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA $schema;" >/dev/null
+echo "AUDIT_RESTORE_EXTENSION pg_trgm $schema"
+# Existing empty public/extensions schemas were initialized above. Preserve
+# every dump data entry and only omit duplicate CREATE SCHEMA definitions.
+awk -v schema="$schema" '!(/ SCHEMA - public( |$)/ || (schema=="extensions" && / SCHEMA - extensions( |$)/))' "$work/toc" > "$work/toc.filtered"
+docker cp "$work/toc.filtered" "$name":/tmp/audit-toc
+docker exec "$name" chmod 0644 /tmp/audit-toc
+if ! timeout 100 docker exec -i --user postgres "$name" pg_restore --use-list=/tmp/audit-toc --exit-on-error --single-transaction --no-owner --no-privileges -d recovery_check < "$work/app.dump" >"$work/restore.out" 2>"$work/restore.err"; then
     python3 - "$work/restore.err" <<'SAFE_RESTORE_DIAGNOSTIC'
 import sys
 from pathlib import Path
@@ -147,7 +173,7 @@ for _ in range(91):
         result = ssm.get_command_invocation(CommandId=command,InstanceId=instance)
     except ssm.exceptions.InvocationDoesNotExist:
         continue
-    safe = [line for line in result.get("StandardOutputContent","").splitlines() if line.startswith(("AUDIT_RESTORE_VERIFIED","BLOCKED:")) and re.fullmatch(r"[a-zA-Z0-9_ :;.-]+",line)]
+    safe = [line for line in result.get("StandardOutputContent","").splitlines() if line.startswith(("AUDIT_RESTORE_VERIFIED","AUDIT_RESTORE_EXTENSION","BLOCKED:")) and re.fullmatch(r"[a-zA-Z0-9_ :;.-]+",line)]
     if result["Status"] == "Success":
         assert any(line.startswith("AUDIT_RESTORE_VERIFIED") for line in safe)
         print(*safe,sep="\\n")
