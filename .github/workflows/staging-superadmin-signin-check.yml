@@ -1,4 +1,4 @@
-name: Validate proposed staging Django admin credential
+name: Check the newly updated Stockholm staging credential
 
 on:
   push:
