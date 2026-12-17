@@ -91,7 +91,7 @@ def main():
         args=["--no-sandbox","--ignore-certificate-errors-spki-list="+os.environ["HOMEWORK_QA_CERT_SPKI"]]
         with sync_playwright() as driver:
             browser=driver.chromium.launch(args=args)
-            with signed_context(browser,ORIGIN,390,844) as other:
+            with signed_context(browser,ORIGIN,390,844,who="other") as other:
                 other_page=other.new_page()
                 assert other_page.goto(ORIGIN+PATH).ok
                 expect(other_page.get_by_role("heading",name="Your homework")).to_have_count(0)
