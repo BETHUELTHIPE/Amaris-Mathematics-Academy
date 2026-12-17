@@ -1,0 +1,236 @@
+name: Rehearse Stockholm ARM64 backend with Alpine stable security source fixes
+on:
+  push:
+    branches: [qa/stockholm-alpine-signed-source-rehearsal-20261217]
+    paths: [.github/workflows/stockholm-alpine-signed-source-rehearsal.yml, deploy/student-grade-stage/alpine-signed-fixes.Dockerfile]
+permissions: {}
+jobs:
+  rehearsal:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 47
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Assemble the backend from the pinned current ECS image
+        run: |
+          set -euo pipefail
+          account=110156539003
+          registry=$account.dkr.ecr.eu-north-1.amazonaws.com
+          image=$registry/amaris-staging-frontend@sha256:4b8457e360b38297b5902102910937ea37695f2f5a19dba3856ad2160e9acbdb
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$account"
+          def="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          test "${def##*/}" = amaris-staging-admin-native-monitoring-full-candidate:15
+          deployed="$(aws ecs describe-task-definition --task-definition "$def" | jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .image')"
+          test "$deployed" = "$image"
+          recovery="$(aws ecr describe-images --repository-name amaris-staging-frontend --image-ids imageTag=workflow-audit-rollback-web-50091454330-1 --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+          if [[ "$recovery" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            image="$registry/amaris-staging-frontend@$recovery"
+          fi
+          printf 'AUDIT_BACKEND_BASE=%s\n' "$image" >> "$GITHUB_ENV"
+          scratch="$(mktemp -d)"
+          trap 'docker rm -f grade-backend grade-pg >/dev/null 2>&1 || true; docker network rm grade-isolated >/dev/null 2>&1 || true; docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          docker pull "$image" >/dev/null
+          docker create --name grade-backend --network none "$image" >/dev/null
+          docker cp grade-backend:/app/content "$scratch/content"
+          (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch")
+          (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-backend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-backend.patch")
+          (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-private-cache.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-private-cache.patch")
+          python - "$scratch/content/urls.py" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          text = p.read_text()
+          old = '    path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),\n'
+          new = '    path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),\n'
+          assert text.count(old) == 1 and new not in text, "Exact student route anchor missing"
+          p.write_text(text.replace(old, old + new))
+          PY
+          chmod -R a+rX "$scratch/content"
+          mkdir "$scratch/builder"
+          docker build -f deploy/student-grade-stage/restic.Dockerfile -t amaris-grade:restic-build "$scratch/builder"
+          restic_container="$(docker create --network none amaris-grade:restic-build)"
+          docker cp "$restic_container:/out/restic" "$scratch/restic"
+          docker rm "$restic_container" >/dev/null
+          test -x "$scratch/restic"
+          # Alpine upstream's signed ARM64 mirror is lagging behind the already
+          # patched stable-tree recipes. Fetch those immutable packaging commits.
+          aports="$scratch/builder/aports"
+          git init -q "$aports"
+          git -C "$aports" remote add origin https://github.com/alpinelinux/aports.git
+          git -C "$aports" config remote.origin.promisor true
+          git -C "$aports" config remote.origin.partialclonefilter blob:none
+          git -C "$aports" config extensions.partialClone origin
+          busybox_src=6886ccb041fe43c9cf0f1a76ad3d9a1f2a24785c
+          sqlite_src=89bcb58d7a77890bb005e6d62cb20731fa2c0c02
+          git -C "$aports" fetch --no-tags --depth=1 --filter=blob:none origin "$busybox_src" "$sqlite_src"
+          git -C "$aports" sparse-checkout set main/busybox main/sqlite
+          git -C "$aports" checkout --detach "$busybox_src"
+          git -C "$aports" checkout "$sqlite_src" -- main/sqlite
+          grep -Fx 'pkgrel=35' "$aports/main/busybox/APKBUILD"
+          grep -Fx 'pkgrel=1' "$aports/main/sqlite/APKBUILD"
+          rm -rf "$aports/.git"
+          docker build --build-arg EXACT_AMARIS_BASE="$image" \
+            -f "$GITHUB_WORKSPACE/deploy/student-grade-stage/alpine-signed-fixes.Dockerfile" \
+            -t amaris-grade:alpine-signed-fixes "$scratch/builder"
+          printf 'ALPINE_APORTS_BUSYBOX=%s\nALPINE_APORTS_SQLITE=%s\n' "$busybox_src" "$sqlite_src"
+          runtime_user="$(docker image inspect --format '{{.Config.User}}' "$image")"
+          [[ "$runtime_user" =~ ^[a-zA-Z0-9_:-]+$ ]]
+          cat > "$scratch/Dockerfile" <<EOF
+          FROM amaris-grade:alpine-signed-fixes AS signed-fixes
+          FROM $image
+          USER root
+          RUN grep -Eq '^3\\.23\\.' /etc/alpine-release && apk upgrade --no-cache alpine-keys apk-tools && sed -i 's@/alpine/v3\\.23/@/alpine/v3.24/@g' /etc/apk/repositories && grep -Fq /v3.24/ /etc/apk/repositories && apk upgrade --no-cache --available && grep -Eq '^3\\.24\\.' /etc/alpine-release && apk info -v busybox ssl_client sqlite-libs
+          RUN --mount=type=bind,from=signed-fixes,source=/out,target=/signed-fixes,ro cd /signed-fixes && sha256sum -c SHA256SUMS && cp amaris-alpine-qa-signing.rsa.pub /etc/apk/keys/ && apk verify ./*.apk && apk add --no-cache --upgrade ./*.apk && rm /etc/apk/keys/amaris-alpine-qa-signing.rsa.pub && apk info -v busybox busybox-binsh ssl_client sqlite-libs
+          USER $runtime_user
+          COPY --chown=amaris:amaris content/ /app/content/
+          COPY --chmod=0755 restic /usr/local/bin/restic
+          EOF
+          docker build --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" --tag amaris-grade:backend "$scratch"
+      - name: Verify old and new images share the forward schema on disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          docker pull postgres:17-alpine >/dev/null
+          trap 'docker rm -f grade-rollback-pg >/dev/null 2>&1 || true; docker network rm grade-rollback-net >/dev/null 2>&1 || true' EXIT
+          docker network create --internal grade-rollback-net >/dev/null
+          docker run -d --name grade-rollback-pg --network grade-rollback-net -e POSTGRES_DB=curriculum_ci -e POSTGRES_USER=curriculum_ci -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
+          for i in {1..25}; do docker exec grade-rollback-pg pg_isready -U curriculum_ci -d curriculum_ci -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 1; done
+          docker exec grade-rollback-pg pg_isready -U curriculum_ci -d curriculum_ci -h 127.0.0.1
+          old="$AUDIT_BACKEND_BASE"
+          dj() {
+            local image="$1"
+            shift
+            docker run --rm --network grade-rollback-net -e DATABASE_URL=postgresql://curriculum_ci@grade-rollback-pg:5432/curriculum_ci \
+              -e DATABASE_SSL_REQUIRED=false -e SUPABASE_DATABASE_REQUIRED=false -e DJANGO_DEBUG=true \
+              -e DJANGO_SECRET_KEY=disposable-curriculum-fixture-only -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 \
+              --entrypoint python "$image" manage.py "$@"
+          }
+          dj "$old" migrate --noinput
+          dj amaris-grade:backend migrate --noinput
+          dj amaris-grade:backend makemigrations --check --dry-run
+          dj amaris-grade:backend test content.test_tutor_dashboard --noinput
+          dj "$old" shell -c '
+          from content.models import StudentRecord
+          from content.library_models import LibraryResource
+          StudentRecord.objects.create(supabase_user_id="00000000-0000-4000-8000-000000000019", email="schema-rollback@example.test", first_name="Rollback", last_name="Fixture")
+          LibraryResource.objects.create(title="Rollback fixture", subject="Mathematics", level="Grade 10", resource_type="textbook", file="fixture.pdf", original_name="fixture.pdf", size_bytes=16, content_type="application/pdf")
+          '
+          dj amaris-grade:backend shell -c '
+          from content.models import StudentRecord
+          from content.library_models import LibraryResource
+          assert StudentRecord.objects.get(email="schema-rollback@example.test").curriculum == ""
+          assert LibraryResource.objects.get(title="Rollback fixture").curriculum == ""
+          print("STAGING_OLD_IMAGE_WRITES_ON_FORWARD_SCHEMA_VERIFIED")
+          '
+      - name: Exercise encrypted backup and restore with disposable data
+        run: |
+          docker run --rm --network none --entrypoint sh amaris-grade:backend -ec '
+            export RESTIC_PASSWORD=disposable-image-qa-only
+            root="$(mktemp -d)"
+            mkdir "$root/sample"
+            printf "synthetic grade release restic smoke\n" > "$root/sample/probe.txt"
+            export RESTIC_REPOSITORY="$root/repository"
+            restic version
+            restic init
+            restic backup "$root/sample"
+            restic check
+            restic restore latest --target "$root/restored"
+            cmp "$root/sample/probe.txt" "$root/restored$root/sample/probe.txt"
+          '
+      - name: Reconstruct the staging frontend and integrate the grade guard
+        run: |
+          set -euo pipefail
+          ops=60909ef694714cc2b848fe2e638673374fd298b6
+          release=c7e859e52f9cba659ff5c2507236ce41959f0bb4
+          live=15ce75308c2d498c795ac8f2fe7733c694a76163
+          exams=f8d737d4d5da5984a2e1d5909299033f02e1f7a0
+          scratch="$(mktemp -d)"
+          mkdir "$scratch/live" "$scratch/support"
+          git archive "$live" frontend deploy/aws/frontend.Dockerfile | tar -x -C "$scratch/live"
+          git archive "$release" frontend/app/api/student-support frontend/app/dashboard/complaint-or-suggestion frontend/components/site/student-support-chat.tsx frontend/components/site/student-support-referral.tsx frontend/lib/auth.ts frontend/lib/private-upstream.ts | tar -x -C "$scratch/support"
+          git show "$ops:deploy/student-support-stage/package.py" > "$scratch/support.py"
+          python "$scratch/support.py" "$scratch/support/frontend" "$scratch/live/frontend"
+          git archive "$ops" frontend/app/dashboard/library/textbooks frontend/components/library/curriculum-textbook-shelf.tsx | tar -x -C "$scratch/live"
+          git archive "$exams" frontend/app/dashboard/exam-papers/page.tsx frontend/components/library/official-library-sources.tsx frontend/tests/student-exam-papers.test.mjs | tar -x -C "$scratch/live"
+          git show "$ops:deploy/my-library-stage/patch.py" > "$scratch/library.py"
+          python "$scratch/library.py" frontend "$scratch/live/frontend"
+          (cd "$scratch/live" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/frontend.patch")
+          (cd "$scratch/live/frontend" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-frontend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-frontend.patch")
+          (cd "$scratch/live/frontend" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/student-audit-csp.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/student-audit-csp.patch")
+          echo "ASSEMBLED=$scratch/live" >> "$GITHUB_ENV"
+      - name: Build the same ARM64 frontend that would be shipped
+        run: |
+          set -euo pipefail
+          dockerfile="$ASSEMBLED/deploy/aws/frontend.Dockerfile"
+          # Debian DLA-4990-1: refresh the two affected Bookworm packages and fail closed on stale mirrors.
+          grep -Fq 'libpam-modules libpam-modules-bin' "$dockerfile"
+          sed -i 's/libpam-modules libpam-modules-bin/login passwd libpam-modules libpam-modules-bin/' "$dockerfile"
+          docker build --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 --label "org.opencontainers.image.amaris.grade-source=$GITHUB_SHA" -t amaris-grade:frontend -f "$ASSEMBLED/deploy/aws/frontend.Dockerfile" "$ASSEMBLED/frontend"
+          docker run --rm --network none amaris-grade:frontend sh -ec '
+            for package in login passwd; do
+              dpkg --compare-versions "$(dpkg-query -W -f="\${Version}" "$package")" ge "1:4.13.1+dfsg1-0+deb12u1"
+            done
+          '
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-grade:backend)" = arm64
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-grade:frontend)" = arm64
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Browser-test the exact assembled ARM64 images
+        env:
+          DASHBOARD_AUTH_PORT: '8913'
+        run: |
+          python -m pip install -r frontend/e2e/requirements.txt
+          python -m playwright install --with-deps chromium
+          python -u frontend/e2e/grade_browser_sealed.py
+      - name: Check the exact ECS image’s checkout and lesson response protections
+        run: |
+          docker run --rm --network none --entrypoint node \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/deploy/student-grade-stage/ecs-student-response-policy.mjs,target=/app/audit-response-policy.mjs,readonly" \
+            amaris-grade:frontend /app/audit-response-policy.mjs
+      - name: Scan the exact backend image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-grade:backend
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - name: Scan the exact frontend image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-grade:frontend
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - name: Record locally tested image IDs without publishing
+        run: |
+          for component in backend frontend; do
+            printf 'AUDIT_CANDIDATE_IMAGE %s ' "$component"
+            docker image inspect "amaris-grade:$component" --format '{{.Id}} {{.Architecture}}'
+          done
