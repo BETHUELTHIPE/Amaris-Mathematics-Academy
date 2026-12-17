@@ -1,0 +1,103 @@
+name: Check Stockholm dashboard file storage access
+on:
+  push:
+    branches: [qa/stockholm-private-file-preflight-20261217]
+    paths: [.github/workflows/stockholm-private-file-preflight.yml]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 6
+    env:
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_PAGER: ''
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read-only storage and role preflight
+        run: |
+          python3 -u - <<'PY'
+          import json, re, subprocess, time
+
+          def aws(*args):
+              p=subprocess.run(["aws",*args,"--region","eu-north-1","--output","json"],capture_output=True,text=True,timeout=25)
+              return json.loads(p.stdout) if not p.returncode else None
+
+          owner="110156539003"
+          assert aws("sts","get-caller-identity")["Account"] == owner
+          cluster="amaris-ecs-staging"
+          svc="amaris-web-staging-stateless"
+          state,=aws("ecs","describe-services","--cluster",cluster,"--services",svc)["services"]
+          assert state["taskDefinition"].endswith(":15") and state["runningCount"]==2 and state["pendingCount"]==0
+          tasks=aws("ecs","list-tasks","--cluster",cluster,"--service-name",svc)["taskArns"]
+          live=aws("ecs","describe-tasks","--cluster",cluster,"--tasks",*tasks)["tasks"]
+          assert len(live)==2 and all(t["healthStatus"]=="HEALTHY" and t["taskDefinitionArn"]==state["taskDefinition"] for t in live)
+          selected=sorted(live,key=lambda t:t["taskArn"])[0]
+          backend,=[c for c in selected["containers"] if c["name"]=="backend"]
+          host,=aws("ecs","describe-container-instances","--cluster",cluster,"--container-instances",selected["containerInstanceArn"])["containerInstances"]
+          host=host["ec2InstanceId"]
+          cid=backend["runtimeId"]
+          assert re.fullmatch(r"i-[0-9a-f]{8,17}",host) and re.fullmatch(r"[0-9a-f]{64}",cid)
+          source = "docker exec -i " + cid + """ python - <<'BUCKETS'
+          import os
+          env=dict(os.environ)
+          for line in env.pop("AMARIS_RUNTIME_ENV", "").splitlines():
+              key, sep, value = line.partition("=")
+              if sep:
+                  env.setdefault(key, value)
+          for key in ("ACADEMY_MEDIA_BUCKET","AMARIS_HOMEWORK_S3_BUCKET"):
+              print(key,env.get(key,""))
+          BUCKETS
+          """
+          cmd=aws("ssm","send-command","--instance-ids",host,"--document-name","AWS-RunShellScript","--timeout-seconds","45",
+                  "--comment","Read only private staging storage destination names","--parameters",json.dumps({"commands":[source],"executionTimeout":["25"]}))
+          assert cmd
+          for _ in range(25):
+              time.sleep(2)
+              final=aws("ssm","get-command-invocation","--command-id",cmd["Command"]["CommandId"],"--instance-id",host)
+              if final and final["Status"] not in ("Pending","InProgress","Delayed"):
+                  break
+          assert final and final["Status"]=="Success"
+          roles={}
+          for label,definition in (("web",state["taskDefinition"]),("worker","amaris-ecs-staging-singleton-jobs:21")):
+              task=aws("ecs","describe-task-definition","--task-definition",definition)
+              role=(task or {}).get("taskDefinition",{}).get("taskRoleArn","")
+              assert re.fullmatch(r"arn:aws:iam::"+owner+r":role/[A-Za-z0-9_+=,.@/-]+",role), label
+              roles[label]=role
+          for line in final["StandardOutputContent"].splitlines():
+              label,_,bucket=line.partition(" ")
+              assert label in ("ACADEMY_MEDIA_BUCKET","AMARIS_HOMEWORK_S3_BUCKET") and re.fullmatch(r"amaris[a-z0-9.-]*stag(?:ing)?[a-z0-9.-]+",bucket)
+              options=("--bucket",bucket,"--expected-bucket-owner",owner)
+              loc=aws("s3api","get-bucket-location",*options)
+              blocks=(aws("s3api","get-public-access-block",*options) or {}).get("PublicAccessBlockConfiguration",{})
+              lifecycle=aws("s3api","get-bucket-lifecycle-configuration",*options)
+              encryption=aws("s3api","get-bucket-encryption",*options)
+              rules=(lifecycle or {}).get("Rules",[])
+              print(label,"stockholm",(loc or {}).get("LocationConstraint")=="eu-north-1","public_block",len(blocks)==4 and all(blocks.values()),"encrypted",bool(encryption),"enabled_lifecycle_rules",sum(r.get("Status")=="Enabled" for r in rules) if lifecycle else "none-or-unreadable")
+              for prefix in ("tutor-library/","video-request-documents/"):
+                  for actor,role in roles.items():
+                      result=aws("iam","simulate-principal-policy","--policy-source-arn",role,
+                                 "--action-names","s3:GetObject","s3:PutObject","s3:DeleteObject",
+                                 "--resource-arns","arn:aws:s3:::"+bucket+"/"+prefix+"preflight-synthetic.txt",
+                                 "--context-entries","ContextKeyName=aws:SecureTransport,ContextKeyValues=true,ContextKeyType=boolean",
+                                 "ContextKeyName=s3:x-amz-server-side-encryption,ContextKeyValues=AES256,ContextKeyType=string")
+                      print(label,prefix,actor,{x["EvalActionName"]:x["EvalDecision"] for x in (result or {}).get("EvaluationResults",[])} or "IAM simulation unavailable")
+          print("Read-only preflight complete; policy simulation is not a live permission test.")
+          PY
