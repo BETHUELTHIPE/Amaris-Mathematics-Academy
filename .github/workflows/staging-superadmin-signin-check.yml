@@ -43,6 +43,7 @@ jobs:
           import json
           import re
           import subprocess
+          import tempfile
 
           name = "/amaris/aws-staging/admin/personnel-django-login"
           def call(args, data=None):
@@ -56,13 +57,20 @@ jobs:
           assert not meta.returncode
           selected, = json.loads(meta.stdout)["Parameters"]
           assert selected["Name"] == name
-          probe = call(["put-parameter","--cli-input-json","file:///dev/stdin"],
-                       json.dumps({"Name":name,"Type":"SecureString","KeyId":selected["KeyId"],
-                                   "Value":initial["Value"],"Overwrite":False}))
-          match = re.search(r"An error occurred \(([A-Za-z0-9]+)\)", probe.stderr)
-          code = match.group(1) if match else "CLI_INPUT_ERROR" if "Error parsing parameter" in probe.stderr else "UNCLASSIFIED"
-          allowed = {"ParameterAlreadyExists","AccessDenied","AccessDeniedException","InvalidKeyId","ValidationException","CLI_INPUT_ERROR"}
-          print("STAGING_PARAMETER_PROBE=" + (code if code in allowed else "UNCLASSIFIED"))
+          with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as handoff:
+              json.dump({"Name":name,"Type":"SecureString","KeyId":selected["KeyId"],
+                         "Value":initial["Value"],"Overwrite":False}, handoff)
+              handoff.flush()
+              probe = call(["put-parameter","--cli-input-json","file://" + handoff.name])
+          match = re.search(r"\(([A-Za-z][A-Za-z0-9]{2,70})\) when calling", probe.stderr)
+          diagnostic = probe.stderr.lower()
+          code = match.group(1) if match else next((label for fragment,label in (
+              ("unable to load", "FILE_INPUT"), ("invalid json", "JSON_INPUT"),
+              ("denied", "IAM_DENIAL"), ("validation", "VALIDATION_ERROR"),
+              ("encoding", "CLI_ENCODING"), ("unknown options", "CLI_OPTIONS"),
+              ("no such device", "CLI_STDIN_DEVICE"), ("forbidden", "FORBIDDEN"),
+              ("parameteralreadyexists", "ParameterAlreadyExists")) if fragment in diagnostic), "UNCLASSIFIED")
+          print("STAGING_PARAMETER_PROBE=" + code)
           after = call(["get-parameter","--name",name])
           assert not after.returncode and json.loads(after.stdout)["Parameter"]["Version"] == initial["Version"]
           assert probe.returncode
