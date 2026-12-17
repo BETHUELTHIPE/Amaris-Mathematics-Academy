@@ -1,4 +1,4 @@
-name: Verify signed-in Stockholm student navigation with a disposable identity
+name: Verify signed-in Stockholm student booking and dashboard navigation
 on:
   push:
     branches: [qa/student-staging-disposable-20261217]

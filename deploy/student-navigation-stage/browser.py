@@ -134,7 +134,7 @@ def acceptance(origin, email, password):
         "/dashboard/notifications": r"Notifications|Recent updates",
         "/dashboard/library": r"Library",
         "/dashboard/exam-papers": r"Past papers|Exam papers",
-        "/book-online-live-class": r"Book|Schedule|Online class",
+        "/book-online-live-class": r"^Choose your programme, topic and tutor time\.$",
         "/request-a-video": r"Send the exact mathematics work|Request a video",
     }
     issues = []
@@ -174,7 +174,7 @@ def acceptance(origin, email, password):
                             issues.append(route+" service unavailable")
                         print("STUDENT_EPHEMERAL_ROUTE_OK",route,flush=True)
                     except Exception:
-                        issues.append(route+" heading or filesystem-independent browser error")
+                        issues.append(route+" heading or browser assertion")
                 page.goto(origin+"/dashboard",wait_until="domcontentloaded",timeout=15000)
                 page.reload(wait_until="domcontentloaded")
                 if urlsplit(page.url).path!="/dashboard":
