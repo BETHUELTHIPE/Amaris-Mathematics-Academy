@@ -1,0 +1,108 @@
+name: Tutor journey on Stockholm staging (read only)
+on:
+  push:
+    branches: [qa/tutor-staging-readonly-20261217]
+    paths: [.github/workflows/tutor-staging-readonly-20261217.yml]
+permissions: {}
+jobs:
+  tutor-readonly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Install isolated browser
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tutor-audit-env"
+          "$RUNNER_TEMP/tutor-audit-env/bin/python" -m pip install --quiet playwright==1.62.0
+          "$RUNNER_TEMP/tutor-audit-env/bin/python" -m playwright install chromium
+      - name: Check public, private and authenticated tutor routes
+        env:
+          TUTOR_EMAIL: ${{ secrets.STAGING_TEST_TUTOR_EMAIL }}
+          TUTOR_PASSWORD: ${{ secrets.STAGING_TEST_TUTOR_PASSWORD }}
+        run: |
+          "$RUNNER_TEMP/tutor-audit-env/bin/python" -u - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+          from playwright.sync_api import sync_playwright
+
+          origins = ("https://51.20.206.175", "https://16.171.164.5")
+          pages = {
+              "/tutor/dashboard": "Your teaching slots",
+              "/tutor/dashboard/library": "Library",
+              "/tutor/dashboard/videos": "Video workspace",
+              "/tutor/dashboard/personnel": "Employment and personnel forms",
+          }
+          failures = 0
+          def check(ok, label):
+              global failures
+              if not ok:
+                  failures += 1
+              print(("PASS " if ok else "FAIL ") + label)
+
+          def reachable(page, origin, path):
+              try:
+                  reply = page.goto(origin + path, wait_until="domcontentloaded", timeout=16000)
+                  return reply is not None and reply.ok and urlsplit(page.url).netloc == urlsplit(origin).netloc
+              except Exception:
+                  return False
+
+          def visible(page, heading):
+              try:
+                  page.get_by_role("heading", name=heading, exact=True).first.wait_for(state="visible", timeout=8000)
+                  return True
+              except Exception:
+                  return False
+
+          email = os.environ.pop("TUTOR_EMAIL", "")
+          password = os.environ.pop("TUTOR_PASSWORD", "")
+          with sync_playwright() as runtime:
+              browser = runtime.chromium.launch()
+              guest = browser.new_context(viewport={"width":390,"height":844})
+              page = guest.new_page()
+              origin = next((endpoint for endpoint in origins if reachable(page, endpoint, "/tutor/login") and urlsplit(page.url).path == "/tutor/login"), None)
+              if not origin:
+                  raise SystemExit("BLOCKED staging tutor sign-in page was not reachable over trusted HTTPS")
+              print("PASS trusted staging tutor login form")
+              for path in ("/tutor/apply","/tutor/register","/tutor/verify-email"):
+                  check(reachable(page, origin, path), "public route " + path)
+              for path, heading in pages.items():
+                  if not reachable(page, origin, path):
+                      check(False, "signed-out route returned unexpected response " + path)
+                  else:
+                      check(urlsplit(page.url).path == "/tutor/login" or not visible(page, heading), "private route not visible signed out " + path)
+              guest.close()
+              if not email or not password:
+                  raise SystemExit("BLOCKED protected staging test tutor credential is unavailable")
+              auth = browser.new_context(viewport={"width":390,"height":844},locale="en-ZA",
+                                         timezone_id="Africa/Johannesburg",reduced_motion="reduce")
+              page = auth.new_page()
+              page.set_default_timeout(13000)
+              try:
+                  if not reachable(page, origin, "/tutor/login"):
+                      raise RuntimeError
+                  page.locator('input[name="email"]').fill(email)
+                  page.locator('input[name="password"]').fill(password)
+                  page.get_by_role("button", name="Sign in to tutor dashboard").click()
+                  page.wait_for_url(origin + "/tutor/dashboard", timeout=23000)
+              except Exception:
+                  raise SystemExit("BLOCKED approved synthetic tutor could not sign in; no credentials logged") from None
+              print("PASS approved synthetic tutor sign-in")
+              for path, heading in pages.items():
+                  ok = reachable(page, origin, path) and visible(page, heading)
+                  check(ok, "signed-in page " + path)
+                  if not ok:
+                      continue
+                  for message in ("Tutor service unavailable", "Tutor access requires approval", "temporarily unavailable",
+                                  "Personnel forms unavailable or tutor approval required"):
+                      check(not page.get_by_text(message, exact=False).filter(visible=True).count(), "no service error " + path + " (" + message + ")")
+                  for width in (390,1440):
+                      page.set_viewport_size({"width":width,"height":900})
+                      check(page.evaluate("() => document.documentElement.scrollWidth <= innerWidth + 2"), path + " layout " + str(width))
+              check(reachable(page, origin, "/tutor/dashboard") and visible(page, "Student bookings"), "signed-in session persists and bookings are visible")
+              auth.close()
+              browser.close()
+          if failures:
+              raise SystemExit(f"{failures} audit assertion(s) failed")
+          PY
