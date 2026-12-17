@@ -1,7 +1,7 @@
-name: Read Stockholm student and tutor audit release baseline
+name: Read Stockholm rollout baseline following private file acceptance
 on:
   push:
-    branches: [qa/stockholm-workflow-audit-preflight-20261217]
+    branches: [qa/stockholm-audit-post-s3-readiness-20261217]
     paths: [.github/workflows/stockholm-workflow-audit-preflight.yml]
 permissions:
   contents: read
