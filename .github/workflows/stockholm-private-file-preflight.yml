@@ -1,7 +1,7 @@
 name: Check Stockholm dashboard file storage access
 on:
   push:
-    branches: [qa/stockholm-private-file-preflight-20261217]
+    branches: [qa/stockholm-private-file-policy-check-20261217]
     paths: [.github/workflows/stockholm-private-file-preflight.yml]
 permissions:
   contents: read
@@ -91,13 +91,13 @@ jobs:
               encryption=aws("s3api","get-bucket-encryption",*options)
               rules=(lifecycle or {}).get("Rules",[])
               print(label,"stockholm",(loc or {}).get("LocationConstraint")=="eu-north-1","public_block",len(blocks)==4 and all(blocks.values()),"encrypted",bool(encryption),"enabled_lifecycle_rules",sum(r.get("Status")=="Enabled" for r in rules) if lifecycle else "none-or-unreadable")
-              for prefix in ("tutor-library/","video-request-documents/"):
+              for prefix in ("homework/","tutor-library/v1/","video-request-documents/"):
                   for actor,role in roles.items():
                       result=aws("iam","simulate-principal-policy","--policy-source-arn",role,
                                  "--action-names","s3:GetObject","s3:PutObject","s3:DeleteObject",
                                  "--resource-arns","arn:aws:s3:::"+bucket+"/"+prefix+"preflight-synthetic.txt",
                                  "--context-entries","ContextKeyName=aws:SecureTransport,ContextKeyValues=true,ContextKeyType=boolean",
                                  "ContextKeyName=s3:x-amz-server-side-encryption,ContextKeyValues=AES256,ContextKeyType=string")
-                      print(label,prefix,actor,{x["EvalActionName"]:x["EvalDecision"] for x in (result or {}).get("EvaluationResults",[])} or "IAM simulation unavailable")
+                      print(label,prefix,actor,{x["EvalActionName"]:(x["EvalDecision"],x.get("MissingContextValues",[])) for x in (result or {}).get("EvaluationResults",[])} or "IAM simulation unavailable")
           print("Read-only preflight complete; policy simulation is not a live permission test.")
           PY
