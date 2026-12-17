@@ -1,0 +1,91 @@
+name: Preview retention for tested Stockholm rollback images
+on:
+  push:
+    branches: [qa/stockholm-audit-ecr-protect-20261217]
+    paths: [.github/workflows/stockholm-audit-ecr-protect.yml]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    environment: {name: staging, deployment: false}
+    timeout-minutes: 10
+    env:
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_PAGER: ''
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Confirm retention will not add expirations
+        run: |
+          python3 -u - <<'PY'
+          import copy, json, re, subprocess, time
+
+          def aws(*args):
+              p = subprocess.run(["aws", *args, "--region", "eu-north-1", "--output", "json"],
+                                 capture_output=True, text=True, timeout=25)
+              if p.returncode:
+                  code = re.search(r"\(([A-Za-z][A-Za-z0-9]{2,60})\) when calling", p.stderr)
+                  raise SystemExit("AWS_PREVIEW_BLOCKED " + (code.group(1) if code else "CLI_ERROR"))
+              return json.loads(p.stdout)
+
+          assert aws("sts", "get-caller-identity")["Account"] == "110156539003"
+          repo = "amaris-staging-frontend"
+          protected_tag = "workflow-audit-rollback-web-50091454330-1"
+          refs = [("imageTag", protected_tag),
+                  ("imageDigest", "sha256:dd30f74d2b42fa1006107055e28fb2e6c174406a200a52a747a32d7dddfb8ecc"),
+                  ("imageDigest", "sha256:e999d14b1ec4e73da18ce5b0a3153bed223d6af6756ded23e647c157ba9f3d8a"),
+                  ("imageDigest", "sha256:51894b1564ce39c0fa04f2199165fba9614a0eec56847c376e6523043818a6dc")]
+          ids = {}
+          for mode, value in refs:
+              row, = aws("ecr","describe-images","--repository-name",repo,"--image-ids",mode+"="+value)["imageDetails"]
+              tags = sorted(t for t in row.get("imageTags",[]) if re.fullmatch(r"[A-Za-z0-9._-]{1,120}",t))
+              assert tags, "Cannot protect an untagged image"
+              ids[row["imageDigest"]] = value if mode == "imageTag" else tags[0]
+          old = json.loads(aws("ecr","get-lifecycle-policy","--repository-name",repo)["lifecyclePolicyText"])
+          assert len(old["rules"]) == 5 and old["rules"][4]["selection"] == {"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5}
+          new = copy.deepcopy(old)
+          catchall = new["rules"].pop()
+          pinned = {rule["selection"]["tagPatternList"][0] for rule in new["rules"]}
+          for tag in ids.values():
+              if tag not in pinned:
+                  new["rules"].append({"rulePriority":len(new["rules"])+1,
+                     "description":"Retain known-good staging image "+tag,
+                     "selection":{"tagStatus":"tagged","tagPatternList":[tag],"countType":"imageCountMoreThan","countNumber":1},
+                     "action":{"type":"expire"}})
+                  pinned.add(tag)
+          catchall["rulePriority"] = len(new["rules"])+1
+          new["rules"].append(catchall)
+
+          def preview(policy):
+              args = ("--repository-name",repo)
+              aws("ecr","start-lifecycle-policy-preview",*args,"--lifecycle-policy-text",json.dumps(policy))
+              for _ in range(30):
+                  time.sleep(4)
+                  result = aws("ecr","get-lifecycle-policy-preview",*args)
+                  if result["status"] == "COMPLETE":
+                      assert json.loads(result["lifecyclePolicyText"]) == policy
+                      return {row["imageDigest"] for row in result.get("previewResults",[]) if row["action"]["type"]=="EXPIRE"}
+                  assert result["status"] == "IN_PROGRESS"
+              raise SystemExit("AWS_PREVIEW_BLOCKED TIMEOUT")
+
+          before, after = preview(old), preview(new)
+          assert not after.difference(before), "New policy adds expirations"
+          assert not after.intersection(ids), "New policy would expire a protected image"
+          print("AUDIT_ECR_PREVIEW_SAFE", "protected="+str(len(ids)), "new_expirations=0", "apply=false")
+          PY
