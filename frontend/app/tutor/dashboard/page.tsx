@@ -103,6 +103,10 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
           <div className="mt-3 flex flex-wrap items-start justify-between gap-5">
             <div className="min-w-0 [overflow-wrap:anywhere]">
               <h1 className="text-4xl font-semibold tracking-tight">Welcome, {dashboard.tutor.name}.</h1>
+              <dl aria-label="Your private contact details" className="mt-4 flex flex-wrap gap-x-8 gap-y-3 text-sm">
+                <div className="min-w-0"><dt className="text-white/70">Email</dt><dd className="font-semibold">{dashboard.tutor.email || "Not on file"}</dd></div>
+                <div className="min-w-0"><dt className="text-white/70">Cell number</dt><dd className="font-semibold">{dashboard.tutor.cell || "Not on file"}</dd></div>
+              </dl>
               <p className="mt-3 max-w-2xl text-sm leading-7 text-white/70">Manage your Zoom class timetable, booking details and teaching hours from one secure dashboard.</p>
             </div>
           </div>

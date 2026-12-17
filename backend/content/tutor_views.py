@@ -7,6 +7,7 @@ public session, Supabase role claim or browser-supplied tutor ID grants access.
 from __future__ import annotations
 
 from datetime import timedelta
+from uuid import UUID
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -21,7 +22,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
-from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorAvailabilitySlot
+from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorApplication, TutorAvailabilitySlot
 from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
 
 TUTOR_GROUP = "Tutors"
@@ -60,7 +61,11 @@ class SupabaseTutorAuthentication(BaseAuthentication):
         )
         if len(users) != 1:
             raise AuthenticationFailed("Tutor access has not been approved for this account.")
-        return users[0], {"provider": "supabase", "role": "tutor"}
+        try:
+            subject_id = UUID(str(payload["id"]))
+        except (TypeError, ValueError):
+            subject_id = None
+        return users[0], {"provider": "supabase", "role": "tutor", "subject_id": subject_id}
 
     def authenticate_header(self, request):
         return "Bearer"
@@ -154,9 +159,21 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     zoom_joined_at = serializers.DateTimeField(allow_null=True)
 
 
+def tutor_contact_cell(request):
+    """Only reuse the signed-in tutor's own previously supplied contact number."""
+    subject_id = (request.auth or {}).get("subject_id")
+    if not subject_id:
+        return ""
+    return (
+        TutorApplication.objects.filter(supabase_user_id=subject_id, email__iexact=request.user.email)
+        .values_list("phone", flat=True).first() or ""
+    )
+
+
 class TutorIdentitySerializer(serializers.Serializer):
     name = serializers.CharField()
     email = serializers.EmailField()
+    cell = serializers.CharField(allow_blank=True)
 
 
 class TutorSummarySerializer(serializers.Serializer):
@@ -462,6 +479,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                 "tutor": {
                     "name": request.user.get_full_name().strip() or request.user.username,
                     "email": request.user.email,
+                    "cell": tutor_contact_cell(request),
                 },
                 "rate_per_hour": f"{LIVE_CLASS_PRICE:.2f}",
                 "max_hours": LIVE_CLASS_MAX_HOURS,

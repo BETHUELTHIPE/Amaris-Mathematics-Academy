@@ -13,7 +13,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from content.authentication import SupabaseStudentAuthentication
-from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+from content.models import LiveClassBooking, StudentRecord, TutorApplication, TutorAvailabilitySlot
 
 
 class TutorSelfServiceTests(TestCase):
@@ -79,6 +79,25 @@ class TutorSelfServiceTests(TestCase):
         self.assertEqual(allowed.status_code, 200)
         self.assertEqual(allowed.data["tutor"]["email"], self.tutor.email)
         self.assertEqual(StudentRecord.objects.count(), 0)
+
+    def test_phone_comes_only_from_the_verified_tutor_application(self):
+        route = reverse("tutor-dashboard")
+        self.assertEqual(self.request("get", route).data["tutor"]["cell"], "")
+        application = TutorApplication.objects.create(
+            supabase_user_id=self.payload()["id"], email=self.tutor.email,
+            full_name="Tutor A", phone="+27820000001",
+        )
+        own = self.request("get", route)
+        self.assertEqual(own.status_code, 200)
+        self.assertEqual(own.data["tutor"]["cell"], "+27820000001")
+        self.assertIn("no-store", own["Cache-Control"])
+        # A different verified tutor must not see the phone, even when the
+        # test token has the same subject identifier.
+        other = self.request("get", route, email=self.other_tutor.email)
+        self.assertEqual(other.data["tutor"]["cell"], "")
+        application.supabase_user_id = uuid.uuid4()
+        application.save(update_fields=["supabase_user_id"])
+        self.assertEqual(self.request("get", route).data["tutor"]["cell"], "")
 
     def test_ambiguous_approved_email_is_denied(self):
         duplicate = get_user_model().objects.create_user(username="duplicate", email=self.tutor.email)
