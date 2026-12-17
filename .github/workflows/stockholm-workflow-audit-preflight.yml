@@ -1,7 +1,7 @@
-name: Read Stockholm rollout baseline following private file acceptance
+name: Check safe capacity for Stockholm ECS replacement
 on:
   push:
-    branches: [qa/stockholm-audit-post-s3-readiness-20261217]
+    branches: [qa/stockholm-audit-capacity-rehearsal-20261217]
     paths: [.github/workflows/stockholm-workflow-audit-preflight.yml]
 permissions:
   contents: read
@@ -74,6 +74,23 @@ jobs:
                           known[key] = bool(final and any(x["imageId"].get("imageDigest") == digest for x in final.get("images", [])))
                       print("AUDIT_ROLLBACK_MANIFEST", name, name_of_image, digest, "FOUND" if known[key] else "MISSING_OR_UNREADABLE")
 
+          web=next(x for x in services["services"] if x["serviceName"]==names[0])
+          definition=aws("ecs","describe-task-definition","--task-definition",web["taskDefinition"])["taskDefinition"]
+          def capacity(container):
+              return int(container.get("memoryReservation") or container.get("memory") or 0)
+          target=(int(definition.get("cpu") or sum(int(x.get("cpu") or 0) for x in definition["containerDefinitions"])),
+                  int(definition.get("memory") or sum(capacity(x) for x in definition["containerDefinitions"])))
+          hosts=aws("ecs","list-container-instances","--cluster",cluster)["containerInstanceArns"]
+          assert hosts
+          slots=0
+          for row in aws("ecs","describe-container-instances","--cluster",cluster,"--container-instances",*hosts)["containerInstances"]:
+              res={x["name"]:x.get("integerValue",0) for x in row["remainingResources"]}
+              if row["status"]=="ACTIVE" and row["agentConnected"] and target[1]>0 and res.get("CPU",0)>=target[0] and res.get("MEMORY",0)>=target[1]:
+                  slots+=1
+          print("ECS_RUNTIME_MEMORY_PLACEMENT_ONLY","minimum_healthy",web["deploymentConfiguration"].get("minimumHealthyPercent"),
+                "maximum",web["deploymentConfiguration"].get("maximumPercent"),"active_hosts_with_spare_current_task_capacity",slots)
+          print("ECS_CIRCUIT_BREAKER",web["deploymentConfiguration"].get("deploymentCircuitBreaker"),
+                "load_balancer_count",len(web.get("loadBalancers",[])))
           bucket = "amaris-staging-db-recovery-110156539003-eu-north-1"
           inventory = aws("s3api", "list-objects-v2", "--bucket", bucket, "--prefix", "application/",
                           "--expected-bucket-owner", "110156539003")
