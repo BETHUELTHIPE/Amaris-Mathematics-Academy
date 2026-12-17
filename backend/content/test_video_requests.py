@@ -162,6 +162,7 @@ class VideoRequestWorkflowTests(TestCase):
                 "documents": attachment,
             },
             format="multipart",
+            secure=True,
         )
         self.assertEqual(response.status_code, 201, response.data)
         item = VideoRequest.objects.get(reference=response.data["request_reference"])
@@ -192,6 +193,7 @@ class VideoRequestWorkflowTests(TestCase):
                     "documents": self.request_attachment(),
                 },
                 format="multipart",
+                secure=True,
             )
         self.assertEqual(response.status_code, 503, response.data)
         self.assertFalse(VideoRequest.objects.filter(idempotency_key="qa-aws-attachment-failure").exists())
