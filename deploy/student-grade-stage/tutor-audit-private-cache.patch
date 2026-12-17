@@ -1,0 +1,35 @@
+diff --git a/content/test_tutor_dashboard.py b/content/test_tutor_dashboard.py
+--- a/content/test_tutor_dashboard.py
++++ b/content/test_tutor_dashboard.py
+@@ -91,6 +91,7 @@ def test_phone_comes_only_from_the_verified_tutor_application(self):
+         self.assertEqual(own.status_code, 200)
+         self.assertEqual(own.data["tutor"]["cell"], "+27820000001")
+         self.assertIn("no-store", own["Cache-Control"])
++        self.assertIn("Authorization", own["Vary"])
+         # A different verified tutor must not see the phone, even when the
+         # test token has the same subject identifier.
+         other = self.request("get", route, email=self.other_tutor.email)
+diff --git a/content/tutor_views.py b/content/tutor_views.py
+--- a/content/tutor_views.py
++++ b/content/tutor_views.py
+@@ -13,6 +13,7 @@
+ from django.core.exceptions import ValidationError as DjangoValidationError
+ from django.db import IntegrityError, transaction
+ from django.utils import timezone
++from django.utils.cache import patch_vary_headers
+ from drf_spectacular.utils import extend_schema
+ from rest_framework import serializers, status
+ from rest_framework.authentication import BaseAuthentication, get_authorization_header
+@@ -419,6 +420,12 @@ def _save_tutor_slot(tutor, attrs, *, slot=None):
+ 
+ 
+ class TutorDashboardView(TutorOnlyAPIView):
++    def finalize_response(self, request, response, *args, **kwargs):
++        response = super().finalize_response(request, response, *args, **kwargs)
++        response["Cache-Control"] = "private, no-store"
++        patch_vary_headers(response, ("Authorization",))
++        return response
++
+     def finalize_response(self, request, response, *args, **kwargs):
+         response = super().finalize_response(request, response, *args, **kwargs)
+         response["Cache-Control"] = "private, no-store"

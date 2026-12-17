@@ -58,6 +58,7 @@ jobs:
           docker cp grade-backend:/app/content "$scratch/content"
           (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/backend.patch")
           (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-backend.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-backend.patch")
+          (cd "$scratch" && git apply --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-private-cache.patch" && git apply "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-audit-private-cache.patch")
           python - "$scratch/content/urls.py" <<'PY'
           import sys
           from pathlib import Path
