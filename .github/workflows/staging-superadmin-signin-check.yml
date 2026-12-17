@@ -152,8 +152,10 @@ jobs:
           
           def perform():
               password = os.environ.pop("STAGING_NEW_PASSWORD", "")
-              if len(password) < 14 or password.isalnum() and (password.isalpha() or password.isdigit()):
-                  raise SystemExit("BLOCKED: the staging secret is missing or did not pass the password strength check.")
+              if not password:
+                  raise SystemExit("BLOCKED: STAGING_DJANGO_ADMIN_PASSWORD is not available to this staging job.")
+              if len(password) < 14 or password.isalpha() or password.isdigit():
+                  raise SystemExit("BLOCKED: the staging password did not pass the strength check. Use 14+ characters with a mix of letters and numbers or symbols.")
               email = os.environ.pop("STAGING_ADMIN_EMAIL", "").strip().casefold()
               if not email:
                   with urllib.request.build_opener(AdminRedirect(origin)).open(origin + "/api/v1/settings/", timeout=12) as result:
