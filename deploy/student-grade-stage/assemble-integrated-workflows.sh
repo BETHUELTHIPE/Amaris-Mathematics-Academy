@@ -96,27 +96,34 @@ grep -Fq '0033_student_curriculum_scope' "$model_migration"
 sed 's/0033_student_curriculum_scope/0036_student_curriculum_scope/' "$model_migration" > "$scratch/content/migrations/0037_library_storage_routing.py"
 rm "$model_migration"
 git diff 2af856771526635e729c15130674f68907d7f1ea 4440bf611088a151a6d5e8e4c104ccd12be1d926 -- \
-  backend/content/services/tutor_finance.py backend/content/tutor_personnel_admin.py \
+  backend/content/tutor_personnel_admin.py \
   backend/content/test_tutor_dashboard.py backend/content/test_tutor_personnel.py > "$scratch/tutor-remaining.patch"
 git diff 87e6030c1cd484899eedcdea4269a2f608c955ff^ 87e6030c1cd484899eedcdea4269a2f608c955ff -- \
   backend/content/live_class_views.py backend/content/test_live_classes.py > "$scratch/booking-readiness.patch"
 (cd "$scratch" && git apply -p2 --check tutor-remaining.patch && git apply -p2 tutor-remaining.patch)
-# Add the paginator import without replacing earlier contact imports.
-sed -i '/^from django.contrib.auth import get_user_model$/a from django.core.paginator import Paginator' "$scratch/content/tutor_views.py"
-test "$(grep -c '^from django.core.paginator import Paginator$' "$scratch/content/tutor_views.py")" = 1
-if ! (cd "$scratch" && git apply -p2 --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-settlement-verified-bookings.patch"); then
-  # Only versioned Django source for the specific overlap, never staging records or environment variables.
-  python - "$scratch/content/tutor_views.py" <<'PY'
-import ast, sys
-source=open(sys.argv[1]).read()
-for node in ast.parse(source).body:
-    if isinstance(node, ast.ClassDef) and ("Earnings" in node.name or node.name=="TutorBookingsView"):
-        print(ast.get_source_segment(source,node))
+# The serving image already has a newer confirmed_tutor_payments ledger.
+# Keep that service/serializer and overlay only the pending booking disclosure guard.
+python - "$scratch/content/tutor_views.py" <<'PY'
+import sys
+from pathlib import Path
+path=Path(sys.argv[1])
+s=path.read_text()
+assert "confirmed_tutor_payments(request.user," in s
+old="""            paid = booking.status in (
+                LiveClassBooking.Status.CONFIRMED,
+                LiveClassBooking.Status.COMPLETED,
+            )
+            academic_editable = bool(paid and booking.gateway_verified_at and booking.slot.ends_at <= now)"""
+new="""            paid = bool(booking.gateway_verified_at and booking.status in (
+                LiveClassBooking.Status.CONFIRMED,
+                LiveClassBooking.Status.COMPLETED,
+            ))
+            academic_editable = bool(paid and booking.slot.ends_at <= now)"""
+if s.count(old)==1:
+    path.write_text(s.replace(old,new))
+else:
+    assert s.count(new)==1, "Exact booking disclosure guard needs manual review"
 PY
-  exit 1
-fi
-(cd "$scratch" && git apply -p2 "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-settlement-verified-bookings.patch")
-git show 4440bf611088a151a6d5e8e4c104ccd12be1d926:backend/content/test_tutor_finance.py > "$scratch/content/test_audit_tutor_finance.py"
 (cd "$scratch" && git apply -p2 --check booking-readiness.patch && git apply -p2 booking-readiness.patch)
 chmod -R a+rX "$scratch/content" "$scratch/amaris_cms"
 mkdir "$scratch/builder"

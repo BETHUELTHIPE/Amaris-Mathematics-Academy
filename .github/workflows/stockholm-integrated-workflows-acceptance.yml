@@ -58,7 +58,7 @@ jobs:
           dj amaris-grade:backend migrate --noinput
           dj amaris-grade:backend makemigrations --check --dry-run
           dj amaris-grade:backend collectstatic --noinput --verbosity 0
-          dj amaris-grade:backend test content.test_tutor_dashboard content.test_library content.test_audit_tutor_library content.test_video_requests content.test_live_classes content.test_tutor_finance content.test_audit_tutor_finance content.test_tutor_personnel --noinput
+          dj amaris-grade:backend test content.test_tutor_dashboard content.test_library content.test_audit_tutor_library content.test_video_requests content.test_live_classes content.test_tutor_finance content.test_tutor_personnel --noinput
           dj "$old" shell -c '
           from content.models import StudentRecord
           from content.library_models import LibraryResource
