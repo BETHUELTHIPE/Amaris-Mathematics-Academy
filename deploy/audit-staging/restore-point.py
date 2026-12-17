@@ -96,11 +96,38 @@ if grep -Eq ' SCHEMA - public( |$)' "$work/toc"; then
     docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c 'DROP SCHEMA public;' >/dev/null
 fi
 if ! timeout 100 docker exec -i --user postgres "$name" pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -d recovery_check < "$work/app.dump" >"$work/restore.out" 2>"$work/restore.err"; then
-    if grep -Eqi 'schema .+ does not exist|function .+ does not exist|extension .+ is not available|role .+ does not exist' "$work/restore.err"; then echo 'BLOCKED: restore needs additional platform schema prerequisites'; elif grep -Eqi 'already exists' "$work/restore.err"; then echo 'BLOCKED: restore conflict with precreated database objects'
-    elif grep -Eqi 'unrecognized configuration parameter|unsupported version' "$work/restore.err"; then echo 'BLOCKED: archive requires a matching PostgreSQL major version'
-    elif grep -Eqi 'permission denied|must be (owner|superuser)' "$work/restore.err"; then echo 'BLOCKED: restore requires an unavailable database role'
-    elif grep -Eqi 'invalid input|check constraint|foreign key' "$work/restore.err"; then echo 'BLOCKED: restored application table constraint failed'
-    else echo 'BLOCKED: isolated PostgreSQL restore failed'; fi
+    python3 - "$work/restore.err" <<'SAFE_RESTORE_DIAGNOSTIC'
+import sys
+from pathlib import Path
+raw = Path(sys.argv[1]).read_text(errors="replace").lower()
+checks = (
+    ("MISSING_VECTOR", ("vector", "does not exist")),
+    ("MISSING_AUTH_USERS", ("auth.users", "does not exist")),
+    ("MISSING_AUTH_FUNCTION", ("auth.", "function", "does not exist")),
+    ("MISSING_PG_TRGM", ("trgm", "does not exist")),
+    ("MISSING_UUID_EXTENSION", ("uuid-", "is not available")),
+    ("MISSING_EXTENSION", ("extension", "is not available")),
+    ("MISSING_TYPE", ("type", "does not exist")),
+    ("MISSING_RELATION", ("relation", "does not exist")),
+    ("MISSING_SCHEMA", ("schema", "does not exist")),
+    ("MISSING_FUNCTION", ("function", "does not exist")),
+    ("MISSING_ROLE", ("role", "does not exist")),
+    ("DUPLICATE_OBJECT", ("already exists",)),
+    ("ARCHIVE_VERSION", ("unsupported version",)),
+    ("UNKNOWN_DATABASE_PARAMETER", ("configuration parameter", "unrecognized")),
+    ("CONSTRAINT", ("violates", "constraint")),
+    ("TIMEOUT", ("timeout",)),
+    ("RESOURCE", ("no space left",)),
+    ("CONNECTION", ("connection", "failed")),
+    ("TRANSACTION", ("in a transaction block",)),
+    ("MUST_BE", ("must be",)),
+    ("PERMISSION", ("permission denied",)),
+    ("SYNTAX", ("syntax error",)),
+    ("ENCODING", ("invalid byte sequence",)),
+)
+result = next((label for label, words in checks if all(w in raw for w in words)), "NO_CLASSIFIED_DATABASE_ERROR")
+print("BLOCKED: restore diagnostic " + result)
+SAFE_RESTORE_DIAGNOSTIC
     exit 1
 fi
 test "$(docker exec --user postgres "$name" psql -XAt -v ON_ERROR_STOP=1 -d recovery_check -c "select count(*) >= 2 from pg_catalog.pg_class where relname in ('django_migrations','content_studentrecord') and relkind='r'")" = t
