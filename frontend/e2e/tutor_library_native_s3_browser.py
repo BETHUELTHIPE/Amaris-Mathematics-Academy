@@ -1,5 +1,6 @@
 """Real candidate browser, isolated tutor identity/database, native staging role on S3."""
 import base64, hashlib, json, os, re, sys
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -54,7 +55,7 @@ servers=[ThreadingHTTPServer(("127.0.0.1",AUTH_PORT),FixtureServer),ThreadingHTT
 for s in servers:
     Thread(target=s.serve_forever,daemon=True).start()
 try:
-    with sync_playwright() as p:
+    with sync_playwright() as p, ThreadPoolExecutor(max_workers=1) as db:
         browser=p.chromium.launch(args=["--no-sandbox"])
         with signed_context(browser,CURRENT,390,844) as ctx:
             page=ctx.new_page()
@@ -73,12 +74,12 @@ try:
             print("Native Tutor Library browser POST:",response.status,flush=True)
             if response.status==503:
                 expect(page.get_by_role("alert").filter(has_text="Library file service")).to_be_visible()
-                assert not LibraryResource.objects.filter(title=TITLE).exists()
+                assert not db.submit(lambda: LibraryResource.objects.filter(title=TITLE).exists()).result()
                 print("Verified: native browser shows a private-storage failure; no document row saved.",flush=True)
                 raise SystemExit(4)
             assert response.ok,"Browser upload did not reach the expected storage code"
             expect(page.get_by_role("heading",name=TITLE)).to_be_visible()
-            row=LibraryResource.objects.get(title=TITLE)
+            row=db.submit(lambda: LibraryResource.objects.get(title=TITLE)).result()
             assert row.uploaded_by_id==owner.pk and row.file.name=="tutor-library/v1/6e34e411a98d4a7eb151d83d9fa58c9c.txt"
             with page.expect_download(timeout=45_000) as download:
                 page.get_by_role("link",name="Download "+TITLE).click()
