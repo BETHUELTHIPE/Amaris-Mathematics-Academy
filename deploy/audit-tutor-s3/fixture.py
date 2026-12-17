@@ -41,6 +41,38 @@ if action=="preflight":
         lib=checked_bucket(engine.bucket_name,engine.connection.meta.client)
     provider="aws_s3" if lib else "supabase" if "Supabase" in engine.__class__.__name__ else "local" if "FileSystem" in engine.__class__.__name__ else "unverified"
     print("AUDIT_JSON "+json.dumps({"video_bucket":video,"library_bucket":lib,"library_provider":provider}))
+elif action in {"find_abandoned","remove_abandoned"}:
+    from datetime import datetime,timezone
+    from django.contrib.auth import get_user_model
+    lower=datetime(2026,12,17,16,27,30,tzinfo=timezone.utc)
+    upper=datetime(2026,12,17,16,34,0,tzinfo=timezone.utc)
+    bucket=checked_bucket(settings.ACADEMY_MEDIA_BUCKET,s3_client())
+    def own(row):
+        t=re.fullmatch(r"Tutor S3 QA ([a-f0-9]{20}) video",row.title)
+        assert t and row.submitted_by is not None
+        u=row.submitted_by
+        assert u.email==f"tutor-s3-audit-{t[1]}@amaris-staging.invalid"
+        assert u.username=="qa-tutor-s3-"+t[1] and not u.is_superuser and not u.is_staff
+        assert u.groups.filter(name="Tutors").exists()
+        assert re.fullmatch(r"academy-media/videos/[0-9a-f]{32}\.mp4",row.aws_media_key)
+        return {"id":str(row.pk),"bucket":bucket,"key":row.aws_media_key}
+    candidates=VideoAsset.objects.filter(created_at__gte=lower,created_at__lt=upper,title__startswith="Tutor S3 QA ",provider="s3",is_published=False,submitted_by__email__endswith="@amaris-staging.invalid")
+    if action=="find_abandoned":
+        rows=list(candidates.select_related("submitted_by")[:5])
+        assert len(rows)<=3
+        print("AUDIT_JSON "+json.dumps({"items":[own(row) for row in rows]}))
+    else:
+        ref=PAYLOAD["item"]
+        assert str(UUID(ref["id"]))==ref["id"]
+        with transaction.atomic():
+            row=candidates.select_for_update().get(pk=ref["id"])
+            assert own(row)==ref
+            owner=row.submitted_by
+            assert not VideoAsset.objects.filter(submitted_by=owner).exclude(pk=row.pk).exists()
+            assert not LibraryResource.objects.filter(uploaded_by=owner).exists()
+            row.delete()
+            owner.delete()
+        print("AUDIT_JSON "+json.dumps({"clean":True}))
 elif action in {"seed_identity","cleanup_identity"}:
     marker=tag.rsplit(" ",1)[-1]
     email=f"tutor-s3-audit-{marker}@amaris-staging.invalid"
