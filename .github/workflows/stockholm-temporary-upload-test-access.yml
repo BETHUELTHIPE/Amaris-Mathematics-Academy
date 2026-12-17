@@ -31,7 +31,7 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - name: Apply approved, automatically expiring S3 fixture access
+      - name: Remove only the approved temporary synthetic fixture policy
         run: |
           python3 -u - <<'PY'
           import json, re, subprocess, time
@@ -94,7 +94,7 @@ jobs:
           allowed=[("ACADEMY_MEDIA_BUCKET",tutor),("AMARIS_HOMEWORK_S3_BUCKET",student)]
           resources=["arn:aws:s3:::"+buckets[label]+"/"+key+("*" if key.endswith("/") else "") for label,key in allowed]
           actions=["s3:GetObject","s3:PutObject","s3:DeleteObject"]
-          mode="enable"
+          mode="disable"
           def cli(*args):
               return subprocess.run(["aws",*args,"--region","eu-north-1","--output","json"],capture_output=True,text=True,timeout=24)
           def write(*args):
