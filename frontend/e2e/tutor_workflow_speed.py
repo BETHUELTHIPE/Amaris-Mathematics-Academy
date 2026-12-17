@@ -129,7 +129,8 @@ def workflows(browser, owner, run_db):
         page.get_by_text("Upload a document for students").click()
         page.locator('[name="title"]').fill("Private lesson worksheet fixture")
         page.locator('[name="subject"]').fill("Mathematics")
-        page.locator('[name="level"]').fill("Grade 12")
+        page.locator('select[name="curriculum"]').select_option("caps")
+        page.locator('select[name="level"]').select_option("Grade 12")
         page.locator('[name="file"]').set_input_files({"name": "worksheet.txt", "mimeType": "text/plain", "buffer": b"Isolated tutor worksheet\n"})
         page.locator('[name="sharing_permitted"]').check()
         page.get_by_role("button", name="Upload to Library").click()
@@ -182,11 +183,12 @@ def main():
     django.setup()
     from django.contrib.auth import get_user_model
     from django.contrib.auth.models import Group
-    from content.models import VideoAsset
+    from content.models import TutorTeachingScope, VideoAsset
     from content.tutor_personnel_models import TutorPersonnelRecord
     owner = get_user_model().objects.create_user(username="tutor-performance-fixture", email="owner@example.test",
                                                  first_name="Tutor Performance", last_name="Fixture")
     owner.groups.add(Group.objects.create(name="Tutors"))
+    TutorTeachingScope.objects.create(tutor=owner, curriculum="caps", level="Grade 12")
     VideoAsset.objects.create(title=VIDEO, provider="s3", aws_media_key="private/test-fixture.mp4", submitted_by=owner)
     TutorPersonnelRecord.objects.create(tutor=owner, kind="contract", body=CONTRACT)
     servers = [ThreadingHTTPServer(("127.0.0.1", AUTH_PORT), FixtureServer),
