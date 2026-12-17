@@ -150,7 +150,21 @@ def browser_check(origin, logins, tag, ids, other_tag):
         form.locator('input[name="file"]').set_input_files({"name":name,"mimeType":"text/plain","buffer":payload})
         with owner.expect_response(lambda r: r.request.method=="POST" and urlsplit(r.url).path=="/api/homework/"+ref,timeout=100000) as request:
             form.get_by_role("button",name="Submit homework privately").click(no_wait_after=True)
-        print("STUDENT_HOMEWORK_FORM_HTTP",request.value.status,flush=True)
+        observed = request.value
+        headers = observed.request.all_headers()
+        print("STUDENT_HOMEWORK_FORM_HTTP",observed.status,flush=True)
+        print("STUDENT_HOMEWORK_BROWSER_ORIGIN_MATCH",headers.get("origin")==origin,"referer_same_site="+str(headers.get("referer","").startswith(origin+"/")),flush=True)
+        if observed.status != 303:
+            detail = observed.text().lower()
+            reason = next((code for phrase,code in (
+                ("submit homework from the academy website","FRONTEND_ORIGIN_GUARD"),
+                ("homework is not available for this booking","FRONTEND_UPSTREAM_ENTITLEMENT"),
+                ("homework is not open","FRONTEND_STATE_GUARD"),
+                ("csrf","CSRF_REJECTED"),
+                ("authentication","AUTH_REQUIRED"),("access denied","ACCESS_DENIED")
+            ) if phrase in detail),"UNCLASSIFIED")
+            print("STUDENT_HOMEWORK_BROWSER_DECLINED",reason,flush=True)
+            raise RuntimeError("Browser did not accept valid synthetic upload")
         owner.wait_for_url(lambda u: "homework=saved" in u,timeout=18000)
         expect(owner.get_by_text("Submitted: "+name)).to_be_visible()
         print("STUDENT_HOMEWORK_BROWSER_UPLOAD_OK",flush=True)
