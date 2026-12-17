@@ -1,0 +1,24 @@
+name: Verify private homework proxy-origin handling
+on:
+  push:
+    branches: [qa/student-homework-origin-fix-20261217]
+    paths: [.github/workflows/student-homework-origin-fix.yml, "frontend/app/api/homework/[reference]/route.ts", frontend/tests/homework-proxy-origin.test.mjs]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - name: Check trusted ingress and foreign origin boundaries
+        working-directory: frontend
+        run: node --test tests/homework-proxy-origin.test.mjs
+      - name: Check the application build
+        working-directory: frontend
+        run: |
+          npm ci --include=dev --no-audit --no-fund
+          npm run typecheck
