@@ -1,0 +1,52 @@
+name: Read-only Stockholm student surface audit
+on:
+  push:
+    branches: [qa/student-live-surface-audit-20261217]
+permissions: {}
+jobs:
+  staging-public-read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Compare known student routes without signing in, submitting, or paying
+        run: |
+          python3 -u - <<'PY'
+          from urllib import request, error, parse
+          import concurrent.futures
+          origins=("https://51.20.206.175","https://16.171.164.5")
+          expected_ui=("/", "/login", "/register", "/verify-email", "/forgot-password", "/reset-password",
+            "/courses", "/book-online-class", "/book-online-live-class", "/book-online-live-class/checkout",
+            "/book-online-live-class/confirmation", "/request-a-video", "/request-a-video/confirmation",
+            "/payments/pending", "/payments/failed", "/payments/cancelled", "/dashboard",
+            "/dashboard/account", "/dashboard/notifications", "/dashboard/orders", "/dashboard/library",
+            "/dashboard/exam-papers", "/dashboard/learning-profile", "/dashboard/ai-math-tutor",
+            "/documents/invoice")
+          protected_api=("/api/v1/student/courses/", "/api/v1/student/orders/", "/api/v1/student/notifications/",
+            "/api/v1/student/library/", "/api/v1/student/library/textbooks/", "/api/v1/student/curriculum/",
+            "/api/v1/student/video-requests/")
+          class SameOrigin(request.HTTPRedirectHandler):
+              def __init__(self, origin):
+                  self.origin=origin
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  u=parse.urlsplit(newurl)
+                  if f"{u.scheme}://{u.netloc}" != self.origin:
+                      raise error.HTTPError(req.full_url, code, "unexpected redirect", headers, None)
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+          def check(target):
+              origin,path=target
+              try:
+                  req=request.Request(origin+path, headers={"User-Agent":"Amaris-staging-journey-audit"})
+                  with request.build_opener(SameOrigin(origin)).open(req, timeout=12) as result:
+                      final=parse.urlsplit(result.geturl()).path
+                      return origin,path,result.status,final,result.headers.get("content-type","").split(";")[0]
+              except error.HTTPError as exc:
+                  return origin,path,exc.code,"",exc.headers.get("content-type","").split(";")[0]
+              except OSError as exc:
+                  return origin,path,type(exc).__name__,"",""
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as workers:
+              out=list(workers.map(check,[(origin,path) for origin in origins for path in (*expected_ui,*protected_api)]))
+          for result in out:
+              print("STUDENT_SURFACE",*result)
+          if all(not isinstance(status,int) for _,_,status,_,_ in out):
+              raise SystemExit("No staging response could be verified")
+          PY
