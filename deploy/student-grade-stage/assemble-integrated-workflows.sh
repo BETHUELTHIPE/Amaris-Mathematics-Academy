@@ -81,9 +81,10 @@ search_end=t.find("\n    def ",search_start+1)
 assert search_end>search_start
 search_fixture=t[search_start:search_end]
 if 'curriculum="caps"' not in search_fixture:
-    anchor='                level="Grade 12",\n'
-    assert search_fixture.count(anchor)==1
-    search_fixture=search_fixture.replace(anchor,anchor+'                curriculum="caps",\n')
+    anchor='        url = reverse("student-library")\n'
+    assert search_fixture.count(anchor)==1, "Pagination fixture page lookup moved"
+    fix='        LibraryResource.objects.filter(curriculum="").update(curriculum="caps")\n'
+    search_fixture=search_fixture.replace(anchor,fix+anchor)
     t=t[:search_start]+search_fixture+t[search_end:]
 tests.write_text(t)
 PY
