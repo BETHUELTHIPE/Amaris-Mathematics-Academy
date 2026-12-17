@@ -104,7 +104,18 @@ git diff 87e6030c1cd484899eedcdea4269a2f608c955ff^ 87e6030c1cd484899eedcdea4269a
 # Add the paginator import without replacing earlier contact imports.
 sed -i '/^from django.contrib.auth import get_user_model$/a from django.core.paginator import Paginator' "$scratch/content/tutor_views.py"
 test "$(grep -c '^from django.core.paginator import Paginator$' "$scratch/content/tutor_views.py")" = 1
-(cd "$scratch" && git apply -p2 --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-settlement-verified-bookings.patch" && git apply -p2 "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-settlement-verified-bookings.patch")
+if ! (cd "$scratch" && git apply -p2 --check "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-settlement-verified-bookings.patch"); then
+  # Only versioned Django source for the specific overlap, never staging records or environment variables.
+  python - "$scratch/content/tutor_views.py" <<'PY'
+import ast, sys
+source=open(sys.argv[1]).read()
+for node in ast.parse(source).body:
+    if isinstance(node, ast.ClassDef) and ("Earnings" in node.name or node.name=="TutorBookingsView"):
+        print(ast.get_source_segment(source,node))
+PY
+  exit 1
+fi
+(cd "$scratch" && git apply -p2 "$GITHUB_WORKSPACE/deploy/student-grade-stage/tutor-settlement-verified-bookings.patch")
 git show 4440bf611088a151a6d5e8e4c104ccd12be1d926:backend/content/test_tutor_finance.py > "$scratch/content/test_audit_tutor_finance.py"
 (cd "$scratch" && git apply -p2 --check booking-readiness.patch && git apply -p2 booking-readiness.patch)
 chmod -R a+rX "$scratch/content" "$scratch/amaris_cms"
