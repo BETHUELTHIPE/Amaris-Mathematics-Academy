@@ -72,14 +72,41 @@ jobs:
           docker cp grade-backend:/app/amaris_cms "$scratch/amaris_cms"
           git diff 2826c2a039915471999e4e3dc91514338fbd8e97 2af856771526635e729c15130674f68907d7f1ea -- \
             backend/amaris_cms/settings.py backend/amaris_cms/storage.py \
-            backend/content/library_admin.py backend/content/library_models.py \
+            backend/content/library_admin.py \
             backend/content/library_storage.py backend/content/library_views.py \
             backend/content/migrations/0034_library_storage_routing.py \
             backend/content/services/video_requests.py backend/content/tasks.py \
-            backend/content/test_library.py backend/content/test_video_requests.py backend/content/video_request_views.py \
+            backend/content/test_video_requests.py backend/content/video_request_views.py \
             > "$scratch/s3-routing.patch"
           test -s "$scratch/s3-routing.patch"
           (cd "$scratch" && git apply -p2 --check s3-routing.patch && git apply -p2 s3-routing.patch)
+          # Overlay only the storage hooks where grade changes overlap the file definition.
+          python - "$scratch/content" <<'PY'
+          import re, sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          model=root/"library_models.py"
+          s=model.read_text()
+          before='from .student_curriculum import'
+          assert s.count(before)==1
+          s=s.replace(before, 'from .library_storage import AWS_LIBRARY_PREFIX, RoutedLibraryStorage\n'+before)
+          old='    return f"library/{uuid.uuid4().hex}{Path(filename).suffix.lower()}"'
+          assert s.count(old)==1
+          s=s.replace(old, '    prefix = AWS_LIBRARY_PREFIX if settings.AMARIS_TUTOR_LIBRARY_AWS_WRITES else "library/"\n    return f"{prefix}{uuid.uuid4().hex}{Path(filename).suffix.lower()}"')
+          s,count=re.subn(r'(?m)^(    file = models\.FileField\(upload_to=library_upload_path, )(?!storage=)',r'\g<1>storage=RoutedLibraryStorage(), ',s)
+          assert count==1
+          model.write_text(s)
+          tests=root/"test_library.py"
+          t=tests.read_text()
+          old='LibraryResource._meta.get_field("file").storage'
+          if old in t:
+              if "from django.core.files.storage import storages" not in t:
+                  anchor="from django.core.files.uploadedfile import"
+                  assert t.count(anchor)==1
+                  t=t.replace(anchor,"from django.core.files.storage import storages\n"+anchor)
+              tests.write_text(t.replace(old,'storages["default"]'))
+          PY
+          git show 2af856771526635e729c15130674f68907d7f1ea:backend/content/test_library.py > "$scratch/content/test_audit_tutor_library.py"
           # Preserve the exact live migration lineage and append only the storage-state change.
           model_migration="$scratch/content/migrations/0034_library_storage_routing.py"
           test -f "$scratch/content/migrations/0036_student_curriculum_scope.py"
@@ -126,7 +153,7 @@ jobs:
           dj "$old" migrate --noinput
           dj amaris-grade:backend migrate --noinput
           dj amaris-grade:backend makemigrations --check --dry-run
-          dj amaris-grade:backend test content.test_tutor_dashboard content.test_library content.test_video_requests --noinput
+          dj amaris-grade:backend test content.test_tutor_dashboard content.test_library content.test_audit_tutor_library content.test_video_requests --noinput
           dj "$old" shell -c '
           from content.models import StudentRecord
           from content.library_models import LibraryResource
@@ -215,7 +242,6 @@ jobs:
           ignore-unfixed: true
           vuln-type: 'os,library'
       - name: Scan the exact frontend image
-        if: success() || failure()
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: amaris-grade:frontend
