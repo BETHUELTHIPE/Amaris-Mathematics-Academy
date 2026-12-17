@@ -1,0 +1,47 @@
+name: Stockholm video request document routing
+on:
+  push:
+    branches: [qa/stockholm-video-request-attachments-aws-20261217]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  private-document-routing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: amaris_ci
+          POSTGRES_USER: amaris_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U amaris_ci -d amaris_ci" --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DJANGO_DEBUG: 'false'
+      DJANGO_SECRET_KEY: synthetic-video-attachments-ci-no-real-students
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      DATABASE_URL: postgresql://amaris_ci@127.0.0.1:5432/amaris_ci
+      DATABASE_SSL_REQUIRED: 'false'
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      PAYFAST_MODE: sandbox
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - run: python -m pip install -r backend/requirements-dev.txt
+      - working-directory: backend
+        run: |
+          python manage.py makemigrations --check --dry-run
+          python manage.py test content.test_video_requests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - working-directory: frontend
+        run: node --test tests/video-request-api-routing.test.mjs tests/video-request-contract.test.mjs

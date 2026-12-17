@@ -354,6 +354,29 @@ STORAGES["tutor_personnel_secondary"] = {
     "OPTIONS": {**_s3_options, "bucket_name": _tutor_secondary, "file_overwrite": False},
 } if _tutor_secondary and all(_supabase_s3_values) else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
 
+# Configure on web and workers before enabling AWS writes on web. Disabling
+# writes later must not remove the AWS alias used by existing AWS files.
+VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED = env_bool("AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED")
+_video_request_documents_bucket = os.getenv("AMARIS_VIDEO_REQUEST_DOCUMENTS_S3_BUCKET", "").strip()
+_video_request_documents_region = os.getenv("AMARIS_VIDEO_REQUEST_DOCUMENTS_S3_REGION", "eu-north-1").strip()
+STORAGES["video_request_documents_aws"] = {
+    "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+    "OPTIONS": {
+        "bucket_name": _video_request_documents_bucket,
+        "region_name": _video_request_documents_region,
+        "endpoint_url": f"https://s3.{_video_request_documents_region}.amazonaws.com",
+        "addressing_style": "virtual",
+        "signature_version": "s3v4",
+        "default_acl": None,
+        "querystring_auth": True,
+        "querystring_expire": 300,
+        "file_overwrite": True,
+        "object_parameters": {"ServerSideEncryption": "AES256"},
+    },
+} if _video_request_documents_bucket and _video_request_documents_region else {
+    "BACKEND": "amaris_cms.storage.UnconfiguredVideoRequestDocumentStorage",
+}
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 STORAGES["student_data"] = STORAGES["student_private"]

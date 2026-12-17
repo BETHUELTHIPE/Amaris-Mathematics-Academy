@@ -27,17 +27,23 @@ class SupabaseS3Storage(S3Storage):
 class UnconfiguredHomeworkStorage(Storage):
     """Allow Django startup but fail closed on any homework storage operation."""
 
+    error_message = "Private homework storage is not configured."
+
     def _open(self, name, mode="rb"):
-        raise OSError("Private homework storage is not configured.")
+        raise OSError(self.error_message)
 
     def _save(self, name, content):
-        raise OSError("Private homework storage is not configured.")
+        raise OSError(self.error_message)
 
     def exists(self, name):
-        raise OSError("Private homework storage is not configured.")
+        raise OSError(self.error_message)
 
     def delete(self, name):
-        raise OSError("Private homework storage is not configured.")
+        raise OSError(self.error_message)
+
+
+class UnconfiguredVideoRequestDocumentStorage(UnconfiguredHomeworkStorage):
+    error_message = "Private video request document storage is not configured."
 
 
 class HomeworkPrimaryS3Storage(S3Storage):

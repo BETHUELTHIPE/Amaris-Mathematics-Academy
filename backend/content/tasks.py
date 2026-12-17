@@ -7,7 +7,6 @@ from celery import shared_task
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import caches
-from django.core.files.storage import storages
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.db.utils import InterfaceError, OperationalError
@@ -18,7 +17,7 @@ from content.payment_models import Invoice, NotificationOutbox
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
 from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
-from content.services.video_requests import video_request_eta, video_request_queue_position
+from content.services.video_requests import video_request_document_storage, video_request_eta, video_request_queue_position
 
 # Celery autodiscovery imports content.tasks; register the finance jobs.
 from . import tutor_finance_tasks  # noqa: F401
@@ -565,7 +564,6 @@ def expire_unpaid_video_requests(_self) -> int:
             payment_expires_at__lte=timezone.now(),
         ).prefetch_related("documents")[:100]
     )
-    storage = storages["student_private"]
     count = 0
     for item in expired:
         with transaction.atomic():
@@ -576,7 +574,7 @@ def expire_unpaid_video_requests(_self) -> int:
             # storage so a verified payment cannot lose its supporting files.
             # Retain metadata if storage fails so the next task can retry.
             for document in locked.documents.all():
-                storage.delete(document.storage_path)
+                video_request_document_storage(document.storage_path).delete(document.storage_path)
             locked.documents.all().delete()
             locked.status = VideoRequest.Status.CANCELLED
             locked.save(update_fields=("status", "updated_at"))
