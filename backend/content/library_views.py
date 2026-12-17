@@ -176,10 +176,10 @@ class LibraryDownloadView(PrivateLibraryView):
         content_type = (
             "text/plain; charset=utf-8" if inline and resource.content_type == "text/plain" else resource.content_type
         )
-        storage = resource.file.storage
         try:
+            storage = resource.file.storage.backend_for(resource.file.name)
             if getattr(storage, "querystring_auth", False):
-                # Existing private Supabase S3 storage signs URLs for five minutes.
+                # Both private cloud providers use short-lived signed URLs.
                 url = storage.url(
                     resource.file.name,
                     parameters={

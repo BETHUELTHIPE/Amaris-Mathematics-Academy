@@ -1,4 +1,6 @@
+from django import forms
 from django.contrib import admin
+from django.db import models
 from django.core.exceptions import PermissionDenied
 from django.shortcuts import get_object_or_404
 from django.urls import path, reverse
@@ -41,6 +43,8 @@ class LibraryResourceAdmin(admin.ModelAdmin):
         "updated_at",
     )
     list_per_page = 30
+    # Expose only the authenticated download link, not Django's direct file link.
+    formfield_overrides = {models.FileField: {"widget": forms.FileInput}}
 
     def save_model(self, request, obj, form, change):
         if not change:

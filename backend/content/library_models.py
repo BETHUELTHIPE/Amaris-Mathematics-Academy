@@ -8,6 +8,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 
+from .library_storage import AWS_LIBRARY_PREFIX, RoutedLibraryStorage
 from .student_curriculum import CURRICULUM_CHOICES, valid_scope
 
 LIBRARY_MAX_BYTES = 50 * 1024 * 1024
@@ -64,7 +65,8 @@ def validate_library_file(value):
 
 def library_upload_path(instance, filename):
     # Never use a user-controlled folder or filename for storage keys.
-    return f"library/{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
+    prefix = AWS_LIBRARY_PREFIX if settings.AMARIS_TUTOR_LIBRARY_AWS_WRITES else "library/"
+    return f"{prefix}{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
 
 
 class LibraryResource(models.Model):
@@ -83,7 +85,7 @@ class LibraryResource(models.Model):
     subject = models.CharField(max_length=100)
     curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
     level = models.CharField(max_length=100, help_text="For example Grade 12 or NCV Level 3")
-    file = models.FileField(upload_to=library_upload_path, validators=[validate_library_file])
+    file = models.FileField(upload_to=library_upload_path, storage=RoutedLibraryStorage(), validators=[validate_library_file])
     original_name = models.CharField(max_length=255, editable=False)
     size_bytes = models.PositiveBigIntegerField(editable=False)
     content_type = models.CharField(max_length=100, editable=False)

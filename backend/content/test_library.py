@@ -7,10 +7,12 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from botocore.exceptions import ClientError
+from django.conf import settings
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError
+from django.core.files.storage import storages
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -160,7 +162,7 @@ class LibraryTests(TestCase):
         LibraryResource.objects.filter(pk=legacy.pk).update(curriculum="")
         result = self.request("get", reverse("student-library"), email="student@example.test")
         self.assertEqual([entry["id"] for entry in result.data["results"]], [str(caps.pk)])
-        storage = LibraryResource._meta.get_field("file").storage
+        storage = storages["default"]
         with patch.object(storage, "url") as sign:
             for doc in (ib, younger, ncv, legacy):
                 for suffix in ("", "?view=inline"):
@@ -172,7 +174,7 @@ class LibraryTests(TestCase):
 
     def test_cloud_download_is_signed_instead_of_public(self):
         obj = self.create()
-        storage = LibraryResource._meta.get_field("file").storage
+        storage = storages["default"]
         with (
             patch.object(storage, "querystring_auth", True, create=True),
             patch.object(
@@ -189,7 +191,7 @@ class LibraryTests(TestCase):
 
     def test_cloud_preview_signs_inline_and_no_store_response(self):
         obj = self.create()
-        storage = LibraryResource._meta.get_field("file").storage
+        storage = storages["default"]
         with (
             patch.object(storage, "querystring_auth", True, create=True),
             patch.object(storage, "url", return_value="https://storage.example.test/signed") as sign,
@@ -338,3 +340,36 @@ class LibraryTests(TestCase):
         result = self.client.get(route, secure=True)
         self.assertEqual(result.status_code, 200)
         self.assertIn(b"Synthetic worksheet", b"".join(result.streaming_content))
+
+    def test_legacy_and_new_aws_names_keep_their_distinct_storage_after_write_flag_off(self):
+        legacy = self.create()
+        aws_dir = TemporaryDirectory()
+        self.addCleanup(aws_dir.cleanup)
+        aws = {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+            "OPTIONS": {"location": aws_dir.name},
+        }
+        with override_settings(STORAGES={**settings.STORAGES, "tutor_library_aws": aws}):
+            with override_settings(AMARIS_TUTOR_LIBRARY_AWS_WRITES=True):
+                doc = self.create(file=self.file("aws.pdf", b"%PDF-1.7\nNew AWS bytes\n%%EOF"), is_published="false")
+            self.assertTrue(doc.file.name.startswith("tutor-library/v1/"))
+            self.assertTrue(storages["tutor_library_aws"].exists(doc.file.name))
+            self.assertFalse(storages["default"].exists(doc.file.name))
+            self.assertTrue(storages["default"].exists(legacy.file.name))
+            route = reverse("tutor-library-download", args=[doc.pk])
+            denied = self.request("get", route, email=self.other.email)
+            self.assertEqual(denied.status_code, 404)
+            owner = self.request("get", route)
+            self.assertEqual(b"".join(owner.streaming_content), b"%PDF-1.7\nNew AWS bytes\n%%EOF")
+            route = reverse("student-library-download", args=[legacy.pk])
+            response = self.request("get", route, email="student@example.test")
+            self.assertIn(b"Synthetic worksheet", b"".join(response.streaming_content))
+
+    @override_settings(AMARIS_TUTOR_LIBRARY_AWS_WRITES=True)
+    def test_aws_write_failure_does_not_fall_back_to_default_cms(self):
+        cms = storages["default"]
+        with patch.object(cms, "save") as save:
+            response = self.request("post", reverse("tutor-library"), self.data())
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(LibraryResource.objects.count(), 0)
+        save.assert_not_called()

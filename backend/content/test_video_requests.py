@@ -36,6 +36,7 @@ class MockPayFastGateway:
 
 
 @override_settings(
+    VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED=False,
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     DEFAULT_FROM_EMAIL="Amaris Mathematics Academy <noreply@example.test>",
 )
@@ -43,6 +44,8 @@ class VideoRequestWorkflowTests(TestCase):
     def setUp(self):
         self.storage_directory = TemporaryDirectory()
         self.addCleanup(self.storage_directory.cleanup)
+        self.aws_directory = TemporaryDirectory()
+        self.addCleanup(self.aws_directory.cleanup)
         self.storage_override = override_settings(
             STORAGES={
                 "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
@@ -52,6 +55,10 @@ class VideoRequestWorkflowTests(TestCase):
                         "location": self.storage_directory.name,
                         "allow_overwrite": True,
                     },
+                },
+                "video_request_documents_aws": {
+                    "BACKEND": "django.core.files.storage.FileSystemStorage",
+                    "OPTIONS": {"location": self.aws_directory.name, "allow_overwrite": True},
                 },
                 "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
             }
@@ -132,6 +139,79 @@ class VideoRequestWorkflowTests(TestCase):
         self.assertEqual(stored.original_name, "calculus-paper.pdf")
         self.assertTrue(stored.storage_path.startswith(f"{self.student.supabase_user_id}/video-requests/"))
         self.assertTrue(Path(self.storage_directory.name, stored.storage_path).exists())
+
+    @staticmethod
+    def request_attachment():
+        return SimpleUploadedFile("exercise.pdf", b"%PDF-1.4\nsynthetic attachment\n%%EOF", "application/pdf")
+
+    @override_settings(VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED=True)
+    def test_http_checkout_writes_new_attachments_to_aws_alias_only(self):
+        attachment = self.request_attachment()
+        expected_bytes = attachment.read()
+        attachment.seek(0)
+        response = self.authenticated_client().post(
+            reverse("video-request-checkout"),
+            {
+                "programme": "caps",
+                "subject": "mathematics",
+                "level": "Grade 12",
+                "topic": "Number patterns",
+                "request_type": "chapter_topic",
+                "preferred_duration_minutes": 60,
+                "idempotency_key": "qa-aws-attachment-001",
+                "documents": attachment,
+            },
+            format="multipart",
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        item = VideoRequest.objects.get(reference=response.data["request_reference"])
+        stored = item.documents.get()
+        self.assertTrue(stored.storage_path.startswith(f"video-request-documents/{self.student.supabase_user_id}/"))
+        self.assertEqual(Path(self.aws_directory.name, stored.storage_path).read_bytes(), expected_bytes)
+        self.assertFalse(Path(self.storage_directory.name, stored.storage_path).exists())
+        self.assertNotIn(stored.storage_path, response.content.decode())
+
+    @override_settings(VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED=True)
+    def test_aws_failure_does_not_save_legacy_or_request(self):
+        from botocore.exceptions import ClientError
+
+        with patch(
+            "content.services.video_requests.video_request_document_storage",
+            side_effect=ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject"),
+        ):
+            response = self.authenticated_client().post(
+                reverse("video-request-checkout"),
+                {
+                    "programme": "caps",
+                    "subject": "mathematics",
+                    "level": "Grade 12",
+                    "topic": "Number patterns",
+                    "request_type": "chapter_topic",
+                    "preferred_duration_minutes": 60,
+                    "idempotency_key": "qa-aws-attachment-failure",
+                    "documents": self.request_attachment(),
+                },
+                format="multipart",
+                secure=True,
+            )
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertFalse(VideoRequest.objects.filter(idempotency_key="qa-aws-attachment-failure").exists())
+        self.assertFalse(list(Path(self.storage_directory.name).iterdir()))
+
+    def test_expiry_deletes_from_each_original_provider_when_writes_are_disabled(self):
+        legacy = self.create_checkout(key="qa-legacy-attachment", documents=[self.request_attachment()])
+        with override_settings(VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED=True):
+            native = self.create_checkout(key="qa-native-attachment", documents=[self.request_attachment()])
+        requests = VideoRequest.objects.filter(reference__in=[legacy.request_reference, native.request_reference])
+        requests.update(payment_expires_at=timezone.now() - timedelta(minutes=1))
+        paths = [
+            Path(self.storage_directory.name, requests.get(reference=legacy.request_reference).documents.get().storage_path),
+            Path(self.aws_directory.name, requests.get(reference=native.request_reference).documents.get().storage_path),
+        ]
+        self.assertTrue(all(path.is_file() for path in paths))
+        self.assertEqual(expire_unpaid_video_requests.run(), 2)
+        self.assertTrue(all(not path.exists() for path in paths))
 
     def test_exam_and_complete_content_prices_are_server_owned(self):
         exam = self.create_checkout(key="video-exam-001", request_type="previous_exam")

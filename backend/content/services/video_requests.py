@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlparse
 
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
 from django.db import transaction
@@ -40,6 +41,7 @@ VIDEO_REQUEST_PRICES: dict[str, Decimal] = {
     VideoRequest.RequestType.PREVIOUS_EXAM: Decimal("1800.00"),
     VideoRequest.RequestType.COMPLETE_CONTENT: Decimal("1800.00"),
 }
+AWS_DOCUMENT_PREFIX = "video-request-documents/"
 MAX_DOCUMENTS = 5
 MAX_DOCUMENT_SIZE = 10 * 1024 * 1024
 MAX_TOTAL_DOCUMENT_SIZE = 25 * 1024 * 1024
@@ -125,10 +127,17 @@ def validate_documents(documents: Iterable[object]) -> list[ValidatedDocument]:
     return validated
 
 
+def video_request_document_storage(key: str):
+    """Route by persisted key, not today's write setting; never try another provider."""
+    alias = "video_request_documents_aws" if key.startswith(AWS_DOCUMENT_PREFIX) else "student_private"
+    return storages[alias]
+
+
 def video_request_document_key(request: VideoRequest, document: ValidatedDocument) -> str:
     token = uuid.uuid4().hex[:12]
+    prefix = AWS_DOCUMENT_PREFIX if settings.VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED else ""
     return (
-        f"{request.student.supabase_user_id}/video-requests/{request.pk}/documents/"
+        f"{prefix}{request.student.supabase_user_id}/video-requests/{request.pk}/documents/"
         f"{document.sha256[:16]}-{token}{document.extension}"
     )
 
@@ -211,7 +220,6 @@ def create_video_request_checkout(
     validated_documents = validate_documents(documents)
     amount = VIDEO_REQUEST_PRICES[request_type]
     reference = f"VRQ-{key}"
-    storage = storages["student_private"]
     saved_paths: list[str] = []
 
     try:
@@ -253,6 +261,7 @@ def create_video_request_checkout(
             if validated_documents and not request.documents.exists():
                 for document in validated_documents:
                     path = video_request_document_key(request, document)
+                    storage = video_request_document_storage(path)
                     saved = storage.save(path, ContentFile(document.data, name=Path(path).name))
                     if saved != path:
                         storage.delete(saved)
@@ -269,7 +278,7 @@ def create_video_request_checkout(
     except Exception:
         for path in saved_paths:
             try:
-                storage.delete(path)
+                video_request_document_storage(path).delete(path)
             except Exception:
                 pass
         raise
