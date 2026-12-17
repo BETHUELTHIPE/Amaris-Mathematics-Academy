@@ -1,0 +1,100 @@
+name: Student journey on Stockholm staging (read only)
+on:
+  push:
+    branches: [qa/student-staging-signed-in-20261217]
+    paths: [.github/workflows/student-staging-auth-audit.yml]
+permissions: {}
+jobs:
+  student-readonly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Install isolated browser
+        run: |
+          python3 -m venv "$RUNNER_TEMP/student-audit-env"
+          "$RUNNER_TEMP/student-audit-env/bin/python" -m pip install --quiet playwright==1.62.0
+          "$RUNNER_TEMP/student-audit-env/bin/python" -m playwright install chromium
+      - name: Check signed-in student navigation only
+        env:
+          STUDENT_EMAIL: ${{ secrets.STAGING_TEST_STUDENT_EMAIL }}
+          STUDENT_PASSWORD: ${{ secrets.STAGING_TEST_STUDENT_PASSWORD }}
+        run: |
+          "$RUNNER_TEMP/student-audit-env/bin/python" -u - <<'PY'
+          import os
+          import re
+          from urllib.parse import urlsplit
+          from playwright.sync_api import sync_playwright
+
+          email=os.environ.pop("STUDENT_EMAIL","")
+          password=os.environ.pop("STUDENT_PASSWORD","")
+          if not email or not password:
+              raise SystemExit("BLOCKED dedicated protected staging student credential is unavailable")
+          origins=("https://51.20.206.175","https://16.171.164.5")
+          pages={
+              "/dashboard": r"Welcome|Student.workspace",
+              "/dashboard/account": r"Profile\s*&\s*security|Your details",
+              "/dashboard/orders": r"Orders\s*&\s*payments|Order history",
+              "/dashboard/notifications": r"Notifications|Recent updates",
+              "/dashboard/library": r"Library",
+              "/dashboard/exam-papers": r"Past papers|Exam papers",
+              "/book-online-live-class": r"Book|Schedule|Online class",
+              "/request-a-video": r"Send the exact mathematics work|Request a video",
+          }
+          defects=[]
+          with sync_playwright() as runtime:
+              browser=runtime.chromium.launch()
+              ctx=browser.new_context(viewport={"width":390,"height":844},locale="en-ZA",
+                    timezone_id="Africa/Johannesburg",reduced_motion="reduce")
+              page=ctx.new_page()
+              try:
+                  try:
+                      for origin in origins:
+                          try:
+                              reply=page.goto(origin+"/login?next=%2Fdashboard",wait_until="domcontentloaded",timeout=14000)
+                              if reply and reply.ok and page.locator('input[name="email"]').count():
+                                  break
+                          except Exception:
+                              continue
+                      else:
+                          raise RuntimeError
+                      page.locator('input[name="email"]').fill(email)
+                      page.locator('input[name="password"]').fill(password)
+                      page.get_by_role("button",name="Log in securely").click()
+                      page.wait_for_url(origin+"/dashboard",timeout=26000)
+                  except Exception:
+                      raise SystemExit("BLOCKED dedicated staging student did not complete sign-in; no secrets or page details logged") from None
+                  print("PASS signed-in staging student session")
+                  for route, heading in pages.items():
+                      try:
+                          response=page.goto(origin+route,wait_until="domcontentloaded",timeout=14000)
+                          status=response.status if response else 0
+                          pathname=urlsplit(page.url).path
+                          title=page.get_by_role("heading",name=re.compile(heading,re.I)).first
+                          if status!=200 or pathname!=route:
+                              raise RuntimeError
+                          title.wait_for(state="visible",timeout=6500)
+                          for width in (390,1440):
+                              page.set_viewport_size({"width":width,"height":900})
+                              if not page.evaluate("() => document.documentElement.scrollWidth <= innerWidth + 2"):
+                                  defects.append((route,"horizontal overflow"))
+                              page.wait_for_timeout(50)
+                          if page.get_by_text(re.compile("temporarily unavailable|We could not load your course shelf",re.I)).first.is_visible():
+                              defects.append((route,"service unavailable banner"))
+                          print("PASS signed-in route "+route)
+                      except Exception:
+                          defects.append((route,"navigation or heading"))
+                          print("FAIL signed-in route "+route)
+                  page.reload(wait_until="domcontentloaded")
+                  if urlsplit(page.url).path=="/login":
+                      defects.append(("session","lost after reload"))
+              finally:
+                  ctx.close()
+                  browser.close()
+          for route, reason in defects:
+              print("ISSUE",route,reason)
+          if defects:
+              raise SystemExit("Authenticated navigation audit observed failed assertions")
+          PY
