@@ -60,12 +60,40 @@ jobs:
                               continue
                       else:
                           raise RuntimeError
-                      page.locator('input[name="email"]').fill(email)
-                      page.locator('input[name="password"]').fill(password)
-                      page.get_by_role("button",name="Log in securely").click()
-                      page.wait_for_url(origin+"/dashboard",timeout=26000)
-                  except Exception:
-                      raise SystemExit("BLOCKED dedicated staging student did not complete sign-in; no secrets or page details logged") from None
+                      form=page.locator("form").filter(has=page.locator('input[name="password"]')).first
+                      assert form.locator('input[name="email"]').count() == 1
+                      form.locator('input[name="email"]').fill(email)
+                      form.locator('input[name="password"]').fill(password)
+                      write_responses=[]
+                      page.on("response",lambda r: write_responses.append(r.status)
+                              if urlsplit(r.url).netloc==urlsplit(origin).netloc
+                              and r.request.method=="POST" and urlsplit(r.url).path=="/login" else None)
+                      form.locator('button[type="submit"]').first.click()
+                      try:
+                          page.wait_for_url(lambda url: urlsplit(url).path=="/dashboard",timeout=18000)
+                      except Exception:
+                          route=urlsplit(page.url).path
+                          print("STUDENT_LOGIN_FORM_POST_STATUSES",*write_responses)
+                          if route=="/verify-email":
+                              raise SystemExit("BLOCKED dedicated test student mailbox is not verified") from None
+                          if route in {"/login/code","/dashboard/learning-profile","/account/complete-profile","/errors/429","/connection-lost","/session-expired"}:
+                              raise SystemExit("BLOCKED staging redirected to "+route) from None
+                          status_messages={
+                              "The email or password is incorrect":"credentials_rejected",
+                              "Enter a valid email address and password":"form_validation",
+                              "temporarily unavailable":"auth_unavailable",
+                              "Something went wrong":"server_error",
+                              "No route matched":"route_error",
+                          }
+                          for message, classification in status_messages.items():
+                              if page.get_by_text(message,exact=False).first.is_visible():
+                                  print("STUDENT_LOGIN_CLASSIFICATION", classification)
+                          raise SystemExit("BLOCKED staging login did not establish a dashboard session") from None
+                  except SystemExit:
+                      raise
+                  except Exception as e:
+                      print("STUDENT_LOGIN_HARNESS_EXCEPTION",type(e).__name__)
+                      raise SystemExit("BLOCKED staging student login form did not submit as expected") from None
                   print("PASS signed-in staging student session")
                   for route, heading in pages.items():
                       try:
