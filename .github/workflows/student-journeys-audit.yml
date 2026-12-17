@@ -52,17 +52,31 @@ jobs:
           python manage.py migrate --noinput
           python manage.py collectstatic --noinput
           python manage.py test content --noinput
-      - name: Build the ECS frontend runtime and check the registration forms
+      - name: Install the frontend and typecheck
         if: ${{ !cancelled() }}
+        id: frontend_setup
         working-directory: frontend
         run: |
           npm ci --include=dev --no-audit --no-fund
           npm run typecheck
-          npm run test:unit
+      - name: Build the Worker output required by rendered HTML and header regressions
+        if: ${{ !cancelled() && steps.frontend_setup.outcome == 'success' }}
+        id: worker_build
+        working-directory: frontend
+        run: npm run build
+      - name: Run all static, rendered HTML, private cache and checkout header regressions
+        if: ${{ !cancelled() && steps.worker_build.outcome == 'success' }}
+        working-directory: frontend
+        run: npm run test:unit
+      - name: Build the distinct ECS Node runtime
+        if: ${{ !cancelled() && steps.frontend_setup.outcome == 'success' }}
+        id: ecs_build
+        working-directory: frontend
+        run: |
           npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
           NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
       - name: Verify student registration choices and private dashboard downloads in Chromium
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ecs_build.outcome == 'success' }}
         run: |
           python -m playwright install --with-deps chromium
           python -u frontend/e2e/student_curriculum_scope.py
