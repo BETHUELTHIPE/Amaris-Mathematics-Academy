@@ -1,0 +1,139 @@
+name: Verify existing staging Django super admin sign-in
+
+on:
+  push:
+    branches: [qa/staging-superadmin-signin-20261217]
+    paths: [.github/workflows/staging-superadmin-signin-check.yml]
+
+permissions: {}
+
+jobs:
+  sign-in:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      id-token: write
+    env:
+      AWS_PAGER: ''
+      AWS_DEPLOYMENT_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOYMENT_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_DEPLOYMENT_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify live sign-in using the existing encrypted staging credential
+        run: |
+          python3 -u - <<'PY'
+          import http.cookiejar
+          import json
+          import subprocess
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from html.parser import HTMLParser
+
+          class LoginForm(HTMLParser):
+              csrf = ""
+              has_password = False
+
+              def handle_starttag(self, tag, attrs):
+                  if tag != "input":
+                      return
+                  fields = dict(attrs)
+                  if fields.get("name") == "csrfmiddlewaretoken":
+                      self.csrf = fields.get("value", "")
+                  if fields.get("name") == "password" and fields.get("type") == "password":
+                      self.has_password = True
+
+          class AdminRedirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self, origin):
+                  self.origin = urllib.parse.urlsplit(origin)
+
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  url = urllib.parse.urlsplit(newurl)
+                  if (url.scheme, url.netloc) != (self.origin.scheme, self.origin.netloc) or not url.path.startswith("/admin/"):
+                      raise urllib.error.URLError("Unexpected redirect outside staging Django Admin")
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+          def read_form(browser, login_url):
+              with browser.open(login_url, timeout=12) as response:
+                  assert response.status == 200
+                  assert urllib.parse.urlsplit(response.geturl()).path == "/admin/login/"
+                  form = LoginForm()
+                  form.feed(response.read(512_000).decode("utf-8"))
+                  assert form.csrf and form.has_password
+                  return form
+
+          def post(browser, origin, path, fields, referer):
+              request = urllib.request.Request(
+                  origin + path,
+                  data=urllib.parse.urlencode(fields).encode(),
+                  headers={"Origin": origin, "Referer": referer},
+              )
+              return browser.open(request, timeout=15)
+
+          path = "/admin/login/?next=/admin/"
+          for origin in ("https://51.20.206.175", "https://16.171.164.5"):
+              cookies = http.cookiejar.CookieJar()
+              browser = urllib.request.build_opener(
+                  AdminRedirect(origin), urllib.request.HTTPCookieProcessor(cookies)
+              )
+              try:
+                  form = read_form(browser, origin + path)
+                  break
+              except (OSError, ValueError, AssertionError):
+                  print(f"Staging login form unavailable with verified HTTPS at {origin}.")
+          else:
+              raise SystemExit("BLOCKED: no known staging endpoint returned a trusted HTTPS login form.")
+
+          print(f"PASS: staging Django Admin login form on {origin}.")
+          credential_result = subprocess.run(
+              ["aws", "ssm", "get-parameter", "--name",
+               "/amaris/aws-staging/admin/personnel-django-login", "--with-decryption",
+               "--query", "Parameter", "--output", "json"],
+              capture_output=True, text=True, check=False, timeout=30,
+          )
+          if credential_result.returncode:
+              raise SystemExit("BLOCKED: staging AWS role could not read the existing encrypted admin credential.")
+          parameter = json.loads(credential_result.stdout)
+          assert parameter["Type"] == "SecureString"
+          credential = json.loads(parameter["Value"])
+          assert credential["username"] == "amaris-staging-personnel-admin" and credential["password"]
+
+          with post(browser, origin, path, {
+              "username": credential["username"], "password": credential["password"],
+              "csrfmiddlewaretoken": form.csrf, "next": "/admin/",
+          }, origin + path) as response:
+              assert response.status == 200
+              assert urllib.parse.urlsplit(response.geturl()).path == "/admin/", "Existing credential did not open Django Admin."
+              assert b"/admin/logout/" in response.read(512_000)
+          print("PASS: the existing staging admin credential signed in to Django Admin.")
+
+          try:
+              with browser.open(origin + "/admin/automated-tasks/", timeout=15) as response:
+                  assert response.status == 200
+                  assert urllib.parse.urlsplit(response.geturl()).path == "/admin/automated-tasks/"
+              print("PASS: the account opened the superuser-only Automated tasks page.")
+          finally:
+              csrf = next(cookie.value for cookie in cookies if cookie.name == "csrftoken")
+              with post(browser, origin, "/admin/logout/", {"csrfmiddlewaretoken": csrf}, origin + "/admin/") as response:
+                  assert response.status == 200
+              with browser.open(origin + "/admin/", timeout=15) as response:
+                  assert urllib.parse.urlsplit(response.geturl()).path == "/admin/login/"
+              print("PASS: sign-out invalidated the test session.")
+          PY
