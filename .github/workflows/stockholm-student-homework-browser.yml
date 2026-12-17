@@ -1,0 +1,80 @@
+name: Student homework through isolated ECS-style HTTPS ingress
+on:
+  push:
+    branches: [qa/stockholm-student-homework-browser-20261217]
+permissions: {contents: read}
+concurrency:
+  group: amaris-homework-browser-s3-browser
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_student_homework_e2e
+      DJANGO_DEBUG: 'true'
+      DATABASE_SSL_REQUIRED: 'false'
+      DJANGO_SECRET_KEY: tutor-isolated-qa-only
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: '0'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: synthetic-dashboard-key
+      CMS_API_URL: http://127.0.0.1:8000/api/v1
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      PAYFAST_MODE: sandbox
+      HOST: 127.0.0.1
+      PYTHONPATH: ${{ github.workspace }}/deploy/homework-browser-browser:${{ github.workspace }}/backend
+      DJANGO_SETTINGS_MODULE: homework_browser_settings
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_student_homework_e2e
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_student_homework_e2e" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - name: Build isolated frontend and install Chromium
+        run: |
+          set -euo pipefail
+          python -m pip install -q -r backend/requirements-dev.txt 'playwright==1.62.0'
+          python -m playwright install --with-deps chromium
+          docker build -f deploy/aws/frontend.Dockerfile -t homework-browser-s3:qa frontend
+      - name: Real browser through isolated HTTPS proxy and private Django storage
+        run: |
+          set -euo pipefail
+          python backend/manage.py migrate --noinput --verbosity 0
+          python backend/manage.py collectstatic --noinput --verbosity 0
+          python backend/manage.py runserver 127.0.0.1:8001 --noreload > "$RUNNER_TEMP/tutor-django.log" 2>&1 &
+          backend=$!
+          trap 'kill "$backend" 2>/dev/null || true; docker rm -f homework-browser-browser >/dev/null 2>&1 || true' EXIT
+          docker run -d --network host --name homework-browser-browser -e SITE_URL=https://127.0.0.1:3443 -e PORT=3000 \
+            -e HOST -e CMS_API_URL -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY homework-browser-s3:qa
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+          curl -sS --retry 10 --retry-all-errors --retry-delay 1 -o /dev/null http://127.0.0.1:8001/api/v1/
+          openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$RUNNER_TEMP/homework-local.key" -out "$RUNNER_TEMP/homework-local.crt" 2>/dev/null
+          HOMEWORK_QA_CERT_SPKI=$(openssl x509 -in "$RUNNER_TEMP/homework-local.crt" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)
+          export HOMEWORK_QA_CERT_SPKI
+          status=0
+          python -u frontend/e2e/student_homework_ingress_browser.py || status=$?
+          if [ "$status" -ne 0 ]; then
+            tail -n 30 "$RUNNER_TEMP/tutor-django.log"
+            exit "$status"
+          fi
