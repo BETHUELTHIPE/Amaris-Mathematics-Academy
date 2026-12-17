@@ -114,6 +114,15 @@ jobs:
               anchor='            "email_confirmed_at": "2026-10-01T12:00:00Z" if verified else None,\n'
               assert t.count(anchor)==1
               t=t.replace(anchor,anchor+'            "user_metadata": {"curriculum": "caps", "academic_level": "Grade 12"},\n')
+          search_start=t.index("    def test_search_type_filter_and_bounded_pagination(")
+          search_end=t.find("\n    def ",search_start+1)
+          assert search_end>search_start
+          search_fixture=t[search_start:search_end]
+          if 'curriculum="caps"' not in search_fixture:
+              anchor='                level="Grade 12",\n'
+              assert search_fixture.count(anchor)==1
+              search_fixture=search_fixture.replace(anchor,anchor+'                curriculum="caps",\n')
+              t=t[:search_start]+search_fixture+t[search_end:]
           tests.write_text(t)
           PY
           git show 2af856771526635e729c15130674f68907d7f1ea:backend/content/test_library.py > "$scratch/content/test_audit_tutor_library.py"
