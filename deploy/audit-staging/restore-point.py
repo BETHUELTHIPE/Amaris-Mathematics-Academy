@@ -95,6 +95,9 @@ fi
 if grep -Eq ' SCHEMA - public( |$)' "$work/toc"; then
     docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c 'DROP SCHEMA public;' >/dev/null
 fi
+# Supabase manages pg_trgm outside the application schema. Recreate that
+# dependency only inside the disposable database; never touch the source.
+docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c 'CREATE SCHEMA IF NOT EXISTS extensions; CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;' >/dev/null
 if ! timeout 100 docker exec -i --user postgres "$name" pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -d recovery_check < "$work/app.dump" >"$work/restore.out" 2>"$work/restore.err"; then
     python3 - "$work/restore.err" <<'SAFE_RESTORE_DIAGNOSTIC'
 import sys
