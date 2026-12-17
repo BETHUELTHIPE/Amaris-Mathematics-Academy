@@ -1,7 +1,7 @@
 name: Tutor Library browser with Stockholm staging S3 (synthetic only)
 on:
   push:
-    branches: [qa/stockholm-tutor-library-native-browser-20261217]
+    branches: [qa/stockholm-tutor-library-approved-fixture-20261217]
 permissions: {contents: read, id-token: write}
 concurrency:
   group: amaris-tutor-native-s3-browser

@@ -53,10 +53,12 @@ assert aws("s3api","get-bucket-policy-status",*args)["PolicyStatus"]["IsPublic"]
 assert aws("s3api","get-bucket-versioning",*args)["Status"]=="Enabled"
 assert aws("s3api","get-bucket-encryption",*args)["ServerSideEncryptionConfiguration"]["Rules"]
 # Require this runner's exact-version cleanup visibility before testing.
-assert aws("s3api","list-object-versions",*args,"--prefix","tutor-library/v1/nonexistent-"+str(time.time())) is not None
+synthetic_key="tutor-library/v1/6e34e411a98d4a7eb151d83d9fa58c9c.txt"
+versions=aws("s3api","list-object-versions",*args,"--prefix",synthetic_key)
+assert versions is not None and not versions.get("Versions") and not versions.get("DeleteMarkers")
 from pathlib import Path
 import os
 out=Path(os.environ["RUNNER_TEMP"])/"tutor-library-target.json"
-out.write_text(json.dumps({"bucket":bucket,"host":host,"container":cid,"role":role_name}))
+out.write_text(json.dumps({"bucket":bucket,"host":host,"container":cid,"role":role_name,"synthetic_key":synthetic_key}))
 out.chmod(0o600)
 print("Stockholm ECS role and private/versioned/encrypted S3 destination verified.")

@@ -104,6 +104,8 @@ class NativeViaEcs(Storage):
 
     def save(self,name,content,max_length=None):
         assert content.read(len(FIXTURE)+1)==FIXTURE
+        assert re.fullmatch(r"tutor-library/v1/[0-9a-f]{32}\.txt",name)
+        name=TARGET["synthetic_key"]
         result=remote("save",name)
         assert result["bucket"]==TARGET["bucket"] and result["key"]==name
         MANIFEST.write_text(json.dumps(result))

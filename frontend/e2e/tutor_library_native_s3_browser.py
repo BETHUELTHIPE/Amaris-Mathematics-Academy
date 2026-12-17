@@ -79,7 +79,7 @@ try:
             assert response.ok,"Browser upload did not reach the expected storage code"
             expect(page.get_by_role("heading",name=TITLE)).to_be_visible()
             row=LibraryResource.objects.get(title=TITLE)
-            assert row.uploaded_by_id==owner.pk and row.file.name.startswith("tutor-library/v1/")
+            assert row.uploaded_by_id==owner.pk and row.file.name=="tutor-library/v1/6e34e411a98d4a7eb151d83d9fa58c9c.txt"
             with page.expect_download(timeout=45_000) as download:
                 page.get_by_role("link",name="Download "+TITLE).click()
             assert download.value.path().read_bytes()==BODY
