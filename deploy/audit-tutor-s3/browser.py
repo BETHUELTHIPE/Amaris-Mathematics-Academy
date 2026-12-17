@@ -217,8 +217,10 @@ def video(browser,page,origin,ready,video_file):
     assert result["verified"] and public_no_read(bucket,STATE["video"]["key"])
     guest=browser.new_context()
     try:
-        r=guest.request.get(origin+"/api/tutor-videos",max_redirects=0)
-        assert r.status in (401,403,404,307,302) and TAG not in r.text()
+        visitor=guest.new_page()
+        reply=visitor.goto(origin+"/tutor/dashboard/videos",wait_until="domcontentloaded",timeout=12000)
+        assert reply and urlsplit(visitor.url).path.rstrip("/")=="/tutor/login"
+        assert not visitor.get_by_text(TAG,exact=False).count()
     finally:
         guest.close()
     print("TUTOR_S3_VIDEO_"+("UI_PASS" if native else "API_PASS_UI_FAILED")+" browser start PUT finish and reload; exact SHA256 and byte length; encrypted; anonymous S3 read denied")
