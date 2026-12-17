@@ -44,4 +44,7 @@ jobs:
         with:
           node-version: '24'
       - working-directory: frontend
-        run: node --test tests/video-request-api-routing.test.mjs tests/video-request-contract.test.mjs
+        run: |
+          npm run install:ci
+          npm run build
+          node --test tests/video-request-api-routing.test.mjs tests/video-request-contract.test.mjs tests/library-routes.test.mjs
