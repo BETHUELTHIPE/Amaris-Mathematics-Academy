@@ -1,7 +1,8 @@
 name: Student video attachments browser with Stockholm staging S3 (synthetic only)
 on:
   push:
-    branches: [qa/qa/stockholm-student-video-native-browser-20261217]
+    branches: [qa/stockholm-student-video-native-browser-20261217]
+    paths: [deploy/student-native-browser/execute-authorized.flag]
 permissions: {contents: read, id-token: write}
 concurrency:
   group: amaris-student-native-s3-browser
