@@ -13,7 +13,7 @@ test("footer shows a direct Amaris AI Guide link for public visitors", () => {
 test("AI Guide page includes speech tour, real assistant and contact fallback", () => {
   const page = fromFrontend("app/ai-guide/page.tsx");
   assert.match(page, /<AiGuideTour\s*\/>/);
-  assert.match(page, /<AmarisAssistantLauncher\s*\/>/);
+  assert.match(page, /<AmarisAssistantLauncher\s+autoOpen=\{assistant === "open"\}\s*\/>/);
   assert.match(page, /href="\/contact"/);
 });
 

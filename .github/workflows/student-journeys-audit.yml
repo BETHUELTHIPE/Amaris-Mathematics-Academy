@@ -58,7 +58,7 @@ jobs:
         run: |
           npm ci --include=dev --no-audit --no-fund
           npm run typecheck
-          node --test tests/registration-actions.test.mjs tests/library-routes.test.mjs tests/student-exam-papers.test.mjs
+          npm run test:unit
           npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
           NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
       - name: Verify student registration choices and private dashboard downloads in Chromium
