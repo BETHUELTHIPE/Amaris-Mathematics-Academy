@@ -39,7 +39,8 @@ if action=="preflight":
     lib=""
     if engine.__class__.__module__.startswith("storages.backends.s3") and getattr(engine,"bucket_name",""):
         lib=checked_bucket(engine.bucket_name,engine.connection.meta.client)
-    print("AUDIT_JSON "+json.dumps({"video_bucket":video,"library_bucket":lib}))
+    provider="aws_s3" if lib else "supabase" if "Supabase" in engine.__class__.__name__ else "local" if "FileSystem" in engine.__class__.__name__ else "unverified"
+    print("AUDIT_JSON "+json.dumps({"video_bucket":video,"library_bucket":lib,"library_provider":provider}))
 elif action in {"seed_identity","cleanup_identity"}:
     marker=tag.rsplit(" ",1)[-1]
     email=f"tutor-s3-audit-{marker}@amaris-staging.invalid"
@@ -120,7 +121,7 @@ else:
     sid=state.get("id")
     if sid:
         assert str(UUID(sid))==sid
-    query=VideoAsset.objects.filter(pk=sid,title=tag+" video",provider="s3",aws_media_key=key,is_live=False) if sid and key else VideoAsset.objects.none()
+    query=VideoAsset.objects.filter(pk=sid,title=tag+" video",provider="s3",aws_media_key=key,is_published=False) if sid and key else VideoAsset.objects.none()
     if action=="verify":
         row=query.get()
         assert row.submitted_by_id is not None and row.submitted_by.groups.filter(name="Tutors").exists()

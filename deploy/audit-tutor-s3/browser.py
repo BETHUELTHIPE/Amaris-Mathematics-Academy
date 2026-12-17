@@ -129,6 +129,17 @@ def sign_in(browser,origin,email,password):
 def video(browser,page,origin,ready,video_file):
     page.goto(origin+"/tutor/dashboard/videos",wait_until="domcontentloaded")
     page.get_by_role("heading",name="Lesson videos",exact=True).wait_for()
+    try:
+        page.wait_for_load_state("networkidle",timeout=8000)
+    except Exception:
+        pass
+    page.wait_for_timeout(1800)
+    faults=[]
+    def page_error(err):
+        raw=str(err).lower()
+        kind=next((x for x in ("hydration","not defined","minified react","cannot read properties","failed to fetch","content security policy") if x in raw),"unclassified")
+        faults.append(kind)
+    page.on("pageerror",page_error)
     if not ready["video_bucket"] or not page.get_by_label("Upload destination").count():
         print("TUTOR_S3_BLOCKED video upload unavailable on current ECS")
         return False
@@ -171,7 +182,7 @@ def video(browser,page,origin,ready,video_file):
     try:
         page.get_by_text("Lesson video submitted for review.",exact=True).wait_for(timeout=27000)
     except Exception:
-        print("TUTOR_S3_BLOCKED video browser request statuses="+",".join(map(str,statuses))+" S3 PUT="+str(STATE["video"].get("put_status")))
+        print("TUTOR_S3_BLOCKED video browser request statuses="+",".join(map(str,statuses))+" S3 PUT="+str(STATE["video"].get("put_status"))+" client_errors="+",".join(faults[:8]))
         return False
     assert STATE["video"].get("start_key")==STATE["video"]["key"]
     assert STATE["video"].get("put_status") in (200,201,204) and len(statuses)==2
@@ -282,7 +293,7 @@ def main():
             print("TUTOR_S3_SYNTHETIC_DJANGO_REMOVED")
 
 def acceptance(email,password,ready):
-    print("TUTOR_S3_CONFIG video_s3="+str(bool(ready["video_bucket"]))+" library_s3="+str(bool(ready["library_bucket"])))
+    print("TUTOR_S3_CONFIG video_s3="+str(bool(ready["video_bucket"]))+" library_s3="+str(bool(ready["library_bucket"]))+" library_provider="+ready["library_provider"])
     fixture=Path(os.environ["RUNNER_TEMP"])/"synthetic-s3-tutor.mp4"
     subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-y","-f","lavfi","-i","color=c=blue:s=96x96:r=12","-t","1","-c:v","libx264","-pix_fmt","yuv420p",str(fixture)],check=True)
     failed=False
