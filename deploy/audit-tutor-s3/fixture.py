@@ -8,7 +8,9 @@ inherit_staging_gunicorn()
 import django
 django.setup()
 from django.conf import settings
-from content.models import VideoAsset
+from content.models import StudentRecord, VideoAsset
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from content.library_models import LibraryResource
 from content.services.course_media import s3_client
 from botocore.exceptions import ClientError
@@ -38,6 +40,32 @@ if action=="preflight":
     if engine.__class__.__module__.startswith("storages.backends.s3") and getattr(engine,"bucket_name",""):
         lib=checked_bucket(engine.bucket_name,engine.connection.meta.client)
     print("AUDIT_JSON "+json.dumps({"video_bucket":video,"library_bucket":lib}))
+elif action in {"seed_identity","cleanup_identity"}:
+    marker=tag.rsplit(" ",1)[-1]
+    email=f"tutor-s3-audit-{marker}@amaris-staging.invalid"
+    username="qa-tutor-s3-"+marker
+    uid=PAYLOAD["user_id"]
+    assert str(UUID(uid))==uid
+    User=get_user_model()
+    exact=User.objects.filter(username=username,email=email,is_superuser=False,is_staff=False)
+    if action=="seed_identity":
+        assert not User.objects.filter(email__iexact=email).exists()
+        assert not User.objects.filter(username=username).exists()
+        group=Group.objects.get(name="Tutors")
+        with transaction.atomic():
+            user=User.objects.create_user(username=username,email=email,first_name="Synthetic Tutor",last_name="QA",password=None)
+            assert not user.is_staff and not user.is_superuser
+            user.groups.add(group)
+        print("AUDIT_JSON "+json.dumps({"seeded":True}))
+    else:
+        with transaction.atomic():
+            assert not VideoAsset.objects.filter(submitted_by__in=exact).exists()
+            assert not LibraryResource.objects.filter(uploaded_by__in=exact).exists()
+            StudentRecord.objects.filter(supabase_user_id=uid,email=email).delete()
+            exact.delete()
+        assert not User.objects.filter(email__iexact=email).exists()
+        assert not StudentRecord.objects.filter(supabase_user_id=uid).exists()
+        print("AUDIT_JSON "+json.dumps({"clean":True}))
 elif PAYLOAD["kind"]=="library":
     state=PAYLOAD["state"]
     rows=LibraryResource.objects.filter(title=tag+" document",resource_type="worksheet",is_published=False)

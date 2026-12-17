@@ -2,7 +2,7 @@ import hashlib, json, os, re, secrets, subprocess, time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
 import boto3
@@ -17,6 +17,8 @@ IMAGES = {"frontend":"sha256:dd30f74d2b42fa1006107055e28fb2e6c174406a200a52a747a
           "backend":"sha256:4b8457e360b38297b5902102910937ea37695f2f5a19dba3856ad2160e9acbdb"}
 ORIGINS = ("https://51.20.206.175", "https://16.171.164.5")
 PROJECT = "atyhhjwwxgzeurnwayay"
+MANAGEMENT = f"https://api.supabase.com/v1/projects/{PROJECT}"
+AUTH = f"https://{PROJECT}.supabase.co/auth/v1"
 ROOT = Path(__file__).parent
 TAG = "Tutor S3 QA " + secrets.token_hex(10)
 STATE = {"video": {}, "library": {}}
@@ -24,6 +26,19 @@ STATE = {"video": {}, "library": {}}
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *_args, **_kw):
         return None
+
+def query(url, method, headers, acceptable, payload=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    request = Request(url, method=method, headers={**headers, "Content-Type": "application/json"}, data=data)
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=15) as response:
+            if response.status not in acceptable:
+                raise RuntimeError("Staging Auth API returned an unexpected status")
+            content = response.read(500_000)
+            return json.loads(content) if content else None
+    except HTTPError as error:
+        raise RuntimeError(f"Staging Auth API returned HTTP {error.code}") from None
+
 
 def target():
     az = boto3.Session(region_name=REGION)
@@ -96,15 +111,16 @@ def sign_in(browser,origin,email,password):
     page = context.new_page()
     page.set_default_timeout(15000)
     page.goto(origin+"/tutor/login",wait_until="domcontentloaded")
-    page.locator('input[name="email"]').fill(email)
-    page.locator('input[name="password"]').fill(password)
-    page.get_by_role("button",name="Sign in to tutor dashboard").click()
+    form=page.locator("form").filter(has=page.locator('input[name="password"]')).first
+    form.locator('input[name="email"]').fill(email)
+    form.locator('input[name="password"]').fill(password)
+    form.locator('button[type="submit"]').click()
     try:
         page.wait_for_url(lambda u:urlsplit(u).netloc==urlsplit(origin).netloc and urlsplit(u).path.rstrip("/")=="/tutor/dashboard",wait_until="domcontentloaded",timeout=22000)
     except Exception:
         route=urlsplit(page.url).path.rstrip("/")
         known=route if route in {"/tutor/login","/tutor/dashboard","/tutor/verify-email","/login","/dashboard"} else "other"
-        reason="rejected" if page.get_by_text("invalid",exact=False).filter(visible=True).count() else "unconfirmed"
+        reason="rejected" if page.get_by_text("The email or password is incorrect",exact=False).filter(visible=True).count() else "unconfirmed"
         print("TUTOR_S3_LOGIN_BLOCKED "+known+" "+reason)
         raise
     print("TUTOR_S3_LOGIN_PASS approved tutor dashboard session")
@@ -236,10 +252,36 @@ def library(browser,page,origin,ready):
     return True
 
 def main():
-    email=os.environ.pop("TUTOR_EMAIL","")
-    password=os.environ.pop("TUTOR_PASSWORD","")
-    assert email and password
+    token=os.environ.pop("SUPABASE_ACCESS_TOKEN","")
+    assert token
     ready=runtime_call({"action":"preflight","tag":TAG})
+    keys=query(MANAGEMENT+"/api-keys?reveal=true","GET",{"Authorization":"Bearer "+token},{200})
+    key,=[entry["api_key"] for entry in keys if entry.get("name")=="service_role" and entry.get("api_key","").startswith("eyJ")]
+    admin={"apikey":key,"Authorization":"Bearer "+key}
+    marker=TAG.rsplit(" ",1)[-1]
+    email=f"tutor-s3-audit-{marker}@amaris-staging.invalid"
+    password=secrets.token_urlsafe(32)+"!9aA"
+    user=query(AUTH+"/admin/users","POST",admin,{200,201},{
+        "email":email,"password":password,"email_confirm":True,
+        "user_metadata":{"full_name":"Synthetic Tutor Storage QA","qa_storage_marker":marker}
+    })
+    user_id=str(UUID(user["id"]))
+    try:
+        assert user["email"]==email and user.get("user_metadata",{}).get("qa_storage_marker")==marker
+        runtime_call({"action":"seed_identity","tag":TAG,"user_id":user_id})
+        acceptance(email,password,ready)
+    finally:
+        try:
+            existing=query(AUTH+"/admin/users/"+user_id,"GET",admin,{200})
+            assert existing["email"]==email and existing.get("user_metadata",{}).get("qa_storage_marker")==marker
+            query(AUTH+"/admin/users/"+user_id,"DELETE",admin,{200,204})
+            print("TUTOR_S3_SYNTHETIC_AUTH_REMOVED")
+        finally:
+            r=runtime_call({"action":"cleanup_identity","tag":TAG,"user_id":user_id})
+            assert r["clean"]
+            print("TUTOR_S3_SYNTHETIC_DJANGO_REMOVED")
+
+def acceptance(email,password,ready):
     print("TUTOR_S3_CONFIG video_s3="+str(bool(ready["video_bucket"]))+" library_s3="+str(bool(ready["library_bucket"])))
     fixture=Path(os.environ["RUNNER_TEMP"])/"synthetic-s3-tutor.mp4"
     subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-y","-f","lavfi","-i","color=c=blue:s=96x96:r=12","-t","1","-c:v","libx264","-pix_fmt","yuv420p",str(fixture)],check=True)
