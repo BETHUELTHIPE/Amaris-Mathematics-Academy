@@ -1,0 +1,118 @@
+"""Capture only the pinned staging application schema; no database credentials leave ECS."""
+import base64
+import os
+import re
+import shlex
+import time
+
+import boto3
+from botocore.exceptions import ClientError
+from botocore.config import Config
+
+ACCOUNT = "110156539003"
+REGION = "eu-north-1"
+BUCKET = f"amaris-staging-db-recovery-{ACCOUNT}-{REGION}"
+CLUSTER = "amaris-ecs-staging"
+SERVICE = "amaris-web-staging-stateless"
+REVISION = "amaris-staging-admin-native-monitoring-full-candidate:15"
+BACKEND = "sha256:4b8457e360b38297b5902102910937ea37695f2f5a19dba3856ad2160e9acbdb"
+session = boto3.Session(region_name=REGION)
+assert session.client("sts").get_caller_identity()["Account"] == ACCOUNT
+ecs = session.client("ecs")
+s3 = session.client("s3", endpoint_url=f"https://s3.{REGION}.amazonaws.com",
+                    config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
+ssm = session.client("ssm")
+state = ecs.describe_services(cluster=CLUSTER, services=[SERVICE])["services"][0]
+assert state["status"] == "ACTIVE" and state["desiredCount"] == state["runningCount"] == 2 and state["pendingCount"] == 0
+assert state["taskDefinition"].endswith("/" + REVISION)
+assert len(state["deployments"]) == 1
+s3.head_bucket(Bucket=BUCKET, ExpectedBucketOwner=ACCOUNT)
+args = {"Bucket": BUCKET, "ExpectedBucketOwner": ACCOUNT}
+assert all(s3.get_public_access_block(**args)["PublicAccessBlockConfiguration"].values())
+assert s3.get_bucket_versioning(**args)["Status"] == "Enabled"
+encryption, = s3.get_bucket_encryption(**args)["ServerSideEncryptionConfiguration"]["Rules"]
+sse = encryption["ApplyServerSideEncryptionByDefault"]
+algorithm = sse["SSEAlgorithm"]
+assert algorithm in ("AES256", "aws:kms")
+params = {"ServerSideEncryption": algorithm}
+upload_headers = ["-H", "x-amz-server-side-encryption: " + algorithm]
+kms_key = sse.get("KMSMasterKeyID")
+if algorithm == "aws:kms" and kms_key:
+    params["SSEKMSKeyId"] = kms_key
+    upload_headers.extend(["-H", "x-amz-server-side-encryption-aws-kms-key-id: " + kms_key])
+print("AUDIT_BACKUP_BUCKET_ENCRYPTION_SELECTED", algorithm)
+assert s3.get_bucket_ownership_controls(**args)["OwnershipControls"]["Rules"] == [{"ObjectOwnership":"BucketOwnerEnforced"}]
+try:
+    assert not s3.get_bucket_policy_status(**args)["PolicyStatus"]["IsPublic"]
+except ClientError as e:
+    if e.response["Error"]["Code"] != "NoSuchBucketPolicy":
+        raise
+key = "application/backup-50094302204-1.dump"
+checksum = "7e612f9f1f735854dabe1773a1aa954cebc0d5efa47ff2df5f2e7c092ae956ce"
+head = s3.head_object(**args, Key=key)
+assert head["ServerSideEncryption"] == algorithm and head["ContentLength"] == 583832
+assert head.get("VersionId") not in (None,"null")
+if kms_key and kms_key.startswith("arn:"):
+    assert head.get("SSEKMSKeyId") == kms_key
+url = s3.generate_presigned_url("get_object",Params={**args,"Key":key,"VersionId":head["VersionId"]},ExpiresIn=600)
+image = os.environ["AUDIT_POSTGRES_IMAGE"]
+assert re.fullmatch(r"docker.io/library/postgres@sha256:[a-f0-9]{64}",image)
+ids = ecs.list_tasks(cluster=CLUSTER,serviceName=SERVICE,desiredStatus="RUNNING")["taskArns"]
+assert len(ids) == 2
+active = ecs.describe_tasks(cluster=CLUSTER,tasks=ids)["tasks"]
+assert len(active) == 2 and all(t["taskDefinitionArn"] == state["taskDefinition"] and t["healthStatus"]=="HEALTHY" and any(c["name"]=="backend" and c["imageDigest"]==BACKEND for c in t["containers"]) for t in active)
+task = sorted(active,key=lambda row:row["taskArn"])[-1]
+host, = ecs.describe_container_instances(cluster=CLUSTER,containerInstances=[task["containerInstanceArn"]])["containerInstances"]
+instance = host["ec2InstanceId"]
+assert re.fullmatch(r"i-[a-f0-9]+",instance)
+remote = """set -euo pipefail
+umask 077
+command -v docker >/dev/null
+[[ "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -ge 2359296 ]] || { echo 'BLOCKED: restore host memory headroom is inadequate'; exit 1; }
+[[ "$(df -Pk /tmp | awk 'NR==2 {print $4}')" -ge 2097152 ]] || { echo 'BLOCKED: restore host disk headroom is inadequate'; exit 1; }
+work=$(mktemp -d)
+name=amaris-audit-db-check-50094302204
+made=0
+cleanup() { if [[ "$made" == 1 ]]; then docker rm -f "$name" >/dev/null 2>&1 || true; fi; rm -rf "$work"; }
+trap cleanup EXIT
+! docker container inspect "$name" >/dev/null 2>&1
+if ! curl --fail --silent --max-time 45 -H 'x-amz-expected-bucket-owner: """ + ACCOUNT + """' """ + shlex.quote(url) + """ --output "$work/app.dump"; then echo 'BLOCKED: encrypted S3 recovery point could not be read'; exit 1; fi
+printf '%s  %s\\n' """ + checksum + """ "$work/app.dump" | sha256sum --check --status
+if ! timeout 100 docker pull --platform linux/arm64 """ + image + """ >/dev/null 2>"$work/docker.err"; then echo 'BLOCKED: pinned isolated PostgreSQL image unavailable'; exit 1; fi
+if ! docker run -d --name "$name" --network none --memory=768m --cpus=.5 --pids-limit=96 --tmpfs /var/lib/postgresql/data:rw,nosuid,noexec,size=512m -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=recovery_check """ + image + """ >/dev/null 2>"$work/run.err"; then echo 'BLOCKED: isolated recovery database could not start'; exit 1; fi
+made=1
+for try in {1..35}; do
+    docker exec --user postgres "$name" pg_isready -q -d recovery_check -U postgres && break
+    sleep 1
+done
+docker exec --user postgres "$name" pg_isready -q -d recovery_check -U postgres
+docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -d recovery_check -c 'CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;' >/dev/null
+if ! timeout 100 docker exec -i --user postgres "$name" pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -d recovery_check < "$work/app.dump" >"$work/restore.out" 2>"$work/restore.err"; then
+    if grep -Eqi 'schema .+ does not exist|function .+ does not exist|extension .+ is not available|role .+ does not exist' "$work/restore.err"; then echo 'BLOCKED: restore needs additional platform schema prerequisites'; else echo 'BLOCKED: isolated PostgreSQL restore failed'; fi
+    exit 1
+fi
+test "$(docker exec --user postgres "$name" psql -XAt -v ON_ERROR_STOP=1 -d recovery_check -c "select count(*) >= 2 from pg_catalog.pg_class where relname in ('django_migrations','content_studentrecord') and relkind='r'")" = t
+echo 'AUDIT_RESTORE_VERIFIED pinned encrypted S3 version hash matches and application tables loaded'
+"""
+packed = base64.b64encode(remote.encode()).decode()
+resp = ssm.send_command(InstanceIds=[instance],DocumentName="AWS-RunShellScript",TimeoutSeconds=75,
+    Parameters={"commands":["printf '%s' "+shlex.quote(packed)+" | base64 -d | bash"], "executionTimeout":["320"]},
+    Comment="Verify one Stockholm recovery point in a disposable loopback-isolated database")
+command = resp["Command"]["CommandId"]
+for _ in range(91):
+    time.sleep(4)
+    try:
+        result = ssm.get_command_invocation(CommandId=command,InstanceId=instance)
+    except ssm.exceptions.InvocationDoesNotExist:
+        continue
+    safe = [line for line in result.get("StandardOutputContent","").splitlines() if line.startswith(("AUDIT_RESTORE_VERIFIED","BLOCKED:")) and re.fullmatch(r"[a-zA-Z0-9_ :;.-]+",line)]
+    if result["Status"] == "Success":
+        assert any(line.startswith("AUDIT_RESTORE_VERIFIED") for line in safe)
+        print(*safe,sep="\\n")
+        break
+    if result["Status"] not in ("Pending","InProgress","Delayed"):
+        print(*safe,sep="\\n")
+        raise SystemExit("BLOCKED: isolated restore task "+result["Status"])
+else:
+    ssm.cancel_command(CommandId=command,InstanceIds=[instance])
+    raise SystemExit("BLOCKED: isolated restore timed out")
