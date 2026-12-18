@@ -2,7 +2,6 @@ name: Verify Assistant grade and curriculum discovery
 on:
   push:
     branches: [qa/amaris-assistant-grade-filters-20261218]
-    paths: [.github/workflows/qa-assistant-grade-filters.yml]
 permissions: {contents: read}
 concurrency:
   group: assistant-grade-filters-${{ github.ref }}
