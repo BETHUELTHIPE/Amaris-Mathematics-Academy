@@ -4,6 +4,9 @@ on:
     branches: [qa/amaris-assistant-grade-filters-20261218]
     paths: [.github/workflows/qa-assistant-grade-filters.yml]
 permissions: {contents: read}
+concurrency:
+  group: assistant-grade-filters-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   assistant-storage:
     runs-on: ubuntu-24.04
