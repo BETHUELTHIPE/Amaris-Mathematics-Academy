@@ -59,6 +59,11 @@ jobs:
           docker exec guard-postgres pg_isready -h 127.0.0.1 -U guardqa -d guardqa
           args=(--rm --network guard-isolated -e PYTHONPATH=/app -e DATABASE_URL=postgresql://guardqa@guard-postgres:5432/guardqa -e DATABASE_SSL_REQUIRED=false -e SUPABASE_DATABASE_REQUIRED=false -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=release-guard-test-disposable-only -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend --entrypoint python)
           docker run "${args[@]}" "$old" manage.py migrate --noinput --verbosity 0
+          docker run "${args[@]}" "$old" manage.py migrate assistant_history zero --noinput --verbosity 0
+          check_isolated_history() {
+            docker exec guard-postgres psql -h 127.0.0.1 -U guardqa -d guardqa -Atc "SELECT count(*) FROM django_migrations WHERE app='assistant_history'"
+          }
+          [[ "$(check_isolated_history)" == 0 ]]
           python3 - <<'PY'
           from pathlib import Path
           s=Path("deploy/student-grade-stage/stockholm-rollout-probe.py").read_text()
@@ -78,4 +83,6 @@ jobs:
           compile(s,'guard-probe','exec')
           PY
           docker run "${args[@]}" --mount "type=bind,src=$GITHUB_WORKSPACE/guard-probe.py,target=/guard-probe.py,readonly" "$new" /guard-probe.py --migrate
+          [[ "$(check_isolated_history)" == 0 ]]
+          echo "STOCKHOLM_ASSISTANT_HISTORY_LEFT_UNTOUCHED"
           docker run "${args[@]}" "$old" manage.py shell -c 'from content.models import StudentRecord; StudentRecord.objects.create(supabase_user_id="00000000-0000-4000-8000-000000000019", email="rollback-guard@example.test", first_name="Rollback", last_name="Fixture")'
