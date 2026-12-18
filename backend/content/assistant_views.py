@@ -121,10 +121,17 @@ NAME_REQUESTS = frozenset({
     "do you remember my name", "can you remember my name", "tell me my name",
     "what is my first name", "what is my surname",
 })
-RECALL_CUE = re.compile(r"\b(?:remember|earlier|previously|last time|before|discussed|talked about|asked about)\b")
+RECALL_CUE = re.compile(
+    r"^(?:do you remember|can you remember|remind me|what did (?:we|i) (?:discuss|talk about|chat about|ask|say)"
+    r"|(?:find|show|search)(?: me| my| our| the)* (?:older |old |previous |past |saved )"
+    r"(?:chat|discussion|conversation|message))\b",
+    re.IGNORECASE,
+)
 RECALL_STOP = frozenset("""
-    about again amaris asked assistant before bring can chat chats could did discuss discussed do earlier find
-    from have last look mine name past please previously recall remember said show speak spoke talk talked tell
+    about again amaris ask asked assistant before bring can chat chats conversation could did discuss discussed
+    do earlier find
+    from have last look message mine name old older past please previous previously recall remind remember
+    said saved show speak spoke talk talked tell our my between these those
     that the then there thing this time today together was were what when where which who will with would you your
 """.split())
 
@@ -134,28 +141,41 @@ def name_request(message):
     return normalized if normalized in NAME_REQUESTS else None
 
 
-def provider_context(profile, message):
-    """Select bounded context from this account, never from a client-supplied owner or cursor."""
-    turns = profile.turns.order_by("-id")
-    recent_rows = list(turns.values_list("id", "question", "answer")[:10])
-    recent = [row for row in recent_rows if not name_request(row[1])][:5]
-    older = []
-    if RECALL_CUE.search(message.casefold()):
-        tokens = re.findall(r"[^\W\d_]{3,32}", message.casefold())
-        keywords = list(dict.fromkeys(word for word in tokens if word not in RECALL_STOP))[:8]
-        if keywords:
-            # Only lexical topic matches from existing turns. Raw SQL is not constructed from user input.
-            queries = [SearchQuery(word, config="simple") for word in keywords]
-            query = queries[0]
-            for extra in queries[1:]:
-                query |= extra
-            vector = SearchVector("question", config="simple")
-            matches = (turns.exclude(id__in=[row[0] for row in recent])
-                       .alias(search_text=vector).filter(search_text=query)
-                       .annotate(relevance=SearchRank(vector, query)).order_by("-relevance", "-id"))
-            older = [row for row in matches.values_list("id", "question", "answer")[:4]
-                     if not name_request(row[1])][:3]
-    return [(question, answer) for _, question, answer in sorted(older + recent)]
+def is_private_recall(message):
+    return bool(RECALL_CUE.search(message.strip()))
+
+
+def recent_provider_context(profile):
+    # Local answers may contain profile names or older transcript excerpts. Never relay those to the provider.
+    rows = profile.turns.order_by("-id").values_list("question", "answer")[:12]
+    recent = [row for row in rows if not name_request(row[0]) and not is_private_recall(row[0])][:5]
+    return list(reversed(recent))
+
+
+def recall_answer(profile, message):
+    """Search only the signed-in owner's saved questions. Older excerpts never go to the AI provider."""
+    tokens = re.findall(r"[^\W\d_]{3,32}", message.casefold())
+    keywords = list(dict.fromkeys(word for word in tokens if word not in RECALL_STOP))[:8]
+    turns = profile.turns.order_by("-id").exclude(question__iregex=RECALL_CUE.pattern.removesuffix(r"") + r"\y")
+    if keywords:
+        queries = [SearchQuery(word, config="simple") for word in keywords]
+        query = queries[0]
+        for extra in queries[1:]:
+            query |= extra
+        vector = SearchVector("question", config="simple")
+        turns = (
+            turns.alias(search_text=vector)
+            .filter(search_text=query)
+            .annotate(relevance=SearchRank(vector, query))
+            .order_by("-relevance", "-id")
+        )
+    matches = [row for row in turns.values_list("question", "answer")[:8] if not name_request(row[0])][:3]
+    if not matches:
+        return "I couldn’t find a matching exchange in your saved chats. Try a topic you mentioned before."
+    excerpts = "\n\n".join(
+        f"You asked: {question[:240]}\nPrevious reply: {answer[:700]}" for question, answer in matches
+    )
+    return f"Here’s what I found in your saved chat history.\n\n{excerpts}"
 
 
 class AssistantStorageUnavailable(APIException):
@@ -244,8 +264,10 @@ class AmarisAssistantView(PrivateAssistantView):
                      profile.surname if identity_question == "what is my surname" else
                      f"{profile.first_name} {profile.surname}")
             answer = f"Your Amaris Assistant profile says your name is {value}."
+        elif is_private_recall(message):
+            answer = recall_answer(profile, message)
         elif getattr(settings, "OPENAI_API_KEY", ""):
-            history = provider_context(profile, message)
+            history = recent_provider_context(profile)
             try:
                 answer, _ = answer_website_question(message, history=history)
             except (RuntimeError, ValueError) as error:

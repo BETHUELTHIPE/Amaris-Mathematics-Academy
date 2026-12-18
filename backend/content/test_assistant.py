@@ -166,15 +166,19 @@ class AmarisAssistantApiTests(TestCase):
         self.assertIn("Synthetic Learner", exact.json()["turn"]["answer"])
         provider.assert_not_called()
         topic = "What did we discuss about trigonometry last time?"
-        self.assertEqual(self.ask(topic).status_code, 200)
-        sent = provider.call_args.kwargs["history"]
-        self.assertIn((old.question, old.answer), sent)
-        self.assertLessEqual(len(sent), 8)
-        self.assertNotIn("Foreign history marker", str(sent))
-        self.assertNotIn("Synthetic Learner", str(sent))
-        provider.reset_mock()
+        reply = self.ask(topic)
+        self.assertEqual(reply.status_code, 200)
+        answer = reply.json()["turn"]["answer"]
+        self.assertIn(old.question, answer)
+        self.assertIn(old.answer, answer)
+        self.assertNotIn("Foreign history marker", answer)
+        provider.assert_not_called()
         self.assertEqual(self.ask("How do I browse the courses?").status_code, 200)
-        self.assertNotIn(old.question, str(provider.call_args.kwargs["history"]))
+        sent = provider.call_args.kwargs["history"]
+        self.assertLessEqual(len(sent), 5)
+        self.assertNotIn(old.question, str(sent))
+        self.assertNotIn("Synthetic Learner", str(sent))
+        self.assertNotIn("Foreign history marker", str(sent))
 
     @override_settings(OPENAI_API_KEY="")
     def test_public_fallback_is_saved_but_unknown_answers_are_not(self):

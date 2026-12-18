@@ -483,9 +483,12 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                 aria-relevant="additions"
               >
                 {profile?.ready && profile.first_name && (
-                  <p className="break-words text-sm font-semibold text-[#234776]">
-                    Welcome back, {[profile.first_name, profile.surname].filter(Boolean).join(" ")}.
-                  </p>
+                  <div className="space-y-1">
+                    <p className="break-words text-sm font-semibold text-[#234776]">
+                      Welcome back, {[profile.first_name, profile.surname].filter(Boolean).join(" ")}.
+                    </p>
+                    <p className="text-xs text-[#526781]">To find a past discussion, ask what we discussed about a topic.</p>
+                  </div>
                 )}
                 {older && <button type="button" onClick={() => void loadOlder()} disabled={loadingOlder} className="mx-auto block min-h-11 text-sm font-semibold text-[#1f5bbd]">
                   {loadingOlder ? "Loading…" : "Load older messages"}

@@ -86,6 +86,9 @@ def main():
                 expect(page.get_by_text(question, exact=True)).to_be_visible()
                 composer = page.get_by_role("textbox", name="Ask Amaris Assistant")
                 expect(composer).to_be_visible()
+                composer.fill("What did we discuss about courses last time?")
+                page.get_by_role("button", name="Send question").click()
+                expect(page.get_by_text(f"You asked: {question}", exact=False)).to_be_visible()
                 composer.fill("What is my name?")
                 page.get_by_role("button", name="Send question").click()
                 expect(page.get_by_text("Your Amaris Assistant profile says your name is Avery Example.",
