@@ -1,0 +1,103 @@
+name: Verify the serving Stockholm student and tutor release
+on:
+  push:
+    branches: [ops/stockholm-student-tutor-rollout-20261218]
+    paths: [.github/workflows/stockholm-student-tutor-readback.yml]
+concurrency:
+  group: amaris-stockholm-rollout-readback
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read back the exact serving tasks and verify HTTPS routing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -u - <<'PY'
+          import json, subprocess, time
+          repo="BETHUELTHIPE/Amaris-Mathematics-Academy"
+          def call(*args):
+              return json.loads(subprocess.check_output(args))
+          end=time.monotonic()+1350
+          while time.monotonic()<end:
+              run=call("gh","api",f"repos/{repo}/actions/runs/50246089848")
+              assert run["head_sha"]=="4237e78a7d1b772a101a4b3aa4854dc9926a39e9"
+              if run["status"]=="completed":
+                  if run["conclusion"]!="success":
+                      raise SystemExit("The release did not complete successfully; no serving candidate claimed.")
+                  break
+              time.sleep(15)
+          else:
+              raise SystemExit("The rollout did not complete within the readback window.")
+          def aws(*args):
+              return call("aws",*args,"--output","json")
+          assert aws("sts","get-caller-identity")["Account"]=="110156539003"
+          cluster="amaris-ecs-staging"
+          def ecs(*args):
+              return aws("ecs",args[0],"--cluster",cluster,*args[1:])
+          expected={"backend":"sha256:35eb08b1a683305696bf3d46fbf54aeac32144ab25c9df135aa39e2eb6973ac4",
+                    "frontend":"sha256:281188068a09a66ad51d05cc589c4f7faf2512dd559adab34d8a58c420442dbe",
+                    "cms":"sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3"}
+          web="amaris-web-staging-stateless"
+          worker="amaris-staging-singleton-jobs"
+          upload_worker="amaris-staging-school-upload-worker"
+          services=ecs("describe-services","--services",web,worker,upload_worker)
+          assert not services["failures"]
+          byname={s["serviceName"]:s for s in services["services"]}
+          assert set(byname)=={web,worker,upload_worker}
+          assert all(s["runningCount"]==s["desiredCount"] and not s["pendingCount"] and len(s["deployments"])==1 for s in byname.values())
+          assert byname[worker]["taskDefinition"].endswith("amaris-ecs-staging-singleton-jobs:21")
+          assert byname[upload_worker]["taskDefinition"].endswith("amaris-staging-school-upload-worker:4")
+          target=byname[web]
+          assert target["desiredCount"]==2 and target["deploymentConfiguration"]["strategy"]=="BLUE_GREEN"
+          assert not target["taskDefinition"].endswith("amaris-staging-admin-native-monitoring-full-candidate:15")
+          for service, count in ((web,2),(worker,1)):
+              arns=ecs("list-tasks","--service-name",service,"--desired-status","RUNNING")["taskArns"]
+              assert len(arns)==count
+              live=ecs("describe-tasks","--tasks",*arns)
+              assert not live["failures"] and len(live["tasks"])==count
+              for task in live["tasks"]:
+                  assert task["healthStatus"]=="HEALTHY" and task["taskDefinitionArn"]==byname[service]["taskDefinition"]
+                  if service==web:
+                      assert {c["name"]:c.get("imageDigest") for c in task["containers"] if c["name"] in expected}==expected
+          rev=target["taskDefinition"].rsplit("/",1)[1]
+          print("STOCKHOLM_STUDENT_TUTOR_SERVING",rev,"replicas=2","singleton_worker=HEALTHY","cms=UNCHANGED")
+          PY
+          for ip in 51.20.206.175 16.171.164.5; do
+            for path in /health/live/ /login /register; do
+              code="$(curl -sS --connect-timeout 6 --max-time 15 -o /dev/null -w '%{http_code}' "https://$ip$path")"
+              [[ "$code" = 200 ]]
+            done
+            code="$(curl -sS --connect-timeout 6 --max-time 15 -o /dev/null -w '%{http_code}' "https://$ip/admin/automated-tasks/")"
+            [[ "$code" = 302 ]]
+            echo "STOCKHOLM_STUDENT_TUTOR_HTTPS_OK $ip"
+          done
