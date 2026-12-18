@@ -8,6 +8,7 @@ jobs:
   assistant-storage:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    environment: {name: staging, deployment: false}
     services:
       postgres:
         image: postgres:17
@@ -65,6 +66,7 @@ jobs:
         run: |
           install -m 0644 frontend/components/site/amaris-assistant.tsx paired-frontend/frontend/components/site/amaris-assistant.tsx
           install -m 0644 frontend/e2e/assistant_history_browser.py paired-frontend/frontend/e2e/assistant_history_browser.py
+          install -m 0644 frontend/e2e/assistant_history_provider_browser.py paired-frontend/frontend/e2e/assistant_history_provider_browser.py
       - name: Build exact paired frontend
         working-directory: paired-frontend/frontend
         run: |
@@ -85,6 +87,52 @@ jobs:
           trap 'kill "$django_pid" "$frontend_pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/ai-guide >/dev/null
           python paired-frontend/frontend/e2e/assistant_history_browser.py
+      - name: Restore the synthetic chat schema independently of the application database
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          backup="$RUNNER_TEMP/assistant-isolated-schema.dump"
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc -n amaris_assistant amaris_assistant_isolated > "$backup"
+          test -s "$backup"
+          docker exec "$PG_CONTAINER" createdb -U postgres amaris_assistant_recovery
+          docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d amaris_assistant_recovery < "$backup"
+          docker exec -i "$PG_CONTAINER" psql -Xq -U postgres -v ON_ERROR_STOP=1 -d amaris_assistant_recovery <<'SQL'
+          DO $$
+          BEGIN
+            IF to_regclass('public.unrelated_booking_sentinel') IS NOT NULL OR
+               NOT EXISTS (
+                   SELECT FROM amaris_assistant.assistant_history_assistantprofile p
+                   WHERE p.first_name = 'Avery' AND p.surname = 'Example'
+                   AND EXISTS (
+                       SELECT FROM amaris_assistant.assistant_history_assistantturn t
+                       WHERE t.profile_id = p.owner_id AND t.created_at < now() - interval '400 days'
+                   )
+               ) OR
+               has_table_privilege('anon', 'amaris_assistant.assistant_history_assistantturn', 'SELECT')
+            THEN RAISE EXCEPTION 'Synthetic Assistant restore boundary failed';
+            END IF;
+          END $$;
+          SQL
+          rm -f "$backup"
+          echo "ISOLATED_ASSISTANT_HISTORY_RESTORE_PRESERVED_OWNER_AND_OLD_CHAT"
+      - name: Verify a non-fallback answer through the real provider with synthetic data only
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_ASSISTANT_TIMEOUT_SECONDS: '15'
+        run: |
+          set -euo pipefail
+          test -n "$OPENAI_API_KEY" || { echo "STAGING_PROVIDER_SECRET_NOT_AVAILABLE"; exit 1; }
+          python backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/assistant-provider-django.log" 2>&1 &
+          django_pid=$!
+          env -u OPENAI_API_KEY NODE_ENV=production node paired-frontend/frontend/.output/server/index.mjs > "$RUNNER_TEMP/assistant-provider-web.log" 2>&1 &
+          frontend_pid=$!
+          trap 'kill "$django_pid" "$frontend_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/ai-guide >/dev/null
+          if ! env -u OPENAI_API_KEY python -u paired-frontend/frontend/e2e/assistant_history_provider_browser.py ; then
+            grep -E 'Amaris Assistant upstream HTTP failure: status=[0-9]{3}|Amaris Assistant upstream network failure:' "$RUNNER_TEMP/assistant-provider-django.log" || true
+            exit 1
+          fi
       - name: Print isolated service diagnostics
         if: failure()
         run: |
