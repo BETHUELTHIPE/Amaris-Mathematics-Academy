@@ -147,7 +147,16 @@ class AmarisAssistantApiTests(TestCase):
         self.assertNotIn("ncv-level-four", self.history().json()["turns"][-1]["answer"])
         self.assertIn("No published courses", self.ask("Show Grade 8 courses").json()["turn"]["answer"])
         self.assertIn("mathematics-range", self.ask("Show Grade 10 courses").json()["turn"]["answer"])
-        self.assertIn("page 2", self.ask("Show Grade 11 courses page 2").json()["turn"]["answer"])
+        for idx in range(12):
+            Course.objects.create(category=category, title=f"More Algebra {idx:02d}", slug=f"extra-{idx:02d}",
+                                  academic_level="Grade 11", curriculum="CAPS", price=100,
+                                  status=Course.Status.PUBLISHED, order=1)
+        first_page = self.ask("Show Grade 11 courses").json()["turn"]["answer"]
+        self.assertIn("Grade 11 courses page 2", first_page)
+        second_page = self.ask("Show Grade 11 courses page 2").json()["turn"]["answer"]
+        self.assertIn("page 2", second_page)
+        self.assertIn("/courses/extra-11", second_page)
+        self.assertNotIn("/courses/algebra-matching", second_page)
         self.assertIn("Choose one filter", self.ask("List courses from Grades 10–12").json()["turn"]["answer"])
         self.assertEqual(self.history().json()["turns"][0], turn)
         provider.assert_not_called()
