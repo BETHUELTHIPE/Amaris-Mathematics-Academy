@@ -1,10 +1,12 @@
 """Verified, owner-scoped web assistant. Profile data is not sent to the AI provider."""
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 
 from django.conf import settings
+from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from django.db import OperationalError, ProgrammingError
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
@@ -114,6 +116,48 @@ def turn_data(turn):
     return {"id": str(turn.request_id), "question": turn.question, "answer": turn.answer}
 
 
+NAME_REQUESTS = frozenset({
+    "what is my name", "whats my name", "what is my full name", "whats my full name",
+    "do you remember my name", "can you remember my name", "tell me my name",
+    "what is my first name", "what is my surname",
+})
+RECALL_CUE = re.compile(r"\b(?:remember|earlier|previously|last time|before|discussed|talked about|asked about)\b")
+RECALL_STOP = frozenset("""
+    about again amaris asked assistant before bring can chat chats could did discuss discussed do earlier find
+    from have last look mine name past please previously recall remember said show speak spoke talk talked tell
+    that the then there thing this time today together was were what when where which who will with would you your
+""".split())
+
+
+def name_request(message):
+    normalized = " ".join(re.findall(r"[^\W_]+", message.casefold().replace("’", "").replace("'", "")))
+    return normalized if normalized in NAME_REQUESTS else None
+
+
+def provider_context(profile, message):
+    """Select bounded context from this account, never from a client-supplied owner or cursor."""
+    turns = profile.turns.order_by("-id")
+    recent_rows = list(turns.values_list("id", "question", "answer")[:10])
+    recent = [row for row in recent_rows if not name_request(row[1])][:5]
+    older = []
+    if RECALL_CUE.search(message.casefold()):
+        tokens = re.findall(r"[^\W\d_]{3,32}", message.casefold())
+        keywords = list(dict.fromkeys(word for word in tokens if word not in RECALL_STOP))[:8]
+        if keywords:
+            # Only lexical topic matches from existing turns. Raw SQL is not constructed from user input.
+            queries = [SearchQuery(word, config="simple") for word in keywords]
+            query = queries[0]
+            for extra in queries[1:]:
+                query |= extra
+            vector = SearchVector("question", config="simple")
+            matches = (turns.exclude(id__in=[row[0] for row in recent])
+                       .alias(search_text=vector).filter(search_text=query)
+                       .annotate(relevance=SearchRank(vector, query)).order_by("-relevance", "-id"))
+            older = [row for row in matches.values_list("id", "question", "answer")[:4]
+                     if not name_request(row[1])][:3]
+    return [(question, answer) for _, question, answer in sorted(older + recent)]
+
+
 class AssistantStorageUnavailable(APIException):
     status_code = 503
     default_detail = "Saved Amaris Assistant chats are temporarily unavailable."
@@ -194,10 +238,16 @@ class AmarisAssistantView(PrivateAssistantView):
 
         fallback = answer_published_website_question(message)
         answer = None
-        if getattr(settings, "OPENAI_API_KEY", ""):
-            history = list(profile.turns.order_by("-id").values_list("question", "answer")[:5])
+        identity_question = name_request(message)
+        if identity_question:
+            value = (profile.first_name if identity_question == "what is my first name" else
+                     profile.surname if identity_question == "what is my surname" else
+                     f"{profile.first_name} {profile.surname}")
+            answer = f"Your Amaris Assistant profile says your name is {value}."
+        elif getattr(settings, "OPENAI_API_KEY", ""):
+            history = provider_context(profile, message)
             try:
-                answer, _ = answer_website_question(message, history=list(reversed(history)))
+                answer, _ = answer_website_question(message, history=history)
             except (RuntimeError, ValueError) as error:
                 logging.getLogger(__name__).warning("Assistant provider failed: %s", type(error).__name__)
         answer = answer or fallback

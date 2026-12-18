@@ -1,5 +1,6 @@
 import json
 import uuid
+from datetime import timedelta
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
@@ -7,6 +8,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import connections
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from assistant_history.database import RUNTIME_ALIAS
@@ -137,6 +139,42 @@ class AmarisAssistantApiTests(TestCase):
         self.assertEqual(self.onboard(email="other@example.test", south_african=False, province="").status_code, 200)
         self.assertEqual(self.history().json()["turns"], [])
         self.assertEqual(self.history(before=str(key)).status_code, 400)
+
+    @patch("content.assistant_views.answer_website_question", return_value=("A grounded answer.", "test"))
+    def test_old_topic_recall_and_local_name_are_private_after_long_absence(self, provider):
+        self.assertEqual(self.onboard().status_code, 200)
+        owner_profile = AssistantProfile.objects.get(owner_id=self.owner)
+        old = owner_profile.turns.create(
+            request_id=uuid.uuid4(), question="What is covered in trigonometry?", answer="Your own old answer."
+        )
+        AssistantTurn.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=430))
+        for i in range(35):
+            owner_profile.turns.create(request_id=uuid.uuid4(), question=f"Academy course {i}?", answer="Recent.")
+        self.use("other")
+        self.assertEqual(self.onboard(email="other@example.test", first_name="Other").status_code, 200)
+        other = AssistantProfile.objects.get(owner_id=self.other)
+        other.turns.create(request_id=uuid.uuid4(), question="Trigonometry", answer="Foreign history marker.")
+        self.assertEqual(self.history(before=str(old.request_id)).status_code, 400)
+        self.client = APIClient()
+        self.use("owner")
+        returned = self.history().json()
+        self.assertEqual((returned["first_name"], returned["surname"]), ("Synthetic", "Learner"))
+        page = self.history(before=returned["older"]).json()
+        self.assertEqual(page["turns"][0]["question"], old.question)
+        exact = self.ask("Do you remember my name?")
+        self.assertEqual(exact.status_code, 200)
+        self.assertIn("Synthetic Learner", exact.json()["turn"]["answer"])
+        provider.assert_not_called()
+        topic = "What did we discuss about trigonometry last time?"
+        self.assertEqual(self.ask(topic).status_code, 200)
+        sent = provider.call_args.kwargs["history"]
+        self.assertIn((old.question, old.answer), sent)
+        self.assertLessEqual(len(sent), 8)
+        self.assertNotIn("Foreign history marker", str(sent))
+        self.assertNotIn("Synthetic Learner", str(sent))
+        provider.reset_mock()
+        self.assertEqual(self.ask("How do I browse the courses?").status_code, 200)
+        self.assertNotIn(old.question, str(provider.call_args.kwargs["history"]))
 
     @override_settings(OPENAI_API_KEY="")
     def test_public_fallback_is_saved_but_unknown_answers_are_not(self):
