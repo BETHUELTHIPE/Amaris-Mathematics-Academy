@@ -222,7 +222,8 @@ def main():
         check(state["status"] not in BAD, "Candidate entered failure or rollback")
         hooks = [h for h in state.get("lifecycleHookDetails", [])
                  if h["targetType"] == "PAUSE" and h["status"] == "AWAITING_ACTION"]
-        if state["lifecycleStage"] != "POST_TEST_TRAFFIC_SHIFT" or not hooks:
+        check(state["status"] != "SUCCESSFUL", "ECS reported completion without the private release gate")
+        if state.get("lifecycleStage") != "POST_TEST_TRAFFIC_SHIFT" or not hooks:
             return False
         hook, = hooks
         check(hook["timeoutAction"] == "ROLLBACK" and hook["expiresAt"].timestamp() - time.time() > 160,
@@ -243,7 +244,7 @@ def main():
             list(pool.map(private_probe, new_tasks))
         new_state = owned()
         h, = [row for row in new_state["lifecycleHookDetails"] if row["hookId"] == hook["hookId"]]
-        check(new_state["lifecycleStage"] == "POST_TEST_TRAFFIC_SHIFT" and h["status"] == "AWAITING_ACTION"
+        check(new_state.get("lifecycleStage") == "POST_TEST_TRAFFIC_SHIFT" and h["status"] == "AWAITING_ACTION"
               and h["expiresAt"].timestamp() > time.time() and route(public) == old_group,
               "Traffic or the test gate changed during verification")
         ecs.continue_service_deployment(
@@ -255,7 +256,7 @@ def main():
     def baked():
         state = owned()
         check(state and state["status"] not in BAD, "Staging deployment failed during bake")
-        if state["status"] == "SUCCESSFUL" or state["lifecycleStage"] == "BAKE_TIME":
+        if state["status"] == "SUCCESSFUL" or state.get("lifecycleStage") == "BAKE_TIME":
             check(route(public) == new_group and status(origin) == 200 and status(origin, "/login") == 200
                   and status(origin, "/admin/automated-tasks/") == 302, "Public HTTPS or admin access guard failed")
             check(status(origin, "/dashboard") in {200, 302, 303, 307, 308}, "Student dashboard bridge failed")
