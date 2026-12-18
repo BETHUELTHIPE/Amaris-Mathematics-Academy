@@ -1,4 +1,4 @@
-name: Read the exact Stockholm staging curriculum schema
+name: Compare the live Stockholm schema and guard settings in read-only mode
 on:
   push:
     branches: [ops/stockholm-student-tutor-rollout-20261218]
@@ -76,10 +76,25 @@ jobs:
               import django
               django.setup()
               from django.db import connection, transaction
+              from django.db.migrations.executor import MigrationExecutor
+              def enabled(x): return str(x or "").strip().lower() in {"1","true","yes","on"}
+              print("STOCKHOLM_GUARD_FLAGS", enabled(os.getenv("AMARIS_TUTOR_LIBRARY_AWS_WRITES")), enabled(os.getenv("AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED")))
               with transaction.atomic():
                   with connection.cursor() as cur:
                       cur.execute("SET TRANSACTION READ ONLY")
                       cur.execute("SET LOCAL statement_timeout = '8s'")
+                      executor=MigrationExecutor(connection)
+                      executor.loader.check_consistent_history(connection)
+                      names=[(m.app_label,m.name) for m,back in executor.migration_plan(executor.loader.graph.leaf_nodes())]
+                      print("STOCKHOLM_OLD_PENDING",len(names))
+                      if names:
+                          print("STOCKHOLM_OLD_MIGRATIONS",",".join(f"{a}_{n}" for a,n in names))
+                      cur.execute("SELECT c.relname, n.nspname = current_schema() FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid IN (to_regclass('content_libraryresource'),to_regclass('content_studentrecord'),to_regclass('django_migrations')) ORDER BY c.relname")
+                      for table,current in cur.fetchall(): print("STOCKHOLM_VISIBLE_TABLE",table,current)
+                      cur.execute("SELECT table_name,column_name,character_maximum_length FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='content_libraryresource' AND column_name IN ('level','resource_type') ORDER BY column_name")
+                      for table,name,size in cur.fetchall(): print("STOCKHOLM_COLUMN_TYPE",table,name,size)
+                      cur.execute("SELECT NOT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database = (SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=0 AND objid=1771325416 AND objsubid=1 AND granted)")
+                      print("STOCKHOLM_MIGRATION_LOCK_FREE",cur.fetchone()[0])
                       cur.execute("SELECT name FROM django_migrations WHERE app='content' AND LEFT(name,4) IN ('0034','0035','0036','0037') ORDER BY name")
                       names=[row[0] for row in cur.fetchall()]
                       assert all(re.fullmatch(r"00[0-9]{2}_[a-z0-9_]+",n) for n in names)
@@ -100,7 +115,7 @@ jobs:
               except ssm.exceptions.InvocationDoesNotExist: continue
               if v["Status"] in ("Pending","InProgress","Delayed"): continue
               for line in v.get("StandardOutputContent","").splitlines():
-                  if re.fullmatch(r"STOCKHOLM_(SCHEMA_MARKERS|CURRICULUM_COLUMN|SCHEMA_FAILURE) [A-Za-z0-9_, ]+",line): print(line)
+                  if re.fullmatch(r"STOCKHOLM_(SCHEMA_MARKERS|CURRICULUM_COLUMN|SCHEMA_FAILURE|OLD_PENDING|OLD_MIGRATIONS|VISIBLE_TABLE|COLUMN_TYPE|MIGRATION_LOCK_FREE|GUARD_FLAGS) [A-Za-z0-9_, ]+",line): print(line)
               assert v["Status"]=="Success"
               break
           else:
