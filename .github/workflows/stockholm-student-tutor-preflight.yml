@@ -1,0 +1,94 @@
+name: Verify Stockholm student and tutor release prerequisites
+on:
+  push:
+    branches: [ops/stockholm-student-tutor-rollout-20261218]
+    paths: [.github/workflows/stockholm-student-tutor-preflight.yml]
+concurrency:
+  group: amaris-stockholm-rollout-preflight
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  preflight:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify current ECS health, rollout options and rollback pulls
+        run: |
+          set -euo pipefail
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          account=$(aws sts get-caller-identity --query Account --output text)
+          [[ "$account" = 110156539003 ]]
+          export cluster service
+          aws ecs describe-services --cluster "$cluster" --services "$service" amaris-staging-singleton-jobs amaris-staging-school-upload-worker > "$RUNNER_TEMP/services"
+          jq -e '.failures==[] and all(.services[]; .status=="ACTIVE" and .runningCount==.desiredCount and .pendingCount==0 and (.deployments|length)==1) and ([.services[]|select(.serviceName=="amaris-web-staging-stateless" and .runningCount==2 and (.taskDefinition|endswith(":15")))]|length)==1' "$RUNNER_TEMP/services" >/dev/null
+          jq -c '.services[] | {serviceName, taskDefinition, placementConstraints, deploymentConfiguration: (.deploymentConfiguration | {strategy,maximumPercent,minimumHealthyPercent,bakeTimeInMinutes,lifecycleHooks,deploymentCircuitBreaker}), loadBalancerCount:(.loadBalancers|length)}' "$RUNNER_TEMP/services"
+          revision=$(jq -r '.services[]|select(.serviceName=="amaris-web-staging-stateless")|.taskDefinition' "$RUNNER_TEMP/services")
+          aws ecs describe-task-definition --task-definition "$revision" > "$RUNNER_TEMP/td"
+          aws ecs describe-tasks --cluster "$cluster" --tasks $(aws ecs list-tasks --cluster "$cluster" --service-name "$service" --query 'taskArns[]' --output text) > "$RUNNER_TEMP/tasks"
+          jq -e --arg r "$revision" '.failures==[] and (.tasks|length)==2 and all(.tasks[]; .taskDefinitionArn==$r and .healthStatus=="HEALTHY")' "$RUNNER_TEMP/tasks" >/dev/null
+          aws ecs describe-container-instances --cluster "$cluster" --container-instances $(aws ecs list-container-instances --cluster "$cluster" --status ACTIVE --query 'containerInstanceArns[]' --output text) > "$RUNNER_TEMP/hosts"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          def load(name): return json.loads((Path(os.environ["RUNNER_TEMP"])/name).read_text())
+          hosts=load("hosts")["containerInstances"]
+          active={t["containerInstanceArn"] for t in load("tasks")["tasks"]}
+          defs=load("td")["taskDefinition"]["containerDefinitions"]
+          cpu=sum(c.get("cpu",0) for c in defs)
+          mem=sum(c.get("memoryReservation",c.get("memory",0)) for c in defs)
+          assert mem>0 and cpu>0
+          count=0
+          other=0
+          for h in hosts:
+              res={r["name"]:r.get("integerValue",0) for r in h["remainingResources"]}
+              attrs={a["name"]:a.get("value") for a in h["attributes"]}
+              if h["agentConnected"] and not h["pendingTasksCount"] and attrs.get("ecs.cpu-architecture")=="arm64" and res.get("MEMORY",0)>=mem and res.get("CPU",0)>=cpu:
+                  count+=1
+                  other+=h["containerInstanceArn"] not in active
+          print("STAGING_HOST_SLOTS",count,"outside_current_web_hosts",other)
+          PY
+          mapfile -t images < <(jq -r '.taskDefinition.containerDefinitions[] | [.name,.image] | @tsv' "$RUNNER_TEMP/td")
+          for row in "${images[@]}"; do
+            read -r component image <<< "$row"
+            [[ "$image" =~ @sha256:[a-f0-9]{64}$ ]]
+            case "$image" in
+              "$account".dkr.ecr.eu-north-1.amazonaws.com/*) aws ecr get-login-password | docker login --username AWS --password-stdin "${image%%/*}" >/dev/null ;;
+            esac
+            docker pull --quiet --platform linux/arm64 "$image" >/dev/null
+            [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64 ]]
+            printf 'STAGING_ROLLBACK_PULL_OK %s %s\n' "$component" "${image##*@}"
+          done
+          for ip in 51.20.206.175 16.171.164.5; do
+            if curl -fsS --connect-timeout 6 --max-time 15 -o /dev/null "https://$ip/health/live/" && curl -fsS --connect-timeout 6 --max-time 15 -o /dev/null "https://$ip/login"; then
+              echo "STAGING_TRUSTED_HTTPS_OK $ip"
+              timeout 12 openssl s_client -connect "$ip:443" -verify_ip "$ip" -verify_return_error </dev/null 2>/dev/null | openssl x509 -noout -enddate
+            else
+              echo "STAGING_TRUSTED_HTTPS_FAILED $ip"
+            fi
+          done
