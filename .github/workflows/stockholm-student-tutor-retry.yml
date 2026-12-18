@@ -44,35 +44,9 @@ jobs:
           set -euo pipefail
           run() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1"; }
           log() { gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$1/logs" --allow-escape-sequences | sed -E 's/\x1b\[[0-9;]*m//g'; }
-          # The first deployment's verification code used the wrong settings attribute.
-          # Never start a second rollout unless the first safely restored both originals.
           run 50246089848 | jq -e '.head_sha=="4237e78a7d1b772a101a4b3aa4854dc9926a39e9" and .conclusion=="failure"' >/dev/null
           log 154969976197 > "$RUNNER_TEMP/verified-rollback"
-          grep -Eq 'Z STAGING_STUDENT_TUTOR_ROLLED_BACK replicas=2 | jq -e '.head_sha=="208f1d3faa84f07c9c4d6035e37f33063c32f175" and .conclusion=="success" and .run_attempt==1' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50155665788/attempts/1/jobs" | jq -e '([.jobs[].steps[]|select((.name=="Browser-test the exact assembled ARM64 images" or .name=="Scan the exact backend image" or .name=="Scan the exact frontend image") and .conclusion=="success")]|length)==3' >/dev/null
-          log 154664766958 > "$RUNNER_TEMP/verified-publish"
-          grep -Eq 'Z STOCKHOLM_ECR_EXACT_CHECKED backend sha256:35eb08b1a683305696bf3d46fbf54aeac32144ab25c9df135aa39e2eb6973ac4 sha256:[a-f0-9]{64}$' "$RUNNER_TEMP/verified-publish"
-          grep -Eq 'Z STOCKHOLM_ECR_EXACT_CHECKED frontend sha256:281188068a09a66ad51d05cc589c4f7faf2512dd559adab34d8a58c420442dbe sha256:[a-f0-9]{64}$' "$RUNNER_TEMP/verified-publish"
-          run 50245831127 | jq -e '.head_sha=="8eac60a5a1759cd167d4f398c1787853d708b9e3" and .conclusion=="success" and .run_attempt==1' >/dev/null
-          log 154969135731 > "$RUNNER_TEMP/verified-pulls"
-          grep -Eq 'Z STAGING_ROLLBACK_PULL_OK backend sha256:4b8457e360b38297b5902102910937ea37695f2f5a19dba3856ad2160e9acbdb$' "$RUNNER_TEMP/verified-pulls"
-          grep -Eq 'Z STAGING_ROLLBACK_PULL_OK cms sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3$' "$RUNNER_TEMP/verified-pulls"
-          grep -Eq 'Z STAGING_ROLLBACK_PULL_OK frontend sha256:dd30f74d2b42fa1006107055e28fb2e6c174406a200a52a747a32d7dddfb8ecc$' "$RUNNER_TEMP/verified-pulls"
-          run 50245909863 | jq -e '.head_sha=="055e8e43f255be359cb629b8e354a49747f33356" and .conclusion=="success" and .run_attempt==1' >/dev/null
-          log 154969383597 > "$RUNNER_TEMP/verified-restore"
-          grep -Fq 'AUDIT_RESTORE_VERIFIED pinned encrypted S3 version hash matches and application tables loaded' "$RUNNER_TEMP/verified-restore"
-          now=$(date -u +%s)
-          snapshot=$(date -ud '2026-12-18T07:09:42+00:00' +%s)
-          (( now >= snapshot && now - snapshot < 7200 ))
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.13'}
-      - name: Keep both original replicas live until candidate probes pass
-        run: |
-          set -euo pipefail
-          python -m pip install -q 'boto3>=1.42,<2'
-          python -m py_compile deploy/student-grade-stage/stockholm-rollout{,-probe}.py
-          python -u deploy/student-grade-stage/stockholm-rollout.py
- "$RUNNER_TEMP/verified-rollback"
+          grep -Eq 'Z STAGING_STUDENT_TUTOR_ROLLED_BACK replicas=2$' "$RUNNER_TEMP/verified-rollback"
           grep -Fq 'Private admin or worker checks failed' "$RUNNER_TEMP/verified-rollback"
           run 50155665788 | jq -e '.head_sha=="208f1d3faa84f07c9c4d6035e37f33063c32f175" and .conclusion=="success" and .run_attempt==1' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/50155665788/attempts/1/jobs" | jq -e '([.jobs[].steps[]|select((.name=="Browser-test the exact assembled ARM64 images" or .name=="Scan the exact backend image" or .name=="Scan the exact frontend image") and .conclusion=="success")]|length)==3' >/dev/null
