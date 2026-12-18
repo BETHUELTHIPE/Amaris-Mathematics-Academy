@@ -75,7 +75,7 @@ jobs:
           node --test tests/amaris-assistant-contract.test.mjs
           npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
           NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
-      - name: Verify signed-in student actions, history, and browser handoffs
+      - name: Verify signed-in grade filters, student actions, and private history
         run: |
           set -euo pipefail
           python -m playwright install --with-deps chromium

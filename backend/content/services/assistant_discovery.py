@@ -10,8 +10,8 @@ from ..models import Course
 GRADE = re.compile(r"\bgrades?\s*(\d{1,2})\b", re.I)
 NCV_LEVEL = re.compile(r"\b(?:nc\(?v\)?\s*)?levels?\s*(\d{1,2})\b", re.I)
 SEARCH = re.compile(
-    r"^(?:please[, ]+)?(?:all\b|show\b|list\b|find\b|browse\b|what\s+(?:are|topics|courses)\b"
-    r"|which\b|filter\b|search\b|courses?\b|topics?\b|(?:caps|ieb|ncv|nc\(v\)|grade)\b)", re.I,
+    r"^(?:(?:please[, ]+|(?:can|could|would) you\s+))?(?:all\b|show\b|list\b|find\b|browse\b|what\s+(?:are|topics|courses)\b"
+    r"|which\b|filter\b|search\b|courses?\b|topics?\b|(?:caps|ieb|ncv|grade)\b|nc\(v\)(?=\s))", re.I,
 )
 SUBJECTS = {
     "mathematical_literacy": "Mathematical Literacy",

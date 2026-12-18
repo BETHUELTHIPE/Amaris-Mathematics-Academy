@@ -143,7 +143,7 @@ class AmarisAssistantApiTests(TestCase):
         answer = self.ask("Show CAPS Grade 11 courses").json()["turn"]["answer"]
         self.assertIn("algebra-matching", answer)
         self.assertNotIn("algebra-ieb", answer)
-        self.assertIn("ncv-level-three", self.ask("Show NC(V) Level 3 courses").json()["turn"]["answer"])
+        self.assertIn("ncv-level-three", self.ask("NC(V) Level 3 courses page 1").json()["turn"]["answer"])
         self.assertNotIn("ncv-level-four", self.history().json()["turns"][-1]["answer"])
         self.assertIn("No published courses", self.ask("Show Grade 10 courses").json()["turn"]["answer"])
         self.assertIn("page 2", self.ask("Show Grade 11 courses page 2").json()["turn"]["answer"])
