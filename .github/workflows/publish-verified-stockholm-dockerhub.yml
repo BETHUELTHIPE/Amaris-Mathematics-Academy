@@ -86,6 +86,7 @@ jobs:
           format: json
           output: ${{ runner.temp }}/amaris-publish-secrets.json
           exit-code: '1'
+      # Only an immutable version is written; the mutable latest tag is intentionally excluded.
       - name: Copy the exact manifest and verify registry readback
         shell: bash
         env:
