@@ -57,7 +57,7 @@ jobs:
           docker run -d --name guard-postgres --network guard-isolated -e POSTGRES_DB=guardqa -e POSTGRES_USER=guardqa -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
           for i in {1..25}; do docker exec guard-postgres pg_isready -q -h 127.0.0.1 -U guardqa -d guardqa && break; sleep 1; done
           docker exec guard-postgres pg_isready -h 127.0.0.1 -U guardqa -d guardqa
-          args=(--rm --network guard-isolated -e DATABASE_URL=postgresql://guardqa@guard-postgres:5432/guardqa -e DATABASE_SSL_REQUIRED=false -e SUPABASE_DATABASE_REQUIRED=false -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=release-guard-test-disposable-only -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend --entrypoint python)
+          args=(--rm --network guard-isolated -e PYTHONPATH=/app -e DATABASE_URL=postgresql://guardqa@guard-postgres:5432/guardqa -e DATABASE_SSL_REQUIRED=false -e SUPABASE_DATABASE_REQUIRED=false -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=release-guard-test-disposable-only -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend --entrypoint python)
           docker run "${args[@]}" "$old" manage.py migrate --noinput --verbosity 0
           python3 - <<'PY'
           from pathlib import Path
