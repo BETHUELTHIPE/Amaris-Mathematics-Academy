@@ -49,8 +49,8 @@ jobs:
               return json.loads(subprocess.check_output(args))
           end=time.monotonic()+1350
           while time.monotonic()<end:
-              run=call("gh","api",f"repos/{repo}/actions/runs/50249496240")
-              assert run["head_sha"]=="d37b7d5a2da4d6ab1b4708950977a1241f5acbb7"
+              run=call("gh","api",f"repos/{repo}/actions/runs/50254441261")
+              assert run["head_sha"]=="bf6fd2659fc13228cf6ae1e78a647788cf305eba"
               if run["status"]=="completed":
                   if run["conclusion"]!="success":
                       raise SystemExit("The release did not complete successfully; no serving candidate claimed.")
