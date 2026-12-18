@@ -205,6 +205,10 @@ def main():
                 raise
             if report["Status"] in ("Pending", "InProgress", "Delayed"):
                 return False
+            if report["Status"] != "Success" or marker not in report["StandardOutputContent"]:
+                reason = re.search(r"STAGING_STUDENT_TUTOR_PRIVATE_GATE_FAILED ([A-Za-z]+Error|PermissionDenied|NoReverseMatch|OperationalError)\b", report.get("StandardOutputContent", ""))
+                print("STAGING_STUDENT_TUTOR_PROBE_FAILURE", mode, report["Status"],
+                      reason.group(1) if reason else "unclassified", flush=True)
             check(report["Status"] == "Success" and marker in report["StandardOutputContent"],
                   "Private admin or worker checks failed")
             return True
