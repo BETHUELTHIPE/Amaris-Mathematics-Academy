@@ -1,0 +1,108 @@
+name: Read the exact Stockholm staging curriculum schema
+on:
+  push:
+    branches: [ops/stockholm-student-tutor-rollout-20261218]
+    paths: [.github/workflows/stockholm-student-tutor-schema.yml]
+concurrency:
+  group: amaris-stockholm-read-schema
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  preflight:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect only migration markers and field definitions, no learner records
+        run: |
+          set -euo pipefail
+          python -m pip install -q 'boto3>=1.42,<2'
+          python3 -u - <<'PY'
+          import base64, re, time
+          import boto3
+          session=boto3.Session(region_name="eu-north-1")
+          assert session.client("sts").get_caller_identity()["Account"]=="110156539003"
+          ecs, ssm = session.client("ecs"), session.client("ssm")
+          cluster, name = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          service,=ecs.describe_services(cluster=cluster,services=[name])["services"]
+          assert service["taskDefinition"].endswith("amaris-staging-admin-native-monitoring-full-candidate:15")
+          assert service["runningCount"]==service["desiredCount"]==2 and not service["pendingCount"] and len(service["deployments"])==1
+          task=ecs.describe_tasks(cluster=cluster,tasks=ecs.list_tasks(cluster=cluster,serviceName=name,desiredStatus="RUNNING")["taskArns"])["tasks"][0]
+          assert task["healthStatus"]=="HEALTHY" and task["taskDefinitionArn"]==service["taskDefinition"]
+          c,=[a for a in task["containers"] if a["name"]=="backend"]
+          assert c["imageDigest"]=="sha256:4b8457e360b38297b5902102910937ea37695f2f5a19dba3856ad2160e9acbdb"
+          cid=c["runtimeId"]
+          assert re.fullmatch(r"[a-f0-9]{64}",cid)
+          host=ecs.describe_container_instances(cluster=cluster,containerInstances=[task["containerInstanceArn"]])["containerInstances"][0]["ec2InstanceId"]
+          src=r"""
+          import os
+          import re
+          import sys
+          from urllib.parse import urlsplit
+          try:
+              for line in os.environ.pop("AMARIS_RUNTIME_ENV", "").splitlines():
+                  k, sep, v = line.partition("=")
+                  if sep:
+                      os.environ.setdefault(k,v)
+              url=urlsplit(os.environ["DATABASE_URL"])
+              project="atyhhjwwxgzeurnwayay"
+              assert url.path=="/postgres"
+              assert url.hostname=="db."+project+".supabase.co" or (url.hostname.endswith(".pooler.supabase.com") and (url.username or "").endswith("."+project))
+              os.environ.setdefault("DJANGO_SETTINGS_MODULE","amaris_cms.settings")
+              import django
+              django.setup()
+              from django.db import connection, transaction
+              with transaction.atomic():
+                  with connection.cursor() as cur:
+                      cur.execute("SET TRANSACTION READ ONLY")
+                      cur.execute("SET LOCAL statement_timeout = '8s'")
+                      cur.execute("SELECT name FROM django_migrations WHERE app='content' AND LEFT(name,4) IN ('0034','0035','0036','0037') ORDER BY name")
+                      names=[row[0] for row in cur.fetchall()]
+                      assert all(re.fullmatch(r"00[0-9]{2}_[a-z0-9_]+",n) for n in names)
+                      print("STOCKHOLM_SCHEMA_MARKERS",",".join(names) or "NONE")
+                      cur.execute("SELECT table_name, is_nullable, coalesce(column_default, '') = %s FROM information_schema.columns WHERE table_schema=current_schema() AND column_name='curriculum' AND table_name IN ('content_libraryresource','content_studentrecord') ORDER BY table_name",["''::character varying"])
+                      for table,isnullable,emptydefault in cur.fetchall():
+                          print("STOCKHOLM_CURRICULUM_COLUMN",table,isnullable,emptydefault)
+          except Exception as err:
+              print("STOCKHOLM_SCHEMA_FAILURE",type(err).__name__)
+              raise SystemExit(1) from None
+          """
+          b=base64.b64encode(src.encode()).decode()
+          cmd=f"printf '%s' {b} | base64 -d | timeout 25 docker exec -i {cid} python -"
+          id=ssm.send_command(InstanceIds=[host],DocumentName="AWS-RunShellScript",TimeoutSeconds=45,Parameters={"commands":[cmd],"executionTimeout":["35"]},Comment="Read staging migration metadata only")["Command"]["CommandId"]
+          for _ in range(22):
+              time.sleep(3)
+              try: v=ssm.get_command_invocation(CommandId=id,InstanceId=host)
+              except ssm.exceptions.InvocationDoesNotExist: continue
+              if v["Status"] in ("Pending","InProgress","Delayed"): continue
+              for line in v.get("StandardOutputContent","").splitlines():
+                  if re.fullmatch(r"STOCKHOLM_(SCHEMA_MARKERS|CURRICULUM_COLUMN|SCHEMA_FAILURE) [A-Za-z0-9_, ]+",line): print(line)
+              assert v["Status"]=="Success"
+              break
+          else:
+              raise SystemExit("Read-only schema check timed out")
+          PY
