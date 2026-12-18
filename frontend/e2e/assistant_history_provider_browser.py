@@ -24,7 +24,7 @@ def main():
             with signed_context(browser, CURRENT, 390, 844) as ctx:
                 page = ctx.new_page()
                 page.goto(CURRENT + "/ai-guide?assistant=open")
-                expect(page.get_by_text("Welcome back, Avery Example.", exact=True)).to_be_visible()
+                expect(page.get_by_text("Welcome back, Avery Example.", exact=True)).to_be_in_viewport()
                 page.get_by_role("textbox", name="Ask Amaris Assistant").fill(QUESTION)
                 with page.expect_response(
                     lambda response: response.url.rstrip("/").endswith(API) and response.request.method == "POST",

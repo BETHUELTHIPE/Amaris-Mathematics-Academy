@@ -477,19 +477,19 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                 </span>
               </div>
 
-              <div
-                className="flex-1 space-y-3 overflow-y-auto bg-[#f5f7fb] p-4"
-                aria-live="polite"
-                aria-relevant="additions"
-              >
                 {profile?.ready && profile.first_name && (
-                  <div className="space-y-1">
+                  <div className="space-y-1 border-b border-[#dce4ef] bg-white px-4 py-2">
                     <p className="break-words text-sm font-semibold text-[#234776]">
                       Welcome back, {[profile.first_name, profile.surname].filter(Boolean).join(" ")}.
                     </p>
                     <p className="text-xs text-[#526781]">To find a past discussion, ask what we discussed about a topic.</p>
                   </div>
                 )}
+              <div
+                className="flex-1 space-y-3 overflow-y-auto bg-[#f5f7fb] p-4"
+                aria-live="polite"
+                aria-relevant="additions"
+              >
                 {older && <button type="button" onClick={() => void loadOlder()} disabled={loadingOlder} className="mx-auto block min-h-11 text-sm font-semibold text-[#1f5bbd]">
                   {loadingOlder ? "Loading…" : "Load older messages"}
                 </button>}

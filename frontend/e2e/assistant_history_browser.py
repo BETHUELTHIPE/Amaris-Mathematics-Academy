@@ -62,7 +62,8 @@ def main():
                 saved = ctx.request.get(CURRENT + API)
                 assert saved.headers["cache-control"] == "private, no-store"
                 assert saved.json()["province"] == "Gauteng"
-                assert [turn["question"] for turn in saved.json()["turns"]] == [question]
+                saved_turns = saved.json()["turns"]
+                assert [turn["question"] for turn in saved_turns] == [question]
             # Age the actual completed browser exchange and place it beyond the first page.
             import django
             from django.utils import timezone
@@ -70,7 +71,7 @@ def main():
             django.setup()
             from assistant_history.models import AssistantTurn
 
-            old = AssistantTurn.objects.get(request_id=saved.json()["turns"][0]["id"], question=question)
+            old = AssistantTurn.objects.get(request_id=saved_turns[0]["id"], question=question)
             AssistantTurn.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=430))
             AssistantTurn.objects.bulk_create([
                 AssistantTurn(profile_id=old.profile_id, request_id=uuid4(), question=f"Recent fixture {i}",
@@ -80,7 +81,7 @@ def main():
             with signed_context(browser, CURRENT, 1440, 900) as ctx:
                 page = ctx.new_page()
                 page.goto(CURRENT + GUIDE)
-                expect(page.get_by_text("Welcome back, Avery Example.", exact=True)).to_be_visible()
+                expect(page.get_by_text("Welcome back, Avery Example.", exact=True)).to_be_in_viewport()
                 expect(page.get_by_text(question, exact=True)).to_have_count(0)
                 page.get_by_role("button", name="Load older messages").click()
                 expect(page.get_by_text(question, exact=True)).to_be_visible()

@@ -76,7 +76,7 @@ jobs:
           node --test tests/amaris-assistant-contract.test.mjs
           npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
           NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
-      - name: Verify a returning user resumes saved chat with the separate runtime role
+      - name: Verify visible returning name and a year-old exchange with the separate runtime role
         run: |
           set -euo pipefail
           python -m playwright install --with-deps chromium
