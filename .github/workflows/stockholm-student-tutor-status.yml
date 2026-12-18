@@ -1,0 +1,48 @@
+name: Inspect the Stockholm staging rollout status
+on:
+  push:
+    branches: [ops/stockholm-student-tutor-rollout-20261218]
+    paths: [.github/workflows/stockholm-student-tutor-status.yml]
+concurrency:
+  group: amaris-stockholm-rollout-status
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  preflight:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Read ECS deployment stage and current health
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == 110156539003 ]]
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[].{revision:taskDefinition,running:runningCount,pending:pendingCount,desired:desiredCount}' --output json
+          latest=$(aws ecs list-service-deployments --cluster "$cluster" --service "$service" --max-results 5 --query 'serviceDeployments[0].serviceDeploymentArn' --output text)
+          aws ecs describe-service-deployments --service-deployment-arns "$latest" --query 'serviceDeployments[].{status:status,phase:lifecycleStage,greenHealthy:targetServiceRevision.runningTaskCount,greenPending:targetServiceRevision.pendingTaskCount}' --output json
