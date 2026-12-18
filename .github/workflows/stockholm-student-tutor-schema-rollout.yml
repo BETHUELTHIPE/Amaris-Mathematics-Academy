@@ -44,6 +44,10 @@ jobs:
           set -euo pipefail
           run() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1"; }
           log() { gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$1/logs" --allow-escape-sequences | sed -E 's/\x1b\[[0-9;]*m//g'; }
+          run 50248559325 | jq -e '.head_sha=="9fc4d410031250123d473e44192209760c504aa4" and .conclusion=="failure"' >/dev/null
+          log 154978088013 > "$RUNNER_TEMP/stage-api-rollback"
+          grep -Eq 'Z STAGING_STUDENT_TUTOR_ROLLED_BACK replicas=2$' "$RUNNER_TEMP/stage-api-rollback"
+          grep -Fq "KeyError: 'lifecycleStage'" "$RUNNER_TEMP/stage-api-rollback"
           run 50246891870 | jq -e '.head_sha=="a21ac3408c1dfb74dd67616a2480bf9262e98daf" and .conclusion=="failure"' >/dev/null
           log 154972574977 > "$RUNNER_TEMP/second-rollback"
           grep -Eq 'Z STAGING_STUDENT_TUTOR_ROLLED_BACK replicas=2$' "$RUNNER_TEMP/second-rollback"
