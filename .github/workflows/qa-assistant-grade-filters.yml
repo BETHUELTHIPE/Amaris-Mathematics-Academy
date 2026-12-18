@@ -1,0 +1,123 @@
+name: Verify Assistant grade and curriculum discovery
+on:
+  push:
+    branches: [qa/amaris-assistant-grade-filters-20261218]
+    paths: [.github/workflows/qa-assistant-grade-filters.yml]
+permissions: {contents: read}
+jobs:
+  assistant-storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: isolated-admin-only
+          POSTGRES_DB: amaris_assistant_isolated
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DJANGO_SETTINGS_MODULE: isolated_assistant_settings
+      DJANGO_DEBUG: '1'
+      QA_ASSISTANT_SCHEMA_URL: postgresql://postgres:isolated-admin-only@127.0.0.1:5432/amaris_assistant_isolated
+      QA_ASSISTANT_URL: postgresql://amaris_assistant_app:isolated-app-only@127.0.0.1:5432/amaris_assistant_isolated
+      OPENAI_API_KEY: ''
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: fixture-publishable-key
+      CMS_API_URL: http://127.0.0.1:8000/api/v1
+      SITE_URL: http://127.0.0.1:3000
+      NEXT_PUBLIC_SITE_URL: http://127.0.0.1:3000
+      HOST: 127.0.0.1
+      PORT: '3000'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 15ce75308c2d498c795ac8f2fe7733c694a76163
+          path: paired-frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify isolated migration and limited runtime permissions
+        run: |
+          set -euo pipefail
+          export ASSISTANT_QA_DIR="$RUNNER_TEMP/assistant-isolated-qa"
+          export PYTHONPATH="$PWD/backend:$PWD/acceptance/assistant-db"
+          mkdir "$ASSISTANT_QA_DIR"
+          python -m pip install -r backend/requirements-dev.txt playwright==1.60.0
+          ruff check backend/assistant_history backend/content/assistant_views.py backend/content/test_assistant.py backend/content/services/assistant.py backend/content/services/assistant_discovery.py
+          python backend/manage.py migrate --noinput
+          python acceptance/assistant-db/prep_fixture.py
+          python backend/manage.py test content.test_assistant assistant_history.tests --noinput
+          python backend/manage.py makemigrations --check --dry-run
+          printf 'ASSISTANT_QA_DIR=%s\nPYTHONPATH=%s\n' "$ASSISTANT_QA_DIR" "$PYTHONPATH" >> "$GITHUB_ENV"
+      - name: Apply only the Assistant UI and test overlay to the HTTPS-fixed frontend
+        run: |
+          install -m 0644 frontend/components/site/amaris-assistant.tsx paired-frontend/frontend/components/site/amaris-assistant.tsx
+          install -m 0644 frontend/e2e/assistant_history_browser.py paired-frontend/frontend/e2e/assistant_history_browser.py
+          install -m 0644 frontend/components/site/assistant-onboarding.tsx paired-frontend/frontend/components/site/assistant-onboarding.tsx
+      - name: Build exact paired frontend
+        working-directory: paired-frontend/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          node --test tests/amaris-assistant-contract.test.mjs
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+      - name: Verify signed-in student actions, history, and browser handoffs
+        run: |
+          set -euo pipefail
+          python -m playwright install --with-deps chromium
+          python backend/manage.py runserver 127.0.0.1:8000 --noreload > "$RUNNER_TEMP/assistant-separate-django.log" 2>&1 &
+          django_pid=$!
+          NODE_ENV=production node paired-frontend/frontend/.output/server/index.mjs > "$RUNNER_TEMP/assistant-separate-frontend.log" 2>&1 &
+          frontend_pid=$!
+          trap 'kill "$django_pid" "$frontend_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/ai-guide >/dev/null
+          python paired-frontend/frontend/e2e/assistant_history_browser.py
+      - name: Restore the synthetic chat schema independently of the application database
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          backup="$RUNNER_TEMP/assistant-isolated-schema.dump"
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc -n amaris_assistant amaris_assistant_isolated > "$backup"
+          test -s "$backup"
+          docker exec "$PG_CONTAINER" createdb -U postgres amaris_assistant_recovery
+          docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d amaris_assistant_recovery < "$backup"
+          docker exec -i "$PG_CONTAINER" psql -Xq -U postgres -v ON_ERROR_STOP=1 -d amaris_assistant_recovery <<'SQL'
+          DO $$
+          BEGIN
+            IF to_regclass('public.unrelated_booking_sentinel') IS NOT NULL OR
+               NOT EXISTS (
+                   SELECT FROM amaris_assistant.assistant_history_assistantprofile p
+                   WHERE p.first_name = 'Avery' AND p.surname = 'Example'
+                   AND EXISTS (
+                       SELECT FROM amaris_assistant.assistant_history_assistantturn t
+                       WHERE t.profile_id = p.owner_id AND t.created_at < now() - interval '400 days'
+                   )
+               ) OR
+               has_table_privilege('anon', 'amaris_assistant.assistant_history_assistantturn', 'SELECT')
+            THEN RAISE EXCEPTION 'Synthetic Assistant restore boundary failed';
+            END IF;
+          END $$;
+          SQL
+          rm -f "$backup"
+          echo "ISOLATED_ASSISTANT_HISTORY_RESTORE_PRESERVED_OWNER_AND_OLD_CHAT"
+      - name: Print isolated service diagnostics
+        if: failure()
+        run: |
+          for log in "$RUNNER_TEMP/assistant-separate-django.log" "$RUNNER_TEMP/assistant-separate-frontend.log"; do
+            test ! -f "$log" || tail -40 "$log"
+          done

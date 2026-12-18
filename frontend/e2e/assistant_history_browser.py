@@ -26,8 +26,17 @@ def age_chat_fixture(request_id, question):
 
     django.setup()
     from assistant_history.models import AssistantTurn
+    from content.models import Course, CourseCategory
 
     try:
+        category = CourseCategory.objects.create(name="QA catalogue", slug="qa-catalogue")
+        for level, curriculum, slug, title in (
+            ("Grade 11", "CAPS", "qa-grade11", "QA Grade 11 Algebra"),
+            ("Grade 11", "IEB", "qa-grade11-ieb", "QA Grade 11 IEB Algebra"),
+            ("Grade 12", "CAPS", "qa-grade12", "QA Grade 12 Calculus"),
+        ):
+            Course.objects.create(category=category, title=title, slug=slug, academic_level=level,
+                                  curriculum=curriculum, status=Course.Status.PUBLISHED, price=100)
         old = AssistantTurn.objects.get(request_id=request_id, question=question)
         assert AssistantTurn.objects.filter(pk=old.pk).update(
             created_at=timezone.now() - timedelta(days=430)
@@ -122,6 +131,21 @@ def main():
                     page.get_by_role("button", name="Send question").click()
                     expect(page.get_by_role("navigation", name="Suggested next steps").last
                            .get_by_role("link", name=label)).to_have_attribute("href", route)
+                page.set_viewport_size({"width": 390, "height": 844})
+                for search in ("All courses from Grade 11", "All topics from Grade 11"):
+                    composer.fill(search)
+                    page.get_by_role("button", name="Send question").click()
+                    expect(page.get_by_text(search, exact=True)).to_be_visible()
+                expect(page.get_by_role("link", name="QA Grade 11 Algebra (CAPS, Grade 11)")).to_have_attribute(
+                    "href", "/courses/qa-grade11"
+                )
+                expect(page.get_by_role("link", name="QA Grade 11 IEB Algebra (IEB, Grade 11)")).to_be_visible()
+                expect(page.get_by_role("link", name="QA Grade 12 Calculus", exact=False)).to_have_count(0)
+                expect(page.get_by_text("Quadratic number patterns", exact=True)).to_be_visible()
+                expect(page.get_by_text("Tax and deductions", exact=True)).to_be_visible()
+                expect(page.get_by_text("Counting principles and probability", exact=True)).to_have_count(0)
+                page.reload()
+                expect(page.get_by_text("Quadratic number patterns", exact=True)).to_be_visible()
                 mutations = []
                 page.on("request", lambda req: mutations.append(req.url) if req.method == "POST" else None)
                 page.set_viewport_size({"width": 390, "height": 844})

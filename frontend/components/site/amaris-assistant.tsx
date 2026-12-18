@@ -9,14 +9,15 @@ import {
   type KeyboardEvent,
 } from "react";
 import { ArrowLeft, BookOpen, Bot, CalendarDays, MessageCircle, Mic, Send, Sparkles, Video, Volume2, X } from "lucide-react";
+import { getCurriculumTopics } from "@/lib/school-curriculum.mjs";
 import { rankedEnglishVoices, selectEnglishVoice } from "@/lib/speech-voices";
 
-import { AssistantOnboarding, type AssistantState, type AssistantTurn } from "./assistant-onboarding";
+import { AssistantOnboarding, type AssistantState, type AssistantTurn, type AssistantDiscovery } from "./assistant-onboarding";
 
 function chatMessages(turns: AssistantTurn[]): ChatMessage[] {
   return turns.flatMap((turn) => [
     { id: `${turn.id}-q`, role: "user", text: turn.question },
-    { id: `${turn.id}-a`, role: "assistant", text: turn.answer, actions: turn.actions },
+    { id: `${turn.id}-a`, role: "assistant", text: turn.answer, actions: turn.actions, discovery: turn.discovery },
   ]);
 }
 
@@ -25,6 +26,7 @@ type ChatMessage = {
   role: "assistant" | "user";
   text: string;
   actions?: string[];
+  discovery?: AssistantDiscovery;
 };
 
 type AssistantMode = "chat" | "voice";
@@ -66,6 +68,39 @@ const STUDENT_ACTIONS = [
   { id: "video-request", href: "/request-a-video", label: "Request a video", Icon: Video },
   { id: "course-catalogue", href: "/courses", label: "Buy a course", Icon: BookOpen },
 ] as const;
+
+function DiscoveryAnswer({ message }: { message: ChatMessage }) {
+  const discovery = message.discovery;
+  if (discovery?.kind === "courses") {
+    return <div>{message.text.split("\n").map((line, index) => {
+      const match = /^(.+) \| (\/courses\/[a-zA-Z0-9_-]{1,200})$/.exec(line);
+      return <div key={index} className={index ? "mt-2" : undefined}>{match
+        ? <a className="inline-flex min-h-11 items-center text-[#1f5bbd] underline" href={match[2]}>{match[1]}</a>
+        : line}</div>;
+    })}</div>;
+  }
+  if (discovery?.kind !== "topics" || discovery.programme === "ncv") return message.text;
+  const programme = discovery.programme || "caps";
+  const subjects = [
+    ["mathematics", "Mathematics"],
+    ["mathematical_literacy", "Mathematical Literacy"],
+  ] as const;
+  return <div>
+    <p>{message.text}</p>
+    {subjects.filter(([id]) => !discovery.subject || discovery.subject === id).map(([id, label]) => {
+      const groups = getCurriculumTopics(programme, id, discovery.level);
+      if (!groups.length) return null;
+      const programmeLabel = discovery.programme ? discovery.programme.toUpperCase() : "CAPS / IEB";
+      return <details key={id} open className="mt-3 rounded-lg border border-[#dce4ef] px-3 py-2">
+        <summary className="cursor-pointer font-semibold">{programmeLabel} {label}</summary>
+        {groups.map(({ title, chapters }) => <div key={title} className="mt-3">
+          <p className="font-semibold">{title}</p>
+          <ul className="list-disc pl-4">{chapters.map((chapter) => <li key={chapter}>{chapter}</li>)}</ul>
+        </div>)}
+      </details>;
+    })}
+  </div>;
+}
 
 function StudentActionLinks({ ids, suggested = false }: { ids?: string[]; suggested?: boolean }) {
   const actions = suggested
@@ -537,7 +572,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                           : "max-w-[88%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-[#dce4ef] bg-white px-4 py-3 text-sm leading-6 text-[#0a1b36]"
                       }
                     >
-                      {message.text}
+                      <DiscoveryAnswer message={message} />
                       {message.role === "assistant" && <StudentActionLinks ids={message.actions} suggested />}
                     </div>
                   </div>

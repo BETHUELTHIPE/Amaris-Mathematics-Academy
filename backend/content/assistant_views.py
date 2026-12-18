@@ -23,6 +23,7 @@ from assistant_history.models import AssistantProfile
 
 from .authentication import SupabaseStudentAuthentication
 from .services.assistant import answer_published_website_question, answer_website_question
+from .services.assistant_discovery import catalogue_answer, discovery_filter, topic_answer
 
 CONSENT_VERSION = "2026-12-10.1"
 PAGE_SIZE = 30
@@ -113,10 +114,17 @@ class AssistantQuestionThrottle(UserRateThrottle):
 
 
 def turn_data(turn):
-    return {
+    discovery = discovery_filter(turn.question)
+    kind = discovery.get("kind") if discovery else None
+    result = {
         "id": str(turn.request_id), "question": turn.question, "answer": turn.answer,
-        "actions": student_actions(turn.question),
+        "actions": [] if discovery else student_actions(turn.question),
     }
+    if kind == "topics":
+        result["discovery"] = discovery
+    elif kind == "courses":
+        result["discovery"] = {"kind": "courses"}
+    return result
 
 
 NAME_REQUESTS = frozenset({
@@ -301,6 +309,13 @@ class AmarisAssistantView(PrivateAssistantView):
             answer = f"Your Amaris Assistant profile says your name is {value}."
         elif is_private_recall(message):
             answer = recall_answer(profile, message)
+        elif discovery := discovery_filter(message):
+            if "error" in discovery:
+                answer = discovery["error"]
+            elif discovery["kind"] == "courses":
+                answer = catalogue_answer(discovery)
+            else:
+                answer = topic_answer(discovery)
         elif actions:
             answer = "\n\n".join(STUDENT_ACTION_REPLIES[key] for key in actions)
         elif getattr(settings, "OPENAI_API_KEY", ""):

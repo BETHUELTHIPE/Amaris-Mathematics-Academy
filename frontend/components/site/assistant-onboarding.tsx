@@ -2,7 +2,11 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-export type AssistantTurn = { id: string; question: string; answer: string; actions?: string[] };
+export type AssistantDiscovery =
+  | { kind: "courses" }
+  | { kind: "topics"; programme: "" | "caps" | "ieb" | "ncv"; level: string; subject: string };
+
+export type AssistantTurn = { id: string; question: string; answer: string; actions?: string[]; discovery?: AssistantDiscovery };
 export type AssistantState = {
   ready: boolean;
   email: string;

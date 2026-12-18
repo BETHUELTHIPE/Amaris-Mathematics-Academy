@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from assistant_history.database import RUNTIME_ALIAS
 from assistant_history.models import AssistantProfile, AssistantTurn
 from content.assistant_views import CONSENT_VERSION
-from content.models import StudentRecord
+from content.models import Course, CourseCategory, StudentRecord
 from content.services.assistant import (
     _assistant_instructions,
     answer_published_website_question,
@@ -113,6 +113,56 @@ class AmarisAssistantApiTests(TestCase):
         self.assertFalse(AssistantProfile.objects.exists())
         self.assertFalse(AssistantTurn.objects.exists())
         self.assertFalse(StudentRecord.objects.exists())
+        provider.assert_not_called()
+
+    @patch("content.assistant_views.answer_website_question")
+    def test_catalogue_filters_use_published_metadata_and_never_call_provider(self, provider):
+        self.assertEqual(self.onboard().status_code, 200)
+        category = CourseCategory.objects.create(name="Synthetic Catalogue", slug="synthetic-catalogue")
+        for slug, level, curriculum, state, publish_at in (
+            ("algebra-matching", "Grade 11", "CAPS", Course.Status.PUBLISHED, None),
+            ("mathematics-range", "Grades 9–11", "CAPS / IEB", Course.Status.PUBLISHED, None),
+            ("geometry-other-grade", "Grade 12", "CAPS", Course.Status.PUBLISHED, None),
+            ("algebra-ieb", "Grade 11", "IEB", Course.Status.PUBLISHED, None),
+            ("algebra-draft", "Grade 11", "CAPS", Course.Status.DRAFT, None),
+            ("algebra-future", "Grade 11", "CAPS", Course.Status.PUBLISHED, timezone.now() + timedelta(days=1)),
+            ("ncv-level-three", "NC(V) Level 3", "NC(V)", Course.Status.PUBLISHED, None),
+            ("ncv-level-four", "NC(V) Level 4", "NC(V)", Course.Status.PUBLISHED, None),
+        ):
+            Course.objects.create(category=category, title=slug.replace("-", " ").title(), slug=slug,
+                                  curriculum=curriculum, academic_level=level, price=100,
+                                  status=state, publish_at=publish_at)
+        turn = self.ask("ALL COURSES FROM GRADE 11").json()["turn"]
+        self.assertEqual(turn["discovery"], {"kind": "courses"})
+        self.assertEqual(turn["actions"], [])
+        self.assertIn("/courses/algebra-matching", turn["answer"])
+        self.assertIn("/courses/mathematics-range", turn["answer"])
+        self.assertIn("/courses/algebra-ieb", turn["answer"])
+        for slug in ("geometry-other-grade", "algebra-draft", "algebra-future", "ncv-level-three"):
+            self.assertNotIn(slug, turn["answer"])
+        answer = self.ask("Show CAPS Grade 11 courses").json()["turn"]["answer"]
+        self.assertIn("algebra-matching", answer)
+        self.assertNotIn("algebra-ieb", answer)
+        self.assertIn("ncv-level-three", self.ask("Show NC(V) Level 3 courses").json()["turn"]["answer"])
+        self.assertNotIn("ncv-level-four", self.history().json()["turns"][-1]["answer"])
+        self.assertIn("No published courses", self.ask("Show Grade 10 courses").json()["turn"]["answer"])
+        self.assertIn("page 2", self.ask("Show Grade 11 courses page 2").json()["turn"]["answer"])
+        self.assertIn("Choose one filter", self.ask("List courses from Grades 10–12").json()["turn"]["answer"])
+        self.assertEqual(self.history().json()["turns"][0], turn)
+        provider.assert_not_called()
+
+    @patch("content.assistant_views.answer_website_question")
+    def test_topic_discovery_keeps_subject_and_level_and_handles_unsupported_sources(self, provider):
+        self.onboard()
+        turn = self.ask("aLL TOPICS FROM GRADE 11").json()["turn"]
+        self.assertEqual(turn["discovery"], {
+            "kind": "topics", "programme": "", "level": "Grade 11", "subject": "",
+        })
+        turn = self.ask("List IEB Grade 11 Mathematical Literacy topics").json()["turn"]
+        self.assertEqual(turn["discovery"]["subject"], "mathematical_literacy")
+        self.assertEqual(turn["discovery"]["programme"], "ieb")
+        turn = self.ask("List NC(V) Level 3 topics").json()["turn"]
+        self.assertIn("won’t substitute school topics", turn["answer"])
         provider.assert_not_called()
 
     @patch("content.assistant_views.answer_website_question", return_value=("See /courses.", "test"))
