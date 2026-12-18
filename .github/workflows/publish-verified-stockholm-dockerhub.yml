@@ -76,25 +76,57 @@ jobs:
           root = Path("/app")
           banned = {".env", ".env.local", ".env.production", ".env.staging", "credentials.json", "id_rsa", "id_ed25519"}
           assert root.is_dir()
-          import sqlite3
-          hit = 0
+          import re, ssl
+          cert = rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----"
+          count = 0
           for p in root.rglob("*"):
-              if not p.is_file() or not (p.name in banned or p.suffix.lower() in {".pem", ".p12", ".key", ".dump", ".sqlite3", ".sqlitedb", ".pgdump"}):
+              if not p.is_file():
                   continue
-              hit += 1
-              kind = p.suffix.lower() or "config"
-              print("Flag", kind, "app-root-db", p == root / "db.sqlite3", "under-python-vendor", any(x in p.parts for x in ("site-packages", "dist-packages")), "empty", p.stat().st_size == 0)
-              with p.open("rb") as f:
-                  header = f.read(32)
-              if header.startswith(b"SQLite format 3") and not p.is_symlink():
-                  with sqlite3.connect(p.as_uri() + "?mode=ro&immutable=1", uri=True) as connection:
-                      rows = connection.execute("select name from sqlite_master where type=? and name not like ?", ("table","sqlite_%")).fetchall()
-                      populated = 0
-                      for (name,) in rows:
-                          ident = chr(34) + name.replace(chr(34), chr(34)*2) + chr(34)
-                          populated += connection.execute("select exists (select 1 from " + ident + " limit 1)").fetchone()[0]
-                      print("SQLite schema tables", len(rows), "populated tables", populated)
-              elif kind == ".pem":
-                  print("Certificate header", header.startswith(b"-----BEGIN CERTIFICATE-----"))
-          print("Flagged file count", hit)
+              suffix = p.suffix.lower()
+              assert p.name not in banned and suffix not in {".p12", ".key", ".dump", ".sqlite3", ".sqlitedb", ".pgdump"}, "Unexpected deployment config or data file in the image"
+              if suffix == ".pem":
+                  assert not p.is_symlink() and p.stat().st_size <= 2097152
+                  data = p.read_bytes()
+                  blocks = re.findall(cert, data)
+                  assert blocks and not re.sub(cert, b"", data).strip(), "Unexpected non-certificate PEM contents"
+                  for block in blocks:
+                      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                      ctx.load_verify_locations(cadata=block.decode("ascii"))
+                      assert ctx.cert_store_stats()["x509_ca"] == 1, "Non-CA certificate is not part of the public bundle exception"
+                  count += 1
+          assert count == 2, "Expected exactly the two diagnosed CA-only bundles"
+          print("PASS: both flagged PEMs contain only parseable CA certificates; no private keys or data files.")
           '
+      - name: Block embedded credentials before sending any image content to Docker Hub
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-sealed:backend
+          scanners: secret
+          format: json
+          output: ${{ runner.temp }}/amaris-publish-secrets.json
+          exit-code: '1'
+      # Only an immutable version is written; the mutable latest tag is intentionally excluded.
+      - name: Copy the exact manifest and verify registry readback
+        shell: bash
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          jq -e '.SchemaVersion >= 2 and ([.Results[]?.Secrets[]?] | length == 0)' "$RUNNER_TEMP/amaris-publish-secrets.json" >/dev/null
+          test -n "${DOCKERHUB_TOKEN:-}" || { echo "The existing protected DOCKERHUB_TOKEN is unavailable."; exit 1; }
+          src_auth="$RUNNER_TEMP/amaris-source-auth.json"
+          dst_auth="$RUNNER_TEMP/amaris-dest-auth.json"
+          trap 'rm -f "$src_auth" "$dst_auth" "$RUNNER_TEMP/amaris-publish-secrets.json"; docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$DOCKERHUB_TOKEN" | skopeo login --authfile "$dst_auth" --username bethuelm --password-stdin docker.io >/dev/null
+          unset DOCKERHUB_TOKEN
+          manifest="$RUNNER_TEMP/hub-manifest.json"
+          if skopeo inspect --authfile "$dst_auth" --raw "docker://$TARGET" > "$manifest" 2>"$RUNNER_TEMP/hub-manifest-error"; then
+            cmp -s "$manifest" "$RUNNER_TEMP/amaris-original-manifest.json" || { echo "Versioned tag already exists with a different manifest; refusing to overwrite."; exit 1; }
+          else
+            grep -Eiq 'manifest unknown|name unknown' "$RUNNER_TEMP/hub-manifest-error" || { echo "Docker Hub lookup failed; refusing to push."; exit 1; }
+            skopeo copy --preserve-digests --src-authfile "$src_auth" --dest-authfile "$dst_auth" "docker://$REGISTRY/amaris-staging-frontend@$DIGEST" "docker://$TARGET"
+          fi
+          skopeo inspect --authfile "$dst_auth" --raw "docker://$TARGET" > "$manifest"
+          cmp "$manifest" "$RUNNER_TEMP/amaris-original-manifest.json"
+          test "sha256:$(sha256sum "$manifest" | cut -d' ' -f1)" = "$DIGEST"
+          echo "DOCKER_HUB_VERIFIED $TARGET $DIGEST linux/arm64"
