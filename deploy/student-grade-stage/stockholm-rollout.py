@@ -253,7 +253,7 @@ def main():
         if state["status"] == "SUCCESSFUL" or state["lifecycleStage"] == "BAKE_TIME":
             check(route(public) == new_group and status(origin) == 200 and status(origin, "/login") == 200
                   and status(origin, "/admin/automated-tasks/") == 302, "Public HTTPS or admin access guard failed")
-            check(status(origin, "/student/dashboard") in {200, 302, 303, 307, 308}, "Student dashboard bridge failed")
+            check(status(origin, "/dashboard") in {200, 302, 303, 307, 308}, "Student dashboard bridge failed")
         return state["status"] == "SUCCESSFUL" and stable(candidate)
 
     def interrupt(*_):
