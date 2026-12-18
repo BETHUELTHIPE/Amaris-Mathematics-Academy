@@ -188,7 +188,7 @@ def main():
         check(c.get("imageDigest") == NEW_DIGESTS["backend"] and re.fullmatch(r"[a-f0-9]{64}", c["runtimeId"]),
               "Candidate container identity proof failed")
         mode = "--migrate" if migrate else "--inspect"
-        marker = "STAGING_STUDENT_TUTOR_STATE_ONLY_SCHEMA_OK" if migrate else "STAGING_STUDENT_TUTOR_PRIVATE_GATE_OK"
+        marker = "STAGING_STUDENT_TUTOR_COMPATIBLE_SCHEMA_OK" if migrate else "STAGING_STUDENT_TUTOR_PRIVATE_GATE_OK"
         cmd = f"printf '%s' {probe} | base64 -d | timeout --kill-after=2 26 docker exec -i {c['runtimeId']} python - {mode}"
         command = ssm.send_command(
             InstanceIds=[host], DocumentName="AWS-RunShellScript", TimeoutSeconds=45,
@@ -238,6 +238,7 @@ def main():
               and healthy(old_group) == {ip(x) for x in old_tasks} and healthy(new_group) == {ip(x) for x in new_tasks},
               "Pre-traffic ALB targets do not match candidate and rollback tasks")
         private_probe(new_tasks[0], migrate=True)
+        print("STAGING_STUDENT_TUTOR_COMPATIBLE_SCHEMA_OK", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(private_probe, new_tasks))
         new_state = owned()
