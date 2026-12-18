@@ -1,0 +1,112 @@
+name: Publish verified Stockholm backend to Docker Hub
+on:
+  push:
+    branches: [ops/amaris-dockerhub-verified-20261218]
+    paths: [.github/workflows/publish-verified-stockholm-dockerhub.yml]
+permissions: {}
+concurrency:
+  group: amaris-dockerhub-sealed-backend
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    environment: {name: staging, deployment: false}
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      ACCOUNT: '110156539003'
+      REGISTRY: 110156539003.dkr.ecr.eu-north-1.amazonaws.com
+      DIGEST: sha256:35eb08b1a683305696bf3d46fbf54aeac32144ab25c9df135aa39e2eb6973ac4
+      CONFIG: sha256:651e4907a70789de926bee9a29221bc64ddf35dd470a8597e0d63d9ea98997ee
+      SOURCE_SHA: 208f1d3faa84f07c9c4d6035e37f33063c32f175
+      TARGET: docker.io/bethuelm/amaris-mathematics-academy:backend-208f1d3faa84f07c9c4d6035e37f33063c32f175
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Confirm exact tested image is the serving Stockholm backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT"
+          image="$REGISTRY/amaris-staging-frontend@$DIGEST"
+          def="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          test "$(aws ecs describe-task-definition --task-definition "$def" | jq -er '.taskDefinition.containerDefinitions[] | select(.name=="backend") | .image')" = "$image"
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq skopeo
+          fi
+          auth="$RUNNER_TEMP/amaris-source-auth.json"
+          aws ecr get-login-password | skopeo login --authfile "$auth" --username AWS --password-stdin "$REGISTRY" >/dev/null
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
+          skopeo inspect --authfile "$auth" --raw "docker://$image" > "$RUNNER_TEMP/amaris-original-manifest.json"
+          test "sha256:$(sha256sum "$RUNNER_TEMP/amaris-original-manifest.json" | cut -d' ' -f1)" = "$DIGEST"
+          jq -e --arg config "$CONFIG" '.config.digest == $config' "$RUNNER_TEMP/amaris-original-manifest.json" >/dev/null
+          docker pull "$image" >/dev/null
+          test "$(docker image inspect "$image" --format '{{.Id}}:{{.Os}}:{{.Architecture}}')" = "$CONFIG:linux:arm64"
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.amaris.grade-source"}}')" = "$SOURCE_SHA"
+          docker tag "$image" amaris-sealed:backend
+          echo "PASS: Stockholm read-only source check, manifest, config, platform and source label."
+      - name: Check baked environment and deployment files without displaying sensitive values
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker image inspect amaris-sealed:backend | jq -e '
+            .[0].Config.Env | all(.[]; test("^(AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)|DJANGO_SECRET_KEY|SECRET_KEY|DATABASE_URL|SUPABASE_(SERVICE_ROLE_KEY|SECRET_KEY|DB_PASSWORD)|DOCKERHUB_TOKEN|ZOOM_CLIENT_SECRET|OPENAI_API_KEY|PAYFAST_(MERCHANT_KEY|PASSPHRASE)|PAYSTACK_SECRET_KEY|SMTP_PASSWORD|EMAIL_HOST_PASSWORD|CELERY_BROKER_URL|REDIS_URL)=.+")|not)
+          ' >/dev/null
+          docker run --rm --network none --read-only --entrypoint python amaris-sealed:backend -c '
+          from pathlib import Path
+          root = Path("/app")
+          banned = {".env", ".env.local", ".env.production", ".env.staging", "credentials.json", "id_rsa", "id_ed25519"}
+          assert root.is_dir()
+          assert not any(p.is_file() and (p.name in banned or p.suffix.lower() in {".pem", ".p12", ".key", ".dump", ".sqlite3", ".sqlitedb", ".pgdump"}) for p in root.rglob("*")), "Unexpected deployment config or data file in the image"
+          '
+      - name: Block embedded credentials before sending any image content to Docker Hub
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-sealed:backend
+          scanners: secret
+          format: json
+          output: ${{ runner.temp }}/amaris-publish-secrets.json
+          exit-code: '1'
+      - name: Copy the exact manifest and verify registry readback
+        shell: bash
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          jq -e '.SchemaVersion >= 2 and ([.Results[]?.Secrets[]?] | length == 0)' "$RUNNER_TEMP/amaris-publish-secrets.json" >/dev/null
+          test -n "${DOCKERHUB_TOKEN:-}" || { echo "The existing protected DOCKERHUB_TOKEN is unavailable."; exit 1; }
+          src_auth="$RUNNER_TEMP/amaris-source-auth.json"
+          dst_auth="$RUNNER_TEMP/amaris-dest-auth.json"
+          trap 'rm -f "$src_auth" "$dst_auth" "$RUNNER_TEMP/amaris-publish-secrets.json"; docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$DOCKERHUB_TOKEN" | skopeo login --authfile "$dst_auth" --username bethuelm --password-stdin docker.io >/dev/null
+          unset DOCKERHUB_TOKEN
+          manifest="$RUNNER_TEMP/hub-manifest.json"
+          if skopeo inspect --authfile "$dst_auth" --raw "docker://$TARGET" > "$manifest" 2>"$RUNNER_TEMP/hub-manifest-error"; then
+            cmp -s "$manifest" "$RUNNER_TEMP/amaris-original-manifest.json" || { echo "Versioned tag already exists with a different manifest; refusing to overwrite."; exit 1; }
+          else
+            grep -Eiq 'manifest unknown|name unknown' "$RUNNER_TEMP/hub-manifest-error" || { echo "Docker Hub lookup failed; refusing to push."; exit 1; }
+            skopeo copy --preserve-digests --src-authfile "$src_auth" --dest-authfile "$dst_auth" "docker://$REGISTRY/amaris-staging-frontend@$DIGEST" "docker://$TARGET"
+          fi
+          skopeo inspect --authfile "$dst_auth" --raw "docker://$TARGET" > "$manifest"
+          cmp "$manifest" "$RUNNER_TEMP/amaris-original-manifest.json"
+          test "sha256:$(sha256sum "$manifest" | cut -d' ' -f1)" = "$DIGEST"
+          echo "DOCKER_HUB_VERIFIED $TARGET $DIGEST linux/arm64"
