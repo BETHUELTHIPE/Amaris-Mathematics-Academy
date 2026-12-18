@@ -48,7 +48,7 @@ def run():
     allowed = ("content", "0037_library_storage_routing")
     assert connection.vendor == "postgresql"
     assert settings.AMARIS_TUTOR_LIBRARY_AWS_WRITES is False
-    assert settings.AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED is False
+    assert settings.VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED is False
     if sys.argv[1:] == ["--migrate"]:
         with transaction.atomic():
             with connection.cursor() as cursor:
