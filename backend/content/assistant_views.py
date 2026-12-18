@@ -113,7 +113,10 @@ class AssistantQuestionThrottle(UserRateThrottle):
 
 
 def turn_data(turn):
-    return {"id": str(turn.request_id), "question": turn.question, "answer": turn.answer}
+    return {
+        "id": str(turn.request_id), "question": turn.question, "answer": turn.answer,
+        "actions": student_actions(turn.question),
+    }
 
 
 NAME_REQUESTS = frozenset({
@@ -145,6 +148,37 @@ def is_private_recall(message):
     return bool(RECALL_CUE.search(message.strip()))
 
 
+STUDENT_ACTIONS = (
+    ("live-class", re.compile(
+        r"\b(?:book|schedule|reserve)(?:\s+[\w'-]+){0,8}\s+(?:class(?:es)?|lesson(?:s)?|session(?:s)?)\b"
+        r"|\b(?:online|live|zoom)\s+(?:class|lesson|session)\s+booking\b"
+    )),
+    ("video-request", re.compile(
+        r"\b(?:request|order|commission|get)(?:\s+[\w'-]+){0,8}\s+(?:video|vidio|vedio)(?:s)?\b"
+    )),
+    ("course-catalogue", re.compile(
+        r"\b(?:buy|purchase|browse|find|choose|enrol|enroll)(?:\s+[\w'-]+){0,8}\s+courses?\b"
+    )),
+)
+NON_TRANSACTION_INTENT = re.compile(
+    r"\b(?:refund|cancel|reschedule|invoice|payment status|order status|already paid|did i pay|"
+    r"my payment|my order|my booking|my purchases?|not buy|not book|ai tutor|correction videos?)\b"
+)
+STUDENT_ACTION_REPLIES = {
+    "live-class": "Choose your topic, tutor and available time. Review the booking before paying.",
+    "video-request": "Choose a video package and tell us what you need explained. You can add your work in the form.",
+    "course-catalogue": "Choose a course and review the price and details before continuing to secure checkout.",
+}
+
+
+def student_actions(message):
+    """Return only stable action identifiers. A chat reply cannot create an order or change a payment."""
+    cleaned = " ".join(message.casefold().split())
+    if name_request(cleaned) or is_private_recall(cleaned) or NON_TRANSACTION_INTENT.search(cleaned):
+        return []
+    return [key for key, pattern in STUDENT_ACTIONS if pattern.search(cleaned)]
+
+
 def recent_provider_context(profile):
     # Local answers may contain profile names or older transcript excerpts. Never relay those to the provider.
     rows = profile.turns.order_by("-id").values_list("question", "answer")[:12]
@@ -156,7 +190,7 @@ def recall_answer(profile, message):
     """Search only the signed-in owner's saved questions. Older excerpts never go to the AI provider."""
     tokens = re.findall(r"[^\W\d_]{3,32}", message.casefold())
     keywords = list(dict.fromkeys(word for word in tokens if word not in RECALL_STOP))[:8]
-    turns = profile.turns.order_by("-id").exclude(question__iregex=RECALL_CUE.pattern.removesuffix(r"") + r"\y")
+    turns = profile.turns.order_by("-id").exclude(question__iregex=RECALL_CUE.pattern.removesuffix(r"\b") + r"\y")
     if keywords:
         queries = [SearchQuery(word, config="simple") for word in keywords]
         query = queries[0]
@@ -259,6 +293,7 @@ class AmarisAssistantView(PrivateAssistantView):
         fallback = answer_published_website_question(message)
         answer = None
         identity_question = name_request(message)
+        actions = student_actions(message)
         if identity_question:
             value = (profile.first_name if identity_question == "what is my first name" else
                      profile.surname if identity_question == "what is my surname" else
@@ -266,6 +301,8 @@ class AmarisAssistantView(PrivateAssistantView):
             answer = f"Your Amaris Assistant profile says your name is {value}."
         elif is_private_recall(message):
             answer = recall_answer(profile, message)
+        elif actions:
+            answer = "\n\n".join(STUDENT_ACTION_REPLIES[key] for key in actions)
         elif getattr(settings, "OPENAI_API_KEY", ""):
             history = recent_provider_context(profile)
             try:

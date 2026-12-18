@@ -4,6 +4,7 @@ Run the AWS Node frontend plus Django against a freshly migrated QA database.
 Point both apps' Supabase URL to the local fixture and leave OpenAI disabled.
 """
 import os
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from http.server import ThreadingHTTPServer
@@ -43,7 +44,7 @@ def age_chat_fixture(request_id, question):
 def main():
     auth = ThreadingHTTPServer(("127.0.0.1", AUTH_PORT), FixtureServer)
     Thread(target=auth.serve_forever, daemon=True).start()
-    question = f"Where do I browse courses? QA {uuid4().hex[:8]}"
+    question = f"Which courses are offered? QA {uuid4().hex[:8]}"
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.getenv("CHROME") or None, args=["--no-sandbox"])
@@ -53,6 +54,7 @@ def main():
                     page.goto(CURRENT + GUIDE)
                     expect(page.get_by_role("heading", name="Sign in to Amaris Assistant")).to_be_visible()
                     assert ctx.request.get(CURRENT + API).status == 401
+                    expect(page.get_by_role("navigation", name="Student actions")).to_have_count(0)
                     expect(page.get_by_role("link", name="Sign in", exact=True)).to_have_attribute(
                         "href", "/login?next=%2Fai-guide%3Fassistant%3Dopen"
                     )
@@ -106,6 +108,34 @@ def main():
                 page.get_by_role("button", name="Send question").click()
                 expect(page.get_by_text("Your Amaris Assistant profile says your name is Avery Example.",
                                         exact=True)).to_be_visible()
+
+                # With OpenAI disabled, typed requests still produce only the matching fixed link.
+                cases = (
+                    ("Book an online session", "Book online class", "/book-online-live-class",
+                     "Choose your programme, topic and tutor time."),
+                    ("Please request a video for Algebra", "Request a video", "/request-a-video",
+                     "Send the exact mathematics work you want explained."),
+                    ("I want to buy a course", "Buy a course", "/courses", "Find your mathematics pathway."),
+                )
+                for message, label, route, _ in cases:
+                    composer.fill(message)
+                    page.get_by_role("button", name="Send question").click()
+                    expect(page.get_by_role("navigation", name="Suggested next steps").last
+                           .get_by_role("link", name=label)).to_have_attribute("href", route)
+                mutations = []
+                page.on("request", lambda req: mutations.append(req.url) if req.method == "POST" else None)
+                page.set_viewport_size({"width": 390, "height": 844})
+                for _, label, route, heading in cases:
+                    page.goto(CURRENT + GUIDE)
+                    actions = page.get_by_role("navigation", name="Student actions")
+                    expect(actions).to_be_in_viewport()
+                    assert actions.evaluate("(el) => el.scrollWidth <= el.clientWidth")
+                    expect(actions.get_by_role("link")).to_have_count(3)
+                    actions.get_by_role("link", name=label).click()
+                    page.wait_for_url(lambda url: urlsplit(url).path == route)
+                    expect(page.get_by_role("heading", name=heading)).to_be_visible()
+                assert not mutations, "Navigation must not submit orders or payments"
+                print("ASSISTANT_BOOKING_VIDEO_AND_COURSE_ACTIONS_OPEN_VERIFIED_WORKFLOWS_WITHOUT_MUTATIONS")
             with signed_context(browser, CURRENT, 390, 844, who="other") as ctx:
                 page = ctx.new_page()
                 page.goto(CURRENT + GUIDE)

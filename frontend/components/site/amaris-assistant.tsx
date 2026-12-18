@@ -8,7 +8,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { ArrowLeft, Bot, MessageCircle, Mic, Send, Sparkles, Volume2, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Bot, CalendarDays, MessageCircle, Mic, Send, Sparkles, Video, Volume2, X } from "lucide-react";
 import { rankedEnglishVoices, selectEnglishVoice } from "@/lib/speech-voices";
 
 import { AssistantOnboarding, type AssistantState, type AssistantTurn } from "./assistant-onboarding";
@@ -16,7 +16,7 @@ import { AssistantOnboarding, type AssistantState, type AssistantTurn } from "./
 function chatMessages(turns: AssistantTurn[]): ChatMessage[] {
   return turns.flatMap((turn) => [
     { id: `${turn.id}-q`, role: "user", text: turn.question },
-    { id: `${turn.id}-a`, role: "assistant", text: turn.answer },
+    { id: `${turn.id}-a`, role: "assistant", text: turn.answer, actions: turn.actions },
   ]);
 }
 
@@ -24,6 +24,7 @@ type ChatMessage = {
   id: string;
   role: "assistant" | "user";
   text: string;
+  actions?: string[];
 };
 
 type AssistantMode = "chat" | "voice";
@@ -59,6 +60,36 @@ const welcome: ChatMessage = {
   role: "assistant",
   text: "Hello. I’m Amaris Assistant. Ask me about courses, registration, pricing, payments, or information published on the Amaris Mathematics Academy website.",
 };
+
+const STUDENT_ACTIONS = [
+  { id: "live-class", href: "/book-online-live-class", label: "Book online class", Icon: CalendarDays },
+  { id: "video-request", href: "/request-a-video", label: "Request a video", Icon: Video },
+  { id: "course-catalogue", href: "/courses", label: "Buy a course", Icon: BookOpen },
+] as const;
+
+function StudentActionLinks({ ids, suggested = false }: { ids?: string[]; suggested?: boolean }) {
+  const actions = suggested
+    ? STUDENT_ACTIONS.filter((action) => Array.isArray(ids) && ids.includes(action.id))
+    : STUDENT_ACTIONS;
+  if (!actions.length) return null;
+  return (
+    <nav
+      aria-label={suggested ? "Suggested next steps" : "Student actions"}
+      className={suggested ? "mt-2 flex flex-wrap gap-1.5" : "grid shrink-0 grid-cols-3 gap-1 border-b border-[#dce4ef] px-3 py-2"}
+    >
+      {actions.map(({ id, href, label, Icon }) => (
+        <a
+          key={id}
+          href={href}
+          className="inline-flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg border border-[#cdd8e7] px-1.5 py-1.5 text-center text-xs font-semibold leading-tight text-[#15396b] hover:bg-[#edf3ff] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd]"
+        >
+          <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+          {label}
+        </a>
+      ))}
+    </nav>
+  );
+}
 
 function getSpeechRecognition(): SpeechRecognitionConstructor | null {
   if (typeof window === "undefined") return null;
@@ -391,6 +422,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
               <X className="size-5" />
             </button>
           </header>
+          {access === "loaded" && profile?.ready && <StudentActionLinks />}
 
           {access === "loading" ? (
             <p role="status" className="p-5 text-sm text-[#526781]">Opening your private chat…</p>
@@ -506,6 +538,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                       }
                     >
                       {message.text}
+                      {message.role === "assistant" && <StudentActionLinks ids={message.actions} suggested />}
                     </div>
                   </div>
                 ))}

@@ -173,19 +173,53 @@ class AmarisAssistantApiTests(TestCase):
         self.assertIn(old.answer, answer)
         self.assertNotIn("Foreign history marker", answer)
         provider.assert_not_called()
-        self.assertEqual(self.ask("How do I browse the courses?").status_code, 200)
+        self.assertEqual(self.ask("Where are the courses listed?").status_code, 200)
         sent = provider.call_args.kwargs["history"]
         self.assertLessEqual(len(sent), 5)
         self.assertNotIn(old.question, str(sent))
         self.assertNotIn("Synthetic Learner", str(sent))
         self.assertNotIn("Foreign history marker", str(sent))
 
+    @patch("content.assistant_views.answer_website_question")
+    def test_student_actions_are_saved_without_calling_ai_or_creating_orders(self, provider):
+        self.assertEqual(self.onboard().status_code, 200)
+        prompts = (
+            ("Can I book an online Zoom session?", ["live-class"]),
+            ("I want to request a vidio for Algebra.", ["video-request"]),
+            ("Where can I buy the Grade 10 course?", ["course-catalogue"]),
+            ("Book an online class, request a video and buy a course.", [
+                "live-class", "video-request", "course-catalogue",
+            ]),
+        )
+        for message, actions in prompts:
+            with self.subTest(message=message):
+                key = uuid.uuid4()
+                result = self.ask(message, key)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()["turn"]["actions"], actions)
+                self.assertEqual(self.ask(message, key).json(), result.json())
+        self.assertEqual([turn["actions"] for turn in self.history().json()["turns"]], [x[1] for x in prompts])
+        self.assertEqual(AssistantTurn.objects.count(), 4)
+        self.assertFalse(StudentRecord.objects.exists())
+        provider.assert_not_called()
+
+    @override_settings(OPENAI_API_KEY="")
+    def test_purchase_actions_do_not_interpret_payment_status_or_ai_corrections_as_orders(self):
+        self.assertEqual(self.onboard().status_code, 200)
+        self.assertEqual(self.ask("What is my payment status?").status_code, 503)
+        history_reply = self.ask("What did we discuss about how to buy a course last time?")
+        self.assertEqual(history_reply.json()["turn"]["actions"], [])
+        correction = self.ask("Can I request a correction video from AI Tutor?")
+        self.assertEqual(correction.status_code, 503)
+        self.use("other")
+        self.assertEqual(self.ask("Buy a course").status_code, 403)
+
     @override_settings(OPENAI_API_KEY="")
     def test_public_fallback_is_saved_but_unknown_answers_are_not(self):
         self.assertEqual(self.onboard().status_code, 200)
         self.assertEqual(self.ask("   ").status_code, 400)
         self.assertEqual(self.ask("x" * 1201).status_code, 400)
-        result = self.ask("How can I register, choose courses and book lessons?")
+        result = self.ask("How can I register and how long are the course lessons?")
         self.assertEqual(result.status_code, 200)
         for term in ("/register", "/courses", "R250"):
             self.assertIn(term, result.json()["turn"]["answer"])
