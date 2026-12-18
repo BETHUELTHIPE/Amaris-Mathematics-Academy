@@ -4,6 +4,7 @@ Run the AWS Node frontend plus Django against a freshly migrated QA database.
 Point both apps' Supabase URL to the local fixture and leave OpenAI disabled.
 """
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from http.server import ThreadingHTTPServer
 from threading import Thread
@@ -15,6 +16,28 @@ from student_dashboard_speed import AUTH_PORT, CURRENT, FixtureServer, signed_co
 
 API = "/api/assistant/"
 GUIDE = "/ai-guide?assistant=open"
+
+
+def age_chat_fixture(request_id, question):
+    import django
+    from django.db import connections
+    from django.utils import timezone
+
+    django.setup()
+    from assistant_history.models import AssistantTurn
+
+    try:
+        old = AssistantTurn.objects.get(request_id=request_id, question=question)
+        assert AssistantTurn.objects.filter(pk=old.pk).update(
+            created_at=timezone.now() - timedelta(days=430)
+        ) == 1
+        AssistantTurn.objects.bulk_create([
+            AssistantTurn(profile_id=old.profile_id, request_id=uuid4(), question=f"Recent fixture {i}",
+                          answer="Synthetic pagination fixture")
+            for i in range(35)
+        ])
+    finally:
+        connections.close_all()
 
 
 def main():
@@ -64,20 +87,9 @@ def main():
                 assert saved.json()["province"] == "Gauteng"
                 saved_turns = saved.json()["turns"]
                 assert [turn["question"] for turn in saved_turns] == [question]
-            # Age the actual completed browser exchange and place it beyond the first page.
-            import django
-            from django.utils import timezone
-
-            django.setup()
-            from assistant_history.models import AssistantTurn
-
-            old = AssistantTurn.objects.get(request_id=saved_turns[0]["id"], question=question)
-            AssistantTurn.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=430))
-            AssistantTurn.objects.bulk_create([
-                AssistantTurn(profile_id=old.profile_id, request_id=uuid4(), question=f"Recent fixture {i}",
-                              answer="Synthetic pagination fixture")
-                for i in range(35)
-            ])
+            # The sync browser owns an event loop; use a separate thread for fixture database work.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(age_chat_fixture, saved_turns[0]["id"], question).result(timeout=15)
             with signed_context(browser, CURRENT, 1440, 900) as ctx:
                 page = ctx.new_page()
                 page.goto(CURRENT + GUIDE)
