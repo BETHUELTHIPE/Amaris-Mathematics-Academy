@@ -1,0 +1,81 @@
+name: Diagnose the curriculum release guard without deploying
+on:
+  push:
+    branches: [ops/stockholm-student-tutor-rollout-20261218]
+    paths: [.github/workflows/stockholm-student-tutor-guard-diagnosis.yml]
+concurrency:
+  group: amaris-stockholm-guard-diagnosis
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  preflight:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Inspect staging flag references without reading secrets
+        run: |
+          set -euo pipefail
+          arn="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          [[ "$arn" = */amaris-staging-admin-native-monitoring-full-candidate:15 ]]
+          aws ecs describe-task-definition --task-definition "$arn" | jq -c '.taskDefinition.containerDefinitions[]|select(.name=="backend")|{env:[.environment[]?|select(.name=="AMARIS_TUTOR_LIBRARY_AWS_WRITES" or .name=="AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED")|{name,state:(if (.value|ascii_downcase) as $s | ["1","true","yes","on"]|index($s) then "enabled" else "not-enabled" end)}], secretNames:[.secrets[]?|select(.name=="AMARIS_TUTOR_LIBRARY_AWS_WRITES" or .name=="AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS_ENABLED")|.name]}'
+      - name: Rehearse the exact rollout guard with an isolated disposable database
+        run: |
+          set -euo pipefail
+          reg=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          old="$reg/amaris-staging-frontend@sha256:4b8457e360b38297b5902102910937ea37695f2f5a19dba3856ad2160e9acbdb"
+          new="$reg/amaris-staging-frontend@sha256:35eb08b1a683305696bf3d46fbf54aeac32144ab25c9df135aa39e2eb6973ac4"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
+          docker pull --quiet --platform linux/arm64 "$old" >/dev/null
+          docker pull --quiet --platform linux/arm64 "$new" >/dev/null
+          trap 'docker rm -f guard-postgres >/dev/null 2>&1 || true; docker network rm guard-isolated >/dev/null 2>&1 || true; docker logout "$reg" >/dev/null 2>&1 || true' EXIT
+          docker network create --internal guard-isolated >/dev/null
+          docker run -d --name guard-postgres --network guard-isolated -e POSTGRES_DB=guardqa -e POSTGRES_USER=guardqa -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
+          for i in {1..25}; do docker exec guard-postgres pg_isready -q -h 127.0.0.1 -U guardqa -d guardqa && break; sleep 1; done
+          docker exec guard-postgres pg_isready -h 127.0.0.1 -U guardqa -d guardqa
+          args=(--rm --network guard-isolated -e DATABASE_URL=postgresql://guardqa@guard-postgres:5432/guardqa -e DATABASE_SSL_REQUIRED=false -e SUPABASE_DATABASE_REQUIRED=false -e DJANGO_DEBUG=true -e DJANGO_SECRET_KEY=release-guard-test-disposable-only -e DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS=0 -e EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend --entrypoint python)
+          docker run "${args[@]}" "$old" manage.py migrate --noinput --verbosity 0
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("deploy/student-grade-stage/stockholm-rollout-probe.py").read_text()
+          a=s.index("    # Reuse this candidate")
+          b=s.index('    os.environ.setdefault("DJANGO_SETTINGS_MODULE"', a)
+          s=s[:a]+s[b:]
+          a=s.index('    project = "atyhhjwwxgzeurnwayay"')
+          b=s.index('    import sys', a)
+          s=s[:a]+'''    assert settings.DATABASES["default"]["HOST"] == "guard-postgres"
+              assert settings.DATABASES["default"]["NAME"] == "guardqa"
+          '''+s[b:]
+          s=s.replace('        raise SystemExit(1) from None','        raise')
+          a=s.index('            assert pending in')
+          s=s[:a]+'            print("ISOLATED_PLAN", pending)\n'+s[a:]
+          p=Path("guard-probe.py")
+          p.write_text(s)
+          compile(s,'guard-probe','exec')
+          PY
+          docker run "${args[@]}" --mount "type=bind,src=$GITHUB_WORKSPACE/guard-probe.py,target=/guard-probe.py,readonly" "$new" /guard-probe.py --migrate
+          docker run "${args[@]}" "$old" manage.py shell -c 'from content.models import StudentRecord; StudentRecord.objects.create(supabase_user_id="00000000-0000-4000-8000-000000000019", email="rollback-guard@example.test", first_name="Rollback", last_name="Fixture")'
