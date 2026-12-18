@@ -44,6 +44,18 @@ jobs:
           set -euo pipefail
           run() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1"; }
           log() { gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$1/logs" --allow-escape-sequences | sed -E 's/\x1b\[[0-9;]*m//g'; }
+          run 50249496240 | jq -e '.head_sha=="d37b7d5a2da4d6ab1b4708950977a1241f5acbb7" and .conclusion=="failure"' >/dev/null
+          log 154981141138 > "$RUNNER_TEMP/curriculum-rollback"
+          grep -Eq 'Z STAGING_STUDENT_TUTOR_ROLLED_BACK replicas=2$' "$RUNNER_TEMP/curriculum-rollback"
+          grep -Fq 'Z STAGING_STUDENT_TUTOR_PROBE_FAILURE --migrate Failed AssertionError' "$RUNNER_TEMP/curriculum-rollback"
+          run 50253294859 | jq -e '.head_sha=="1aace9728a4ba9673b6e255187b315c798e1fc4f" and .conclusion=="success"' >/dev/null
+          log 154993654404 > "$RUNNER_TEMP/staging-schema-inventory"
+          grep -Eq 'Z STOCKHOLM_GUARD_FLAGS False False$' "$RUNNER_TEMP/staging-schema-inventory"
+          grep -Eq 'Z STOCKHOLM_OLD_MIGRATIONS assistant_history_0001_private_history$' "$RUNNER_TEMP/staging-schema-inventory"
+          run 50253685395 | jq -e '.head_sha=="214c2232d54938b2d612b7e8fec794179367a024" and .conclusion=="success"' >/dev/null
+          log 154994910154 > "$RUNNER_TEMP/staging-equivalent-rehearsal"
+          grep -Eq 'Z STAGING_STUDENT_TUTOR_COMPATIBLE_SCHEMA_OK$' "$RUNNER_TEMP/staging-equivalent-rehearsal"
+          grep -Eq 'Z STOCKHOLM_ASSISTANT_HISTORY_LEFT_UNTOUCHED$' "$RUNNER_TEMP/staging-equivalent-rehearsal"
           run 50248559325 | jq -e '.head_sha=="9fc4d410031250123d473e44192209760c504aa4" and .conclusion=="failure"' >/dev/null
           log 154978088013 > "$RUNNER_TEMP/stage-api-rollback"
           grep -Eq 'Z STAGING_STUDENT_TUTOR_ROLLED_BACK replicas=2$' "$RUNNER_TEMP/stage-api-rollback"
