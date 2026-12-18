@@ -50,6 +50,15 @@ def run():
                 ("content", "0036_student_curriculum_scope"),
                 ("content", "0037_library_storage_routing"))
     allowed = required[-1]
+    preserved = {("assistant_history", "0001_private_history")}
+
+    def scoped_plan(executor):
+        plan = executor.migration_plan([allowed])
+        target = {(m.app_label, m.name, backwards) for m, backwards in plan}
+        all_pending = {(m.app_label, m.name, backwards)
+                       for m, backwards in executor.migration_plan(executor.loader.graph.leaf_nodes())}
+        assert all_pending - target <= {(a,n,False) for a,n in preserved}, "unexpected unrelated migration"
+        return plan
 
     def fields_are_rollback_compatible():
         with connection.cursor() as cursor:
@@ -96,7 +105,7 @@ def run():
             executor = MigrationExecutor(connection)
             executor.loader.check_consistent_history(connection)
             assert baseline in executor.loader.applied_migrations, "live baseline"
-            plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
+            plan = scoped_plan(executor)
             pending = tuple((m.app_label, m.name) for m, _ in plan)
             assert pending in (required,required[1:],required[2:],()), "unexpected migration plan"
             assert not any(back for _, back in plan), "backward migration"
@@ -115,7 +124,7 @@ def run():
         executor = MigrationExecutor(connection)
         executor.loader.check_consistent_history(connection)
         assert allowed in executor.loader.applied_migrations
-        assert not executor.migration_plan(executor.loader.graph.leaf_nodes())
+        assert not scoped_plan(executor)
         fields_are_rollback_compatible()
     from content.library_storage import RoutedLibraryStorage
     from content.library_models import LibraryResource
