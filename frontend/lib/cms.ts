@@ -153,13 +153,18 @@ function keepBookingNextToContact(items: CmsNavigationItem[]): CmsNavigationItem
   ];
 }
 
-export const getManagedNavigation = cache(async (location: "header" | "footer") => {
-  const managedItems = (await getManagedBootstrap())?.navigation;
+function navigationFor(location: "header" | "footer", managedItems?: Parameters<typeof mergeRequiredNavigation>[0]) {
   const items = mergeRequiredNavigation(managedItems)
     .filter((item) => item.location === location || item.location === "both")
     .sort((a, b) => a.order - b.order);
   return keepBookingNextToContact(items);
-});
+}
+
+export const getManagedNavigation = cache(async (location: "header" | "footer") =>
+  navigationFor(location, (await getManagedBootstrap())?.navigation));
+
+/** Built-in links, for markup that must not wait for the managed content. */
+export const defaultHeaderNavigation = () => navigationFor("header");
 
 function mapCourse(course: CmsCourse): Course {
   return {

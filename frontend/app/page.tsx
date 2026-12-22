@@ -4,11 +4,12 @@ import { Suspense } from "react";
 import { preload } from "react-dom";
 import { ArrowRight, BookOpenCheck, Check, CirclePlay, GraduationCap, ShieldCheck } from "lucide-react";
 import { Header } from "@/components/site/header";
+import { HeaderNavigation } from "@/components/site/header-navigation";
 import { Footer } from "@/components/site/footer";
 import { AmarisAssistantLauncher } from "@/components/site/amaris-assistant-launcher";
 import { formatRand } from "@/lib/courses";
 import { academyBrand } from "@/lib/brand";
-import { getManagedCourses } from "@/lib/cms";
+import { defaultHeaderNavigation, getManagedCourses } from "@/lib/cms";
 
 function FeaturedCoursesPlaceholder() {
   return (
@@ -36,8 +37,11 @@ async function FeaturedCourses() {
 function InitialHeaderShell() {
   // Same 36px + 80px header footprint while the managed site branding
   // and navigation are fetched. Keep the public hero in the first stream.
+  // Without JavaScript the streamed header never replaces this shell, so it
+  // carries its own working menu.
+  const account = <><a href="/login" className="p-3 text-sm font-semibold">Log in</a><a href="/register" className="p-3 text-sm font-semibold">Register</a></>;
   return (
-    <div className="sticky top-0 z-50 bg-[#07152d] text-white" aria-hidden="true">
+    <div className="sticky top-0 z-50 bg-[#07152d] text-white">
       <div className="h-9 border-b border-white/10 bg-[#041026]" />
       <div className="mx-auto flex h-20 max-w-7xl items-center gap-3 px-5 lg:px-8">
         <Image
@@ -50,6 +54,7 @@ function InitialHeaderShell() {
           className="size-12 shrink-0 rounded-xl bg-white object-contain p-1 sm:size-14"
         />
         <span className="font-semibold tracking-tight">Amaris <span className="hidden text-white/60 sm:inline">Mathematics Academy</span></span>
+        <noscript className="ml-auto"><HeaderNavigation links={defaultHeaderNavigation()} desktopAccount={account} mobileAccount={account} /></noscript>
       </div>
     </div>
   );

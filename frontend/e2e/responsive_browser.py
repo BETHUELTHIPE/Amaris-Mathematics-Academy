@@ -72,6 +72,13 @@ def check_site_logo(page: Page, viewport_name: str) -> None:
     page.evaluate("window.scrollTo(0, 0)")
 
 
+def open_courses_group(navigation) -> None:
+    """Course links sit inside a collapsed group in the current header."""
+    group = navigation.locator("details").filter(has=navigation.page.locator('a[href="/courses"]')).first
+    require(not group.locator('a[href="/courses"]').is_visible(), "The Courses group should start collapsed")
+    group.locator("summary").click()
+
+
 def check_navigation(page: Page, viewport_name: str) -> None:
     goto(page, "/")
     check_site_logo(page, viewport_name)
@@ -79,12 +86,15 @@ def check_navigation(page: Page, viewport_name: str) -> None:
         menu = page.locator("summary").filter(has_text="Menu")
         require(menu.is_visible(), f"Compact navigation menu is missing on {viewport_name}")
         menu.click()
-        courses = page.locator('details a[href="/courses"]').first
+        navigation = page.get_by_role("navigation", name="Mobile navigation")
+        open_courses_group(navigation)
+        courses = navigation.locator('a[href="/courses"]')
         require(courses.is_visible(), f"Courses navigation is not available from the {viewport_name} menu")
     else:
         navigation = page.get_by_role("navigation", name="Main navigation")
         require(navigation.is_visible(), "Desktop main navigation is not visible")
-        require(navigation.get_by_role("link", name="Courses").is_visible(), "Desktop Courses link is not visible")
+        open_courses_group(navigation)
+        require(navigation.locator('a[href="/courses"]').is_visible(), "Desktop Courses link is not visible")
     assert_no_horizontal_overflow(page, "navigation")
 
 
@@ -107,7 +117,7 @@ def check_form(page: Page) -> None:
 
 
 def check_contact_required_fields(page: Page) -> None:
-    goto(page, "/contact")
+    goto(page, "/contact?country=ZA&province=Gauteng&city=Pretoria")
     # Isolate validation from a draft saved by the preceding journey, including
     # one whose hydration effect has not restored its values yet on mobile.
     page.evaluate("sessionStorage.removeItem('amaris:safe-draft:contact-enquiry-v1')")
@@ -238,7 +248,7 @@ def check_slow_submission(page: Page) -> None:
 
 def check_dashboard(page: Page) -> None:
     goto(page, "/dashboard")
-    page.get_by_text("Student dashboard", exact=True).wait_for(state="visible", timeout=10_000)
+    page.get_by_text("Student workspace", exact=True).wait_for(state="visible", timeout=10_000)
     require(page.get_by_role("heading", name=re.compile(r"Welcome, Responsive\.")).is_visible(), "Synthetic student dashboard did not render")
     require(page.get_by_role("navigation", name="Dashboard navigation").is_visible(), "Dashboard navigation is not visible")
     # On a 320px screen the shelf is below the fold. Scroll the actual
@@ -471,15 +481,18 @@ def check_no_javascript_progressive_enhancement(browser: Browser, engine_name: s
         locale="en-ZA",
         timezone_id="Africa/Johannesburg",
         java_script_enabled=False,
+        reduced_motion="reduce",
     )
     page = context.new_page()
     page.set_default_timeout(15_000)
     try:
         goto(page, "/")
-        menu = page.locator("summary").filter(has_text="Menu")
+        menu = page.locator("summary").filter(has_text="Menu", visible=True)
         require(menu.is_visible(), "No-JavaScript compact navigation menu is missing")
         menu.click()
-        courses_link = page.locator('details a[href="/courses"]').first
+        navigation = page.get_by_role("navigation", name="Mobile navigation")
+        open_courses_group(navigation)
+        courses_link = navigation.locator('a[href="/courses"]')
         require(courses_link.is_visible(), "Courses link is unavailable without JavaScript")
         courses_link.focus()
         page.keyboard.press("Enter")
