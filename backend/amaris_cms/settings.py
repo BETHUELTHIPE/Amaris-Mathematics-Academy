@@ -6,7 +6,7 @@ from pathlib import Path
 import dj_database_url
 from dotenv import load_dotenv
 
-from amaris_cms.database_policy import assert_supabase_database
+from amaris_cms.database_policy import assert_protected_database
 
 from .celery_history_config import configure_celery_history
 
@@ -95,7 +95,7 @@ WSGI_APPLICATION = "amaris_cms.wsgi.application"
 ASGI_APPLICATION = "amaris_cms.asgi.application"
 
 if not DEBUG and not os.getenv("DATABASE_URL"):
-    raise RuntimeError("DATABASE_URL must be set to the production Supabase Postgres connection string.")
+    raise RuntimeError("DATABASE_URL must be set to the private PostgreSQL connection string.")
 
 DATABASES = {
     "default": dj_database_url.config(
@@ -108,8 +108,10 @@ DATABASES = {
 
 SUPABASE_DATABASE_REQUIRED = env_bool("SUPABASE_DATABASE_REQUIRED", not DEBUG)
 SUPABASE_PROJECT_REF = os.getenv("SUPABASE_PROJECT_REF", "").strip()
+# Name the RDS endpoint here when this environment's database is on Amazon RDS instead of Supabase.
+AWS_RDS_DATABASE_HOST = os.getenv("AWS_RDS_DATABASE_HOST", "").strip()
 if SUPABASE_DATABASE_REQUIRED:
-    assert_supabase_database(DATABASES["default"], SUPABASE_PROJECT_REF)
+    assert_protected_database(DATABASES["default"], supabase_ref=SUPABASE_PROJECT_REF, rds_host=AWS_RDS_DATABASE_HOST)
 if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
     database_schema = os.getenv("DATABASE_SCHEMA", "").strip()
     if database_schema and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", database_schema):
