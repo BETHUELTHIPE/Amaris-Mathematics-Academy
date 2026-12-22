@@ -14,6 +14,7 @@ from django.urls import path
 from django.views.decorators.csrf import csrf_exempt
 
 from .airflow_client import AirflowUnavailable, get_workflow, get_workflow_tasks, is_configured, monitored_dags
+from .celery_admin import task_inventory
 
 PROXY_PREFIX = "/admin/monitoring/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -37,6 +38,7 @@ class AmarisAdminSite(AdminSite):
 
     def get_urls(self):
         extra = [
+            path("automated-tasks/", self.admin_view(self.automated_tasks), name="amaris_automated_tasks"),
             path(
                 "airflow/",
                 self.admin_view(self.airflow_home),
@@ -121,6 +123,21 @@ class AmarisAdminSite(AdminSite):
                 "workflows": [],
                 "detail": summary,
                 "tasks": tasks,
+            },
+        )
+
+    def automated_tasks(self, request):
+        self._require_superuser(request)
+        if request.method not in ("GET", "HEAD"):
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        return TemplateResponse(
+            request,
+            "admin/amaris_automated_tasks.html",
+            {
+                **self.each_context(request),
+                "title": "Automated tasks",
+                "flower_enabled": settings.MONITORING_CONSOLE_ENABLED and bool(settings.MONITORING_FLOWER_URL),
+                **task_inventory(live=request.method == "GET" and request.GET.get("live") == "1"),
             },
         )
 
