@@ -53,8 +53,12 @@ class CeleryHistoryIntegrationTest(TransactionTestCase):
                 return marker
 
             entry = ScheduleEntry(
-                "history-integration", task=run.name, schedule=timedelta(seconds=60), args=(payload,),
-                options={"task_id": task_id}, app=app,
+                "history-integration",
+                task=run.name,
+                schedule=timedelta(seconds=60),
+                args=(payload,),
+                options={"task_id": task_id},
+                app=app,
             )
             Scheduler(app=app).apply_async(entry, advance=False)
             self._wait_for(task_id, "QUEUED")
@@ -66,9 +70,14 @@ class CeleryHistoryIntegrationTest(TransactionTestCase):
         celery_history.record(task_id, "fixture.history_beat", "QUEUED")
         connections[celery_history.ALIAS].close()
         self.client.force_login(admin)
-        response = self.client.get(reverse("admin:amaris_automated_tasks"), {
-            "task_id": task_id, "run_state": "SUCCESS",
-        }, secure=True)
+        response = self.client.get(
+            reverse("admin:amaris_automated_tasks"),
+            {
+                "task_id": task_id,
+                "run_state": "SUCCESS",
+            },
+            secure=True,
+        )
         self.assertContains(response, "Task run history")
         self.assertContains(response, "fixture.history_beat")
         self.assertContains(response, task_id)

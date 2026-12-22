@@ -45,7 +45,8 @@ def record(task_id, task_name, state, attempt=0, *, published=False):
         with conn.cursor() as cursor:
             # A worker may finish before the producer commits the publish signal.
             # Retries use the same id, so compare the retry generation first.
-            cursor.execute(f"""
+            cursor.execute(
+                f"""
                 INSERT INTO {TABLE} AS previous (task_id, task_name, state, attempt, state_order)
                 VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (task_id) DO UPDATE SET
@@ -54,7 +55,9 @@ def record(task_id, task_name, state, attempt=0, *, published=False):
                     state_order = EXCLUDED.state_order,
                     updated_at = statement_timestamp()
                 WHERE (previous.attempt, previous.state_order) < (EXCLUDED.attempt, EXCLUDED.state_order)
-                """, [task_id, task_name, state, attempt, STATE_ORDER["QUEUED" if published else state]])
+                """,
+                [task_id, task_name, state, attempt, STATE_ORDER["QUEUED" if published else state]],
+            )
     except DatabaseError:
         conn.close()
         # Database errors can include connection details. Keep tasks running and log a fixed message.
@@ -68,8 +71,11 @@ def record_publish(sender=None, headers=None, body=None, **kwargs):
     if isinstance(metadata, dict):
         retries = metadata.get("retries", 0)
         record(
-            metadata.get("id"), sender or metadata.get("task"),
-            "RETRY" if retries else "QUEUED", retries, published=True,
+            metadata.get("id"),
+            sender or metadata.get("task"),
+            "RETRY" if retries else "QUEUED",
+            retries,
+            published=True,
         )
 
 
@@ -110,8 +116,13 @@ def recent_runs(query):
     state = query.get("run_state", "")
     state = state if state in STATE_ORDER else ""
     page = {
-        "status": "disabled", "rows": [], "state_choices": tuple(STATE_ORDER),
-        "task_id": task_id, "task_name": task_name, "state": state, "next_url": "",
+        "status": "disabled",
+        "rows": [],
+        "state_choices": tuple(STATE_ORDER),
+        "task_id": task_id,
+        "task_name": task_name,
+        "state": state,
+        "next_url": "",
     }
     if ALIAS not in connections:
         return page
@@ -133,12 +144,15 @@ def recent_runs(query):
     predicate = "WHERE " + " AND ".join(clauses) if clauses else ""
     try:
         with connections[ALIAS].cursor() as cursor:
-            cursor.execute(f"""
+            cursor.execute(
+                f"""
                 SELECT task_id, task_name, state, attempt, first_seen_at, updated_at
                 FROM {TABLE} {predicate}
                 ORDER BY updated_at DESC, task_id DESC
                 LIMIT %s
-                """, [*params, PAGE_SIZE + 1])
+                """,
+                [*params, PAGE_SIZE + 1],
+            )
             columns = [column.name for column in cursor.description]
             rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
     except DatabaseError:
@@ -146,8 +160,17 @@ def recent_runs(query):
     if len(rows) > PAGE_SIZE:
         last = rows[PAGE_SIZE - 1]
         token = signing.dumps([last["updated_at"].isoformat(), last["task_id"], filters], salt=ALIAS)
-        page["next_url"] = "?" + urlencode({
-            "task_id": task_id, "task_name": task_name, "run_state": state,
-            "history_after": token, "live": query.get("live", ""),
-        }) + "#task-run-history"
+        page["next_url"] = (
+            "?"
+            + urlencode(
+                {
+                    "task_id": task_id,
+                    "task_name": task_name,
+                    "run_state": state,
+                    "history_after": token,
+                    "live": query.get("live", ""),
+                }
+            )
+            + "#task-run-history"
+        )
     return {**page, "status": "available", "rows": rows[:PAGE_SIZE]}
