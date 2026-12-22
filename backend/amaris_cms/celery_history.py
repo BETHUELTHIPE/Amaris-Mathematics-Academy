@@ -1,6 +1,7 @@
 """Record task lifecycle metadata in a dedicated PostgreSQL database."""
 
 import logging
+import time
 from urllib.parse import urlencode
 
 from celery.signals import (
@@ -20,6 +21,9 @@ LOGGER = logging.getLogger(__name__)
 ALIAS = "celery_history"
 TABLE = "amaris_celery.task_run"
 PAGE_SIZE = 50
+# After a failed write, skip recording briefly so an outage cannot delay every request and task.
+FAILURE_COOLDOWN = 30
+_paused_until = 0.0
 STATE_ORDER = {
     "QUEUED": 10,
     "STARTED": 20,
@@ -33,7 +37,8 @@ STATE_ORDER = {
 
 
 def record(task_id, task_name, state, attempt=0, *, published=False):
-    if ALIAS not in connections or not task_id or not task_name:
+    global _paused_until
+    if ALIAS not in connections or not task_id or not task_name or time.monotonic() < _paused_until:
         return
     if not isinstance(task_id, str) or not isinstance(task_name, str) or len(task_id) > 255 or len(task_name) > 255:
         return
@@ -60,6 +65,7 @@ def record(task_id, task_name, state, attempt=0, *, published=False):
             )
     except DatabaseError:
         conn.close()
+        _paused_until = time.monotonic() + FAILURE_COOLDOWN
         # Database errors can include connection details. Keep tasks running and log a fixed message.
         LOGGER.warning("Could not persist Celery task history to PostgreSQL")
 

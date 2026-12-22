@@ -4,18 +4,39 @@ import os
 import time
 from datetime import timedelta
 from unittest import skipUnless
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from celery import Celery
 from celery.beat import ScheduleEntry, Scheduler
 from celery.contrib.testing.worker import start_worker
 from django.contrib.auth import get_user_model
-from django.db import connections
+from django.db import OperationalError, connections
 from django.http import QueryDict
-from django.test import TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 
 from amaris_cms import celery_history
+
+
+class CeleryHistoryOutageTest(SimpleTestCase):
+    def test_outage_pauses_recording_and_then_recovers(self):
+        ledger = MagicMock()
+        ledger.cursor.side_effect = OperationalError("private-endpoint")
+        with (
+            patch.object(celery_history, "connections", {celery_history.ALIAS: ledger}),
+            patch.object(celery_history, "_paused_until", 0.0),
+            patch.object(celery_history.time, "monotonic", return_value=100.0) as clock,
+        ):
+            with self.assertLogs(celery_history.LOGGER, "WARNING") as logs:
+                celery_history.record("one", "fixture.task", "QUEUED")
+                celery_history.record("two", "fixture.task", "QUEUED")
+            self.assertEqual(ledger.cursor.call_count, 1)
+            self.assertNotIn("private-endpoint", str(logs.output))
+            ledger.cursor.side_effect = None
+            clock.return_value += celery_history.FAILURE_COOLDOWN
+            celery_history.record("three", "fixture.task", "QUEUED")
+            self.assertEqual(ledger.cursor.call_count, 2)
 
 
 @skipUnless(os.environ.get("CELERY_HISTORY_TEST_DATABASE") == "disposable", "Requires a disposable PostgreSQL ledger")
