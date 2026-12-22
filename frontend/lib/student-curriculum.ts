@@ -22,6 +22,26 @@ export function studentCurriculum(curriculum: unknown, academic_level: unknown):
   return { curriculum: curriculum as Curriculum, academic_level };
 }
 
+export type SchoolScope = { curriculum: "caps" | "ieb" | "ncv"; level: number };
+
+/** The curriculum and numeric level the maths APIs use, or null outside school and NC(V) study. */
+export function schoolScope(scope: StudentCurriculum | null | undefined): SchoolScope | null {
+  if (!scope || (scope.curriculum !== "caps" && scope.curriculum !== "ieb" && scope.curriculum !== "ncv")) return null;
+  return { curriculum: scope.curriculum, level: Number(scope.academic_level.split(" ").at(-1)) };
+}
+
+export function scopeGradeKey(scope: SchoolScope): string {
+  return `${scope.curriculum === "ncv" ? "ncv-level" : "grade"}-${scope.level}`;
+}
+
+export function schoolScopeDisplay(scope: SchoolScope): string {
+  return `${curriculumLabels[scope.curriculum]} · ${scope.curriculum === "ncv" ? "Level" : "Grade"} ${scope.level}`;
+}
+
+export function offersMathematicalLiteracy(scope: SchoolScope): boolean {
+  return scope.curriculum === "ncv" || scope.level >= 10;
+}
+
 export function curriculumDisplay(scope: StudentCurriculum): string {
   return scope.curriculum === "university" || scope.curriculum === "adult"
     ? scope.academic_level : `${curriculumLabels[scope.curriculum]} · ${scope.academic_level}`;

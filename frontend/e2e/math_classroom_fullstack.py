@@ -77,14 +77,13 @@ def release_extra(page, audit, peer, visitor):
         original.showPage()
     original.save()
     solver = page.get_by_role("region", name="What are you working on?")
-    solver.get_by_label("Grade or level").select_option("grade-10")
     solver.get_by_label("Topic",exact=True).fill("linear equations")
     page.get_by_label("Upload handwritten work, a photo or a PDF").set_input_files(
         {"name":"synthetic-release-worksheet.pdf","mimeType":"application/pdf","buffer":buffer.getvalue()})
     page.get_by_label("First page").fill("2")
     page.get_by_label("Last page").fill("2")
     with page.expect_response(lambda r: r.url==PATH+"/solve" and r.request.method=="POST") as solved:
-        page.get_by_role("button",name="Solve step by step").click()
+        page.get_by_role("button",name="Teach or solve step by step").click()
     assert solved.value.status == 200, (solved.value.status,solved.value.text()[:200])
     assert solved.value.json()["pages"] == [2,2,3]
     expect(page.get_by_role("heading",name="Solve 3x + 2 = 17")).to_be_visible()

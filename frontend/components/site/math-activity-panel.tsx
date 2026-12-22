@@ -10,16 +10,23 @@ const path = "/dashboard/ai-math-tutor/activities";
 const subjects: Record<string, string> = {
   "caps-mathematics": "CAPS Mathematics",
   "caps-mathematical-literacy": "CAPS Mathematical Literacy",
+  "ieb-mathematics": "IEB Mathematics",
+  "ieb-mathematical-literacy": "IEB Mathematical Literacy",
   "ncv-mathematics": "TVET NC(V) Mathematics",
   "ncv-mathematical-literacy": "TVET NC(V) Mathematical Literacy",
 };
+/** The vault grade key for an activity's track and level. */
+export function activityGrade(track: string, level: string) {
+  return track.startsWith("ncv-") ? "ncv-level-" + level : "grade-" + level;
+}
+const levelName = (track: string) => track.startsWith("ncv-") ? "NC(V) Level" : "Grade";
 const label = (topic: string) => topic.replaceAll("-", " ");
 const button = "inline-flex min-h-11 items-center rounded-lg bg-[#0b2a5b] px-4 py-2 font-semibold text-white disabled:opacity-50";
 const select = "mt-1 block w-full rounded-lg border border-[#aebed4] bg-white p-2";
 
 type Item = {
   id: string; track: string; level: string; topic: string; status: "open" | "final" | "expired";
-  questions?: { number: number; question: string }[];
+  questions?: { number: number; question: string; source?: { year: number; paper_number: number | "X" | "Y"; question_number: string; paper_title: string } }[];
   started_at: string; deadline_at: string; earned_marks: number | null; possible_marks: number; passed: boolean | null;
   review?: MarkReview;
   marked_at?: string | null;
@@ -33,7 +40,19 @@ type TopicMark = {
 };
 type TopicProgress = { days: number; topics: TopicMark[] };
 type History = { history: Item[]; options: Choices; limit: number; remaining: number; reset_at: string; progress?: TopicProgress; verified_correction_enabled?: boolean };
-type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[] };
+type Mistake = { number: number; question: string; submitted: number; answer: number; steps: string[]; provenance?: { memo_title: string; year: number; paper_number: number | "X" | "Y"; question_number: string } };
+
+function ProgressiveCorrection({ item }: { item: Mistake }) {
+  const [step, setStep] = useState(0);
+  const finished = step === item.steps.length;
+  return <li className="rounded-lg bg-white p-3 space-y-2">
+    <p className="font-semibold">Question {item.number}: {item.question}</p>
+    <p>I read your final answer as {item.submitted}.</p>
+    {item.provenance && <p className="text-xs">Source: {item.provenance.memo_title} · {item.provenance.year} Paper {item.provenance.paper_number}, Q{item.provenance.question_number}</p>}
+    <div aria-live="polite">{finished ? <p className="font-semibold">Correct answer: {item.answer}</p> : <p>Step {step + 1} of {item.steps.length}: {item.steps[step]}</p>}</div>
+    <div className="flex gap-3"><button type="button" className={button} disabled={step === 0} onClick={() => setStep(v => v - 1)}>Previous step</button><button type="button" className={button} disabled={finished} onClick={() => setStep(v => v + 1)}>{step + 1 === item.steps.length ? "Show answer" : "Next step"}</button></div>
+  </li>;
+}
 type Corrections = { mistakes: Mistake[]; solution_token: string | null; activity?: Item };
 const held = (item: Item) => item.review?.status === "pending" || item.review?.status === "voided";
 
@@ -82,7 +101,7 @@ function RecentTopicProgress({ progress }: { progress: TopicProgress }) {
           <figcaption className="mb-2 text-sm font-semibold text-[#3b4d67]">Latest marks by topic · marker at the 80% practice target</figcaption>
           {shown.length ? <ul aria-label="Recent scores by topic" className="space-y-2">
             {shown.map(topic => <li className="min-w-0 rounded-lg border border-[#dce4ef] bg-white p-3" key={`${topic.track}:${topic.level}:${topic.topic}`}>
-              <p className="text-xs font-semibold text-[#3b4d67]">{subjects[topic.track] ?? topic.track} · {topic.track.startsWith("caps") ? "Grade" : "Level"} {topic.level}</p>
+              <p className="text-xs font-semibold text-[#3b4d67]">{subjects[topic.track] ?? topic.track} · {levelName(topic.track)} {topic.level}</p>
               <div className="mt-1 flex flex-wrap justify-between gap-x-3 gap-y-1">
                 <h4 className="break-words font-bold capitalize">{label(topic.topic)}</h4>
                 <p className="text-sm font-semibold tabular-nums">Latest score: {topic.latest_earned}/{topic.latest_possible}</p>
@@ -240,7 +259,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
           if (uploaded.current?.file === file && uploaded.current.activity === active.id) asset = uploaded.current;
           else {
             asset = await uploadVaultFile(file, {
-              grade: active.track.startsWith("caps") ? "grade-" + active.level : "tvet",
+              grade: activityGrade(active.track, active.level),
               topic: active.topic, kind: "source", mime: file.type,
             }, controller.signal, setBusy);
             uploaded.current = { file, id: asset.id, activity: active.id };
@@ -299,12 +318,12 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
     <div>
       <p className="text-xs font-bold uppercase tracking-wider text-[#245aab]">Practise with your AI tutor</p>
       <h2 id="class-activity-title" className="mt-2 text-2xl font-bold">Class activities</h2>
-      <p className="mt-2 text-sm">I’ll give you five questions and up to 12 minutes for each activity. Our practice target is 80%. A lower score is a chance to learn, not a final school mark.</p>
+      <p className="mt-2 text-sm">I’ll give you five verified past-paper questions from your grade and topic, and up to 12 minutes to write. Our practice target is 80%. A lower score is a chance to learn, not a final school mark.</p>
       {state && <p className="mt-2 text-sm font-bold">{state.remaining} of {state.limit} activities left today. Resets at midnight South African time.</p>}
     </div>
     {tracked?.status === "final" && !marked && !held(tracked) && <button type="button" className={button} disabled={Boolean(busy)}
       onClick={() => openCorrections(tracked)}>Open feedback for this activity</button>}
-    {state && (!active || expired) && <form onSubmit={event => { event.preventDefault(); void begin({ track, level, topic }); }}>
+    {state && (!active || !remainingSeconds) && <form onSubmit={event => { event.preventDefault(); void begin({ track, level, topic }); }}>
       <fieldset disabled={Boolean(busy)} className="grid gap-3 sm:grid-cols-3">
         <label>Which subject are you studying?
           <select className={select} value={track} onChange={event => { setTrack(event.target.value); setLevel(""); setTopic(""); }} required>
@@ -315,7 +334,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
         <label>What grade or level are you in?
           <select className={select} value={level} onChange={event => { setLevel(event.target.value); setTopic(""); }} required>
             <option value="">Select a grade or level</option>
-            {Object.keys(state.options[track] ?? {}).map(key => <option key={key} value={key}>{track.startsWith("caps") ? "Grade " : "NC(V) Level "}{key}</option>)}
+            {Object.keys(state.options[track] ?? {}).map(key => <option key={key} value={key}>{levelName(track)} {key}</option>)}
           </select>
         </label>
         <label>Which topic are we practising?
@@ -337,7 +356,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
         <p aria-label="Time remaining" className="tabular-nums font-bold">{Math.floor(remainingSeconds / 60)}:{String(remainingSeconds % 60).padStart(2, "0")} remaining</p>
         {active.workflow && !active.workflow.writing_at && <button type="button" className={button} disabled={Boolean(busy)}
           onClick={() => confirmWriting(active)}>I’m writing in my book</button>}
-        <ol className="list-decimal space-y-2 pl-5">{active.questions?.map(item => <li key={item.number}>{item.question}</li>)}</ol>
+        <ol className="list-decimal space-y-2 pl-5">{active.questions?.map(item => <li key={item.number}>{item.question}{item.source && <span className="block text-xs">{item.source.paper_title} · {item.source.year} Paper {item.source.paper_number}, Q{item.source.question_number}</span>}</li>)}</ol>
         <label className="block font-semibold">Upload your handwritten activity
           <input type="file" accept="image/jpeg,image/png,image/webp" className="mt-2 block w-full min-w-0" disabled={Boolean(busy)}
             onChange={event => setFile(event.target.files?.[0] ?? null)} />
@@ -359,11 +378,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
       {!held(marked) && !corrections && <button type="button" className={button} disabled={Boolean(busy)} onClick={() => openCorrections(marked)}>Now let’s do the corrections</button>}
       {!held(marked) && corrections && <>
         {corrections.mistakes.length ? <ol className="space-y-3">{corrections.mistakes.map(item =>
-          <li key={item.number} className="rounded-lg bg-white p-3">
-            <p className="font-semibold">Question {item.number}: {item.question}</p>
-            <p>I read your final answer as {item.submitted}. The correct answer is {item.answer}.</p>
-            <ul className="list-disc pl-5">{item.steps.map(step => <li key={step}>{step}</li>)}</ul>
-          </li>)}</ol> : <p>All answers were correct. There are no mistakes to review.</p>}
+          <ProgressiveCorrection key={`${marked.id}:${item.number}`} item={item} />)}</ol> : <p>All answers were correct. There are no mistakes to review.</p>}
         {!!corrections.mistakes.length && <p>Would you like me to explain where you made mistakes?</p>}
         <div className="flex flex-wrap items-center gap-3">
           <a className="font-semibold underline" href={path + "/" + marked.id + "/pdf"}>Download your marked PDF</a>
@@ -393,6 +408,10 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
       <ul className="mt-3 space-y-2">{state.history.map(item => <li className="flex flex-wrap items-center justify-between gap-2 text-sm" key={item.id}>
         <span>{new Date(item.started_at).toLocaleDateString("en-ZA")} · {label(item.topic)} · {item.status === "final"
           ? item.earned_marks + "/" + item.possible_marks : item.status === "expired" ? "Time ended, not graded" : "In progress"}</span>
+        {item.status === "open" && item.workflow?.photo_id && item.id !== active?.id && !remainingSeconds &&
+          <button type="button" className="min-h-11 font-semibold underline" disabled={Boolean(busy)} onClick={() => {
+            setActive(item); setMarked(null); setCorrections(null); setFile(null); setFeedback("");
+          }}>Resume saved photo</button>}
         {item.status === "final" && !held(item) && <button type="button" className="min-h-11 font-semibold underline" onClick={() => openCorrections(item)} disabled={Boolean(busy)}>Review corrections</button>}
         {item.status === "final" && item.id !== marked?.id && <MathMarkReviewControl review={item.review} busy={Boolean(busy)} onRequest={reason => requestReview(item, reason)} />}
       </li>)}</ul>

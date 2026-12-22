@@ -50,7 +50,8 @@ def fixture():
 class ExamPreparationTests(APISimpleTestCase):
     def setUp(self):
         self.url = reverse("student-exam-preparations")
-        self.client.force_authenticate(user=SimpleNamespace(pk=1, is_authenticated=True, student=SimpleNamespace(pk=1)))
+        student = SimpleNamespace(pk=1, curriculum="caps", academic_level="Grade 12")
+        self.client.force_authenticate(user=SimpleNamespace(pk=1, is_authenticated=True, student=student))
         self.query = {"curriculum": "caps", "level": 12, "subject": "mathematics", "language": "en"}
 
     def test_scope_validation_and_ordered_candidate_folders(self):
@@ -67,6 +68,14 @@ class ExamPreparationTests(APISimpleTestCase):
     @patch("content.exam_preparation.s3")
     def test_unpaid_denied_before_storage(self, storage, paid):
         self.assertEqual(self.client.get(self.url, self.query, secure=True).status_code, 403)
+        storage.assert_not_called()
+
+    @patch("content.exam_preparation.paid_access", return_value=True)
+    @patch("content.exam_preparation.s3")
+    def test_other_grades_and_curricula_are_denied_before_storage(self, storage, paid):
+        for change in ({"level": 11}, {"curriculum": "ieb"}, {"curriculum": "ncv", "level": 4}):
+            response = self.client.get(self.url, {**self.query, **change, "topic": TOPIC}, secure=True)
+            self.assertEqual(response.status_code, 403, change)
         storage.assert_not_called()
 
     @patch("content.exam_preparation.paid_access", return_value=True)

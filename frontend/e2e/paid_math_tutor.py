@@ -109,12 +109,11 @@ def main():
             assert response.status == 200
             page.get_by_role("heading", name="What are you working on?").wait_for()
             page.locator('[data-ready="true"]').wait_for()
-            page.get_by_role("region", name="What are you working on?").get_by_label("Grade or level").select_option("grade-12")
             page.get_by_label("Topic", exact=True).fill("Quadratic functions")
             page.get_by_label("CAPS textbook references", exact=False).select_option("mathematics")
             select = page.get_by_label("Upload handwritten work, a photo or a PDF")
             select.set_input_files({"name":"handwritten-fixture.png", "mimeType":"image/png", "buffer":image})
-            page.get_by_role("button", name="Solve step by step").click()
+            page.get_by_role("button", name="Teach or solve step by step").click()
             final_answer = page.get_by_role("heading", name="Final answer")
             failure = page.locator('[data-ready="true"] > p[role="alert"]')
             final_answer.or_(failure).first.wait_for()

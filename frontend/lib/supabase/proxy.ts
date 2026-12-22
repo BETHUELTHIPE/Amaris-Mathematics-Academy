@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import type { Database } from "@/lib/supabase/database.types";
 import { createCorrelationReference } from "@/lib/recovery";
+import { hasTutorRequestAuthentication } from "@/lib/math-tutor-auth-path";
 
 export async function refreshSupabaseSession(request: NextRequest) {
   const correlationReference = createCorrelationReference();
@@ -20,6 +21,12 @@ export async function refreshSupabaseSession(request: NextRequest) {
     nextResponse.headers.set("x-correlation-id", correlationReference);
     return nextResponse;
   };
+  // These two APIs authenticate the actual request token on the Auth server
+  // and Django again checks ownership. Avoid an independent pre-refresh
+  // competing with PDF/media/resource fetches or rewriting their session.
+  if (hasTutorRequestAuthentication(request.nextUrl.pathname)) {
+    return protectDashboardResponse(createResponse());
+  }
   const config = getSupabaseConfig();
   if (!config) return protectDashboardResponse(createResponse());
 

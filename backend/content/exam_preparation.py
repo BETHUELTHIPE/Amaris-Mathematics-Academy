@@ -10,6 +10,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from .math_required_curriculum import HASH, SLUG, _read_manifest
+from .math_student_scope import require_matching_scope
 from .math_tutor_views import Unavailable, paid_access
 from .math_tutor_vault import s3
 from .student_views import StudentAPIView
@@ -141,6 +142,8 @@ class ExamPreparationView(StudentAPIView):
         form = ExamQuery(data=request.query_params)
         form.is_valid(raise_exception=True)
         data = form.validated_data
+        level_key = "ncv-level-" if data["curriculum"] == "ncv" else "grade-"
+        require_matching_scope(self.student, data["curriculum"], f"{level_key}{data['level']}")
         scope = scope_of(data)
         topic = data.get("topic")
         try:
