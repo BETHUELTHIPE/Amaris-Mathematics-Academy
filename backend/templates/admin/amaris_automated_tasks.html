@@ -18,6 +18,52 @@
 {% else %}
   <p>Live worker status has not been checked. Use <strong>Check live workers</strong> to see current activity.</p>
 {% endif %}
+<section class="card mt-3" id="task-run-history" aria-labelledby="task-run-history-title">
+  <div class="card-body">
+    <h2 id="task-run-history-title">Task run history</h2>
+    {% if history.status == "disabled" %}
+      <p>Persistent task history is disabled in this environment.</p>
+    {% elif history.status == "unavailable" %}
+      <p role="status">The task history database is temporarily unavailable.</p>
+    {% elif history.status == "available" %}
+      <form method="get" action="#task-run-history" class="mb-3">
+        {% if snapshot %}<input type="hidden" name="live" value="1">{% endif %}
+        <label for="history-task-id">Task ID</label>
+        <input id="history-task-id" name="task_id" type="text" maxlength="255" value="{{ history.task_id }}">
+        <label for="history-task-name">Task name</label>
+        <input id="history-task-name" name="task_name" type="text" maxlength="255" value="{{ history.task_name }}">
+        <label for="history-state">State</label>
+        <select id="history-state" name="run_state">
+          <option value="">All states</option>
+          {% for value in history.state_choices %}
+            <option value="{{ value }}"{% if history.state == value %} selected{% endif %}>{{ value }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn btn-secondary" type="submit">Filter history</button>
+      </form>
+      <div class="table-responsive">
+        <table class="table table-striped">
+          <caption>Task runs recorded in PostgreSQL since history was enabled, most recently updated first.</caption>
+          <thead><tr>
+            <th scope="col">Task</th><th scope="col">Task ID</th><th scope="col">State</th>
+            <th scope="col">Retries</th><th scope="col">First seen</th><th scope="col">Last update</th>
+          </tr></thead>
+          <tbody>
+            {% for run in history.rows %}<tr>
+              <th scope="row"><code>{{ run.task_name }}</code></th>
+              <td><code>{{ run.task_id }}</code></td>
+              <td>{{ run.state }}</td>
+              <td>{{ run.attempt }}</td>
+              <td>{{ run.first_seen_at|date:"Y-m-d H:i:s T" }}</td>
+              <td>{{ run.updated_at|date:"Y-m-d H:i:s T" }}</td>
+            </tr>{% empty %}<tr><td colspan="6">No matching task runs.</td></tr>{% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if history.next_url %}<a href="{{ history.next_url }}">Older task runs</a>{% endif %}
+    {% endif %}
+  </div>
+</section>
 <div class="card mt-3">
   <div class="card-body">
     <h2>Task catalog</h2>
