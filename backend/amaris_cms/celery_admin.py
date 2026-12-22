@@ -5,6 +5,7 @@ from collections import Counter
 from collections.abc import Mapping
 from datetime import timedelta
 from functools import lru_cache
+from typing import Any
 
 from celery.schedules import crontab, schedule
 from django.core.cache.backends.locmem import LocMemCache
@@ -61,7 +62,7 @@ def _schedule_label(value):
 
 def _snapshot():
     replies = {}
-    connection_options = {"connect_timeout": 1}
+    connection_options: dict[str, Any] = {"connect_timeout": 1}
     broker = app.conf.broker_read_url or app.conf.broker_url or ""
     if isinstance(broker, str) and broker.split(":", 1)[0] in {"redis", "rediss", "sentinel"}:
         connection_options["transport_options"] = dict(
@@ -95,7 +96,7 @@ def _snapshot():
 
     worker_sets, counts = {}, {}
     for key, report in replies.items():
-        counter = Counter()
+        counter: Counter[str] = Counter()
         workers = set()
         for worker, tasks in report.items():
             if not isinstance(tasks, list):
@@ -138,7 +139,7 @@ def _live_snapshot():
 
 def task_inventory(*, live=False):
     local = set(_registered_here())
-    schedules = {}
+    schedules: dict[str, list[dict[str, Any]]] = {}
     for label, entry in (app.conf.beat_schedule or {}).items():
         name = _name(entry.get("task")) if isinstance(entry, Mapping) else None
         if name:
@@ -172,4 +173,4 @@ def task_inventory(*, live=False):
         }
         for name in sorted(names)
     ]
-    return {"rows": rows, "snapshot": snapshot, "schedule_count": sum(map(len, schedules.values()))}
+    return {"rows": rows, "snapshot": snapshot, "schedule_count": sum(len(entries) for entries in schedules.values())}
