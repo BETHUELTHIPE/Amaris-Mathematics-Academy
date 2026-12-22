@@ -42,9 +42,16 @@ def _schedule_label(value):
         return f"Every {value:g} seconds"
     # Celery's normalized schedule types contain timing data, never task arguments.
     if isinstance(value, crontab):
-        return "Cron " + " ".join(str(getattr(value, f"_orig_{name}")) for name in (
-            "minute", "hour", "day_of_month", "month_of_year", "day_of_week",
-        ))
+        return "Cron " + " ".join(
+            str(getattr(value, f"_orig_{name}"))
+            for name in (
+                "minute",
+                "hour",
+                "day_of_month",
+                "month_of_year",
+                "day_of_week",
+            )
+        )
     if isinstance(value, schedule) and value.run_every is not None:
         return f"Every {value.run_every.total_seconds():g} seconds"
     if isinstance(value, timedelta):
@@ -59,7 +66,10 @@ def _snapshot():
     if isinstance(broker, str) and broker.split(":", 1)[0] in {"redis", "rediss", "sentinel"}:
         connection_options["transport_options"] = dict(
             app.conf.broker_transport_options or {},
-            socket_connect_timeout=1, socket_timeout=2, retry_on_timeout=False, max_retries=0,
+            socket_connect_timeout=1,
+            socket_timeout=2,
+            retry_on_timeout=False,
+            max_retries=0,
         )
     try:
         with app.connection_for_read(**connection_options) as connection:
@@ -132,10 +142,13 @@ def task_inventory(*, live=False):
     for label, entry in (app.conf.beat_schedule or {}).items():
         name = _name(entry.get("task")) if isinstance(entry, Mapping) else None
         if name:
-            schedules.setdefault(name, []).append({
-                "name": label, "timing": _schedule_label(entry.get("schedule")),
-                "queue": _queue(name, entry.get("options")),
-            })
+            schedules.setdefault(name, []).append(
+                {
+                    "name": label,
+                    "timing": _schedule_label(entry.get("schedule")),
+                    "queue": _queue(name, entry.get("options")),
+                }
+            )
     snapshot = _live_snapshot() if live else None
     counts = snapshot["counts"] if snapshot is not None else {}
     responded = snapshot["responded"] if snapshot is not None else {}
@@ -146,14 +159,17 @@ def task_inventory(*, live=False):
     def count(key, name):
         return counts[key].get(name, 0) if responded.get(key) else None
 
-    rows = [{
-        "name": name,
-        "local": name in local,
-        "queue": _queue(name),
-        "schedules": schedules.get(name, []),
-        "workers": count("registered", name),
-        "active": count("active", name),
-        "reserved": count("reserved", name),
-        "scheduled": count("scheduled", name),
-    } for name in sorted(names)]
+    rows = [
+        {
+            "name": name,
+            "local": name in local,
+            "queue": _queue(name),
+            "schedules": schedules.get(name, []),
+            "workers": count("registered", name),
+            "active": count("active", name),
+            "reserved": count("reserved", name),
+            "scheduled": count("scheduled", name),
+        }
+        for name in sorted(names)
+    ]
     return {"rows": rows, "snapshot": snapshot, "schedule_count": sum(map(len, schedules.values()))}
