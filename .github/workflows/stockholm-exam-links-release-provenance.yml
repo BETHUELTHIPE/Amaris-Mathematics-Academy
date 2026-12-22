@@ -1,0 +1,56 @@
+name: Check rollout compatibility for Student Dashboard exam links
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stockholm-exam-links-release-provenance.yml
+permissions: {contents: read}
+jobs:
+  release-provenance:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy' && github.event.pull_request.number == 610 && github.head_ref == 'feat/student-library-document-access-20261214' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          allowed-account-ids: '110156539003'
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - name: Read the provenance and spare placement capacity of the current staging task
+        run: |
+          set -euo pipefail
+          export AWS_PAGER=
+          test "$(aws sts get-caller-identity --query Account --output text)" = 110156539003
+          cluster=amaris-ecs-staging
+          service=amaris-web-staging-stateless
+          def="$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].taskDefinition' --output text)"
+          [[ "$def" =~ :task-definition/amaris-staging- ]]
+          image="$(aws ecs describe-task-definition --task-definition "$def" --query 'taskDefinition.containerDefinitions[?name==`frontend`].image|[0]' --output text)"
+          registry=110156539003.dkr.ecr.eu-north-1.amazonaws.com
+          [[ "$image" =~ ^110156539003\.dkr\.ecr\.eu-north-1\.amazonaws\.com/([a-z0-9._/-]+)@(sha256:[0-9a-f]{64})$ ]]
+          repo="${BASH_REMATCH[1]}"; digest="${BASH_REMATCH[2]}"
+          echo "CURRENT_FRONTEND_REPOSITORY $repo"
+          aws ecr describe-images --repository-name "$repo" --image-ids "imageDigest=$digest" --query 'imageDetails[0].imageTags' --output json | jq -c . | sed 's/^/CURRENT_FRONTEND_TAGS /'
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker pull "$image" >/dev/null
+          docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' | sed 's/^/CURRENT_FRONTEND_REVISION /'
+          aws ecs describe-task-definition --task-definition "$def" --query 'taskDefinition.containerDefinitions[].[name,cpu,memory,memoryReservation]' --output json | jq -c . | sed 's/^/CURRENT_TASK_LIMITS /'
+          instances="$(aws ecs list-container-instances --cluster "$cluster" --status ACTIVE --query 'containerInstanceArns[]' --output text)"
+          test -n "$instances"
+          aws ecs describe-container-instances --cluster "$cluster" --container-instances $instances --query 'containerInstances[].[runningTasksCount,pendingTasksCount,remainingResources[?name==`MEMORY`||name==`CPU`].[name,integerValue]]' --output json | jq -c . | sed 's/^/ACTIVE_HOST_CAPACITY /'

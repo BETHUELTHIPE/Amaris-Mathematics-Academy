@@ -1,7 +1,6 @@
-from urllib.parse import urlparse
+import logging
 
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Count, Prefetch, Q
 from django.http import Http404, HttpResponseNotAllowed, HttpResponseRedirect
 from django.utils import timezone
@@ -12,6 +11,8 @@ from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
+
+from .services.announcement_storage import readable
 
 from .models import (
     FAQ,
@@ -46,7 +47,7 @@ from .serializers import (
     SiteSettingsSerializer,
     TestimonialSerializer,
 )
-from .services.assistant import answer_website_question
+from .services.assistant import answer_published_website_question, answer_website_question
 
 
 def public_cache(seconds: int):
@@ -172,7 +173,7 @@ class FAQViewSet(viewsets.ReadOnlyModelViewSet):
         return FAQ.objects.filter(live_filter()).order_by("order")
 
 
-@public_cache(settings.SITE_BOOTSTRAP_CACHE_SECONDS)
+@method_decorator(never_cache, name="dispatch")
 class AnnouncementViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = AnnouncementSerializer
     pagination_class = None
@@ -198,16 +199,14 @@ def public_marketing_media(request, pk):
         .filter(Q(announcement__expires_at__isnull=True) | Q(announcement__expires_at__gt=now))
         .first()
     )
-    if not asset:
+    if not asset or not readable(asset.file.name):
         raise Http404()
-    if not settings.CMS_STORAGE_BUCKET_NAME:
+    seconds = 120
+    if asset.announcement.expires_at:
+        seconds = min(seconds, int((asset.announcement.expires_at - now).total_seconds()))
+    if seconds < 1:
         raise Http404()
-    url = asset.file.storage.url(asset.file.name, expire=120)
-    # S3 backend signs this URL. Do not accept untrusted arbitrary redirect hosts.
-    parsed = urlparse(url)
-    endpoint = urlparse(settings.AWS_S3_ENDPOINT_URL)
-    if parsed.scheme != "https" or not endpoint.hostname or parsed.hostname != endpoint.hostname:
-        raise ImproperlyConfigured("Invalid CMS S3 storage endpoint for marketing media.")
+    url = asset.file.storage.url(asset.file.name, expire=seconds)
     response = HttpResponseRedirect(url)
     response["Cache-Control"] = "private, no-store"
     response["Referrer-Policy"] = "no-referrer"
@@ -250,7 +249,11 @@ class AmarisAssistantView(generics.GenericAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        fallback = answer_published_website_question(message)
         if not getattr(settings, "OPENAI_API_KEY", ""):
+            logging.getLogger(__name__).warning("Amaris Assistant unavailable: OPENAI_API_KEY is missing")
+            if fallback:
+                return Response({"answer": fallback}, status=status.HTTP_200_OK)
             return Response(
                 {"detail": "Amaris Assistant is temporarily unavailable."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -258,7 +261,11 @@ class AmarisAssistantView(generics.GenericAPIView):
 
         try:
             answer, _response_id = answer_website_question(message)
-        except (RuntimeError, ValueError):
+        except (RuntimeError, ValueError) as exc:
+            # Never log the visitor's message or upstream response body/credentials.
+            logging.getLogger(__name__).warning("Amaris Assistant provider request failed: %s", type(exc).__name__)
+            if fallback:
+                return Response({"answer": fallback}, status=status.HTTP_200_OK)
             return Response(
                 {"detail": "Amaris Assistant is temporarily unavailable."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,

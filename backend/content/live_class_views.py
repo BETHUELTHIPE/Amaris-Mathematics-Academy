@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from django.core.files.storage import storages
 from django.db.models import Q
+from django.http import FileResponse
 from django.utils import timezone
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -10,7 +13,9 @@ from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
 from .models import LiveClassBooking, TutorAvailabilitySlot
-from .services.live_classes import create_live_class_checkout
+from .services import paystack
+from .services.invoices import student_invoice_key
+from .services.live_classes import create_live_class_checkout, price_for_live_class_slot
 from .services.payments import PaymentSecurityError
 
 
@@ -27,7 +32,7 @@ class LiveClassSlotFilterSerializer(serializers.Serializer):
 
 
 class LiveClassSlotResponseSerializer(serializers.Serializer):
-    id = serializers.UUIDField()
+    id = serializers.IntegerField(min_value=1)
     programme = serializers.CharField()
     programme_label = serializers.CharField()
     subject = serializers.CharField()
@@ -55,10 +60,9 @@ class LiveClassSlotView(APIView):
         values = filters.validated_data
         now = timezone.now()
 
-        LiveClassBooking.objects.filter(
-            status=LiveClassBooking.Status.PENDING_PAYMENT,
-            hold_expires_at__lte=now,
-        ).update(status=LiveClassBooking.Status.EXPIRED)
+        # Public availability is read-only. Expired holds are ignored by the
+        # queryset below and cleaned up by the scheduled expiration task (or
+        # by the locked checkout path). Never write booking state from GET.
 
         queryset = (
             TutorAvailabilitySlot.objects.filter(
@@ -85,7 +89,7 @@ class LiveClassSlotView(APIView):
 
         payload = [
             {
-                "id": str(slot.pk),
+                "id": slot.pk,
                 "programme": slot.programme,
                 "programme_label": slot.get_programme_display(),
                 "subject": slot.subject,
@@ -98,24 +102,30 @@ class LiveClassSlotView(APIView):
                     0,
                     int((slot.ends_at - slot.starts_at).total_seconds() // 60),
                 ),
-                "price": "250.00",
+                "price": f"{price_for_live_class_slot(slot):.2f}",
                 "currency": "ZAR",
             }
             for slot in queryset
+            if slot.duration_hours
         ]
         return Response(payload)
 
 
 class LiveClassCheckoutRequestSerializer(serializers.Serializer):
-    slot_id = serializers.UUIDField()
+    slot_id = serializers.IntegerField(min_value=1)
     topic = serializers.CharField(min_length=2, max_length=180, trim_whitespace=True)
     idempotency_key = serializers.RegexField(r"^[A-Za-z0-9_-]{8,64}$")
+    payment_provider = serializers.ChoiceField(
+        choices=LiveClassBooking.PaymentProvider.choices, default=LiveClassBooking.PaymentProvider.PAYFAST
+    )
 
 
 class LiveClassCheckoutResponseSerializer(serializers.Serializer):
     booking_reference = serializers.CharField()
     status = serializers.CharField()
     gateway_url = serializers.URLField()
+    payment_provider = serializers.ChoiceField(choices=LiveClassBooking.PaymentProvider.choices)
+    test_mode = serializers.BooleanField()
     fields = serializers.DictField(child=serializers.CharField())
     booking = serializers.DictField()
 
@@ -131,8 +141,10 @@ class LiveClassBookingStatusSerializer(serializers.Serializer):
     starts_at = serializers.DateTimeField()
     ends_at = serializers.DateTimeField()
     amount = serializers.DecimalField(max_digits=10, decimal_places=2)
+    duration_minutes = serializers.IntegerField()
     currency = serializers.CharField()
     invoice_number = serializers.CharField(allow_blank=True, allow_null=True)
+    invoice_ready = serializers.BooleanField()
     zoom_join_url = serializers.URLField(allow_blank=True)
 
 
@@ -146,11 +158,21 @@ class LiveClassStudentAPIView(APIView):
 
 
 class LiveClassCheckoutView(LiveClassStudentAPIView):
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
+    def get(self, request):
+        return Response(
+            {"paystack_enabled": paystack.checkout_enabled()}, headers={"Cache-Control": "private, no-store"}
+        )
+
     @extend_schema(
         request=LiveClassCheckoutRequestSerializer,
         responses={201: LiveClassCheckoutResponseSerializer},
     )
     def post(self, request):
+        if not request.user.has_registered_booking_name:
+            raise serializers.ValidationError(
+                {"detail": "Complete your registered first and last name before booking."}
+            )
         serializer = LiveClassCheckoutRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         values = serializer.validated_data
@@ -171,6 +193,11 @@ class LiveClassCheckoutView(LiveClassStudentAPIView):
                 slot=slot,
                 topic=values["topic"],
                 idempotency_key=values["idempotency_key"],
+                payment_provider=values["payment_provider"],
+            )
+        except paystack.PaystackUnavailable:
+            return Response(
+                {"detail": "Paystack is temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
         except PaymentSecurityError as exc:
             raise serializers.ValidationError({"detail": str(exc)}) from exc
@@ -183,6 +210,8 @@ class LiveClassCheckoutView(LiveClassStudentAPIView):
                 "booking_reference": booking.reference,
                 "status": booking.status,
                 "gateway_url": checkout.gateway_url,
+                "payment_provider": checkout.payment_provider,
+                "test_mode": checkout.test_mode,
                 "fields": checkout.fields,
                 "booking": {
                     "programme": booking.get_programme_display(),
@@ -192,6 +221,7 @@ class LiveClassCheckoutView(LiveClassStudentAPIView):
                     "tutor": booking.slot.tutor_display_name,
                     "starts_at": booking.slot.starts_at,
                     "ends_at": booking.slot.ends_at,
+                    "duration_minutes": booking.slot.duration_hours * 60,
                     "amount": f"{booking.amount:.2f}",
                     "currency": booking.currency,
                 },
@@ -228,11 +258,43 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                 "tutor": booking.slot.tutor_display_name,
                 "starts_at": booking.slot.starts_at,
                 "ends_at": booking.slot.ends_at,
+                "duration_minutes": booking.slot.duration_hours * 60,
                 "amount": booking.amount,
                 "currency": booking.currency,
                 "invoice_number": booking.invoice_number,
+                "invoice_ready": bool(booking.confirmation_sent_at),
                 "zoom_join_url": (
                     booking.slot.zoom_join_url if booking.status == LiveClassBooking.Status.CONFIRMED else ""
                 ),
             }
         )
+
+
+class LiveClassInvoiceDownloadView(LiveClassStudentAPIView):
+    @extend_schema(
+        responses={
+            (200, "application/pdf"): OpenApiTypes.BINARY,
+            404: OpenApiResponse(description="Invoice not found for this student."),
+            503: OpenApiResponse(description="Invoice storage is temporarily unavailable."),
+        }
+    )
+    def get(self, request, reference: str):
+        booking = LiveClassBooking.objects.filter(
+            reference=reference,
+            student=request.user.student,
+            status=LiveClassBooking.Status.CONFIRMED,
+            confirmation_sent_at__isnull=False,
+        ).first()
+        if booking is None or not booking.invoice_number:
+            return Response({"detail": "Invoice not found."}, status=status.HTTP_404_NOT_FOUND)
+        key = student_invoice_key(booking.student.supabase_user_id, booking.invoice_number)
+        try:
+            document = storages["student_private"].open(key, "rb")
+        except (OSError, ValueError):
+            return Response(
+                {"detail": "Invoice is temporarily unavailable."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        response = FileResponse(document, as_attachment=True, filename=f"{booking.invoice_number}.pdf")
+        response["Cache-Control"] = "private, no-store"
+        return response

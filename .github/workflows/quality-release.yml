@@ -2,7 +2,7 @@ name: Quality Gates and Release
 
 on:
   pull_request:
-    branches: [main, ops/django-celery-environments-20261022]
+    branches: [main, staging, production-release-20260923, ops/django-celery-environments-20261022]
   push:
     branches: [main]
   workflow_dispatch:
@@ -48,6 +48,7 @@ jobs:
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
       DATABASE_URL: postgresql://amaris_ci@127.0.0.1:5432/amaris_ci
       DATABASE_SSL_REQUIRED: "false"
+      SUPABASE_DATABASE_REQUIRED: "false" # Ephemeral CI PostgreSQL; real staging/production enforcement remains on.
       # Django TestCase deliberately keeps transactions open; production remains 30s by default.
       DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: "0"
       CELERY_BROKER_URL: redis://127.0.0.1:6379/0
@@ -425,3 +426,6 @@ jobs:
       - id: image
         name: Record immutable image reference
         run: echo "reference=${REGISTRY_IMAGE}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+# ECS image verification, publication and rollout are handled by the dedicated AWS workflows.
+# This generic quality gate does not promote or deploy any hosted service.

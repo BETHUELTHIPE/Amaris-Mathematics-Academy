@@ -2,10 +2,15 @@ import uuid
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
+
+from .services.announcement_storage import announcement_files
+from .services.course_media import course_files
+from .student_curriculum import CURRICULUM_CHOICES, valid_scope
 
 
 class TimeStampedModel(models.Model):
@@ -170,7 +175,7 @@ class Course(PublishableModel):
     compare_at_price = models.DecimalField(
         max_digits=10, decimal_places=2, blank=True, null=True, validators=[MinValueValidator(0)]
     )
-    cover_image = models.ImageField(upload_to="courses/covers/", blank=True)
+    cover_image = models.ImageField(upload_to="courses/covers/", storage=course_files, blank=True)
     outcomes = models.JSONField(default=list, blank=True)
     estimated_hours = models.PositiveIntegerField(default=0)
     featured = models.BooleanField(default=False, db_index=True)
@@ -226,6 +231,7 @@ class VideoAsset(PublishableModel):
     class Provider(models.TextChoices):
         YOUTUBE = "youtube", "Private YouTube"
         S3 = "s3", "Private S3 upload"
+        VIMEO = "vimeo", "Vimeo course folder"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     title = models.CharField(max_length=180)
@@ -233,6 +239,16 @@ class VideoAsset(PublishableModel):
     youtube_video_id = models.CharField(max_length=32, blank=True)
     youtube_url = models.URLField(blank=True)
     source_file = models.FileField(upload_to="videos/%Y/%m/", blank=True)
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="submitted_lesson_videos",
+    )
+    aws_media_key = models.CharField(max_length=255, blank=True, editable=False)
+    vimeo_video_id = models.CharField(max_length=19, blank=True, editable=False)
     thumbnail = models.ImageField(upload_to="videos/thumbnails/", blank=True)
     captions_file = models.FileField(upload_to="videos/captions/", blank=True)
     duration_seconds = models.PositiveIntegerField(default=0)
@@ -255,11 +271,33 @@ class VideoAsset(PublishableModel):
                     self.youtube_video_id = parse_qs(parsed.query).get("v", [""])[0]
             if not self.youtube_video_id:
                 raise ValidationError("The YouTube URL does not contain a valid video ID.")
-        elif not self.source_file:
+        elif self.provider == self.Provider.S3 and not (self.source_file or self.aws_media_key):
             raise ValidationError("Upload a private video file for S3-hosted videos.")
+        elif self.provider == self.Provider.VIMEO and not self.vimeo_video_id:
+            raise ValidationError("Upload a video to the Vimeo course folder.")
 
     def __str__(self) -> str:
         return self.title
+
+
+class YouTubeLessonCopy(TimeStampedModel):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        COPYING = "copying", "Copying"
+        COMPLETE = "complete", "Private copy complete"
+        FAILED = "failed", "Needs attention"
+
+    video = models.OneToOneField(VideoAsset, related_name="youtube_copy", on_delete=models.CASCADE)
+    channel_id = models.CharField(max_length=24)
+    source_bucket = models.CharField(max_length=63)
+    source_key = models.CharField(max_length=255)
+    source_etag = models.CharField(max_length=128, blank=True)
+    source_size = models.PositiveBigIntegerField(null=True)
+    upload_session = models.URLField(max_length=2048, blank=True)
+    youtube_video_id = models.CharField(max_length=11, blank=True)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    lease_until = models.DateTimeField(null=True)
+    issue = models.CharField(max_length=240, blank=True)
 
 
 class Lesson(PublishableModel):
@@ -298,7 +336,7 @@ class ResourceAsset(PublishableModel):
 
     title = models.CharField(max_length=180)
     resource_type = models.CharField(max_length=20, choices=ResourceType.choices)
-    file = models.FileField(upload_to="resources/%Y/%m/")
+    file = models.FileField(upload_to="resources/%Y/%m/", storage=course_files)
     course = models.ForeignKey(Course, related_name="resources", on_delete=models.CASCADE)
     lesson = models.ForeignKey(Lesson, related_name="resources", on_delete=models.CASCADE, blank=True, null=True)
     description = models.TextField(blank=True)
@@ -398,7 +436,7 @@ class AnnouncementMedia(TimeStampedModel):
     announcement = models.ForeignKey(Announcement, related_name="media", on_delete=models.CASCADE)
     kind = models.CharField(max_length=8, choices=Kind.choices)
     title = models.CharField(max_length=180)
-    file = models.FileField(upload_to="marketing/announcements/%Y/%m/")
+    file = models.FileField(upload_to="marketing/announcements/%Y/%m/", storage=announcement_files)
     order = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
@@ -416,12 +454,12 @@ class AnnouncementMedia(TimeStampedModel):
             self.Kind.PDF: {".pdf"},
         }
         extension = Path(self.file.name).suffix.lower()
-        if extension not in extensions.get(self.Kind(self.kind), set()):
+        if extension not in extensions.get(self.kind, set()):
             raise ValidationError({"file": "File extension does not match the selected media type."})
         # Existing stored objects should not trigger a remote S3 HEAD during metadata edits.
         if not self.file._committed:
             if self.file.size > 50 * 1024 * 1024:
-                raise ValidationError({"file": "Maximum file size is 50 MB (Supabase bucket limit)."})
+                raise ValidationError({"file": "Maximum announcement file size is 50 MB."})
             # Validate signatures to reject renamed HTML or executable files.
             pos = self.file.tell()
             header = self.file.read(16)
@@ -452,6 +490,9 @@ class ContactEnquiry(TimeStampedModel):
     name = models.CharField(max_length=120)
     email = models.EmailField(unique=False)
     phone = models.CharField(max_length=30, blank=True)
+    country = models.CharField(max_length=2, blank=True, default="")
+    province = models.CharField(max_length=160, blank=True, default="")
+    city = models.CharField(max_length=160, blank=True, default="")
     subject = models.CharField(max_length=180)
     message = models.TextField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.NEW, db_index=True)
@@ -477,18 +518,61 @@ class StudentRecord(TimeStampedModel):
     last_name = models.CharField(max_length=80)
     mobile = models.CharField(max_length=30, blank=True)
     institution = models.CharField(max_length=160, blank=True)
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
     academic_level = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["last_name", "first_name"]
 
+    def clean(self):
+        super().clean()
+        if self.curriculum and not valid_scope(self.curriculum, self.academic_level):
+            raise ValidationError({"academic_level": "Select a level for this curriculum."})
+
     def __str__(self) -> str:
         return f"{self.first_name} {self.last_name} ({self.email})"
 
 
+class TutorTeachingScope(TimeStampedModel):
+    """A Library grant assigned by an administrator, not tutor-supplied profile data."""
+
+    tutor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="approved_teaching_scopes"
+    )
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES)
+    level = models.CharField(max_length=100)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("tutor", "curriculum", "level")
+        constraints = [
+            models.UniqueConstraint(fields=("tutor", "curriculum", "level"), name="unique_tutor_teaching_scope"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not valid_scope(self.curriculum, self.level):
+            raise ValidationError({"level": "Select a valid grade or level for this curriculum."})
+        if self.active and self.tutor_id and not (
+            self.tutor.is_active and self.tutor.groups.filter(name="Tutors").exists()
+        ):
+            raise ValidationError({"tutor": "Choose an active member of the Tutors group."})
+
+    def __str__(self):
+        return f"{self.tutor} • {self.get_curriculum_display()} • {self.level}"
+
+
+# Tutor-selected sessions may run for whole hours up to one day.
+LIVE_CLASS_MAX_HOURS = 24
+
+
 def live_class_hold_expiry():
     return timezone.now() + timedelta(minutes=30)
+
+
+def video_request_payment_expiry():
+    return timezone.now() + timedelta(hours=24)
 
 
 class TutorAvailabilitySlot(TimeStampedModel):
@@ -530,14 +614,38 @@ class TutorAvailabilitySlot(TimeStampedModel):
             )
         ]
 
+    @property
+    def duration_hours(self) -> int:
+        if not self.starts_at or not self.ends_at:
+            return 0
+        duration = self.ends_at - self.starts_at
+        if (
+            duration <= timedelta(0)
+            or duration > timedelta(hours=LIVE_CLASS_MAX_HOURS)
+            or duration % timedelta(hours=1) != timedelta(0)
+        ):
+            return 0
+        return duration // timedelta(hours=1)
+
     def clean(self):
         super().clean()
-        if self.ends_at <= self.starts_at:
-            raise ValidationError("The class end time must be after the start time.")
-        if self.ends_at - self.starts_at != timedelta(hours=1):
-            raise ValidationError("Live class slots must be exactly one hour.")
+        if not self.starts_at or not self.ends_at:
+            return
+        if not self.duration_hours:
+            raise ValidationError(f"Live class slots must last 1 to {LIVE_CLASS_MAX_HOURS} whole hours.")
         if self.is_active and not self.zoom_join_url:
             raise ValidationError("An active live-class slot must have a Zoom join URL.")
+        if self.is_active and self.tutor_id:
+            overlapping = TutorAvailabilitySlot.objects.filter(
+                tutor_id=self.tutor_id,
+                is_active=True,
+                starts_at__lt=self.ends_at,
+                ends_at__gt=self.starts_at,
+            )
+            if self.pk:
+                overlapping = overlapping.exclude(pk=self.pk)
+            if overlapping.exists():
+                raise ValidationError("This tutor has another active session that overlaps these hours.")
 
     @property
     def tutor_display_name(self) -> str:
@@ -549,12 +657,17 @@ class TutorAvailabilitySlot(TimeStampedModel):
 
 
 class LiveClassBooking(TimeStampedModel):
+    class PaymentProvider(models.TextChoices):
+        PAYFAST = "payfast", "PayFast"
+        PAYSTACK = "paystack", "Paystack"
+
     class Status(models.TextChoices):
         PENDING_PAYMENT = "pending_payment", "Pending payment"
         CONFIRMED = "confirmed", "Confirmed"
         EXPIRED = "expired", "Expired"
         CANCELLED = "cancelled", "Cancelled"
         COMPLETED = "completed", "Completed"
+        PAYMENT_REVIEW = "payment_review", "Paid booking requiring review"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     reference = models.CharField(max_length=100, unique=True)
@@ -574,21 +687,34 @@ class LiveClassBooking(TimeStampedModel):
         db_index=True,
     )
     hold_expires_at = models.DateTimeField(default=live_class_hold_expiry, db_index=True)
+    payment_provider = models.CharField(
+        max_length=12, choices=PaymentProvider.choices, default=PaymentProvider.PAYFAST, db_default="payfast"
+    )
+    paystack_checkout_url = models.URLField(max_length=500, blank=True, editable=False, db_default="")
+    paystack_mode = models.CharField(max_length=4, blank=True, editable=False, db_default="")
     provider_reference = models.CharField(max_length=160, blank=True)
     paid_at = models.DateTimeField(blank=True, null=True)
     gateway_verified_at = models.DateTimeField(blank=True, null=True)
     invoice_number = models.CharField(max_length=120, blank=True, null=True, unique=True)
     confirmation_sent_at = models.DateTimeField(blank=True, null=True)
+    tutor_confirmation_sent_at = models.DateTimeField(blank=True, null=True)
+    admin_confirmation_sent_at = models.DateTimeField(blank=True, null=True)
     reminder_sent_at = models.DateTimeField(blank=True, null=True)
 
     class Meta:
         ordering = ["-created_at"]
+        permissions = [("verify_liveclassbooking", "Can recheck live class booking payment")]
         constraints = [
             models.UniqueConstraint(
                 fields=("slot",),
                 condition=models.Q(status__in=("pending_payment", "confirmed")),
                 name="liveclass_active_slot_unique",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=("provider_reference",),
+                condition=models.Q(payment_provider="paystack") & ~models.Q(provider_reference=""),
+                name="liveclass_paystack_transaction_unique",
+            ),
         ]
         indexes = [
             models.Index(fields=("student", "status", "-created_at"), name="liveclass_student_status_idx"),
@@ -597,6 +723,134 @@ class LiveClassBooking(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.reference
+
+
+class VideoRequest(TimeStampedModel):
+    class RequestType(models.TextChoices):
+        CHAPTER_TOPIC = "chapter_topic", "Chapter or topic video"
+        PREVIOUS_ASSIGNMENT = "previous_assignment", "Previous assignment walkthrough"
+        PREVIOUS_EXAM = "previous_exam", "Previous exam walkthrough"
+        COMPLETE_CONTENT = "complete_content", "Complete subject content"
+
+    class Status(models.TextChoices):
+        PENDING_PAYMENT = "pending_payment", "Pending payment"
+        QUEUED = "queued", "Paid and queued"
+        TUTOR_ASSIGNED = "tutor_assigned", "Tutor assigned"
+        RECORDING = "recording", "Recording"
+        PROCESSING = "processing", "Processing"
+        REVIEW = "review", "Quality review"
+        READY = "ready", "Ready"
+        CANCELLED = "cancelled", "Cancelled"
+        PAYMENT_REVIEW = "payment_review", "Payment requiring review"
+
+    class VideoProvider(models.TextChoices):
+        YOUTUBE = "youtube", "YouTube unlisted"
+        DIRECT = "direct", "Private direct video"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    reference = models.CharField(max_length=100, unique=True)
+    idempotency_key = models.CharField(max_length=64, unique=True, editable=False)
+    student = models.ForeignKey(StudentRecord, related_name="video_requests", on_delete=models.PROTECT)
+    assigned_tutor = models.ForeignKey(
+        "auth.User",
+        related_name="assigned_video_requests",
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+    )
+    programme = models.CharField(max_length=20, choices=TutorAvailabilitySlot.Programme.choices)
+    subject = models.CharField(max_length=32, choices=TutorAvailabilitySlot.Subject.choices)
+    level = models.CharField(max_length=80)
+    topic = models.CharField(max_length=180)
+    request_type = models.CharField(max_length=24, choices=RequestType.choices)
+    instructions = models.TextField(blank=True)
+    explanation_style = models.CharField(max_length=120, blank=True)
+    preferred_duration_minutes = models.PositiveSmallIntegerField(default=60)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    currency = models.CharField(max_length=3, default="ZAR")
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING_PAYMENT,
+        db_index=True,
+    )
+    payment_expires_at = models.DateTimeField(default=video_request_payment_expiry, db_index=True)
+    provider_reference = models.CharField(max_length=160, blank=True)
+    paid_at = models.DateTimeField(blank=True, null=True)
+    gateway_verified_at = models.DateTimeField(blank=True, null=True)
+    queue_entered_at = models.DateTimeField(blank=True, null=True, db_index=True)
+    priority_paid_at = models.DateTimeField(blank=True, null=True, db_index=True)
+    ticket_number = models.CharField(max_length=120, blank=True, null=True, unique=True)
+    invoice_number = models.CharField(max_length=120, blank=True, null=True, unique=True)
+    video_provider = models.CharField(
+        max_length=12,
+        choices=VideoProvider.choices,
+        default=VideoProvider.YOUTUBE,
+    )
+    video_external_id = models.CharField(
+        max_length=160,
+        blank=True,
+        help_text="Store only the provider ID or private object key, never a public URL.",
+    )
+    video_ready_at = models.DateTimeField(blank=True, null=True)
+    confirmation_sent_at = models.DateTimeField(blank=True, null=True)
+    position_one_sent_at = models.DateTimeField(blank=True, null=True)
+    recording_sent_at = models.DateTimeField(blank=True, null=True)
+    ready_notification_sent_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=("student", "status", "-created_at"), name="video_req_student_idx"),
+            models.Index(fields=("status", "queue_entered_at"), name="video_req_queue_idx"),
+            models.Index(fields=("status", "payment_expires_at"), name="video_req_expiry_idx"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not 15 <= self.preferred_duration_minutes <= 180:
+            raise ValidationError("Preferred video duration must be between 15 and 180 minutes.")
+        fulfilment_statuses = {
+            self.Status.QUEUED,
+            self.Status.TUTOR_ASSIGNED,
+            self.Status.RECORDING,
+            self.Status.PROCESSING,
+            self.Status.REVIEW,
+            self.Status.READY,
+        }
+        if self.status in fulfilment_statuses and (self.gateway_verified_at is None or not self.ticket_number):
+            raise ValidationError("Only server-verified paid requests may enter fulfilment.")
+        if self.status == self.Status.READY and not self.video_external_id:
+            raise ValidationError("A ready video request must have a private video reference.")
+        if self.video_provider == self.VideoProvider.YOUTUBE and self.video_external_id:
+            parsed = urlparse(self.video_external_id)
+            if parsed.scheme or parsed.netloc:
+                raise ValidationError("Store the YouTube video ID, not a YouTube URL.")
+
+    @property
+    def tutor_display_name(self) -> str:
+        if self.assigned_tutor is None:
+            return "Tutor assignment pending"
+        return self.assigned_tutor.get_full_name().strip() or self.assigned_tutor.get_username()
+
+    def __str__(self) -> str:
+        return self.ticket_number or self.reference
+
+
+class VideoRequestDocument(TimeStampedModel):
+    request = models.ForeignKey(VideoRequest, related_name="documents", on_delete=models.CASCADE)
+    original_name = models.CharField(max_length=255)
+    storage_path = models.CharField(max_length=512, unique=True, editable=False)
+    content_type = models.CharField(max_length=100)
+    size_bytes = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64, editable=False)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        indexes = [models.Index(fields=("request", "created_at"), name="video_req_doc_idx")]
+
+    def __str__(self) -> str:
+        return self.original_name
 
 
 class Enrollment(TimeStampedModel):
@@ -718,3 +972,47 @@ class PaymentReconciliationRun(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.started_at:%Y-%m-%d %H:%M} — {self.status}"
+
+
+class WebVitalBucket(models.Model):
+    """Coarse daily counts only; never store visitors, URLs, IPs or raw events."""
+
+    day = models.DateField()
+    release = models.CharField(max_length=12, default="unknown")
+    metric = models.CharField(max_length=3)
+    route = models.CharField(max_length=24)
+    device = models.CharField(max_length=8)
+    network = models.CharField(max_length=8)
+    bucket = models.PositiveSmallIntegerField()
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["day", "release", "metric", "route", "device", "network", "bucket"],
+                name="rum_daily_bucket_unique",
+            )
+        ]
+        indexes = [models.Index(fields=["-day", "metric"], name="rum_day_metric_idx")]
+        verbose_name = "Anonymous daily Web Vital bucket"
+        verbose_name_plural = "Anonymous daily Web Vital buckets"
+
+    def __str__(self) -> str:
+        return f"{self.day} {self.release} {self.metric} {self.route} {self.device}/{self.network}: {self.count}"
+
+
+# Django discovers the recruitment models through this application module.
+from .library_models import LibraryResource  # noqa: E402,F401
+from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
+from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
+
+from .math_tutor_assets import MathTutorAsset, MathTutorGeneration  # noqa: E402
+
+from .math_activity_models import MathTutorActivity  # noqa: E402
+from .math_guardian_models import MathTutorGuardianAuthorization  # noqa: E402,F401
+from .math_activity_review import MathActivityReview  # noqa: E402,F401
+from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
+
+from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
+
+from .math_correction_notification_models import MathCorrectionReadyNotice  # noqa: E402,F401

@@ -1,8 +1,13 @@
+import { studentCurriculum, type StudentCurriculum } from "@/lib/student-curriculum";
+import { fetchPrivateUpstream } from "@/lib/private-upstream";
+import { cache } from "react";
 import { env } from "cloudflare:workers";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { requireVerifiedStudent } from "@/lib/auth";
+import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
+import { getVerifiedStudentAccessToken, requireVerifiedStudent } from "@/lib/auth";
+import { visualTestCourses, visualTestOrders } from "@/lib/student-workflow-e2e-fixtures";
 
 declare const __E2E_SYNTHETIC_STUDENT__: boolean;
+declare const __E2E_SYNTHETIC_WORKFLOWS__: boolean;
 
 export type ResumeState = {
   course_slug: string;
@@ -19,8 +24,34 @@ export type ResumeState = {
 };
 
 export type StudentCourse = {
-  course: { slug: string; title: string };
+  course: { slug: string; title: string; first_lesson_slug?: string };
   resume: ResumeState;
+};
+
+export type StudentOrder = {
+  kind: "course" | "live_class" | "video_request";
+  reference: string;
+  title: string;
+  detail: string;
+  amount: string;
+  currency: string;
+  status: string;
+  status_label: string;
+  created_at: string;
+  paid_at: string | null;
+  invoice_number: string | null;
+  invoice_ready: boolean;
+  href: string;
+};
+
+export type StudentNotification = {
+  id: string;
+  category: "payment" | "live_class" | "video_request";
+  title: string;
+  message: string;
+  delivery_status: string;
+  occurred_at: string;
+  href: string;
 };
 
 export type CheckoutSession = {
@@ -31,10 +62,14 @@ export type CheckoutSession = {
   course: { slug: string; title: string };
 };
 
+export type LiveClassPaymentProvider = "payfast" | "paystack";
+
 export type LiveClassCheckoutSession = {
   booking_reference: string;
   status: string;
   gateway_url: string;
+  payment_provider?: LiveClassPaymentProvider;
+  test_mode?: boolean;
   fields: Record<string, string>;
   booking: {
     programme: string;
@@ -42,8 +77,10 @@ export type LiveClassCheckoutSession = {
     level: string;
     topic: string;
     tutor: string;
+    student_name: string;
     starts_at: string;
     ends_at: string;
+    duration_minutes: number;
     amount: string;
     currency: string;
   };
@@ -59,10 +96,58 @@ export type LiveClassBookingStatus = {
   tutor: string;
   starts_at: string;
   ends_at: string;
+  duration_minutes: number;
   amount: string;
   currency: string;
   invoice_number: string | null;
+  invoice_ready: boolean;
   zoom_join_url: string;
+};
+
+export type VideoRequestCheckoutSession = {
+  request_reference: string;
+  status: string;
+  gateway_url: string;
+  fields: Record<string, string>;
+  request: {
+    request_type: string;
+    programme: string;
+    subject: string;
+    level: string;
+    topic: string;
+    preferred_duration_minutes: number;
+    amount: string;
+    currency: string;
+  };
+};
+
+export type StudentVideoRequest = {
+  request_reference: string;
+  ticket_number: string | null;
+  status: string;
+  status_label: string;
+  request_type: string;
+  request_type_label: string;
+  programme: string;
+  subject: string;
+  level: string;
+  topic: string;
+  preferred_duration_minutes: number;
+  amount: string;
+  currency: string;
+  tutor: string;
+  requests_ahead: number | null;
+  queue_position: number | null;
+  estimated_ready_from: string | null;
+  estimated_ready_to: string | null;
+  invoice_number: string | null;
+  invoice_ready: boolean;
+  document_count: number;
+  video: null | {
+    provider: "youtube" | "direct";
+    youtube_video_id: string;
+    direct_download_url: string;
+  };
 };
 
 export type ProtectedLesson = {
@@ -79,6 +164,7 @@ export type ProtectedLesson = {
     video: null | {
       provider: string;
       youtube_video_id: string;
+      playback_url?: string;
       duration_seconds: number;
     };
   };
@@ -89,17 +175,18 @@ function cmsBaseUrl(): string {
   const workerBindings = env as unknown as { CMS_API_URL?: string };
   const base = (workerBindings.CMS_API_URL || process.env.CMS_API_URL)?.replace(/\/$/, "");
   if (!base) throw new Error("The protected student API is not configured.");
-  return base;
+  return normalizeCmsApiBaseUrl(base);
 }
 
-async function accessToken(): Promise<string> {
+// React's request-local cache deduplicates token verification for the
+// courses, orders and video-request reads. It does not cache HTTP responses
+// or share credentials between users or requests.
+const accessToken = cache(async function accessToken(): Promise<string> {
   await requireVerifiedStudent();
-  const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
-  if (error || !token) throw new Error("Your student session has expired. Please log in again.");
+  const token = await getVerifiedStudentAccessToken();
+  if (!token) throw new Error("Your student session has expired. Please log in again.");
   return token;
-}
+});
 
 async function studentFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await accessToken();
@@ -121,6 +208,22 @@ async function studentFetch<T>(path: string, init: RequestInit = {}): Promise<T>
   return response.json() as Promise<T>;
 }
 
+export const getStudentCurriculum = cache(async (): Promise<StudentCurriculum | null> => {
+  const payload = await studentFetch<{ curriculum?: unknown; academic_level?: unknown }>("/student/curriculum/", { redirect: "manual" });
+  if (payload.curriculum === "" && payload.academic_level === "") return null;
+  const scope = studentCurriculum(payload.curriculum, payload.academic_level);
+  if (!scope) throw new Error("The saved learning profile could not be verified.");
+  return scope;
+});
+
+export async function saveStudentCurriculum(scope: StudentCurriculum): Promise<void> {
+  await studentFetch("/student/curriculum/", {
+    method: "POST",
+    redirect: "manual",
+    body: JSON.stringify(scope),
+  });
+}
+
 async function checkoutKey(courseSlug: string): Promise<string> {
   const student = await requireVerifiedStudent();
   const bytes = new TextEncoder().encode(`${student.id}:${courseSlug}`);
@@ -138,10 +241,10 @@ export async function createStudentCheckout(courseSlug: string): Promise<Checkou
   });
 }
 
-async function liveClassCheckoutKey(slotId: string, topic: string): Promise<string> {
+async function liveClassCheckoutKey(slotId: string, topic: string, attempt: string): Promise<string> {
   const student = await requireVerifiedStudent();
   const normalizedTopic = topic.trim().replace(/\s+/g, " ").toLowerCase();
-  const bytes = new TextEncoder().encode(`${student.id}:${slotId}:${normalizedTopic}`);
+  const bytes = new TextEncoder().encode(`${student.id}:${slotId}:${normalizedTopic}:${attempt}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hex = Array.from(new Uint8Array(digest))
     .slice(0, 20)
@@ -150,16 +253,29 @@ async function liveClassCheckoutKey(slotId: string, topic: string): Promise<stri
   return `liveclass-${hex}`;
 }
 
+export async function supportsPaystackLiveClassCheckout(): Promise<boolean> {
+  try {
+    const options = await studentFetch<{ paystack_enabled?: boolean }>("/student/live-classes/checkout/");
+    return options.paystack_enabled === true;
+  } catch {
+    // Older AWS backend revisions and a disabled provider retain PayFast checkout.
+    return false;
+  }
+}
+
 export async function createStudentLiveClassCheckout(
   slotId: string,
   topic: string,
+  attempt: string,
+  paymentProvider: LiveClassPaymentProvider = "payfast",
 ): Promise<LiveClassCheckoutSession> {
   return studentFetch<LiveClassCheckoutSession>("/student/live-classes/checkout/", {
     method: "POST",
     body: JSON.stringify({
       slot_id: slotId,
       topic: topic.trim(),
-      idempotency_key: await liveClassCheckoutKey(slotId, topic),
+      payment_provider: paymentProvider,
+      idempotency_key: await liveClassCheckoutKey(slotId, topic, attempt),
     }),
   });
 }
@@ -172,9 +288,99 @@ export async function getStudentLiveClassBooking(
   );
 }
 
-export async function getStudentCourses(): Promise<StudentCourse[]> {
+export async function createStudentVideoRequestCheckout(
+  formData: FormData,
+): Promise<VideoRequestCheckoutSession> {
+  const token = await accessToken();
+  const response = await fetch(`${cmsBaseUrl()}/student/video-requests/checkout/`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: formData,
+    cache: "no-store",
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Video request failed (${response.status}): ${body.slice(0, 240)}`);
+  }
+  return response.json() as Promise<VideoRequestCheckoutSession>;
+}
+
+export async function getStudentVideoRequests(): Promise<StudentVideoRequest[]> {
   if (__E2E_SYNTHETIC_STUDENT__) return [];
+  return studentFetch<StudentVideoRequest[]>("/student/video-requests/");
+}
+
+export async function getStudentVideoRequest(reference: string): Promise<StudentVideoRequest> {
+  return studentFetch<StudentVideoRequest>(
+    `/student/video-requests/${encodeURIComponent(reference)}/`,
+  );
+}
+
+export async function downloadStudentVideoRequestInvoice(reference: string): Promise<Response> {
+  const token = await accessToken();
+  return fetch(
+    `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/invoice/`,
+    {
+      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8_000),
+    },
+  );
+}
+
+export async function streamStudentRequestedVideo(reference: string): Promise<Response> {
+  const token = await accessToken();
+  return fetch(
+    `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
+    {
+      headers: { Accept: "video/mp4", Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(30_000),
+    },
+  );
+}
+
+export async function downloadStudentLiveClassInvoice(reference: string): Promise<Response> {
+  const token = await accessToken();
+  return fetch(
+    `${cmsBaseUrl()}/student/live-classes/bookings/${encodeURIComponent(reference)}/invoice/`,
+    {
+      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8_000),
+    },
+  );
+}
+
+export async function downloadStudentCourseInvoice(reference: string): Promise<Response> {
+  const token = await accessToken();
+  return fetch(
+    `${cmsBaseUrl()}/student/orders/${encodeURIComponent(reference)}/invoice/`,
+    {
+      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8_000),
+    },
+  );
+}
+
+export async function getStudentCourses(): Promise<StudentCourse[]> {
+  if (__E2E_SYNTHETIC_STUDENT__) return __E2E_SYNTHETIC_WORKFLOWS__ ? visualTestCourses : [];
   return studentFetch<StudentCourse[]>("/student/courses/");
+}
+
+export async function getStudentOrders(): Promise<StudentOrder[]> {
+  if (__E2E_SYNTHETIC_STUDENT__) return __E2E_SYNTHETIC_WORKFLOWS__ ? visualTestOrders : [];
+  return studentFetch<StudentOrder[]>("/student/orders/");
+}
+
+export async function getStudentNotifications(): Promise<StudentNotification[]> {
+  if (__E2E_SYNTHETIC_STUDENT__) return [];
+  return studentFetch<StudentNotification[]>("/student/notifications/");
 }
 
 export async function getProtectedLesson(courseSlug: string, lessonSlug: string): Promise<ProtectedLesson> {
@@ -197,5 +403,65 @@ export async function saveStudentProgress(input: {
       position_seconds: input.positionSeconds,
       ...(typeof input.progressPercent === "number" ? { progress_percent: input.progressPercent } : {}),
     }),
+  });
+}
+
+export function getStudentHomework(reference: string): Promise<{assigned: boolean; submitted: boolean; filename: string}> {
+  return studentFetch(`/student/live-classes/bookings/${encodeURIComponent(reference)}/homework/`);
+}
+
+export async function requestStudentMathTutor(action: "access" | "solve" | "narration" | "generation", body?: Blob, contentType?: string) {
+  if (__E2E_SYNTHETIC_STUDENT__ && action === "access") {
+    return Response.json({ eligible: true, activities: true, narration: true, videos_limit: 5, videos_remaining: 5, videos_reset_at: "2100-01-01T00:00:00+02:00" });
+  }
+  const token = await accessToken();
+  const endpoint = action === "narration" || action === "generation" ? `/student/math-tutor/${action}/` : "/student/math-tutor/";
+  return fetchPrivateUpstream(`${cmsBaseUrl()}${endpoint}`, {
+    method: action === "access" ? "GET" : "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: action === "narration" ? "audio/wav, audio/mpeg, application/json" : "application/json",
+      ...(contentType ? { "Content-Type": contentType } : {}),
+    },
+    body,
+    cache: "no-store",
+    signal: AbortSignal.timeout(action === "access" ? 4_000 : 52_000),
+  });
+}
+
+export async function requestStudentMathVault(path: string, method: "GET" | "POST" | "PUT", options: { body?: Blob; contentType?: string; range?: string; signal?: AbortSignal; token?: string } = {}) {
+  const token = options.token ?? await accessToken();
+  return fetchPrivateUpstream(`${cmsBaseUrl()}/student/math-tutor/vault/${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options.contentType ? { "Content-Type": options.contentType } : {}),
+      ...(options.range ? { Range: options.range } : {}),
+    },
+    body: options.body,
+    cache: "no-store",
+    // Do not cut off a legitimate long-lived video stream after a wall-clock timeout.
+    signal: method === "GET" && path.endsWith("/watch/") ? options.signal : AbortSignal.timeout(39_000),
+  });
+}
+
+export async function requestStudentMathActivity(path: string, method: "GET" | "POST", body: Blob | undefined, token: string) {
+  return fetchPrivateUpstream(cmsBaseUrl() + "/student/math-tutor/activities/" + (path ? path + "/" : ""), {
+    method, headers: { Authorization: "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body, cache: "no-store", signal: AbortSignal.timeout(90_000),
+  });
+}
+
+export async function requestStudentMathTopic(path: string, method: "GET" | "POST", body: Blob | undefined, token: string) {
+  return fetchPrivateUpstream(cmsBaseUrl() + "/student/math-tutor/topics/" + (path ? path + "/" : ""), {
+    method, headers: { Authorization: "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body, cache: "no-store", signal: AbortSignal.timeout(90_000),
+  });
+}
+
+export async function requestExamPreparations(query: string, token: string) {
+  return fetchPrivateUpstream(cmsBaseUrl() + "/student/exam-preparations/?" + query, {
+    method: "GET", headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+    cache: "no-store", signal: AbortSignal.timeout(45_000),
   });
 }

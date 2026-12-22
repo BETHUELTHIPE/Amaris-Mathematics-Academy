@@ -1,4 +1,5 @@
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -6,11 +7,13 @@ import dj_database_url
 from dotenv import load_dotenv
 
 from .celery_history_config import configure_celery_history
+from amaris_cms.database_policy import assert_supabase_database
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-# ECS injects runtime configuration through environment variables and task secrets.
+# ECS injects runtime settings as environment variables and task secrets.
+# These optional files are for local development.
 load_dotenv(BASE_DIR / ".env", override=False)
 load_dotenv(BASE_DIR.parent / ".env", override=False)
 
@@ -22,6 +25,12 @@ def env_bool(name: str, default: bool = False) -> bool:
 def env_list(name: str, default: str = "") -> list[str]:
     return [value.strip() for value in os.getenv(name, default).split(",") if value.strip()]
 
+
+# Enable after the six-file frontend is live and backend/staging acceptance passes.
+TUTOR_REQUIRE_SIX_DOCUMENTS = env_bool("TUTOR_REQUIRE_SIX_DOCUMENTS", False)
+# Explicit, environment-specific recruitment mailbox and protected Django Admin origin.
+TUTOR_APPLICATION_ADMIN_EMAILS = env_list("TUTOR_APPLICATION_ADMIN_EMAILS")
+TUTOR_APPLICATION_ADMIN_BASE_URL = os.getenv("TUTOR_APPLICATION_ADMIN_BASE_URL", "").rstrip("/")
 
 DEBUG = env_bool("DJANGO_DEBUG", True)
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
@@ -63,6 +72,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django_prometheus.middleware.PrometheusAfterMiddleware",
+    "amaris_cms.middleware.PublicApiConditionalGetMiddleware",
 ]
 
 ROOT_URLCONF = "amaris_cms.urls"
@@ -83,6 +93,9 @@ TEMPLATES = [
 WSGI_APPLICATION = "amaris_cms.wsgi.application"
 ASGI_APPLICATION = "amaris_cms.asgi.application"
 
+if not DEBUG and not os.getenv("DATABASE_URL"):
+    raise RuntimeError("DATABASE_URL must be set to the production Supabase Postgres connection string.")
+
 DATABASES = {
     "default": dj_database_url.config(
         default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
@@ -91,7 +104,15 @@ DATABASES = {
         ssl_require=env_bool("DATABASE_SSL_REQUIRED", False),
     )
 }
+
+SUPABASE_DATABASE_REQUIRED = env_bool("SUPABASE_DATABASE_REQUIRED", not DEBUG)
+SUPABASE_PROJECT_REF = os.getenv("SUPABASE_PROJECT_REF", "").strip()
+if SUPABASE_DATABASE_REQUIRED:
+    assert_supabase_database(DATABASES["default"], SUPABASE_PROJECT_REF)
 if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
+    database_schema = os.getenv("DATABASE_SCHEMA", "").strip()
+    if database_schema and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", database_schema):
+        raise RuntimeError("DATABASE_SCHEMA must be a simple Postgres schema identifier.")
     DATABASES["default"].setdefault("OPTIONS", {}).update(
         {
             "connect_timeout": int(os.getenv("DATABASE_CONNECT_TIMEOUT", "5")),
@@ -102,6 +123,7 @@ if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
                         "-c idle_in_transaction_session_timeout="
                         f"{int(os.getenv('DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS', '30000'))}"
                     ),
+                    *([f"-c search_path={database_schema}"] if database_schema else []),
                 ]
             ),
         }
@@ -135,6 +157,9 @@ CACHES = {
 }
 PUBLIC_CONTENT_CACHE_SECONDS = int(os.getenv("PUBLIC_CONTENT_CACHE_SECONDS", "300"))
 SITE_BOOTSTRAP_CACHE_SECONDS = int(os.getenv("SITE_BOOTSTRAP_CACHE_SECONDS", "60"))
+# Private shared frontend-to-backend secret; absence disables all Web Vitals writes.
+RUM_INGEST_TOKEN = os.getenv("RUM_INGEST_TOKEN", "")
+RUM_PERSIST_ENABLED = env_bool("RUM_PERSIST_ENABLED", False)
 PUBLIC_SITE_URL = os.getenv("PUBLIC_SITE_URL", "http://localhost:3000").rstrip("/")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
@@ -158,6 +183,7 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
+
 LANGUAGE_CODE = "en-za"
 TIME_ZONE = "Africa/Johannesburg"
 USE_I18N = True
@@ -168,61 +194,174 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
-CMS_STORAGE_BUCKET_NAME = os.getenv("CMS_STORAGE_BUCKET_NAME") or os.getenv("AWS_STORAGE_BUCKET_NAME", "")
-STUDENT_STORAGE_BUCKET_NAME = os.getenv("STUDENT_STORAGE_BUCKET_NAME", "")
-AWS_S3_ENDPOINT_URL = os.getenv("AWS_S3_ENDPOINT_URL", "")
-AWS_S3_REGION_NAME = os.getenv("AWS_S3_REGION_NAME", "us-east-1")
-AWS_S3_ADDRESSING_STYLE = os.getenv(
-    "AWS_S3_ADDRESSING_STYLE",
-    "path" if AWS_S3_ENDPOINT_URL else "",
+SUPABASE_S3_ENDPOINT_URL = (
+    os.getenv("SUPABASE_S3_ENDPOINT_URL")
+    or os.getenv("SUPABASE_STORAGE_S3_ENDPOINT")
+    or os.getenv("AWS_S3_ENDPOINT_URL")
+    or ""
+).strip()
+SUPABASE_S3_ACCESS_KEY_ID = (
+    os.getenv("SUPABASE_S3_ACCESS_KEY_ID")
+    or os.getenv("SUPABASE_STORAGE_S3_ACCESS_KEY_ID")
+    or (os.getenv("AWS_ACCESS_KEY_ID") if SUPABASE_S3_ENDPOINT_URL else "")
+    or ""
+).strip()
+SUPABASE_S3_SECRET_ACCESS_KEY = (
+    os.getenv("SUPABASE_S3_SECRET_ACCESS_KEY")
+    or os.getenv("SUPABASE_STORAGE_S3_SECRET_ACCESS_KEY")
+    or (os.getenv("AWS_SECRET_ACCESS_KEY") if SUPABASE_S3_ENDPOINT_URL else "")
+    or ""
+).strip()
+SUPABASE_S3_ADMIN_BUCKET = (
+    os.getenv("SUPABASE_S3_ADMIN_BUCKET")
+    or os.getenv("SUPABASE_STORAGE_BUCKET_NAME")
+    or os.getenv("CMS_STORAGE_BUCKET_NAME")
+    or ""
+).strip()
+SUPABASE_S3_STUDENT_BUCKET = (
+    os.getenv("SUPABASE_S3_STUDENT_BUCKET")
+    or os.getenv("SUPABASE_STUDENT_DOCUMENTS_BUCKET_NAME")
+    or os.getenv("STUDENT_STORAGE_BUCKET_NAME")
+    or ""
+).strip()
+_supabase_s3_values = (
+    SUPABASE_S3_ENDPOINT_URL,
+    SUPABASE_S3_ACCESS_KEY_ID,
+    SUPABASE_S3_SECRET_ACCESS_KEY,
+    SUPABASE_S3_ADMIN_BUCKET,
+    SUPABASE_S3_STUDENT_BUCKET,
 )
-
-if CMS_STORAGE_BUCKET_NAME and STUDENT_STORAGE_BUCKET_NAME:
-    s3_common_options = {
-        "region_name": AWS_S3_REGION_NAME,
+if env_bool("SUPABASE_S3_REQUIRED", False) or any(_supabase_s3_values):
+    if not all(_supabase_s3_values) or not SUPABASE_S3_ENDPOINT_URL.startswith("https://"):
+        raise RuntimeError("Both private Supabase S3 buckets, HTTPS endpoint, and server-side S3 keys are required.")
+    _s3_options = {
+        "endpoint_url": SUPABASE_S3_ENDPOINT_URL,
+        "region_name": os.getenv("SUPABASE_S3_REGION", "us-east-1"),
+        "access_key": SUPABASE_S3_ACCESS_KEY_ID,
+        "secret_key": SUPABASE_S3_SECRET_ACCESS_KEY,
+        "addressing_style": "path",
+        "signature_version": "s3v4",
         "default_acl": None,
         "querystring_auth": True,
-        "file_overwrite": False,
-        "signature_version": "s3v4",
+        "querystring_expire": 300,
     }
-    if AWS_S3_ENDPOINT_URL:
-        s3_common_options["endpoint_url"] = AWS_S3_ENDPOINT_URL
-    if AWS_S3_ADDRESSING_STYLE:
-        s3_common_options["addressing_style"] = AWS_S3_ADDRESSING_STYLE
-
     STORAGES = {
-        # Django Admin/CMS uploads: branding, pages, course media, resources, testimonials.
         "default": {
-            "BACKEND": "storages.backends.s3.S3Storage",
+            "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
             "OPTIONS": {
-                **s3_common_options,
-                "bucket_name": CMS_STORAGE_BUCKET_NAME,
+                **_s3_options,
+                "bucket_name": SUPABASE_S3_ADMIN_BUCKET,
+                "file_overwrite": False,
+                "location": "cms" if env_bool("SUPABASE_STORAGE_ENABLED", False) else "",
             },
         },
-        # Student-owned/generated documents must opt in to this named storage.
-        "student_data": {
-            "BACKEND": "storages.backends.s3.S3Storage",
-            "OPTIONS": {
-                **s3_common_options,
-                "bucket_name": STUDENT_STORAGE_BUCKET_NAME,
-            },
+        "student_private": {
+            "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
+            "OPTIONS": {**_s3_options, "bucket_name": SUPABASE_S3_STUDENT_BUCKET, "file_overwrite": True},
         },
         "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
     }
 else:
     STORAGES = {
         "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
-        "student_data": {
+        "student_private": {
             "BACKEND": "django.core.files.storage.FileSystemStorage",
-            "OPTIONS": {
-                "location": BASE_DIR / "media" / "student-data",
-                "base_url": f"{MEDIA_URL}student-data/",
-            },
+            "OPTIONS": {"location": MEDIA_ROOT / "student-private", "allow_overwrite": True},
         },
         "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
     }
 
+# Recruitment files use the private CMS bucket with a separate local fallback outside public media.
+STORAGES["tutor_qualifications"] = (
+    STORAGES["default"]
+    if _supabase_s3_values[0]
+    else {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "OPTIONS": {"location": BASE_DIR / "private-tutor-qualifications"},
+    }
+)
+
+ANNOUNCEMENT_AWS_STORAGE_ENABLED = env_bool("AMARIS_ANNOUNCEMENT_AWS_STORAGE_ENABLED", False)
+ACADEMY_MEDIA_BUCKET = os.getenv("ACADEMY_MEDIA_BUCKET", "").strip()
+ACADEMY_MEDIA_REGION = os.getenv("ACADEMY_MEDIA_REGION", "eu-north-1")
+ACADEMY_VIMEO_TOKEN = os.getenv("ACADEMY_VIMEO_TOKEN", "").strip()
+ACADEMY_VIMEO_EMBED_DOMAINS = tuple(
+    domain.strip().lower() for domain in os.getenv("ACADEMY_VIMEO_EMBED_DOMAINS", "").split(",") if domain.strip()
+)
+ACADEMY_YOUTUBE_CHANNEL_ID = os.getenv("ACADEMY_YOUTUBE_CHANNEL_ID", "").strip()
+ACADEMY_YOUTUBE_CLIENT_ID = os.getenv("ACADEMY_YOUTUBE_CLIENT_ID", "").strip()
+ACADEMY_YOUTUBE_CLIENT_SECRET = os.getenv("ACADEMY_YOUTUBE_CLIENT_SECRET", "").strip()
+ACADEMY_YOUTUBE_REFRESH_TOKEN = os.getenv("ACADEMY_YOUTUBE_REFRESH_TOKEN", "").strip()
+if ACADEMY_MEDIA_BUCKET:
+    STORAGES["academy_media"] = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": ACADEMY_MEDIA_BUCKET,
+            "region_name": ACADEMY_MEDIA_REGION,
+            "endpoint_url": f"https://s3.{ACADEMY_MEDIA_REGION}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            "querystring_expire": 600,
+            "file_overwrite": False,
+        },
+    }
+
+# Homework is an independent private AWS bucket. Never reuse Supabase endpoint
+# or credentials for the AWS primary. The ECS task role supplies AWS credentials.
+HOMEWORK_S3_BUCKET = os.getenv("AMARIS_HOMEWORK_S3_BUCKET", "").strip()
+HOMEWORK_S3_REGION = os.getenv("AMARIS_HOMEWORK_S3_REGION", "eu-north-1").strip()
+STORAGES["homework_primary"] = {
+    "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+    "OPTIONS": {
+        "bucket_name": HOMEWORK_S3_BUCKET,
+        "region_name": HOMEWORK_S3_REGION,
+        "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
+        "addressing_style": "virtual",
+        "signature_version": "s3v4",
+        "default_acl": None,
+        "querystring_auth": True,
+        "querystring_expire": 300,
+        "file_overwrite": True,
+        "object_parameters": {"ServerSideEncryption": "AES256"},
+    },
+} if HOMEWORK_S3_BUCKET else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+
+# A local secondary is permissible only in isolated tests/development;
+# production replication fails closed when Supabase S3 is not configured.
+STORAGES["homework_secondary"] = (
+    STORAGES["student_private"] if all(_supabase_s3_values)
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
+
+# Personnel documents use dedicated private tutor stores. Missing cloud
+# configuration is a durable delivery failure, never a public/local fallback.
+TUTOR_PERSONNEL_ADMIN_EMAIL = os.getenv("TUTOR_PERSONNEL_ADMIN_EMAIL", "").strip()
+_tutor_primary = os.getenv("AMARIS_TUTOR_PERSONNEL_S3_BUCKET", "").strip()
+_tutor_secondary = os.getenv("SUPABASE_S3_TUTOR_BUCKET", "").strip()
+STORAGES["tutor_personnel_primary"] = {
+    "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+    "OPTIONS": {
+        "bucket_name": _tutor_primary,
+        "region_name": HOMEWORK_S3_REGION,
+        "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
+        "signature_version": "s3v4",
+        "default_acl": None,
+        "querystring_auth": True,
+        "file_overwrite": False,
+        "object_parameters": {"ServerSideEncryption": "AES256"},
+    },
+} if _tutor_primary else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+STORAGES["tutor_personnel_secondary"] = {
+    "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
+    "OPTIONS": {**_s3_options, "bucket_name": _tutor_secondary, "file_overwrite": False},
+} if _tutor_secondary and all(_supabase_s3_values) else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+STORAGES["student_data"] = STORAGES["student_private"]
+STORAGES["student_documents"] = STORAGES["student_private"]
 
 REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
@@ -238,7 +377,13 @@ REST_FRAMEWORK = {
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ],
-    "DEFAULT_THROTTLE_RATES": {"anon": "120/hour", "user": "1000/hour", "enquiries": "5/hour", "assistant": "30/hour"},
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "120/hour",
+        "user": "1000/hour",
+        "enquiries": "5/hour",
+        "assistant": "30/hour",
+        "video_requests": "20/hour",
+    },
 }
 
 SPECTACULAR_SETTINGS = {
@@ -309,17 +454,57 @@ EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD") or os.getenv("GMAIL_APP_P
 EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
 EMAIL_USE_SSL = env_bool("EMAIL_USE_SSL", False)
 EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT_SECONDS", "10"))
+TUTOR_BANK_FERNET_KEY = os.getenv("TUTOR_BANK_FERNET_KEY", "")
+TUTOR_MANUAL_EFT_RECORDING_ENABLED = env_bool("TUTOR_MANUAL_EFT_RECORDING_ENABLED", False)
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "Amaris Mathematics Academy <no-reply@example.invalid>")
 SERVER_EMAIL = os.getenv("SERVER_EMAIL", DEFAULT_FROM_EMAIL)
 
 AI_ENQUIRY_AUTOREPLY_ENABLED = env_bool("AI_ENQUIRY_AUTOREPLY_ENABLED", True)
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY") or os.getenv("OPENAI_KEY") or os.getenv("OPENAI_APIKEY", "")
-OPENAI_ENQUIRY_MODEL = os.getenv("OPENAI_ENQUIRY_MODEL", "gpt-5.6-luna")
+# The website assistant needs a documented OpenAI API model, not a ChatGPT-only alias.
+# Map legacy configured aliases to a supported model without exposing API credentials.
+OPENAI_ENQUIRY_MODEL = os.getenv("OPENAI_ENQUIRY_MODEL", "gpt-4.1-mini").strip()
 OPENAI_ENQUIRY_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ENQUIRY_TIMEOUT_SECONDS", "10"))
-OPENAI_ASSISTANT_MODEL = os.getenv("OPENAI_ASSISTANT_MODEL", OPENAI_ENQUIRY_MODEL)
+if OPENAI_ENQUIRY_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
+    OPENAI_ENQUIRY_MODEL = "gpt-4.1-mini"
+OPENAI_ASSISTANT_MODEL = os.getenv("OPENAI_ASSISTANT_MODEL", OPENAI_ENQUIRY_MODEL).strip()
+if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
+    OPENAI_ASSISTANT_MODEL = "gpt-4.1-mini"
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
 CELERY_BEAT_SCHEDULE = {
+    **({"send-classroom-watch-notices": {"task": "content.tasks.deliver_math_lesson_notices",
+                                            "schedule": 300.0, "options": {"queue": "notifications"}}}
+       if os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true" else {}),
+    "deliver-tutor-personnel-forms": {
+        "task": "content.tasks.deliver_tutor_personnel_forms",
+        "schedule": 60.0,
+        "options": {"queue": "notifications"},
+    },
+    "replicate-private-homework": {
+        "task": "content.tasks.replicate_private_homework",
+        "schedule": 300.0,
+        "options": {"queue": "notifications"},
+    },
+    "reconcile-tutor-earnings": {
+        "task": "content.tutor_finance_tasks.reconcile_tutor_earnings",
+        "schedule": 600.0,
+    },
+    "email-tutor-payout-receipts": {
+        "task": "content.tutor_finance_tasks.email_tutor_payout_receipt",
+        "schedule": 60.0,
+        "options": {"queue": "notifications"},
+    },
+    "deliver-tutor-application-admin-notices": {
+        "task": "content.tasks.deliver_tutor_application_admin_notices",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
+    "deliver-tutor-application-acknowledgements": {
+        "task": "content.tasks.deliver_tutor_application_acknowledgements",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
     "publish-scheduled-content": {
         "task": "content.tasks.publish_scheduled_content",
         "schedule": 60.0,
@@ -327,6 +512,11 @@ CELERY_BEAT_SCHEDULE = {
     "reconcile-verified-payments": {
         "task": "content.tasks.reconcile_payments",
         "schedule": 300.0,
+    },
+    "archive-issued-invoices": {
+        "task": "content.tasks.archive_missing_invoice_pdfs",
+        "schedule": 120.0,
+        "options": {"queue": "notifications"},
     },
     "deliver-transactional-email": {
         "task": "content.tasks.deliver_transactional_email",
@@ -347,7 +537,33 @@ CELERY_BEAT_SCHEDULE = {
         "task": "content.tasks.expire_live_class_holds",
         "schedule": 300.0,
     },
+    "deliver-video-request-notifications": {
+        "task": "content.tasks.deliver_video_request_notifications",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
+    "expire-unpaid-video-requests": {
+        "task": "content.tasks.expire_unpaid_video_requests",
+        "schedule": 300.0,
+    },
 }
+
+
+# A lightweight, two-container external deployment intentionally processes only
+# notifications. Do not let its singleton Beat publish critical/default jobs:
+# those queues require separate existing infrastructure and would build up.
+def _is_notifications_schedule_entry(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    options = entry.get("options")
+    return isinstance(options, dict) and options.get("queue") == "notifications"
+
+
+if env_bool("CELERY_NOTIFICATIONS_ONLY_BEAT", False):
+    CELERY_BEAT_SCHEDULE = {
+        name: entry for name, entry in CELERY_BEAT_SCHEDULE.items() if _is_notifications_schedule_entry(entry)
+    }
+
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_SSL_REDIRECT = not DEBUG
@@ -397,7 +613,12 @@ JAZZMIN_SETTINGS = {
         "content.contactenquiry",
         "content.studentrecord",
         "content.enrollment",
+        "content.liveclassbooking",
+        "content.videorequest",
         "content.payment",
+        "content.paymentwebhookevent",
+        "content.invoice",
+        "content.notificationoutbox",
         "content.paymentreconciliationrun",
     ],
     "icons": {
@@ -418,7 +639,12 @@ JAZZMIN_SETTINGS = {
         "content.ContactEnquiry": "fas fa-inbox",
         "content.StudentRecord": "fas fa-user-graduate",
         "content.Enrollment": "fas fa-user-check",
+        "content.LiveClassBooking": "fas fa-calendar-check",
+        "content.VideoRequest": "fas fa-video",
         "content.Payment": "fas fa-credit-card",
+        "content.PaymentWebhookEvent": "fas fa-exchange-alt",
+        "content.Invoice": "fas fa-file-invoice",
+        "content.NotificationOutbox": "fas fa-envelope",
         "content.PaymentReconciliationRun": "fas fa-sync-alt",
     },
     "related_modal_active": True,
@@ -449,7 +675,10 @@ JAZZMIN_UI_TWEAKS = {
 }
 
 
-# Private monitoring consoles. These URLs are server-side only.
+# Native AWS consoles use the ECS region. Private proxy URLs are server-side only.
+AMARIS_ADMIN_AWS_REGION = os.getenv(
+    "AMARIS_ADMIN_AWS_REGION", os.getenv("AWS_REGION", "") if os.getenv("ECS_CONTAINER_METADATA_URI_V4") else ""
+).strip()
 MONITORING_CONSOLE_ENABLED = env_bool("MONITORING_CONSOLE_ENABLED", False)
 MONITORING_GRAFANA_URL = os.getenv("MONITORING_GRAFANA_URL", "").rstrip("/")
 MONITORING_PROMETHEUS_URL = os.getenv("MONITORING_PROMETHEUS_URL", "").rstrip("/")
@@ -462,3 +691,49 @@ AIRFLOW_API_BASE_URL = os.getenv("AIRFLOW_API_BASE_URL", "").rstrip("/")
 AIRFLOW_API_TOKEN = os.getenv("AIRFLOW_API_TOKEN", "")
 AIRFLOW_API_CA_CERT_FILE = os.getenv("AIRFLOW_API_CA_CERT_FILE", "")
 AIRFLOW_MONITORED_DAGS = env_list("AIRFLOW_MONITORED_DAGS", "amaris_service_health")
+MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
+# Private AI tutoring is deliberately opt-in and separately credentialed.
+AMARIS_MATH_TUTOR_PRESENCE_ENABLED = os.getenv("AMARIS_MATH_TUTOR_PRESENCE_ENABLED", "").lower() == "true"
+AMARIS_MATH_CLASSROOM_WATCH_ENABLED = os.getenv("AMARIS_MATH_CLASSROOM_WATCH_ENABLED", "").lower() == "true"
+AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED = os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true"
+AMARIS_MATH_CLASSROOM_ORIGIN = os.getenv("AMARIS_MATH_CLASSROOM_ORIGIN", "")
+AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED = env_bool("AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED", False)
+AMARIS_MATH_CORRECTION_ADMIN_EMAIL = os.getenv("AMARIS_MATH_CORRECTION_ADMIN_EMAIL", "").strip()
+AMARIS_MATH_TUTOR_ENABLED = os.getenv("AMARIS_MATH_TUTOR_ENABLED", "").lower() == "true"
+AMARIS_MATH_REFERENCE_DB = os.getenv("AMARIS_MATH_REFERENCE_DB", "").strip()
+AMARIS_MATH_TUTOR_API_KEY = os.getenv("AMARIS_MATH_TUTOR_API_KEY", "")
+AMARIS_MATH_TUTOR_MODEL = os.getenv("AMARIS_MATH_TUTOR_MODEL", "gpt-5-mini")
+AMARIS_MATH_TUTOR_SPEECH_MODEL = os.getenv("AMARIS_MATH_TUTOR_SPEECH_MODEL", "")
+AMARIS_MATH_TOPIC_LESSONS_ENABLED = env_bool("AMARIS_MATH_TOPIC_LESSONS_ENABLED", False)
+AMARIS_MATH_VERIFIED_CORRECTION_ENABLED = env_bool("AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)
+AMARIS_MATH_TUTOR_VOICE = os.getenv("AMARIS_MATH_TUTOR_VOICE", "marin")
+
+CACHES["math_tutor_quota"] = {
+    "BACKEND": "django.core.cache.backends.redis.RedisCache",
+    "LOCATION": os.getenv("DJANGO_CACHE_URL", "redis://redis_cache:6379/0"),
+    "KEY_PREFIX": CACHES["default"]["KEY_PREFIX"] + "-private-ai",
+    "OPTIONS": {"socket_connect_timeout": 1, "socket_timeout": 1, "max_connections": 8},
+}
+
+AMARIS_MATH_TUTOR_S3_BUCKET = os.getenv("AMARIS_MATH_TUTOR_S3_BUCKET", "")
+AMARIS_MATH_TUTOR_S3_REGION = os.getenv("AMARIS_MATH_TUTOR_S3_REGION", "eu-north-1")
+
+# Separate routing allows old Supabase paths to remain readable while new
+# student request attachments use the AWS primary once its IAM is verified.
+AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS = env_bool("AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS", False)
+_video_request_bucket = os.getenv("AMARIS_VIDEO_REQUEST_DOCUMENTS_S3_BUCKET", "").strip()
+STORAGES["video_request_documents_aws"] = {
+    "BACKEND": "storages.backends.s3.S3Storage",
+    "OPTIONS": {
+        "bucket_name": _video_request_bucket,
+        "region_name": AMARIS_MATH_TUTOR_S3_REGION,
+        "default_acl": None,
+        "querystring_auth": True,
+        "file_overwrite": True,
+        "object_parameters": {"ServerSideEncryption": "AES256"},
+    },
+} if _video_request_bucket else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+
+AMARIS_MATH_ACTIVITY_ENABLED = env_bool("AMARIS_MATH_ACTIVITY_ENABLED", False)
+AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED = os.getenv("AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED", "").lower() == "true"
+AMARIS_MATH_GUARDIAN_REPORTS_ENABLED = os.getenv("AMARIS_MATH_GUARDIAN_REPORTS_ENABLED", "").lower() == "true"

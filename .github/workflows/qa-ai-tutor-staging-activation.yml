@@ -1,0 +1,125 @@
+name: AI Tutor staging activation prerequisites
+on:
+  push:
+    branches: [feat/ai-tutor-15-minute-topic-lessons-20261213]
+    paths: ['.github/workflows/qa-ai-tutor-staging-activation.yml']
+permissions: {contents: read}
+jobs:
+  staging-readback:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AMARIS_LIVE_QA_ENVIRONMENT: staging
+      QA_MATH_PROVIDER_KEY: ${{ secrets.AMARIS_MATH_TUTOR_API_KEY }}
+      AMARIS_MATH_CURRICULUM_BUCKET: ${{ vars.AMARIS_MATH_CURRICULUM_BUCKET || secrets.AMARIS_MATH_CURRICULUM_BUCKET }}
+      STAGING_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME || vars.AWS_DEPLOY_ROLE_ARN || secrets.AWS_DEPLOY_ROLE_ARN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Require authorized AWS staging connection
+        env:
+          STATIC_AWS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          STATIC_AWS_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -z "$STAGING_AWS_ROLE" ]]; then
+            test -n "$STATIC_AWS_KEY" && test -n "$STATIC_AWS_SECRET" || { echo "BLOCKED: staging AWS connection not available"; exit 1; }
+          fi
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.STAGING_AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.STAGING_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.STAGING_AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify private staging destination and reuse existing educational-media bucket if needed
+        run: |
+          python -m pip install -q boto3 defusedxml
+          python scripts/resolve_staging_curriculum_bucket.py
+      - name: Inspect real staging activation requirements
+        run: |
+          set -euo pipefail
+          python scripts/preflight_ai_tutor_staging.py
+
+  verify-native-ecs-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions: {contents: read}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {layer: backend, sha: dcd6250cbc71a98d5b13951cb472ad6cafca5ac2, dockerfile: backend/Dockerfile, context: backend, port: 8000, health: /health/live/}
+          - {layer: frontend, sha: "07070bd49cac41fe027dba50feb18e6ff428b2a7", dockerfile: deploy/aws/frontend.Dockerfile, context: frontend, port: 3000, health: /health/ready/}
+    env:
+      TARGET_SHA: ${{ matrix.sha }}
+      TARGET_LAYER: ${{ matrix.layer }}
+      TARGET_PORT: ${{ matrix.port }}
+      TARGET_HEALTH: ${{ matrix.health }}
+      BUILD_FILE: ${{ matrix.dockerfile }}
+      BUILD_CONTEXT: ${{ matrix.context }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Build exact ECS image on ARM64, never push it
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          args=()
+          if [[ "$TARGET_LAYER" == frontend ]]; then
+            args+=(--build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5)
+          fi
+          docker build -f "$BUILD_FILE" --label "org.opencontainers.image.revision=$TARGET_SHA" "${args[@]}" -t "amaris-ecs-qa-$TARGET_LAYER:local" "$BUILD_CONTEXT"
+          test "$(docker image inspect "amaris-ecs-qa-$TARGET_LAYER:local" --format '{{.Architecture}}')" = arm64
+          docker image inspect "amaris-ecs-qa-$TARGET_LAYER:local" --format '{{.Id}}'
+      - name: Require existing ECS container scan gate
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-ecs-qa-${{ matrix.layer }}:local
+          format: table
+          exit-code: '1'
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+      - name: Boot the local image and check HTTP health without any AWS or AI secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$TARGET_LAYER" == backend ]]; then
+            args+=(-e DJANGO_DEBUG=true -e ENVIRONMENT=development -e DJANGO_ALLOWED_HOSTS=127.0.0.1 -e DATABASE_URL=sqlite:///tmp/amaris-ci.sqlite3)
+          fi
+          cid="$(docker run -d -p "127.0.0.1:18080:$TARGET_PORT" "${args[@]}" "amaris-ecs-qa-$TARGET_LAYER:local")"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs --tail 30 "$cid"; fi; docker rm -f "$cid" >/dev/null; exit "$rc"' EXIT
+          for n in $(seq 1 50); do
+            if curl -fsS --max-time 3 "http://127.0.0.1:18080$TARGET_HEALTH" >/tmp/amaris-health.json; then
+              echo "LOCAL_ARM64_HTTP_BOOT_OK $TARGET_LAYER $TARGET_SHA"
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1

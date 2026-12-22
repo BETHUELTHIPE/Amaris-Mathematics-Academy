@@ -1,0 +1,45 @@
+name: Verify full-topic lesson backend end to end
+on:
+  pull_request:
+    branches: [feat/ai-tutor-required-s3-curriculum-20261213]
+permissions: {contents: read}
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      pg:
+        image: postgres:17
+        env:
+          POSTGRES_DB: amaris
+          POSTGRES_USER: amaris
+          POSTGRES_PASSWORD: isolated-only
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U amaris" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: 'true'
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql://amaris:isolated-only@127.0.0.1:5432/amaris
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ffmpeg fonts-dejavu-core
+      - run: pip install -r requirements.txt
+      - run: |
+          python manage.py check
+          python manage.py shell -c "from content.math_correction_quality import render_available; assert render_available()"
+          python manage.py makemigrations --check --dry-run
+          python manage.py test content.test_math_topic_integration content.test_math_topic_lesson content.test_math_topic_board content.test_math_required_curriculum content.test_math_tutor content.test_math_tutor_vault content.test_math_tutor_quota content.test_math_correction_worker_integration content.test_math_exam_activity content.test_math_correction_quality content.test_exam_preparation content.test_student_textbook_library -v 2

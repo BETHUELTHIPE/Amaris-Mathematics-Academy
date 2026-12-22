@@ -1,0 +1,457 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-14",
+  "curriculum": "ieb",
+  "academic_basis": "CAPS with IEB Subject Assessment Guidelines for NSC preparation",
+  "official_guidelines": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-subject-assessment-guidelines",
+  "official_exams": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers",
+  "official_caps_senior": "https://www.education.gov.za/Curriculum/CurriculumAssessmentPolicyStatements%28CAPS%29/CAPSSenior.aspx",
+  "official_caps_fet": "https://www.education.gov.za/Curriculum/CurriculumAssessmentPolicyStatements%28CAPS%29/CAPSFET.aspx",
+  "book_source": "https://www.siyavula.com/read",
+  "rights": {
+    "status": "official-IEB-link-only-until-permission",
+    "contact": "assess@ieb.co.za",
+    "older_papers_contact": "NSCexampapers@ieb.co.za",
+    "commercial_ai_reproduction_cleared": false
+  },
+  "subjects": [
+    {
+      "subject": "mathematics",
+      "grade": 12,
+      "reference_index": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers",
+      "years": [
+        {
+          "year": 2025,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2024,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2023,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2022,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2021,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2020,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2019,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2018,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2017,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2016,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2015,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        }
+      ]
+    },
+    {
+      "subject": "mathematical-literacy",
+      "grade": 12,
+      "reference_index": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers",
+      "years": [
+        {
+          "year": 2025,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2024,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2023,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2022,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2021,
+          "sitting": "main",
+          "listing": "official-recent-archive-check-individual-availability",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2020,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2019,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2018,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2017,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2016,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        },
+        {
+          "year": 2015,
+          "sitting": "main",
+          "listing": "order-directly-from-IEB",
+          "expected": [
+            {
+              "paper": 1,
+              "question": "unverified",
+              "memorandum": "unverified"
+            },
+            {
+              "paper": 2,
+              "question": "unverified",
+              "memorandum": "unverified"
+            }
+          ],
+          "approved_for_ai": false,
+          "source": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-past-papers"
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "Source restriction: only the official IEB website or papers supplied directly by IEB; no third-party paper archives.",
+    "IEB publishes the preceding five years for learner revision; individual paper/memo availability not verified; older sets may be ordered directly.",
+    "IEB restricts commercial reproduction; no actual IEB exam PDFs or marking guidelines archived without documented permission.",
+    "Siyavula books remain supplementary, not IEB-issued papers."
+  ]
+}

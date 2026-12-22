@@ -1,0 +1,34 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'content/ai-tutor-live.css' %}">{% endblock %}
+{% block content %}
+<div class="ai-ops" id="ai-tutor-live-panel" data-monitor-url="{% url 'admin:ai_tutor_live_data' %}">
+  <a class="ai-ops-back" href="{% url 'admin:index' %}">Back to Django Admin</a>
+  <header class="ai-ops-hero">
+    <p class="ai-ops-tag">Amaris operations</p>
+    <h1>AI Tutor live monitor</h1>
+    <p>See who is actively using the AI Tutor and how far recent activities have progressed. This is not a list of everyone signed in.</p>
+    <p id="ai-ops-state" aria-live="polite">Connecting to classroom monitoring…</p>
+  </header>
+  <noscript><p>Live refresh requires JavaScript. No student data is embedded on this page.</p></noscript>
+  <div class="ai-ops-grid" id="ai-ops-snapshot" hidden>
+    <section class="ai-ops-card" aria-labelledby="ai-ops-active-label">
+      <h2 id="ai-ops-active-label">Active in AI Tutor</h2>
+      <p id="ai-ops-total" class="ai-ops-total">—</p>
+      <p id="ai-ops-window"></p>
+    </section>
+    <section class="ai-ops-card" aria-labelledby="ai-ops-roster-label">
+      <h2 id="ai-ops-roster-label">Recently active learners</h2>
+      <p id="ai-ops-roster-notice">Names and contact details are not shown.</p>
+      <ul id="ai-ops-roster" class="ai-ops-roster"></ul>
+    </section>
+    <section class="ai-ops-card ai-ops-full" aria-labelledby="ai-ops-stages-label">
+      <h2 id="ai-ops-stages-label">Workflow milestones</h2>
+      <p id="ai-ops-activity-window"></p>
+      <ol id="ai-ops-bars" class="ai-ops-bars"></ol>
+    </section>
+  </div>
+  <p class="ai-ops-update" id="ai-ops-time"></p>
+</div>
+<script defer src="{% static 'content/ai-tutor-live.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block breadcrumbs %}
+<ol class="breadcrumb">
+  <li class="breadcrumb-item"><a href="{% url 'admin:index' %}">Home</a></li>
+  {% if detail %}<li class="breadcrumb-item"><a href="{{ overview_url }}">Student workflow trackers</a></li>{% endif %}
+  <li class="breadcrumb-item active" aria-current="page">{{ title }}</li>
+</ol>
+{% endblock %}
+{% block content %}
+<section class="card mb-3">
+  <div class="card-body">
+    <p class="mb-2">Read-only snapshots from the academy database. This page refreshes about every {{ refresh_seconds }} seconds while open and visible. No scheduler runs behind it.</p>
+    <button type="button" class="btn btn-outline-secondary" data-workflow-toggle hidden>Pause live refresh</button>
+    <a class="btn btn-outline-secondary" href="{{ request.path }}{% if detail %}?page={{ page_obj.number }}{% endif %}">Refresh now</a>
+    <p class="mt-2 mb-0" role="status" data-workflow-status></p>
+    <noscript><p>Automatic refresh requires JavaScript. Use Refresh now to load the latest records.</p></noscript>
+    {% if not detail %}
+    <nav class="mt-3" aria-label="Jump to a tracker">
+      {% for section in sections %}<a class="btn btn-sm btn-outline-primary mb-1" href="{{ section.url }}">{{ section.title }}</a>{% endfor %}
+    </nav>
+    {% endif %}
+  </div>
+</section>
+<div data-workflow-report data-poll-url="{{ poll_url }}" data-refresh-seconds="{{ refresh_seconds }}">
+  {% include "admin/amaris_student_workflow_fragment.html" %}
+</div>
+{% if not detail %}
+<section class="card">
+  <div class="card-body">
+    <h2 class="h5">What this dashboard can’t confirm</h2>
+    <p class="mb-0">It does not track Supabase sign-in or email verification, individual Library downloads, actual video viewing, inbox delivery, or Assistant chats. This build has no student subscription or rescheduling workflow records to display.</p>
+  </div>
+</section>
+{% endif %}
+<script defer src="{% static 'content/student-workflow-monitor.js' %}"></script>
+{% endblock %}

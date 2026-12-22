@@ -1,0 +1,112 @@
+name: Read-only Announcements editor rollout preflight
+on:
+  push:
+    branches: [fix/aws-staging-announcement-editor-s3-20261211]
+    paths: [.github/workflows/qa-announcement-editor-preflight.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-announcement-editor-preflight
+  cancel-in-progress: false
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    environment:
+      name: staging
+      deployment: false
+    permissions: {id-token: write, contents: read}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_DEFAULT_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Check the running service without changing it
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python - <<'PY'
+          import boto3, json
+          e=boto3.client('ecs'); b=boto3.client('s3'); ec2=boto3.client('ec2'); ecr=boto3.client('ecr')
+          cluster='amaris-ecs-staging'
+          w,j=e.describe_services(cluster=cluster,services=['amaris-web-staging-stateless','amaris-staging-singleton-jobs'])['services']
+          if w['serviceName']!='amaris-web-staging-stateless': w,j=j,w
+          assert w['serviceName']=='amaris-web-staging-stateless' and j['serviceName']=='amaris-staging-singleton-jobs'
+          assert w['status']=='ACTIVE' and w['desiredCount']==w['runningCount']==2 and not w['pendingCount']
+          d=e.describe_task_definition(taskDefinition=w['taskDefinition'])['taskDefinition']
+          c=next(c for c in d['containerDefinitions'] if c['name']=='backend')
+          names={x['name'] for x in c.get('environment',[])}|{x['name'] for x in c.get('secrets',[])}
+          bucket=next(x['value'] for x in c['environment'] if x['name']=='ACADEMY_MEDIA_BUCKET')
+          assert bucket=='amaris-mathematics-academy-media-stage-110156539003-eu-north-1'
+          assert not b.get_bucket_policy_status(Bucket=bucket)['PolicyStatus']['IsPublic']
+          assert all(b.get_public_access_block(Bucket=bucket)['PublicAccessBlockConfiguration'].values())
+          print('ecs',d['family'],d['revision'],w['deploymentController']['type'],w['deploymentConfiguration']['minimumHealthyPercent'],w['deploymentConfiguration']['maximumPercent'])
+          print('durability',json.dumps({'database_url_declared':'DATABASE_URL' in names,'backend_mounts':[m['containerPath'] for m in c.get('mountPoints',[])],'exec_enabled':w.get('enableExecuteCommand',False)}))
+          jnames=['desiredCount','runningCount','pendingCount']
+          print('jobs',json.dumps({n:j[n] for n in jnames}))
+          hosts=e.list_container_instances(cluster=cluster,status='ACTIVE')['containerInstanceArns']
+          for h in e.describe_container_instances(cluster=cluster,containerInstances=hosts)['containerInstances']:
+              r={x['name']:x['integerValue'] for x in h['remainingResources'] if x['name'] in ('CPU','MEMORY')}
+              instance=ec2.describe_instances(InstanceIds=[h['ec2InstanceId']])['Reservations'][0]['Instances'][0]
+              max_nics=ec2.describe_instance_types(InstanceTypes=[instance['InstanceType']])['InstanceTypes'][0]['NetworkInfo']['MaximumNetworkInterfaces']
+              print('spare',h['agentConnected'],json.dumps(r),'attached_ENI_headroom',max_nics-len(instance['NetworkInterfaces']))
+          print('network_mode',d['networkMode'],'deploy_strategy',w['deploymentConfiguration'].get('strategy'),'rollback_alarm',w['deploymentConfiguration'].get('alarms',{}).get('rollback',False))
+          print('web reservation',sum(c.get('cpu',0) for c in d['containerDefinitions']),sum(c.get('memoryReservation',c.get('memory',0)) for c in d['containerDefinitions']))
+          from botocore.exceptions import ClientError
+          ids=e.list_tasks(cluster=cluster,serviceName=w["serviceName"],desiredStatus="RUNNING")["taskArns"]
+          running=e.describe_tasks(cluster=cluster,tasks=ids)["tasks"]
+          assert len(running)==2 and all(t["taskDefinitionArn"]==w["taskDefinition"] for t in running)
+          jd=e.describe_task_definition(taskDefinition=j["taskDefinition"])["taskDefinition"]
+          job_ids=e.list_tasks(cluster=cluster,serviceName=j["serviceName"],desiredStatus="RUNNING")["taskArns"]
+          job_tasks=e.describe_tasks(cluster=cluster,tasks=job_ids)["tasks"]
+          assert len(job_tasks)==1 and job_tasks[0]["taskDefinitionArn"]==j["taskDefinition"]
+          components=[(c,running) for c in d["containerDefinitions"]]+[(c,job_tasks) for c in jd["containerDefinitions"]]
+          for c,current in components:
+              ref=c["image"]
+              name=c["name"]
+              if not ref.startswith("110156539003.dkr.ecr.eu-north-1.amazonaws.com/"):
+                  print("EXTERNAL_IMAGE_UNCHANGED",name)
+                  continue
+              repo=ref.split("/",1)[1].split("@",1)[0].split(":",1)[0]
+              actual={r["imageDigest"] for t in current for r in t["containers"] if r["name"]==name}
+              assert len(actual)==1
+              digest=actual.pop()
+              if "@" in ref: assert ref.split("@",1)[1]==digest
+              response=ecr.batch_get_image(repositoryName=repo,imageIds=[{'imageDigest':digest}])
+              manifest=bool(response.get("images"))
+              state="unknown"
+              try:
+                  details=ecr.describe_images(repositoryName=repo,imageIds=[{'imageDigest':digest}])["imageDetails"]
+                  if details: state=details[0].get("imageStatus","ACTIVE")
+              except ClientError as exc:
+                  state=exc.response["Error"]["Code"]
+              print("ROLLBACK_IMAGE",c['name'],repo,manifest,state,[f['failureCode'] for f in response.get("failures",[])])
+              if not manifest:
+                  names=[r["repositoryName"] for page in ecr.get_paginator("describe_repositories").paginate() for r in page.get("repositories",[])
+                         if r["repositoryName"].startswith("amaris-") and "stag" in r["repositoryName"] and r["repositoryName"]!=repo]
+                  assert len(names)<=20
+                  copies=[]
+                  for alternate in names:
+                      exact=ecr.batch_get_image(repositoryName=alternate,imageIds=[{"imageDigest":digest}])
+                      if exact.get("images"): copies.append(alternate)
+                  print("EXACT_STAGING_REGISTRY_COPIES",name,copies)
+          print('read-only preflight passed; no resources changed')
+          PY

@@ -1,0 +1,115 @@
+name: Populate private staging curriculum S3
+on:
+  push:
+    branches: [feat/ai-tutor-15-minute-topic-lessons-20261213]
+    paths:
+      - '.github/workflows/qa-curriculum-s3-ingestion.yml'
+      - 'docs/curriculum/source-catalog.json'
+      - 'docs/curriculum/verified-downloads-20261214.json'
+      - 'scripts/upload_reviewed_curriculum_s3.py'
+      - 'scripts/download_reviewed_curriculum.py'
+      - 'scripts/resolve_staging_curriculum_bucket.py'
+      - 'scripts/index_curriculum_epubs.py'
+      - 'scripts/archive_ieb_curriculum_s3.py'
+      - 'scripts/test_index_curriculum_epubs.py'
+      - 'docs/curriculum/ncv-topic-sequences.json'
+permissions:
+  contents: read
+concurrency:
+  group: amaris-curriculum-staging-ingestion
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install -q boto3 defusedxml
+          python -m py_compile scripts/upload_reviewed_curriculum_s3.py scripts/download_reviewed_curriculum.py scripts/resolve_staging_curriculum_bucket.py scripts/index_curriculum_epubs.py
+          python scripts/test_upload_reviewed_curriculum_s3.py
+          python scripts/test_index_curriculum_epubs.py
+          python scripts/upload_reviewed_curriculum_s3.py --plan --report curriculum-plan.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: curriculum-upload-plan
+          path: curriculum-plan.json
+          retention-days: 7
+  upload:
+    needs: plan
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AMARIS_LIVE_QA_ENVIRONMENT: staging
+      AMARIS_MATH_CURRICULUM_BUCKET: ${{ vars.AMARIS_MATH_CURRICULUM_BUCKET || secrets.AMARIS_MATH_CURRICULUM_BUCKET }}
+      STAGING_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME || vars.AWS_DEPLOY_ROLE_ARN || secrets.AWS_DEPLOY_ROLE_ARN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Require authorized AWS staging connection
+        env:
+          STATIC_AWS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          STATIC_AWS_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -z "$STAGING_AWS_ROLE" ]]; then
+            test -n "$STATIC_AWS_KEY" && test -n "$STATIC_AWS_SECRET" || { echo "BLOCKED: staging AWS connection not available"; exit 1; }
+          fi
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.STAGING_AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.STAGING_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.STAGING_AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify private staging destination and reuse existing educational-media bucket if needed
+        run: |
+          python -m pip install -q boto3
+          python scripts/resolve_staging_curriculum_bucket.py
+      - name: Upload and verify each approved original
+        run: |
+          python scripts/upload_reviewed_curriculum_s3.py --report curriculum-upload.json
+      - name: Build non-active candidate text indexes for CC-BY EPUBs
+        run: |
+          python -m pip install -q defusedxml
+          python scripts/index_curriculum_epubs.py --report curriculum-epub-index.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: curriculum-upload-receipt
+          path: curriculum-upload.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: curriculum-candidate-index-receipt
+          path: curriculum-epub-index.json
+          if-no-files-found: ignore
+          retention-days: 7

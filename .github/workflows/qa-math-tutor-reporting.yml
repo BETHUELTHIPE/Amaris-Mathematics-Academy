@@ -1,0 +1,40 @@
+name: QA AI Tutor private reporting
+
+on:
+  push:
+    branches: [feat/math-tutor-airflow-reports-20261211]
+    paths:
+      - '.github/workflows/qa-math-tutor-reporting.yml'
+      - 'backend/content/math_tutor_report*.py'
+      - 'backend/content/management/commands/prepare_math_tutor_reports.py'
+      - 'ops/airflow/**'
+  pull_request:
+    paths:
+      - '.github/workflows/qa-math-tutor-reporting.yml'
+      - 'backend/content/math_tutor_report*.py'
+      - 'backend/content/management/commands/prepare_math_tutor_reports.py'
+      - 'ops/airflow/**'
+
+permissions:
+  contents: read
+
+jobs:
+  private-reporting:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      AIRFLOW_HOME: /tmp/amaris-reporting-airflow-qa
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AMARIS_MATH_TUTOR_REPORT_ARCHIVE: "0"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test private report planning and conditional storage
+        run: PYTHONPATH=backend python -B ops/airflow/tests/test_math_tutor_reporting.py
+      - name: Install pinned Airflow SDK
+        run: |
+          python -m pip install "apache-airflow==3.4.0" --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt"
+      - name: Import real DAGs and verify scheduled task arguments
+        run: python -B ops/airflow/tests/test_reporting_dag.py

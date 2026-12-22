@@ -1,16 +1,33 @@
+import os
 from datetime import timedelta
-from html import escape
+from uuid import UUID
 
+from botocore.exceptions import BotoCoreError, ClientError
 from celery import shared_task
 from django.apps import apps
-from django.core.mail import EmailMultiAlternatives, send_mail
+from django.conf import settings
+from django.core.cache import caches
+from django.core.files.storage import storages
 from django.db import transaction
+from django.db.models import Q, QuerySet
 from django.db.utils import InterfaceError, OperationalError
 from django.utils import timezone
 
-from content.models import LiveClassBooking, SiteSettings
-from content.payment_models import NotificationOutbox
+from content.models import LiveClassBooking, SiteSettings, VideoRequest
+from content.payment_models import Invoice, NotificationOutbox
+from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
+from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
+from content.services.video_requests import video_request_eta, video_request_queue_position
+
+# Celery autodiscovery imports content.tasks; register the finance jobs.
+from . import math_correction_notifications, math_correction_tasks, math_topic_tasks, tutor_finance_tasks  # noqa: F401
+from .services.youtube_copy import perform_youtube_copy
+
+
+@shared_task(ignore_result=True)
+def upload_private_youtube_copy(copy_id: int) -> None:
+    perform_youtube_copy(copy_id)
 
 
 @shared_task(
@@ -49,6 +66,8 @@ def publish_scheduled_content(_self) -> dict[str, int]:
         publish_at__lte=now,
     ).update(status=course_model.Status.PUBLISHED, is_published=True)
     published["Course"] = course_count
+    if any(published.values()):
+        transaction.on_commit(caches["public_content"].clear)
     return published
 
 
@@ -106,27 +125,22 @@ def deliver_transactional_email(_self) -> int:
             f"Ticket: {ticket_number}\n\n"
             "Log in to your Amaris student dashboard to continue learning."
         )
-        sent = send_mail(
+        invoice = outbox.payment.invoice
+        email = official_letterhead_email(
             subject=subject,
-            message=message,
-            from_email=None,
-            recipient_list=[outbox.destination],
-            fail_silently=False,
+            heading="Payment confirmed",
+            body_lines=message.splitlines(),
+            reference=invoice.invoice_number,
+            to=[outbox.destination],
         )
+        email.attach(f"{invoice.invoice_number}.pdf", archive_invoice_pdf(invoice), "application/pdf")
+        sent = email.send(fail_silently=False)
         if sent != 1:
             raise OSError("Transactional email backend did not accept the message.")
 
         outbox.status = NotificationOutbox.Status.SENT
         outbox.save(update_fields=["status", "updated_at"])
         return 1
-
-
-def _live_class_brand() -> tuple[str, str, str]:
-    site = SiteSettings.objects.first()
-    name = site.site_name if site else "Amaris Mathematics Academy"
-    email = site.email if site else "bethuelmoukangwe8@gmail.com"
-    phone = site.phone if site else "071 415 6665"
-    return name, email, phone
 
 
 def _booking_when(booking: LiveClassBooking) -> str:
@@ -141,61 +155,20 @@ def _send_live_class_message(
     heading: str,
     body_lines: list[str],
     attach_invoice: bool = False,
+    to_email: str | None = None,
 ) -> None:
-    name, email, phone = _live_class_brand()
-    text = "\n".join(
-        [
-            name,
-            f"{email} | {phone}",
-            "",
-            heading,
-            "",
-            *body_lines,
-        ]
-    )
-    html_lines = "".join(f"<p>{escape(line)}</p>" for line in body_lines)
-    html = (
-        '<div style="font-family:Arial,sans-serif;max-width:680px;margin:auto;'
-        'border:1px solid #dce4ef;border-radius:18px;overflow:hidden">'
-        '<div style="background:#07152d;color:#fff;padding:24px">'
-        f'<div style="font-size:22px;font-weight:700">{escape(name)}</div>'
-        f'<div style="margin-top:6px;color:#dce4ef">{escape(email)} · {escape(phone)}</div>'
-        "</div>"
-        '<div style="padding:28px;color:#1d2d44">'
-        f'<h1 style="font-size:24px;margin-top:0">{escape(heading)}</h1>'
-        f"{html_lines}"
-        "</div></div>"
-    )
-    message = EmailMultiAlternatives(
+    message = official_letterhead_email(
         subject=subject,
-        body=text,
-        from_email=None,
-        to=[booking.student.email],
+        heading=heading,
+        body_lines=body_lines,
+        reference=booking.reference,
+        to=[to_email or booking.student.email],
     )
-    message.attach_alternative(html, "text/html")
     if attach_invoice and booking.invoice_number:
-        invoice_text = "\n".join(
-            [
-                name,
-                "LIVE CLASS INVOICE",
-                f"Invoice: {booking.invoice_number}",
-                f"Booking: {booking.reference}",
-                f"Student: {booking.student.first_name} {booking.student.last_name}",
-                f"Programme: {booking.get_programme_display()}",
-                f"Subject: {booking.get_subject_display()}",
-                f"Level: {booking.level}",
-                f"Topic: {booking.topic}",
-                f"Tutor: {booking.slot.tutor_display_name}",
-                f"Class: {_booking_when(booking)}",
-                f"Amount: R{booking.amount:.2f}",
-                f"Currency: {booking.currency}",
-                "Payment status: Paid and verified by PayFast",
-            ]
-        )
         message.attach(
-            f"{booking.invoice_number}.txt",
-            invoice_text,
-            "text/plain",
+            f"{booking.invoice_number}.pdf",
+            archive_invoice_pdf(booking),
+            "application/pdf",
         )
     sent = message.send(fail_silently=False)
     if sent != 1:
@@ -212,40 +185,149 @@ def _send_live_class_message(
     retry_kwargs={"max_retries": 6},
 )
 def deliver_live_class_confirmation(_self) -> int:
-    with transaction.atomic():
-        booking = (
-            LiveClassBooking.objects.select_for_update(skip_locked=True)
-            .select_related("student", "slot", "slot__tutor")
-            .filter(
-                status=LiveClassBooking.Status.CONFIRMED,
-                confirmation_sent_at__isnull=True,
-            )
-            .order_by("paid_at", "created_at")
-            .first()
-        )
-        if booking is None:
-            return 0
+    delivered = 0
+    failed_delivery: OSError | None = None
+    # Visit each pending booking once per batch so one bad mailbox does not
+    # prevent other verified bookings from receiving their confirmations.
+    booking_ids = list(_pending_live_class_confirmations().values_list("pk", flat=True)[:100])
+    for booking_id in booking_ids:
+        try:
+            if _deliver_one_live_class_confirmation(booking_id):
+                delivered += 1
+        except OSError as exc:
+            if failed_delivery is None:
+                failed_delivery = exc
+    if failed_delivery is not None:
+        raise failed_delivery
+    return delivered
 
-        _send_live_class_message(
-            booking,
-            subject=f"Amaris live class confirmed — {booking.reference}",
-            heading="Your Zoom live class is confirmed",
-            body_lines=[
+
+def _pending_live_class_confirmations() -> QuerySet[LiveClassBooking]:
+    pending = (
+        Q(confirmation_sent_at__isnull=True)
+        | Q(tutor_confirmation_sent_at__isnull=True)
+        | Q(admin_confirmation_sent_at__isnull=True)
+    )
+    return (
+        LiveClassBooking.objects.filter(
+            status=LiveClassBooking.Status.CONFIRMED,
+            gateway_verified_at__isnull=False,
+            paid_at__isnull=False,
+        )
+        .filter(pending)
+        .order_by("paid_at", "created_at")
+    )
+
+
+def _booking_admin_email() -> str:
+    """Explicit operations mailbox, falling back to configured site contact."""
+    configured = (getattr(settings, "BOOKING_ADMIN_EMAIL", "") or os.getenv("BOOKING_ADMIN_EMAIL", "")).strip()
+    if configured:
+        return configured
+    site = SiteSettings.objects.first() or SiteSettings()
+    return site.email
+
+
+def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool:
+    """Send each role once, retaining successful role markers across retries.
+
+    Only real gateway-verified bookings are eligible. Every recipient has a
+    separately committed marker so a later SMTP failure does not replay emails
+    already accepted for another recipient.
+    """
+    if booking_id is None:
+        booking_id = _pending_live_class_confirmations().values_list("pk", flat=True).first()
+    if booking_id is None:
+        return False
+
+    sent_any = False
+    failed_delivery: OSError | None = None
+    for role, marker in (
+        ("student", "confirmation_sent_at"),
+        ("tutor", "tutor_confirmation_sent_at"),
+        ("admin", "admin_confirmation_sent_at"),
+    ):
+        with transaction.atomic():
+            booking = (
+                LiveClassBooking.objects.select_for_update()
+                .select_related("student", "slot", "slot__tutor")
+                .filter(
+                    pk=booking_id,
+                    status=LiveClassBooking.Status.CONFIRMED,
+                    gateway_verified_at__isnull=False,
+                    paid_at__isnull=False,
+                )
+                .first()
+            )
+            if booking is None:
+                return sent_any
+            if getattr(booking, marker) is not None:
+                continue
+            if not booking.invoice_number:
+                raise OSError("Verified booking has no invoice reference.")
+
+            student_lines = [
+                f"Booking reference: {booking.reference}",
                 f"Programme: {booking.get_programme_display()}",
                 f"Subject: {booking.get_subject_display()}",
                 f"Level: {booking.level}",
                 f"Topic: {booking.topic}",
                 f"Tutor: {booking.slot.tutor_display_name}",
                 f"Date and time: {_booking_when(booking)}",
+                f"Duration: {booking.slot.duration_hours} hour(s)",
+                f"End time: {timezone.localtime(booking.slot.ends_at):%H:%M} SAST",
                 f"Zoom link: {booking.slot.zoom_join_url}",
                 f"Invoice: {booking.invoice_number}",
                 f"Amount paid: R{booking.amount:.2f}",
-            ],
-            attach_invoice=True,
-        )
-        booking.confirmation_sent_at = timezone.now()
-        booking.save(update_fields=("confirmation_sent_at", "updated_at"))
-        return 1
+            ]
+            operations_lines = [
+                f"Student: {booking.student.first_name} {booking.student.last_name}",
+                f"Student email: {booking.student.email}",
+                f"Student mobile: {booking.student.mobile or 'Not provided'}",
+                *student_lines,
+            ]
+            if role == "student":
+                recipient = booking.student.email
+                subject = f"Amaris live class confirmed — {booking.reference}"
+                heading = "Your Zoom live class is confirmed"
+                lines = student_lines
+            elif role == "tutor":
+                recipient = booking.slot.tutor.email
+                subject = f"Amaris tutor booking confirmed — {booking.reference}"
+                heading = "A student has booked your live class"
+                lines = operations_lines
+            else:
+                recipient = _booking_admin_email()
+                subject = f"Amaris admin booking confirmed — {booking.reference}"
+                heading = "Verified live-class booking — admin copy"
+                lines = operations_lines
+
+            if not recipient:
+                if failed_delivery is None:
+                    failed_delivery = OSError(f"Missing {role} email address for verified booking.")
+                continue
+            try:
+                _send_live_class_message(
+                    booking,
+                    subject=subject,
+                    heading=heading,
+                    body_lines=lines,
+                    attach_invoice=True,
+                    to_email=recipient,
+                )
+            except OSError as exc:
+                # One failing inbox must not prevent delivery to other roles.
+                # Keep this recipient's marker empty; Celery retries it later.
+                # Markers for already accepted roles are committed separately.
+                if failed_delivery is None:
+                    failed_delivery = exc
+                continue
+            setattr(booking, marker, timezone.now())
+            booking.save(update_fields=(marker, "updated_at"))
+            sent_any = True
+    if failed_delivery is not None:
+        raise failed_delivery
+    return sent_any
 
 
 @shared_task(
@@ -258,6 +340,15 @@ def deliver_live_class_confirmation(_self) -> int:
     retry_kwargs={"max_retries": 6},
 )
 def deliver_live_class_reminder(_self) -> int:
+    delivered = 0
+    for _ in range(100):
+        if not _deliver_one_live_class_reminder():
+            break
+        delivered += 1
+    return delivered
+
+
+def _deliver_one_live_class_reminder() -> bool:
     now = timezone.now()
     with transaction.atomic():
         booking = (
@@ -274,7 +365,7 @@ def deliver_live_class_reminder(_self) -> int:
             .first()
         )
         if booking is None:
-            return 0
+            return False
 
         _send_live_class_message(
             booking,
@@ -284,13 +375,14 @@ def deliver_live_class_reminder(_self) -> int:
                 f"Topic: {booking.topic}",
                 f"Tutor: {booking.slot.tutor_display_name}",
                 f"Start time: {_booking_when(booking)}",
+                f"Duration: {booking.slot.duration_hours} hour(s)",
                 f"Zoom link: {booking.slot.zoom_join_url}",
                 f"Booking reference: {booking.reference}",
             ],
         )
         booking.reminder_sent_at = timezone.now()
         booking.save(update_fields=("reminder_sent_at", "updated_at"))
-        return 1
+        return True
 
 
 @shared_task(
@@ -307,3 +399,271 @@ def expire_live_class_holds(_self) -> int:
         status=LiveClassBooking.Status.PENDING_PAYMENT,
         hold_expires_at__lte=timezone.now(),
     ).update(status=LiveClassBooking.Status.EXPIRED)
+
+
+def _send_video_request_message(
+    request: VideoRequest,
+    *,
+    subject: str,
+    heading: str,
+    body_lines: list[str],
+    attach_invoice: bool = False,
+) -> None:
+    message = official_letterhead_email(
+        subject=subject,
+        heading=heading,
+        body_lines=body_lines,
+        reference=request.ticket_number or request.reference,
+        to=[request.student.email],
+    )
+    if attach_invoice and request.invoice_number:
+        message.attach(
+            f"{request.invoice_number}.pdf",
+            archive_invoice_pdf(request),
+            "application/pdf",
+        )
+    sent = message.send(fail_silently=False)
+    if sent != 1:
+        raise OSError("Transactional email backend did not accept the video-request message.")
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OSError, OperationalError, InterfaceError),
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    retry_kwargs={"max_retries": 6},
+)
+def deliver_video_request_notifications(_self) -> int:
+    delivered = 0
+    for _ in range(100):
+        if not _deliver_one_video_request_notification():
+            break
+        delivered += 1
+    return delivered
+
+
+def _deliver_one_video_request_notification() -> bool:
+    with transaction.atomic():
+        item = (
+            VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
+            .select_related("student", "assigned_tutor")
+            .filter(status=VideoRequest.Status.QUEUED, confirmation_sent_at__isnull=True)
+            .order_by("queue_entered_at")
+            .first()
+        )
+        event = "confirmation"
+        if item is None:
+            for candidate in (
+                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
+                .select_related("student", "assigned_tutor")
+                .filter(status=VideoRequest.Status.QUEUED, position_one_sent_at__isnull=True)
+                .order_by("queue_entered_at")[:25]
+            ):
+                if video_request_queue_position(candidate) == 1:
+                    item = candidate
+                    event = "position_one"
+                    break
+        if item is None:
+            item = (
+                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
+                .select_related("student", "assigned_tutor")
+                .filter(status=VideoRequest.Status.RECORDING, recording_sent_at__isnull=True)
+                .order_by("updated_at")
+                .first()
+            )
+            event = "recording"
+        if item is None:
+            item = (
+                VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
+                .select_related("student", "assigned_tutor")
+                .filter(status=VideoRequest.Status.READY, ready_notification_sent_at__isnull=True)
+                .order_by("video_ready_at", "updated_at")
+                .first()
+            )
+            event = "ready"
+        if item is None:
+            return False
+
+        if event == "confirmation":
+            position = video_request_queue_position(item)
+            eta_from, eta_to = video_request_eta(item)
+            _send_video_request_message(
+                item,
+                subject=f"Amaris video request paid and queued — {item.ticket_number}",
+                heading="Your requested video is in the paid queue",
+                body_lines=[
+                    f"Ticket: {item.ticket_number}",
+                    f"Package: {item.get_request_type_display()}",
+                    f"Topic: {item.topic}",
+                    f"Queue position: {position}",
+                    f"Estimated ready window: {eta_from} to {eta_to}",
+                    "The estimate is a planning range, not a delivery guarantee.",
+                    "Track progress securely from your Amaris dashboard.",
+                ],
+                attach_invoice=True,
+            )
+            item.confirmation_sent_at = timezone.now()
+            item.save(update_fields=("confirmation_sent_at", "updated_at"))
+        elif event == "position_one":
+            _send_video_request_message(
+                item,
+                subject=f"Your Amaris video request is next — {item.ticket_number}",
+                heading="Your video request is next in the queue",
+                body_lines=[
+                    f"Ticket: {item.ticket_number}",
+                    f"Topic: {item.topic}",
+                    "A tutor will begin the recording workflow when the current recording is complete.",
+                ],
+            )
+            item.position_one_sent_at = timezone.now()
+            item.save(update_fields=("position_one_sent_at", "updated_at"))
+        elif event == "recording":
+            _send_video_request_message(
+                item,
+                subject=f"Recording started — {item.ticket_number}",
+                heading="Your requested lesson is being recorded",
+                body_lines=[
+                    f"Ticket: {item.ticket_number}",
+                    f"Tutor: {item.tutor_display_name}",
+                    f"Topic: {item.topic}",
+                    "We will notify you after processing and quality review are complete.",
+                ],
+            )
+            item.recording_sent_at = timezone.now()
+            item.save(update_fields=("recording_sent_at", "updated_at"))
+        else:
+            _send_video_request_message(
+                item,
+                subject=f"Your Amaris video is ready — {item.ticket_number}",
+                heading="Your requested video is ready",
+                body_lines=[
+                    f"Ticket: {item.ticket_number}",
+                    f"Topic: {item.topic}",
+                    "Sign in to your Amaris dashboard to watch it securely.",
+                    "The video is assigned to your account and must not be shared.",
+                ],
+            )
+            item.ready_notification_sent_at = timezone.now()
+            item.save(update_fields=("ready_notification_sent_at", "updated_at"))
+        return True
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OperationalError, InterfaceError, OSError, BotoCoreError, ClientError),
+    retry_backoff=True,
+    retry_kwargs={"max_retries": 6},
+)
+def expire_unpaid_video_requests(_self) -> int:
+    expired = list(
+        VideoRequest.objects.filter(
+            status=VideoRequest.Status.PENDING_PAYMENT,
+            payment_expires_at__lte=timezone.now(),
+        ).prefetch_related("documents")[:100]
+    )
+    from .services.video_requests import video_request_document_storage
+    count = 0
+    for item in expired:
+        with transaction.atomic():
+            locked = VideoRequest.objects.select_for_update().get(pk=item.pk)
+            if locked.status != VideoRequest.Status.PENDING_PAYMENT or locked.payment_expires_at > timezone.now():
+                continue
+            # Payment callbacks lock this same row. Recheck before touching
+            # storage so a verified payment cannot lose its supporting files.
+            # Retain metadata if storage fails so the next task can retry.
+            for document in locked.documents.all():
+                video_request_document_storage(document.storage_path).delete(document.storage_path)
+            locked.documents.all().delete()
+            locked.status = VideoRequest.Status.CANCELLED
+            locked.save(update_fields=("status", "updated_at"))
+            count += 1
+    return count
+
+
+@shared_task(bind=True, ignore_result=True, max_retries=6)
+def archive_invoice_pdf_task(self, invoice_id: int) -> str:
+    """Generate and archive one verified paid invoice in private Supabase Storage."""
+
+    try:
+        return archive_invoice_pdf(invoice_id)
+    except Exception as exc:
+        mark_invoice_archive_failure(invoice_id, exc)
+        countdown = min(300, 2 ** min(self.request.retries + 1, 8))
+        raise self.retry(exc=exc, countdown=countdown) from exc
+
+
+@shared_task(bind=True, ignore_result=True)
+def archive_missing_invoice_pdfs(_self) -> int:
+    """Recovery sweep for verified invoices whose PDF was not archived yet."""
+
+    invoice_ids = list(
+        Invoice.objects.filter(
+            payment__status="paid",
+            payment__gateway_verified_at__isnull=False,
+            pdf_storage_path="",
+        )
+        .order_by("issued_at")
+        .values_list("pk", flat=True)[:100]
+    )
+    queued = 0
+    for invoice_id in invoice_ids:
+        try:
+            archive_invoice_pdf_task.delay(invoice_id)
+            queued += 1
+        except Exception:
+            continue
+    return queued
+
+
+@shared_task(ignore_result=True)
+def deliver_tutor_application_admin_notices() -> int:
+    from content.services.tutor_admin_notifications import deliver_admin_notice
+
+    delivered = 0
+    for _ in range(50):
+        result = deliver_admin_notice()
+        if result is None:
+            break
+        delivered += int(result)
+    return delivered
+
+
+@shared_task(ignore_result=True)
+def deliver_tutor_application_acknowledgements() -> int:
+    from content.services.tutor_applications import deliver_application_acknowledgement
+
+    delivered = 0
+    for _ in range(50):
+        count = deliver_application_acknowledgement()
+        delivered += count
+        if not count:
+            break
+    return delivered
+
+
+@shared_task(ignore_result=True)
+def replicate_private_homework() -> int:
+    """Periodically process durable pending backups, including legacy promotion."""
+    from content.services.homework_storage import pending_homework, replicate_one
+
+    ids = list(pending_homework(timezone.now()).order_by("homework_backup_retry_at", "pk").values_list("pk", flat=True)[:5])
+    return sum(replicate_one(pk) for pk in ids)
+
+
+@shared_task(ignore_result=True)
+def deliver_tutor_personnel_forms() -> int:
+    from content.tutor_personnel_models import TutorPersonnelRecord
+    from content.services.tutor_personnel import deliver_one
+    ids = list(TutorPersonnelRecord.objects.filter(submitted_at__isnull=False, emailed_at__isnull=True, retry_at__lte=timezone.now()).order_by("retry_at").values_list("pk", flat=True)[:5])
+    return sum(deliver_one(pk) for pk in ids)
+
+
+@shared_task(ignore_result=True)
+def deliver_math_lesson_notices() -> int:
+    from .math_lesson_watch_notices import send_watch_notices
+
+    return send_watch_notices()

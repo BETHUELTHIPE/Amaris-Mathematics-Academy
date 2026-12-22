@@ -1,70 +1,69 @@
 import { env } from "cloudflare:workers";
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse } from "next/server";
+import { assistantRequestOrigin } from "@/lib/assistant-request-origin";
+import { getVerifiedStudentAccessToken } from "@/lib/auth";
+import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
+import { boundedBody } from "@/lib/library-http";
 
-type AssistantResponse = {
-  answer?: string;
-  detail?: string;
-};
+export const dynamic = "force-dynamic";
 
-function cmsBaseUrl(): string {
-  const workerBindings = env as unknown as { CMS_API_URL?: string };
-  return (workerBindings.CMS_API_URL || process.env.CMS_API_URL || "").replace(/\/$/, "");
+const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+const unavailable = "Amaris Assistant is temporarily unavailable. Please try again.";
+
+function json(payload: unknown, status = 200) {
+  return NextResponse.json(payload, { status, headers });
 }
 
-export async function POST(request: NextRequest) {
-  let message = "";
+async function proxy(request: Request, onboarding = false) {
+  const url = new URL(request.url);
+  const write = request.method === "POST";
+  if (write && request.headers.get("origin") !== assistantRequestOrigin(request)) {
+    return json({ detail: "Open Amaris Assistant from the academy website." }, 403);
+  }
   try {
-    const body = (await request.json()) as { message?: unknown };
-    message = typeof body.message === "string" ? body.message.trim() : "";
-  } catch {
-    return NextResponse.json({ detail: "Enter a valid question." }, { status: 400 });
-  }
+    const token = await getVerifiedStudentAccessToken();
+    if (!token) return json({ detail: "Sign in with a verified email to use Amaris Assistant." }, 401);
 
-  if (!message) {
-    return NextResponse.json({ detail: "Enter a question for Amaris Assistant." }, { status: 400 });
-  }
-  if (message.length > 1200) {
-    return NextResponse.json({ detail: "Keep your question under 1,200 characters." }, { status: 400 });
-  }
+    const worker = env as unknown as { CMS_API_URL?: string };
+    const base = worker.CMS_API_URL || process.env.CMS_API_URL;
+    if (!base) return json({ detail: unavailable }, 503);
 
-  const baseUrl = cmsBaseUrl();
-  if (!baseUrl) {
-    return NextResponse.json({ detail: "Amaris Assistant is temporarily unavailable." }, { status: 503 });
-  }
+    let body: string | undefined;
+    if (write) {
+      if (!request.headers.get("content-type")?.startsWith("application/json")) {
+        return json({ detail: "Enter valid assistant details." }, 400);
+      }
+      try {
+        const input: unknown = JSON.parse(await (await boundedBody(request, 12_000)).text());
+        if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error();
+        body = JSON.stringify(input);
+      } catch {
+        return json({ detail: "Enter valid assistant details (up to 12 KB)." }, 400);
+      }
+    }
+    const destination = new URL(`${normalizeCmsApiBaseUrl(base)}/assistant/${onboarding ? "onboarding/" : ""}`);
+    const before = !write && url.searchParams.get("before");
+    if (before) destination.searchParams.set("before", before);
 
-  try {
-    const response = await fetch(`${baseUrl}/assistant/`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ message }),
+    const response = await fetch(destination, {
+      method: request.method,
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json" },
+      body,
       cache: "no-store",
-      signal: AbortSignal.timeout(12_000),
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
     });
-
-    const payload = (await response.json().catch(() => ({}))) as AssistantResponse;
-    if (!response.ok) {
-      const status = response.status === 429 ? 429 : response.status >= 500 ? 503 : 400;
-      return NextResponse.json(
-        { detail: payload.detail || "Amaris Assistant is temporarily unavailable." },
-        { status, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
-    if (!payload.answer?.trim()) {
-      return NextResponse.json(
-        { detail: "Amaris Assistant is temporarily unavailable." },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
-    return NextResponse.json(
-      { answer: payload.answer.trim() },
-      { status: 200, headers: { "Cache-Control": "no-store" } },
-    );
+    if (![200, 400, 401, 403, 409, 429].includes(response.status)) return json({ detail: unavailable }, 503);
+    return json(await response.json(), response.status);
   } catch {
-    return NextResponse.json(
-      { detail: "Amaris Assistant is temporarily unavailable." },
-      { status: 503, headers: { "Cache-Control": "no-store" } },
-    );
+    return json({ detail: unavailable }, 503);
   }
+}
+
+export function GET(request: Request) {
+  return proxy(request);
+}
+
+export function POST(request: Request) {
+  return proxy(request, new URL(request.url).searchParams.get("action") === "onboarding");
 }

@@ -1,0 +1,27 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}
+<link rel="stylesheet" href="{% static 'content/tutor-workflows.css' %}">
+{% endblock %}
+{% block breadcrumbs %}
+<ol class="breadcrumb">
+  <li class="breadcrumb-item"><a href="{% url 'admin:index' %}">Home</a></li>
+  <li class="breadcrumb-item active" aria-current="page">Tutor Workflows</li>
+</ol>
+{% endblock %}
+{% block content %}
+<section class="card tutor-overview mb-3">
+  <div class="card-body">
+    <h2 class="h4">Teaching and fulfilment at a glance</h2>
+    <p class="mb-2">Live updates every 15 seconds while this page is visible. Use the roster to distinguish Zoom host activity from booked sessions.</p>
+    <button type="button" class="btn btn-outline-secondary" data-workflow-toggle hidden>Pause live refresh</button>
+    <a class="btn btn-outline-secondary" href="{{ refresh_url }}">Refresh now</a>
+    <p role="status" data-workflow-status class="mt-2 mb-0"></p>
+    <noscript><p>Use Refresh now for the latest snapshot.</p></noscript>
+  </div>
+</section>
+<div data-workflow-report data-poll-url="{{ poll_url }}" data-refresh-seconds="15">
+  {% include "admin/amaris_tutor_workflow_fragment.html" %}
+</div>
+<script defer src="{% static 'content/student-workflow-monitor.js' %}"></script>
+{% endblock %}

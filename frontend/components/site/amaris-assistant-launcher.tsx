@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, type ComponentType } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 
 type AssistantComponent = ComponentType<{ initialOpen?: boolean }>;
 
-export function AmarisAssistantLauncher() {
+export function AmarisAssistantLauncher({ autoOpen = false }: { autoOpen?: boolean } = {}) {
   const [Assistant, setAssistant] = useState<AssistantComponent | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -19,6 +19,15 @@ export function AmarisAssistantLauncher() {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    if (!autoOpen) return;
+    let active = true;
+    void import("./amaris-assistant").then(({ AmarisAssistant }) => {
+      if (active) setAssistant(() => AmarisAssistant);
+    }).catch(() => { /* Leave the manual launcher available. */ });
+    return () => { active = false; };
+  }, [autoOpen]);
 
   if (Assistant) {
     return <Assistant initialOpen />;

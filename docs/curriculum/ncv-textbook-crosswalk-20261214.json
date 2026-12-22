@@ -1,0 +1,492 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-14",
+  "status": "chapter-crosswalk-reviewed-not-release",
+  "approved_for_ai": false,
+  "scope_note": "NC(V) English first. Sections refer to public Siyavula table of contents, then require exact archived EPUB verification. All matches are partial; none constitutes coverage approval. Afrikaans, full mathematical notation and every outcome need separate review.",
+  "scopes": [
+    {
+      "level": 2,
+      "subject": "mathematics",
+      "scope": "ncv/level-2/mathematics/en",
+      "book_id": "ncv-mathematics-level-2-en-learner-epub",
+      "book_contents": "https://www.siyavula.com/read/za/mathematics/grade-10",
+      "topics": [
+        {
+          "sequence": 1,
+          "topic": "Numbers",
+          "sections": [
+            "1.2–1.5",
+            "2.2–2.3",
+            "3.2",
+            "9.2–9.4"
+          ],
+          "overlap": "Real-number classification, rounding, exponent rules, elementary sequences and interest.",
+          "gap": "Recurring decimals, rationalising surds, finite series and instrument accuracy require supplementary review.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 2,
+          "topic": "Functions",
+          "sections": [
+            "1.6–1.8",
+            "2.4",
+            "4.2–4.7",
+            "6.2–6.7",
+            "8.3"
+          ],
+          "overlap": "Products, factorisation, equations, graph families and slope.",
+          "gap": "Average and instantaneous rates, graphical inequalities and trial-and-error method require outcome-level checks.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 3,
+          "topic": "Space, Shape and Orientation",
+          "sections": [
+            "5.2–5.8",
+            "7.2–7.4",
+            "8.1–8.4",
+            "11.1",
+            "13.1–13.4"
+          ],
+          "overlap": "Trigonometric ratios, polygon properties, coordinate geometry and measurement.",
+          "gap": "Transformations, scale plans and exact instrument tasks need further material.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 4,
+          "topic": "Statistical and Probability Models",
+          "sections": [
+            "10.1–10.5",
+            "14.1–14.7"
+          ],
+          "overlap": "Descriptive statistics and elementary probability.",
+          "gap": "Sampling bias, measurement error and full contextual investigations need review.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 5,
+          "topic": "Financial Mathematics",
+          "sections": [
+            "9.2–9.5"
+          ],
+          "overlap": "Interest and exchange-rate calculation.",
+          "gap": "Vocational finance and budget scenarios require further evidence.",
+          "status": "partial",
+          "approved_for_ai": false
+        }
+      ]
+    },
+    {
+      "level": 3,
+      "subject": "mathematics",
+      "scope": "ncv/level-3/mathematics/en",
+      "book_id": "ncv-mathematics-level-3-en-learner-epub",
+      "book_contents": "https://www.siyavula.com/read/za/mathematics/grade-11",
+      "topics": [
+        {
+          "sequence": 1,
+          "topic": "Complex Numbers",
+          "sections": [],
+          "overlap": "No suitable chapter in the archived Grade 11 text.",
+          "gap": "Argand diagrams, rectangular/polar forms, operations and De Moivre theorem require new open sources.",
+          "status": "missing",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 2,
+          "topic": "Functions",
+          "sections": [
+            "1.2–1.4",
+            "2.2–2.9",
+            "5.1–5.7"
+          ],
+          "overlap": "Quadratic equations, inequalities, graphs and transformations.",
+          "gap": "Differentiation from first principles, cubic curves, tangents and extrema not covered adequately by the Level 3 assigned book.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 3,
+          "topic": "Space, Shape and Orientation",
+          "sections": [
+            "4.2–4.5",
+            "6.2–6.5",
+            "7.1–7.4",
+            "8.2"
+          ],
+          "overlap": "Coordinate lines, trigonometry, solids and circle geometry.",
+          "gap": "Rotation/enlargement and similarity proofs require targeted verification; avoid treating all circle content as required.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 4,
+          "topic": "Statistical and Probability Models",
+          "sections": [
+            "10.2–10.5",
+            "11.2–11.6"
+          ],
+          "overlap": "Conditional/dependent events, representations and dispersion.",
+          "gap": "Data collection, box plots and vocational modelling require additional checks.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 5,
+          "topic": "Financial Mathematics",
+          "sections": [
+            "9.1–9.4"
+          ],
+          "overlap": "Growth, decay and interest calculations.",
+          "gap": "Budgeting, income/expenditure and entrepreneurial applications require additional evidence.",
+          "status": "partial",
+          "approved_for_ai": false
+        }
+      ]
+    },
+    {
+      "level": 4,
+      "subject": "mathematics",
+      "scope": "ncv/level-4/mathematics/en",
+      "book_id": "ncv-mathematics-level-4-en-learner-epub",
+      "book_contents": "https://www.siyavula.com/read/za/mathematics/grade-12",
+      "topics": [
+        {
+          "sequence": 1,
+          "topic": "Functions and Algebra",
+          "sections": [
+            "2.2–2.8",
+            "5.2–5.5",
+            "6.1–6.7"
+          ],
+          "overlap": "Inverse functions, polynomials, elementary differentiation and optimisation.",
+          "gap": "Product, quotient, chain rules and linear programming need separate source mapping; inverse domains must be checked.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 2,
+          "topic": "Data Handling and Probability",
+          "sections": [
+            "9.1–9.3",
+            "10.2–10.7"
+          ],
+          "overlap": "Correlation, curve fitting, counting and probability.",
+          "gap": "Data collection, simulations and probability distributions require additional coverage.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 3,
+          "topic": "Space, Shape and Measurement",
+          "sections": [
+            "4.2–4.5",
+            "7.1–7.3",
+            "8.2–8.6"
+          ],
+          "overlap": "Trigonometry, coordinate geometry and geometric proofs.",
+          "gap": "Physical measurement, instrument scales and SI-unit outcomes need supplemental material.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 4,
+          "topic": "Complex Numbers",
+          "sections": [],
+          "overlap": "No suitable chapter in the archived Grade 12 text.",
+          "gap": "Modulus, polar form, complex equations and operations require new open sources.",
+          "status": "missing",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 5,
+          "topic": "Derivatives and Integrals",
+          "sections": [
+            "6.1–6.7"
+          ],
+          "overlap": "Differentiation foundation only.",
+          "gap": "Radians and integration including signed versus geometric area need dedicated sources. No integral lesson approved.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 6,
+          "topic": "Financial Mathematics",
+          "sections": [
+            "3.1–3.5"
+          ],
+          "overlap": "Annuities, loans and investments.",
+          "gap": "Match methods and context to DHET outcomes; do not assume full coverage.",
+          "status": "partial",
+          "approved_for_ai": false
+        }
+      ]
+    },
+    {
+      "level": 2,
+      "subject": "mathematical-literacy",
+      "scope": "ncv/level-2/mathematical-literacy/en",
+      "book_id": "ncv-mathematical_literacy-level-2-en-learner-epub",
+      "book_contents": "https://www.siyavula.com/read/za/mathematical-literacy/grade-10",
+      "topics": [
+        {
+          "sequence": 1,
+          "topic": "Numbers",
+          "sections": [
+            "1.2–1.7",
+            "3.2–3.4"
+          ],
+          "overlap": "Number formats, arithmetic, rounding, ratios, percentages and conversions.",
+          "gap": "Review depth and calculator methods for personal and familiar situations; higher-level time and conversion tasks require separate evidence.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 2,
+          "topic": "Space, Shape and Orientation",
+          "sections": [
+            "5.2–5.5",
+            "6.2–6.3",
+            "9.2–9.3",
+            "10.2–10.4"
+          ],
+          "overlap": "Measurement, maps, plans, scale and area.",
+          "gap": "Review practical instruments, shapes and multi-step tasks for personal and familiar situations; Pythagoras and advanced measurement where required.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 3,
+          "topic": "Finance",
+          "sections": [
+            "4.2–4.3",
+            "8.2–8.5",
+            "11.2–11.4"
+          ],
+          "overlap": "Financial documents, tariffs, budgeting, banking and interest.",
+          "gap": "Require personal and familiar situations; update dated tax/tariff assumptions; review interest denominator and higher-level workplace models.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 4,
+          "topic": "Patterns, Relationships and Representations",
+          "sections": [
+            "2.2–2.5"
+          ],
+          "overlap": "Tables, graphs, linear and inverse relationships.",
+          "gap": "Require personal and familiar situations; confirm permitted methods and multi-step interpretation.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 5,
+          "topic": "Data Handling",
+          "sections": [
+            "7.2–7.5",
+            "12.2–12.8"
+          ],
+          "overlap": "Data collection, representation, interpretation and likelihood.",
+          "gap": "Check data complexity and statistical reasoning for personal and familiar situations.",
+          "status": "partial",
+          "approved_for_ai": false
+        }
+      ]
+    },
+    {
+      "level": 3,
+      "subject": "mathematical-literacy",
+      "scope": "ncv/level-3/mathematical-literacy/en",
+      "book_id": "ncv-mathematical_literacy-level-3-en-learner-epub",
+      "book_contents": "https://www.siyavula.com/read/za/mathematical-literacy/grade-10",
+      "topics": [
+        {
+          "sequence": 1,
+          "topic": "Numbers",
+          "sections": [
+            "1.2–1.7",
+            "3.2–3.4"
+          ],
+          "overlap": "Number formats, arithmetic, rounding, ratios, percentages and conversions.",
+          "gap": "Review depth and calculator methods for workplace situations; higher-level time and conversion tasks require separate evidence.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 2,
+          "topic": "Space, Shape and Orientation",
+          "sections": [
+            "5.2–5.5",
+            "6.2–6.3",
+            "9.2–9.3",
+            "10.2–10.4"
+          ],
+          "overlap": "Measurement, maps, plans, scale and area.",
+          "gap": "Review practical instruments, shapes and multi-step tasks for workplace situations; Pythagoras and advanced measurement where required.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 3,
+          "topic": "Finance",
+          "sections": [
+            "4.2–4.3",
+            "8.2–8.5",
+            "11.2–11.4"
+          ],
+          "overlap": "Financial documents, tariffs, budgeting, banking and interest.",
+          "gap": "Require workplace situations; update dated tax/tariff assumptions; review interest denominator and higher-level workplace models.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 4,
+          "topic": "Patterns, Relationships and Representations",
+          "sections": [
+            "2.2–2.5"
+          ],
+          "overlap": "Tables, graphs, linear and inverse relationships.",
+          "gap": "Require workplace situations; confirm permitted methods and multi-step interpretation.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 5,
+          "topic": "Data Handling",
+          "sections": [
+            "7.2–7.5",
+            "12.2–12.8"
+          ],
+          "overlap": "Data collection, representation, interpretation and likelihood.",
+          "gap": "Check data complexity and statistical reasoning for workplace situations.",
+          "status": "partial",
+          "approved_for_ai": false
+        }
+      ]
+    },
+    {
+      "level": 4,
+      "subject": "mathematical-literacy",
+      "scope": "ncv/level-4/mathematical-literacy/en",
+      "book_id": "ncv-mathematical_literacy-level-4-en-learner-epub",
+      "book_contents": "https://www.siyavula.com/read/za/mathematical-literacy/grade-10",
+      "topics": [
+        {
+          "sequence": 1,
+          "topic": "Numbers",
+          "sections": [
+            "1.2–1.7",
+            "3.2–3.4"
+          ],
+          "overlap": "Number formats, arithmetic, rounding, ratios, percentages and conversions.",
+          "gap": "Review depth and calculator methods for workplace, national and global situations; higher-level time and conversion tasks require separate evidence.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 2,
+          "topic": "Space, Shape and Orientation",
+          "sections": [
+            "5.2–5.5",
+            "6.2–6.3",
+            "9.2–9.3",
+            "10.2–10.4"
+          ],
+          "overlap": "Measurement, maps, plans, scale and area.",
+          "gap": "Review practical instruments, shapes and multi-step tasks for workplace, national and global situations; Pythagoras and advanced measurement where required.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 3,
+          "topic": "Finance",
+          "sections": [
+            "4.2–4.3",
+            "8.2–8.5",
+            "11.2–11.4"
+          ],
+          "overlap": "Financial documents, tariffs, budgeting, banking and interest.",
+          "gap": "Require workplace, national and global situations; update dated tax/tariff assumptions; review interest denominator and higher-level workplace models.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 4,
+          "topic": "Patterns, Relationships and Representations",
+          "sections": [
+            "2.2–2.5"
+          ],
+          "overlap": "Tables, graphs, linear and inverse relationships.",
+          "gap": "Require workplace, national and global situations; confirm permitted methods and multi-step interpretation.",
+          "status": "partial",
+          "approved_for_ai": false
+        },
+        {
+          "sequence": 5,
+          "topic": "Data Handling",
+          "sections": [
+            "7.2–7.5",
+            "12.2–12.8"
+          ],
+          "overlap": "Data collection, representation, interpretation and likelihood.",
+          "gap": "Check data complexity and statistical reasoning for workplace, national and global situations.",
+          "status": "partial",
+          "approved_for_ai": false
+        }
+      ]
+    }
+  ],
+  "review_samples": [
+    {
+      "scope": "ncv/level-2/mathematics/en",
+      "section": "4.2",
+      "source": "https://www.siyavula.com/read/za/mathematics/grade-10/equations-and-inequalities/04-equations-and-inequalities-01",
+      "check": "Substitution for 4(2x−9)−4x=4−6x gives x=4 and both sides −20.",
+      "status": "example-correct",
+      "caution": "General linear-equation statement needs nondegenerate coefficient; rational equations require domain restrictions."
+    },
+    {
+      "scope": "ncv/level-3/mathematics/en",
+      "section": "6.5",
+      "source": "https://www.siyavula.com/read/za/mathematics/grade-11/trigonometry/06-trigonometry-05",
+      "check": "Sine-rule example: angles 55 and 40 degrees, opposite side 30; third angle 85 degrees, remaining sides about 38.2 and 46.5.",
+      "status": "example-correct",
+      "caution": "Ambiguous SSA cases need triangle-existence and angle-sum tests."
+    },
+    {
+      "scope": "ncv/level-4/mathematics/en",
+      "section": "6.4",
+      "source": "https://www.siyavula.com/read/za/mathematics/grade-12/differential-calculus/06-differential-calculus-04",
+      "check": "For y=3x² at (1,3), derivative 6x gives tangent y=6x−3.",
+      "status": "example-correct"
+    },
+    {
+      "scope": "ncv/level-2/mathematical-literacy/en",
+      "section": "1.7",
+      "source": "https://www.siyavula.com/read/za/mathematical-literacy/grade-10/numbers-and-calculations-with-numbers/01-numbers-and-calculations-with-numbers-07",
+      "check": "72/120×100=60%.",
+      "status": "example-correct"
+    },
+    {
+      "scope": "ncv/level-3/mathematical-literacy/en",
+      "section": "6.2",
+      "source": "https://www.siyavula.com/read/za/mathematical-literacy/grade-10/scale-maps-and-seating-plans/06-scale-maps-and-seating-plans-02",
+      "check": "At 1:50, 300 cm and 450 cm correspond to 6 cm and 9 cm.",
+      "status": "example-correct"
+    },
+    {
+      "scope": "ncv/level-4/mathematical-literacy/en",
+      "section": "11.3",
+      "source": "https://www.siyavula.com/read/za/mathematical-literacy/grade-10/bank-accounts-interest-and-vat/11-bank-accounts-interest-and-vat-03",
+      "check": "Hire-purchase example divides interest by total paid, not by the principal. This is a share of total payments, not a conventional interest rate; annual rate requires timing/cash-flow treatment.",
+      "status": "withhold",
+      "caution": "Review whole finance chapter, distinguish historical tax rates and interest measures."
+    }
+  ],
+  "school_mapping_note": "CAPS textbook subject-topic chapter alignment and IEB common CAPS content can reuse chapter names, but exact current ATP mapping, Grades 7–9 and Grade 11–12 Mathematical Literacy sources and IEB SAG requirements remain separate review tasks."
+}

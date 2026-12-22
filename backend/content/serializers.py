@@ -115,6 +115,7 @@ class CourseCategorySerializer(serializers.ModelSerializer):
 
 class LessonSummarySerializer(serializers.ModelSerializer):
     has_video = serializers.SerializerMethodField()
+    is_free_preview = serializers.SerializerMethodField()
 
     class Meta:
         model = Lesson
@@ -132,6 +133,9 @@ class LessonSummarySerializer(serializers.ModelSerializer):
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_has_video(self, obj) -> bool:
         return obj.video_id is not None
+
+    def get_is_free_preview(self, obj) -> bool:
+        return False
 
 
 class CourseModuleSerializer(serializers.ModelSerializer):
@@ -267,9 +271,28 @@ class AmarisAssistantResponseSerializer(serializers.Serializer):
 
 
 class ContactEnquirySerializer(serializers.ModelSerializer):
+    provinceOther = serializers.CharField(required=False, allow_blank=True, max_length=160, write_only=True)
+    cityOther = serializers.CharField(required=False, allow_blank=True, max_length=160, write_only=True)
+
+    def validate(self, attrs):
+        from .locations import normalize_location
+
+        return normalize_location(attrs)
+
     class Meta:
         model = ContactEnquiry
-        fields = ("name", "email", "phone", "subject", "message")
+        fields = (
+            "name",
+            "email",
+            "phone",
+            "subject",
+            "message",
+            "country",
+            "province",
+            "city",
+            "provinceOther",
+            "cityOther",
+        )
         extra_kwargs = {
             field: {
                 "required": True,
@@ -307,6 +330,7 @@ class SiteBootstrapSerializer(serializers.Serializer):
 class CourseIdentitySerializer(serializers.Serializer):
     slug = serializers.SlugField()
     title = serializers.CharField()
+    first_lesson_slug = serializers.SlugField(allow_blank=True, required=False)
 
 
 class ResumeLessonSerializer(serializers.Serializer):
@@ -333,6 +357,7 @@ class StudentCourseEnrollmentSerializer(serializers.Serializer):
 class LessonVideoSerializer(serializers.Serializer):
     provider = serializers.CharField()
     youtube_video_id = serializers.CharField(allow_blank=True)
+    playback_url = serializers.URLField(allow_blank=True)
     duration_seconds = serializers.IntegerField()
 
 

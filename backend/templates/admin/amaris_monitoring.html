@@ -1,31 +1,55 @@
 {% extends "admin/base_site.html" %}
 {% block content %}
-  <h1>Private operations monitoring</h1>
-  {% if monitoring_enabled %}
-    <p>These consoles are proxied through Django Admin and require an active superuser session.</p>
-    <div class="card mb-3"><div class="card-body">
-      <h2>Grafana</h2>
-      <p>View Django, Celery and infrastructure metrics.</p>
-      <a class="btn btn-primary" href="{% url 'admin:amaris_monitoring_console' tool='grafana' %}">Open Grafana</a>
-    </div></div>
-    <div class="card mb-3"><div class="card-body">
-      <h2>Prometheus</h2>
-      <p>Inspect scrape targets, PromQL queries and alert rules.</p>
-      <a class="btn btn-outline-primary" href="{% url 'admin:amaris_monitoring_console' tool='prometheus' %}">Open Prometheus</a>
-    </div></div>
-    <div class="card mb-3"><div class="card-body">
-      <h2>Flower</h2>
-      <p>Inspect Celery workers and tasks in read-only mode.</p>
-      <a class="btn btn-outline-primary" href="{% url 'admin:amaris_monitoring_console' tool='flower' %}">Open Flower</a>
-    </div></div>
-  {% else %}
-    <p><strong>Unconfigured:</strong> monitoring services are not yet connected to this Django host.</p>
+  <h1>Amaris monitoring and operations</h1>
+  {% if aws_monitoring_links %}
+    <h2>AWS consoles</h2>
+    <p>These links use your AWS sign-in and IAM permissions.</p>
+    <ul>
+      {% for tool in aws_monitoring_links %}
+        <li><a href="{{ tool.url }}" target="_blank" rel="noopener noreferrer">{{ tool.title }}</a>
+          <span>{{ tool.description }}</span></li>
+      {% endfor %}
+    </ul>
   {% endif %}
-  <div class="card mb-3"><div class="card-body">
-    <h2>Apache Airflow</h2>
-    <p>Superuser-only, read-only workflow progress, latest execution state and task failures. The Airflow API must be configured separately.</p>
-    <a class="btn btn-outline-primary" href="{% url 'admin:amaris_airflow_home' %}">Open Airflow workflow monitor</a>
-  </div></div>
-  <a class="btn btn-outline-primary" href="{% url 'admin:amaris_automated_tasks' %}">Automated tasks</a>
+  {% if monitoring_services %}
+    <h2>Private monitoring consoles</h2>
+  <div class="monitoring-services" aria-label="Monitoring tools" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:18px 0 28px">
+    {% for service in monitoring_services %}
+      <section style="border:1px solid #d8dee8;border-radius:10px;padding:16px">
+        <h2>{{ service.title }}</h2>
+        <p>{{ service.description }}</p>
+        <p><strong>Status:</strong>
+          {% if service.status == "reachable" %}
+            <span style="color:#197544">Console reachable</span>
+          {% elif service.status == "degraded" %}
+            {% if service.name == "flower" %}
+              <span style="color:#9a6700">Console reachable; no verified active Celery workers</span>
+            {% else %}
+              <span style="color:#9a6700">Metrics partial, stale or refresh failed</span>
+            {% endif %}
+          {% elif service.status == "invalid_config" %}
+            <span style="color:#b42318">Unsafe endpoint configuration</span>
+          {% elif service.status == "unavailable" %}
+            <span style="color:#b42318">Unavailable (connection not verified)</span>
+          {% else %}
+            <span>Unconfigured</span>
+          {% endif %}
+        </p>
+        {% if service.status == "reachable" or service.name == "flower" and service.status == "degraded" %}
+          <p><a href="{% url 'admin:amaris_monitoring_console' tool=service.name %}"
+              class="button">Open {{ service.title }} (read-only)</a></p>
+        {% else %}
+          <p><em>Console unavailable until its private endpoint is verified.</em></p>
+        {% endif %}
+      </section>
+    {% endfor %}
+  </div>
+    <p>Reload this page to recheck private console availability.</p>
+  {% elif not aws_monitoring_links %}
+    <p>Monitoring endpoints have not been configured for this deployment.</p>
+  {% endif %}
+  <h2>Background work</h2>
+  <p><a href="{% url 'admin:amaris_automated_tasks' %}">Automated tasks</a></p>
+  <p><a href="{% url 'admin:amaris_airflow_home' %}">Airflow workflow monitor</a></p>
   <a href="{% url 'admin:index' %}">Return to Django Admin</a>
 {% endblock %}

@@ -1,6 +1,7 @@
-"""Superuser-only, read-only gateway to private monitoring services."""
+"""Superuser operations dashboard and read-only proxy for optional private consoles."""
 
 import json
+import re
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
@@ -10,15 +11,25 @@ from django.contrib.admin import AdminSite
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound
 from django.template.response import TemplateResponse
-from django.urls import path
+from django.urls import path, reverse
 from django.views.decorators.csrf import csrf_exempt
 
 from .airflow_client import AirflowUnavailable, get_workflow, get_workflow_tasks, is_configured, monitored_dags
 from .celery_admin import task_inventory
 from .celery_history import recent_runs
+from .monitoring_status import is_private_monitoring_url, monitor_statuses
+
+AWS_MONITORING_LINKS = (
+    ("ECS services", "ecs", "/v2", "Running tasks, deployment history and service health."),
+    ("CloudWatch logs", "cloudwatch", "/home#logsV2:log-groups", "Application and worker log groups."),
+    ("CloudWatch alarms", "cloudwatch", "/home#alarmsV2:", "Alarm states and history for deployed services."),
+    ("X-Ray traces", "cloudwatch", "/home#xray:traces/query", "HTTP request and Celery task traces."),
+)
 
 PROXY_PREFIX = "/admin/monitoring/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_QUERY_BYTES = 256 * 1024
+GRAFANA_DATASOURCES = {"amaris-prometheus", "amaris-pg-staging", "amaris-pg-production", "__expr__"}
 
 
 class _NoRedirect(urllib_request.HTTPRedirectHandler):
@@ -34,21 +45,77 @@ def _upstreams():
     }
 
 
+def _aws_monitoring_links():
+    region = settings.AMARIS_ADMIN_AWS_REGION
+    if not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+", region):
+        return []
+    links = []
+    for title, service, route, description in AWS_MONITORING_LINKS:
+        path, _, fragment = route.partition("#")
+        url = urllib_parse.urlunsplit(
+            ("https", f"{region}.console.aws.amazon.com", f"/{service}{path}", f"region={region}", fragment)
+        )
+        links.append({"title": title, "url": url, "description": description})
+    return links
+
+
 class AmarisAdminSite(AdminSite):
     index_template = "admin/amaris_index.html"
+
+    def get_app_list(self, request, app_label=None):
+        apps = list(super().get_app_list(request, app_label))
+        user = request.user
+        if app_label is None and user.is_authenticated and user.is_active and user.is_staff and user.is_superuser:
+            apps.append(
+                {
+                    "name": "Monitoring",
+                    "app_label": "monitoring",
+                    "app_url": reverse("admin:amaris_monitoring_home"),
+                    "has_module_perms": True,
+                    "models": [
+                        {
+                            "name": "Operations dashboard",
+                            "object_name": "dashboard",
+                            "admin_url": reverse("admin:amaris_monitoring_home"),
+                            "perms": {"view": True},
+                            "view_only": True,
+                        }
+                    ],
+                }
+            )
+        return apps
 
     def get_urls(self):
         extra = [
             path("automated-tasks/", self.admin_view(self.automated_tasks), name="amaris_automated_tasks"),
+            path("airflow/", self.admin_view(self.airflow_home), name="amaris_airflow_home"),
+            path("airflow/<slug:dag_id>/", self.admin_view(self.airflow_detail), name="amaris_airflow_detail"),
+            path("operations/ai-tutor-live/", self.admin_view(self.ai_tutor_live), name="ai_tutor_live"),
+            path("operations/ai-tutor-live/data/", self.admin_view(self.ai_tutor_live_data), name="ai_tutor_live_data"),
             path(
-                "airflow/",
-                self.admin_view(self.airflow_home),
-                name="amaris_airflow_home",
+                "monitoring/tutor-workflows/",
+                self.admin_view(self.tutor_workflows),
+                name="amaris_tutor_workflows",
             ),
             path(
-                "airflow/<slug:dag_id>/",
-                self.admin_view(self.airflow_detail),
-                name="amaris_airflow_detail",
+                "monitoring/student-workflows/",
+                self.admin_view(self.student_workflows),
+                name="amaris_student_workflows",
+            ),
+            path(
+                "monitoring/student-workflows/<slug:stream>/",
+                self.admin_view(self.student_workflows),
+                name="amaris_student_workflow_detail",
+            ),
+            path(
+                "monitoring/video-requests/",
+                self.admin_view(self.video_workflow),
+                name="amaris_video_workflow",
+            ),
+            path(
+                "monitoring/grafana/api/ds/query",
+                self.admin_view(self.monitoring_query),
+                name="amaris_monitoring_query",
             ),
             path(
                 "monitoring/",
@@ -143,6 +210,36 @@ class AmarisAdminSite(AdminSite):
             },
         )
 
+    def ai_tutor_live(self, request):
+        self._require_superuser(request)
+        from content.math_tutor_presence_admin import render_ai_tutor_live
+
+        return render_ai_tutor_live(self, request)
+
+    def ai_tutor_live_data(self, request):
+        self._require_superuser(request)
+        from content.math_tutor_presence_admin import render_ai_tutor_live
+
+        return render_ai_tutor_live(self, request, data=True)
+
+    def tutor_workflows(self, request):
+        self._require_superuser(request)
+        from content.tutor_workflow_admin import render_tutor_workflows
+
+        return render_tutor_workflows(self, request)
+
+    def student_workflows(self, request, stream=None):
+        self._require_superuser(request)
+        from content.student_workflow_admin import render_student_workflows
+
+        return render_student_workflows(self, request, stream)
+
+    def video_workflow(self, request):
+        self._require_superuser(request)
+        from content.video_workflow_admin import render_video_workflow
+
+        return render_video_workflow(self, request)
+
     def monitoring_home(self, request):
         self._require_superuser(request)
         return TemplateResponse(
@@ -151,45 +248,62 @@ class AmarisAdminSite(AdminSite):
             {
                 **self.each_context(request),
                 "title": "Monitoring and operations",
-                "monitoring_enabled": settings.MONITORING_CONSOLE_ENABLED,
+                "aws_monitoring_links": _aws_monitoring_links(),
+                "monitoring_services": (
+                    [row for row in monitor_statuses() if row["configured"]]
+                    if settings.MONITORING_CONSOLE_ENABLED
+                    else []
+                ),
             },
         )
 
     @csrf_exempt
+    def monitoring_query(self, request):
+        # Grafana's frontend does not know Django's CSRF token. This exemption
+        # applies only to this read-only endpoint; require an exact same-origin
+        # browser request below and never expose a state-changing API here.
+        return self.monitoring_console(request, "grafana", "api/ds/query")
+
     def monitoring_console(self, request, tool, subpath=""):
         self._require_superuser(request)
         if not settings.MONITORING_CONSOLE_ENABLED:
             return HttpResponse("Monitoring is not configured.", status=503)
-        if request.method not in ("GET", "POST"):
-            return HttpResponseNotAllowed(["GET", "POST"])
-        if request.method == "POST":
-            # Grafana uses POST for datasource queries. All Grafana writes stay blocked.
-            if tool != "grafana" or subpath != "api/ds/query":
-                return HttpResponseNotAllowed(["GET"])
-            # Grafana does not send Django CSRF tokens: require the exact same
-            # browser origin and an authenticated active Django superuser.
-            if request.headers.get("Origin") != request.build_absolute_uri("/").rstrip("/"):
-                return HttpResponse(status=403)
+        query_post = request.method == "POST" and tool == "grafana" and subpath == "api/ds/query"
+        if request.method != "GET" and not query_post:
+            return HttpResponseNotAllowed(["GET"])
+
+        body = None
+        if query_post:
+            try:
+                origin = urllib_parse.urlsplit(request.headers.get("Origin") or request.headers.get("Referer", ""))
+            except ValueError:
+                raise PermissionDenied("Monitoring queries require the same origin.") from None
+            if origin.scheme != request.scheme or origin.netloc != request.get_host():
+                raise PermissionDenied("Monitoring queries require the same origin.")
             if request.content_type != "application/json":
                 return HttpResponse(status=415)
-            if len(request.body) > 128 * 1024:
-                return HttpResponse(status=413)
             try:
-                payload = json.loads(request.body)
+                if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_QUERY_BYTES:
+                    return HttpResponse(status=413)
+                body = request.body
+                if len(body) > MAX_QUERY_BYTES:
+                    return HttpResponse(status=413)
+                payload = json.loads(body)
             except (ValueError, UnicodeError):
                 return HttpResponse(status=400)
             queries = payload.get("queries") if isinstance(payload, dict) else None
             if not isinstance(queries, list) or not 1 <= len(queries) <= 32:
                 return HttpResponse(status=400)
-            allowed_sources = {"amaris-prometheus", "amaris-pg-staging", "amaris-pg-production", "__expr__"}
             for query in queries:
-                source = query.get("datasource") if isinstance(query, dict) else None
-                if not isinstance(source, dict) or source.get("uid") not in allowed_sources:
+                datasource = query.get("datasource") if isinstance(query, dict) else None
+                if not isinstance(datasource, dict) or datasource.get("uid") not in GRAFANA_DATASOURCES:
                     return HttpResponse("Monitoring datasource is not allowed.", status=400)
 
         upstream = _upstreams().get(tool, "").rstrip("/")
         if not upstream:
             return HttpResponseNotFound()
+        if not is_private_monitoring_url(upstream):
+            return HttpResponse("Monitoring endpoint is not safely configured.", status=503)
 
         parts = subpath.split("/")
         if any(segment in {".", ".."} for segment in parts):
@@ -209,14 +323,17 @@ class AmarisAdminSite(AdminSite):
             "X-Forwarded-Proto": "https",
             "X-Forwarded-Host": request.get_host(),
         }
-        if request.method == "POST":
+        if query_post:
             headers["Content-Type"] = "application/json"
-        upstream_request = urllib_request.Request(
-            target,
-            headers=headers,
-            data=request.body if request.method == "POST" else None,
-            method=request.method,
-        )
+        # Docker Flower optionally retains internal HTTP basic authentication.
+        # Only a server-held secret is forwarded, never browser credentials.
+        if tool == "flower" and settings.MONITORING_FLOWER_BASIC_AUTH:
+            import base64
+
+            secret = base64.b64encode(settings.MONITORING_FLOWER_BASIC_AUTH.encode("utf-8")).decode("ascii")
+            headers["Authorization"] = f"Basic {secret}"
+
+        upstream_request = urllib_request.Request(target, data=body, headers=headers, method=request.method)
         opener = urllib_request.build_opener(_NoRedirect())
         try:
             response = opener.open(upstream_request, timeout=10)

@@ -1,0 +1,95 @@
+name: Actual AI Tutor voice and staging S3 acceptance
+on:
+  push:
+    branches: [feat/ai-tutor-15-minute-topic-lessons-20261213]
+    paths: ['.github/workflows/qa-math-topic-live-staging.yml']
+permissions:
+  contents: read
+concurrency:
+  group: amaris-ai-topic-live-staging
+  cancel-in-progress: false
+jobs:
+  s3:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [archive, storage]
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AMARIS_LIVE_QA_ENVIRONMENT: staging
+      DJANGO_DEBUG: 'true'
+      ENVIRONMENT: development
+      AMARIS_MATH_CURRICULUM_BUCKET: ${{ vars.AMARIS_MATH_CURRICULUM_BUCKET || secrets.AMARIS_MATH_CURRICULUM_BUCKET }}
+      AMARIS_MATH_CURRICULUM_MANIFEST_HASHES: ${{ vars.AMARIS_MATH_CURRICULUM_MANIFEST_HASHES || secrets.AMARIS_MATH_CURRICULUM_MANIFEST_HASHES }}
+      AMARIS_MATH_TOPIC_ARCHIVE_HASHES: ${{ vars.AMARIS_MATH_TOPIC_ARCHIVE_HASHES || secrets.AMARIS_MATH_TOPIC_ARCHIVE_HASHES }}
+      AMARIS_MATH_TUTOR_S3_BUCKET: ${{ vars.AMARIS_MATH_TUTOR_S3_BUCKET || secrets.AMARIS_MATH_TUTOR_S3_BUCKET }}
+      STAGING_AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install -q -r backend/requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+      - name: Require staging configuration
+        run: |
+          test -n "$STAGING_AWS_ROLE" || { echo "BLOCKED: staging OIDC role unavailable"; exit 1; }
+          if [[ "${{ matrix.mode }}" == archive ]]; then
+            test -n "$AMARIS_MATH_CURRICULUM_BUCKET" && test -n "$AMARIS_MATH_CURRICULUM_MANIFEST_HASHES" && test -n "$AMARIS_MATH_TOPIC_ARCHIVE_HASHES" || { echo "BLOCKED: approved curriculum bucket or release hashes missing"; exit 1; }
+          else
+            test -n "$AMARIS_MATH_TUTOR_S3_BUCKET" || { echo "BLOCKED: dedicated AI Tutor staging bucket missing"; exit 1; }
+          fi
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.STAGING_AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify real AWS staging
+        working-directory: backend
+        run: python -m content.math_topic_live_acceptance "${{ matrix.mode }}"
+  voice:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: staging
+      deployment: false
+    env:
+      AMARIS_LIVE_QA_ENVIRONMENT: staging
+      DJANGO_DEBUG: 'true'
+      ENVIRONMENT: development
+      AMARIS_MATH_TUTOR_API_KEY: ${{ secrets.AMARIS_MATH_TUTOR_API_KEY }}
+      AMARIS_MATH_TUTOR_VOICE: ${{ vars.AMARIS_MATH_TUTOR_VOICE || 'marin' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install -q -r backend/requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+      - name: Generate original sample with actual AI speech
+        working-directory: backend
+        run: python -m content.math_topic_live_acceptance voice ../qa-voice-preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: actual-ai-tutor-teaching-preview
+          path: qa-voice-preview/number-patterns-real-voice.mp4
+          if-no-files-found: error
+          retention-days: 3
