@@ -6,8 +6,9 @@ from pathlib import Path
 import dj_database_url
 from dotenv import load_dotenv
 
-from .celery_history_config import configure_celery_history
 from amaris_cms.database_policy import assert_supabase_database
+
+from .celery_history_config import configure_celery_history
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -312,26 +313,31 @@ if ACADEMY_MEDIA_BUCKET:
 # or credentials for the AWS primary. The ECS task role supplies AWS credentials.
 HOMEWORK_S3_BUCKET = os.getenv("AMARIS_HOMEWORK_S3_BUCKET", "").strip()
 HOMEWORK_S3_REGION = os.getenv("AMARIS_HOMEWORK_S3_REGION", "eu-north-1").strip()
-STORAGES["homework_primary"] = {
-    "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
-    "OPTIONS": {
-        "bucket_name": HOMEWORK_S3_BUCKET,
-        "region_name": HOMEWORK_S3_REGION,
-        "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
-        "addressing_style": "virtual",
-        "signature_version": "s3v4",
-        "default_acl": None,
-        "querystring_auth": True,
-        "querystring_expire": 300,
-        "file_overwrite": True,
-        "object_parameters": {"ServerSideEncryption": "AES256"},
-    },
-} if HOMEWORK_S3_BUCKET else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+STORAGES["homework_primary"] = (
+    {
+        "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+        "OPTIONS": {
+            "bucket_name": HOMEWORK_S3_BUCKET,
+            "region_name": HOMEWORK_S3_REGION,
+            "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            "querystring_expire": 300,
+            "file_overwrite": True,
+            "object_parameters": {"ServerSideEncryption": "AES256"},
+        },
+    }
+    if HOMEWORK_S3_BUCKET
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
 
 # A local secondary is permissible only in isolated tests/development;
 # production replication fails closed when Supabase S3 is not configured.
 STORAGES["homework_secondary"] = (
-    STORAGES["student_private"] if all(_supabase_s3_values)
+    STORAGES["student_private"]
+    if all(_supabase_s3_values)
     else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
 )
 
@@ -340,23 +346,31 @@ STORAGES["homework_secondary"] = (
 TUTOR_PERSONNEL_ADMIN_EMAIL = os.getenv("TUTOR_PERSONNEL_ADMIN_EMAIL", "").strip()
 _tutor_primary = os.getenv("AMARIS_TUTOR_PERSONNEL_S3_BUCKET", "").strip()
 _tutor_secondary = os.getenv("SUPABASE_S3_TUTOR_BUCKET", "").strip()
-STORAGES["tutor_personnel_primary"] = {
-    "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
-    "OPTIONS": {
-        "bucket_name": _tutor_primary,
-        "region_name": HOMEWORK_S3_REGION,
-        "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
-        "signature_version": "s3v4",
-        "default_acl": None,
-        "querystring_auth": True,
-        "file_overwrite": False,
-        "object_parameters": {"ServerSideEncryption": "AES256"},
-    },
-} if _tutor_primary else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
-STORAGES["tutor_personnel_secondary"] = {
-    "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
-    "OPTIONS": {**_s3_options, "bucket_name": _tutor_secondary, "file_overwrite": False},
-} if _tutor_secondary and all(_supabase_s3_values) else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+STORAGES["tutor_personnel_primary"] = (
+    {
+        "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+        "OPTIONS": {
+            "bucket_name": _tutor_primary,
+            "region_name": HOMEWORK_S3_REGION,
+            "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            "file_overwrite": False,
+            "object_parameters": {"ServerSideEncryption": "AES256"},
+        },
+    }
+    if _tutor_primary
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
+STORAGES["tutor_personnel_secondary"] = (
+    {
+        "BACKEND": "amaris_cms.storage.SupabaseS3Storage",
+        "OPTIONS": {**_s3_options, "bucket_name": _tutor_secondary, "file_overwrite": False},
+    }
+    if _tutor_secondary and all(_supabase_s3_values)
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -391,6 +405,11 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Published website, course and learning-content API.",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    "ENUM_NAME_OVERRIDES": {
+        "UploadProviderEnum": "content.tutor_media_views.UPLOAD_PROVIDERS",
+        "RegisteredCurriculumEnum": "content.models.CURRICULUM_CHOICES",
+        "LiveClassSubjectEnum": "content.models.TutorAvailabilitySlot.Subject",
+    },
 }
 
 CORS_ALLOWED_ORIGINS = env_list(
@@ -473,9 +492,17 @@ if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
 CELERY_BEAT_SCHEDULE = {
-    **({"send-classroom-watch-notices": {"task": "content.tasks.deliver_math_lesson_notices",
-                                            "schedule": 300.0, "options": {"queue": "notifications"}}}
-       if os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true" else {}),
+    **(
+        {
+            "send-classroom-watch-notices": {
+                "task": "content.tasks.deliver_math_lesson_notices",
+                "schedule": 300.0,
+                "options": {"queue": "notifications"},
+            }
+        }
+        if os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true"
+        else {}
+    ),
     "deliver-tutor-personnel-forms": {
         "task": "content.tasks.deliver_tutor_personnel_forms",
         "schedule": 60.0,
@@ -695,7 +722,9 @@ MONITORING_FLOWER_BASIC_AUTH = os.getenv("MONITORING_FLOWER_BASIC_AUTH", "")
 # Private AI tutoring is deliberately opt-in and separately credentialed.
 AMARIS_MATH_TUTOR_PRESENCE_ENABLED = os.getenv("AMARIS_MATH_TUTOR_PRESENCE_ENABLED", "").lower() == "true"
 AMARIS_MATH_CLASSROOM_WATCH_ENABLED = os.getenv("AMARIS_MATH_CLASSROOM_WATCH_ENABLED", "").lower() == "true"
-AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED = os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true"
+AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED = (
+    os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true"
+)
 AMARIS_MATH_CLASSROOM_ORIGIN = os.getenv("AMARIS_MATH_CLASSROOM_ORIGIN", "")
 AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED = env_bool("AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED", False)
 AMARIS_MATH_CORRECTION_ADMIN_EMAIL = os.getenv("AMARIS_MATH_CORRECTION_ADMIN_EMAIL", "").strip()
@@ -711,7 +740,7 @@ AMARIS_MATH_TUTOR_VOICE = os.getenv("AMARIS_MATH_TUTOR_VOICE", "marin")
 CACHES["math_tutor_quota"] = {
     "BACKEND": "django.core.cache.backends.redis.RedisCache",
     "LOCATION": os.getenv("DJANGO_CACHE_URL", "redis://redis_cache:6379/0"),
-    "KEY_PREFIX": CACHES["default"]["KEY_PREFIX"] + "-private-ai",
+    "KEY_PREFIX": f"{CACHES['default']['KEY_PREFIX']}-private-ai",
     "OPTIONS": {"socket_connect_timeout": 1, "socket_timeout": 1, "max_connections": 8},
 }
 
@@ -722,17 +751,21 @@ AMARIS_MATH_TUTOR_S3_REGION = os.getenv("AMARIS_MATH_TUTOR_S3_REGION", "eu-north
 # student request attachments use the AWS primary once its IAM is verified.
 AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS = env_bool("AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS", False)
 _video_request_bucket = os.getenv("AMARIS_VIDEO_REQUEST_DOCUMENTS_S3_BUCKET", "").strip()
-STORAGES["video_request_documents_aws"] = {
-    "BACKEND": "storages.backends.s3.S3Storage",
-    "OPTIONS": {
-        "bucket_name": _video_request_bucket,
-        "region_name": AMARIS_MATH_TUTOR_S3_REGION,
-        "default_acl": None,
-        "querystring_auth": True,
-        "file_overwrite": True,
-        "object_parameters": {"ServerSideEncryption": "AES256"},
-    },
-} if _video_request_bucket else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+STORAGES["video_request_documents_aws"] = (
+    {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": _video_request_bucket,
+            "region_name": AMARIS_MATH_TUTOR_S3_REGION,
+            "default_acl": None,
+            "querystring_auth": True,
+            "file_overwrite": True,
+            "object_parameters": {"ServerSideEncryption": "AES256"},
+        },
+    }
+    if _video_request_bucket
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
 
 AMARIS_MATH_ACTIVITY_ENABLED = env_bool("AMARIS_MATH_ACTIVITY_ENABLED", False)
 AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED = os.getenv("AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED", "").lower() == "true"

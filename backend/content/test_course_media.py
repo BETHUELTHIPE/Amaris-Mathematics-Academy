@@ -35,7 +35,9 @@ class CourseMediaTests(TestCase):
         endpoint = reverse("admin:content_videoasset_begin_upload")
         payload = {"provider": "s3", "asset": "", "filename": "algebra.mp4", "title": "Algebra", "size": 20}
         self.client.force_login(self.staff)
-        self.assertEqual(self.client.post(endpoint, payload, content_type="application/json", secure=True).status_code, 403)
+        self.assertEqual(
+            self.client.post(endpoint, payload, content_type="application/json", secure=True).status_code, 403
+        )
         self.client.force_login(self.admin)
         page = self.client.get(reverse("admin:content_videoasset_add"), secure=True)
         self.assertContains(page, "data-academy-upload")

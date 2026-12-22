@@ -278,7 +278,7 @@ def confirmed_tutor_payments(tutor, requested_page):
                 "reference": row.provider_reference,
                 "amount": f"{row.earning.tutor_amount:.2f}",
                 "service": row.earning.get_service_display(),
-                "settled_at": row.confirmed_at.isoformat(),
+                "settled_at": row.confirmed_at and row.confirmed_at.isoformat(),
             }
             for row in page
         ],

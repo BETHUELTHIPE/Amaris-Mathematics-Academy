@@ -1,4 +1,5 @@
 """Private authenticated S3-backed assets. No S3 read URLs leave Django."""
+
 from __future__ import annotations
 
 import hashlib
@@ -30,9 +31,11 @@ MIB = 1024 * 1024
 PART_SIZE = 5 * MIB
 SOURCE = {"application/pdf": 60 * MIB, "image/jpeg": 8 * MIB, "image/png": 8 * MIB, "image/webp": 8 * MIB}
 VIDEO = {"video/webm": 180 * MIB, "video/mp4": 180 * MIB}
-GRADES = [(f"grade-{n}", f"Grade {n}") for n in range(7, 13)] + [
-    (f"ncv-level-{n}", f"NC(V) Level {n}") for n in (2, 3, 4)
-] + [("tvet", "TVET"), ("university", "University"), ("other", "Other level")]
+GRADES = (
+    [(f"grade-{n}", f"Grade {n}") for n in range(7, 13)]
+    + [(f"ncv-level-{n}", f"NC(V) Level {n}") for n in (2, 3, 4)]
+    + [("tvet", "TVET"), ("university", "University"), ("other", "Other level")]
+)
 
 
 def assets_bucket():
@@ -43,8 +46,11 @@ def assets_bucket():
 
 
 def s3():
-    return boto3.client("s3", region_name=settings.AMARIS_MATH_TUTOR_S3_REGION,
-                        config=Config(connect_timeout=4, read_timeout=18, retries={"max_attempts": 1}))
+    return boto3.client(
+        "s3",
+        region_name=settings.AMARIS_MATH_TUTOR_S3_REGION,
+        config=Config(connect_timeout=4, read_timeout=18, retries={"max_attempts": 1}),
+    )
 
 
 @contextmanager
@@ -88,9 +94,14 @@ def _valid_type(mime, sample):
 
 def _data(asset):
     return {
-        "id": str(asset.id), "kind": asset.kind, "grade": asset.grade, "topic": asset.topic,
-        "mime": asset.mime, "created_at": asset.created_at.isoformat(),
-        "size": asset.byte_count, "source_id": str(asset.source_id) if asset.source_id else None,
+        "id": str(asset.id),
+        "kind": asset.kind,
+        "grade": asset.grade,
+        "topic": asset.topic,
+        "mime": asset.mime,
+        "created_at": asset.created_at.isoformat(),
+        "size": asset.byte_count,
+        "source_id": str(asset.source_id) if asset.source_id else None,
     }
 
 
@@ -117,12 +128,22 @@ class MathVaultView(MathTutorBase):
         offset = int(raw)
         size = 40
         from .math_activity_review import MathActivityReview
-        rows = list(scope_assets(Asset.objects.all(), self.student).filter(status=Asset.Status.READY).exclude(
-            generation__stage="ready",
-            generation__activity__mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED),
-        ).order_by("-created_at", "-pk")[offset:offset + size + 1])
-        return Response({"items": [_data(row) for row in rows[:size]],
-                         "next_offset": offset + size if len(rows) > size else None})
+
+        rows = list(
+            scope_assets(Asset.objects.all(), self.student)
+            .filter(status=Asset.Status.READY)
+            .exclude(
+                generation__stage="ready",
+                generation__activity__mark_review__status__in=(
+                    MathActivityReview.Status.PENDING,
+                    MathActivityReview.Status.VOIDED,
+                ),
+            )
+            .order_by("-created_at", "-pk")[offset : offset + size + 1]
+        )
+        return Response(
+            {"items": [_data(row) for row in rows[:size]], "next_offset": offset + size if len(rows) > size else None}
+        )
 
     @transaction.atomic
     def post(self, request):
@@ -139,14 +160,19 @@ class MathVaultView(MathTutorBase):
         if fields["kind"] == Asset.Kind.LESSON:
             # A lesson's grade comes from its signed solution, whose scope is checked when it is read.
             from .math_tutor_views import read_solution_token
+
             signed = fields.get("solution_token", "")
             token = read_solution_token(self.student, signed)
             generation = require_generation(self.student, fields.get("generation_id"), signed, lock=True)
-            if generation.topic_request or (generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)):
+            if generation.topic_request or (
+                generation.activity_id and (generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)
+            ):
                 raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
             existing = scope_assets(Asset.objects.all(), self.student).filter(generation=generation).first()
             if existing:
-                if existing.status == Asset.Status.PENDING and (existing.byte_count != fields["size"] or existing.mime != fields["mime"]):
+                if existing.status == Asset.Status.PENDING and (
+                    existing.byte_count != fields["size"] or existing.mime != fields["mime"]
+                ):
                     raise ValidationError("Retry the original recording for this lesson.")
                 return Response({**_data(existing), "storage_status": existing.status, "part_size": PART_SIZE})
             grade, topic = token["grade"], token["topic"]
@@ -160,13 +186,26 @@ class MathVaultView(MathTutorBase):
         with aws_storage():
             client = s3()
             upload_id = client.create_multipart_upload(
-                Bucket=bucket, Key=key, ContentType=fields["mime"], ServerSideEncryption="AES256",
+                Bucket=bucket,
+                Key=key,
+                ContentType=fields["mime"],
+                ServerSideEncryption="AES256",
                 CacheControl="private, no-store",
             )["UploadId"]
             try:
                 asset = Asset.objects.create(
-                    id=asset_id, student=self.student, source=source, generation=generation, kind=fields["kind"], grade=grade, topic=topic, curriculum=scope.curriculum,
-                    mime=fields["mime"], byte_count=fields["size"], key=key, upload_id=upload_id,
+                    id=asset_id,
+                    student=self.student,
+                    source=source,
+                    generation=generation,
+                    kind=fields["kind"],
+                    grade=grade,
+                    topic=topic,
+                    curriculum=scope.curriculum,
+                    mime=fields["mime"],
+                    byte_count=fields["size"],
+                    key=key,
+                    upload_id=upload_id,
                 )
             except Exception:
                 client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
@@ -192,8 +231,9 @@ class MathVaultPartView(MathTutorBase):
     def put(self, request, asset_id, part):
         self.allow_feature()
         bucket = assets_bucket()
-        asset = get_object_or_404(scope_assets(Asset.objects.select_for_update(), self.student), id=asset_id,
-                                  status=Asset.Status.PENDING)
+        asset = get_object_or_404(
+            scope_assets(Asset.objects.select_for_update(), self.student), id=asset_id, status=Asset.Status.PENDING
+        )
         expected = min(PART_SIZE, asset.byte_count - (part - 1) * PART_SIZE)
         if part < 1 or expected <= 0:
             raise ValidationError("Invalid upload part.")
@@ -201,16 +241,23 @@ class MathVaultPartView(MathTutorBase):
         if len(data) != expected or (part == 1 and not _valid_type(asset.mime, data[:128])):
             raise ValidationError("The upload part or file format did not match the selected file.")
         with aws_storage():
-            s3().upload_part(Bucket=bucket, Key=asset.key, UploadId=asset.upload_id,
-                             PartNumber=part, Body=data, ContentLength=len(data))
+            s3().upload_part(
+                Bucket=bucket,
+                Key=asset.key,
+                UploadId=asset.upload_id,
+                PartNumber=part,
+                Body=data,
+                ContentLength=len(data),
+            )
         return Response(status=204)
 
 
 def _verify_uploaded_video(client, bucket, asset):
     """Verify actual media bytes, not client-reported duration."""
-    from tempfile import TemporaryDirectory
     from pathlib import Path
-    from .math_correction_quality import _probe, _duration
+    from tempfile import TemporaryDirectory
+
+    from .math_correction_quality import _duration, _probe
 
     try:
         response = client.get_object(Bucket=bucket, Key=asset.key)
@@ -233,7 +280,9 @@ def _verify_uploaded_video(client, bucket, asset):
             if _duration(media) > 900 or sorted(types) != ["audio", "video"]:
                 raise ValueError("invalid video duration or streams")
     except Exception:
-        raise ValidationError("The recording could not be verified as a valid video of at most 15 minutes. Record a shorter lesson.") from None
+        raise ValidationError(
+            "The recording could not be verified as a valid video of at most 15 minutes. Record a shorter lesson."
+        ) from None
 
 
 @extend_schema(exclude=True)
@@ -245,9 +294,13 @@ class MathVaultFinishView(MathTutorBase):
         asset = get_object_or_404(scope_assets(Asset.objects.select_for_update(), self.student), id=asset_id)
         if asset.status == Asset.Status.READY:
             return Response(_data(asset))
-        if asset.generation_id and (asset.generation.topic_request or (asset.generation.activity_id and (
-            asset.generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED
-        ))):
+        if asset.generation_id and (
+            asset.generation.topic_request
+            or (
+                asset.generation.activity_id
+                and (asset.generation.stage or settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED)
+            )
+        ):
             raise ValidationError("Verified corrections are rendered on the server and cannot be uploaded.")
         with aws_storage():
             client = s3()
@@ -261,13 +314,20 @@ class MathVaultFinishView(MathTutorBase):
             if listing is not None:
                 parts = sorted(listing.get("Parts", []), key=lambda part: part["PartNumber"])
                 count = (asset.byte_count + PART_SIZE - 1) // PART_SIZE
-                if listing.get("IsTruncated") or len(parts) != count or any(
-                    part["PartNumber"] != index or part["Size"] != min(PART_SIZE, asset.byte_count - (index - 1) * PART_SIZE)
-                    for index, part in enumerate(parts, 1)
+                if (
+                    listing.get("IsTruncated")
+                    or len(parts) != count
+                    or any(
+                        part["PartNumber"] != index
+                        or part["Size"] != min(PART_SIZE, asset.byte_count - (index - 1) * PART_SIZE)
+                        for index, part in enumerate(parts, 1)
+                    )
                 ):
                     raise ValidationError("Upload all parts before saving this file.")
                 client.complete_multipart_upload(
-                    Bucket=bucket, Key=asset.key, UploadId=asset.upload_id,
+                    Bucket=bucket,
+                    Key=asset.key,
+                    UploadId=asset.upload_id,
                     MultipartUpload={"Parts": [{"ETag": p["ETag"], "PartNumber": p["PartNumber"]} for p in parts]},
                 )
             stored = client.head_object(Bucket=bucket, Key=asset.key)
@@ -300,7 +360,8 @@ def private_source(student, asset_id, *, staff_review=False):
             if total != asset.byte_count:
                 raise Unavailable()
             temp.seek(0)
-            temp.size = total
+            # Readers check the upload's size the way they would for a Django file.
+            temp.size = total  # type: ignore[attr-defined]
             yield asset, temp
 
 
@@ -330,16 +391,28 @@ class MathVaultPlaybackView(MathTutorBase):
         asset = owner_asset(self.student, asset_id, status=Asset.Status.READY)
         document = asset.kind == Asset.Kind.SOURCE
         if not document and asset.generation_id and asset.generation.topic_request:
-            if (not settings.AMARIS_MATH_TOPIC_LESSONS_ENABLED or asset.generation.stage != "ready"
-                    or not asset.generation.verified_at or asset.generation.student_id != self.student.pk):
+            if (
+                not settings.AMARIS_MATH_TOPIC_LESSONS_ENABLED
+                or asset.generation.stage != "ready"
+                or not asset.generation.verified_at
+                or asset.generation.student_id != self.student.pk
+            ):
                 raise Http404
         elif not document and asset.generation_id and asset.generation.stage == "ready":
             from .math_activity_models import MathTutorActivity
             from .math_activity_review import MathActivityReview
-            approved = MathTutorActivity.objects.filter(
-                pk=asset.generation.activity_id, student=self.student, photo_id=asset.source_id,
-                submitted_photo_id=asset.source_id, status=MathTutorActivity.Status.FINAL,
-            ).exclude(mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED)).exists()
+
+            approved = (
+                MathTutorActivity.objects.filter(
+                    pk=asset.generation.activity_id,
+                    student=self.student,
+                    photo_id=asset.source_id,
+                    submitted_photo_id=asset.source_id,
+                    status=MathTutorActivity.Status.FINAL,
+                )
+                .exclude(mark_review__status__in=(MathActivityReview.Status.PENDING, MathActivityReview.Status.VOIDED))
+                .exists()
+            )
             if not approved:
                 raise Http404
         try:
@@ -368,12 +441,18 @@ class MathVaultPlaybackView(MathTutorBase):
 
         length = requested[1] - requested[0] + 1 if requested else asset.byte_count
         headers = {
-            "Content-Length": str(length), "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff",
+            "Content-Length": str(length),
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
             "Content-Disposition": "attachment" if document else "inline",
-            "Cross-Origin-Resource-Policy": "same-origin", "Referrer-Policy": "no-referrer",
+            "Cross-Origin-Resource-Policy": "same-origin",
+            "Referrer-Policy": "no-referrer",
         }
         if requested:
             headers["Content-Range"] = f"bytes {requested[0]}-{requested[1]}/{asset.byte_count}"
-        return StreamingHttpResponse(chunks(), status=206 if requested else 200,
-                                     content_type="application/octet-stream" if document else asset.mime,
-                                     headers=headers)
+        return StreamingHttpResponse(
+            chunks(),
+            status=206 if requested else 200,
+            content_type="application/octet-stream" if document else asset.mime,
+            headers=headers,
+        )

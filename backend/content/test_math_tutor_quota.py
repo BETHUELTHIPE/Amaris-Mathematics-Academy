@@ -1,6 +1,6 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
@@ -21,13 +21,22 @@ from content.models import StudentRecord
 
 def student():
     ident = uuid.uuid4()
-    return StudentRecord.objects.create(supabase_user_id=ident, email=f"{ident}@example.test",
-                                        first_name="Quota", last_name="Fixture",
-                                        curriculum="caps", academic_level="Grade 12")
+    return StudentRecord.objects.create(
+        supabase_user_id=ident,
+        email=f"{ident}@example.test",
+        first_name="Quota",
+        last_name="Fixture",
+        curriculum="caps",
+        academic_level="Grade 12",
+    )
 
 
-@override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="fixture",
-                   AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture", AMARIS_MATH_TUTOR_S3_BUCKET="fixture")
+@override_settings(
+    AMARIS_MATH_TUTOR_ENABLED=True,
+    AMARIS_MATH_TUTOR_API_KEY="fixture",
+    AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture",
+    AMARIS_MATH_TUTOR_S3_BUCKET="fixture",
+)
 class MathQuotaTests(APITestCase):
     def setUp(self):
         mock = patch("content.math_tutor_views.paid_access", return_value=True)
@@ -42,11 +51,20 @@ class MathQuotaTests(APITestCase):
         self.client.force_authenticate(SupabaseStudentPrincipal(owner, str(owner.supabase_user_id), owner.email))
         signer = (token_owner or owner).pk
         if signer not in self.signed_tokens:
-            self.signed_tokens[signer] = signing.dumps({"student": signer, "grade": "grade-12", "curriculum": "caps",
-                                                       "topic": "Algebra", "narration": ["One step"]}, salt=SALT)
+            self.signed_tokens[signer] = signing.dumps(
+                {
+                    "student": signer,
+                    "grade": "grade-12",
+                    "curriculum": "caps",
+                    "topic": "Algebra",
+                    "narration": ["One step"],
+                },
+                salt=SALT,
+            )
         token = self.signed_tokens[signer]
-        return self.client.post(self.path, {"attempt": str(attempt or uuid.uuid4()), "solution_token": token},
-                                format="json", secure=True)
+        return self.client.post(
+            self.path, {"attempt": str(attempt or uuid.uuid4()), "solution_token": token}, format="json", secure=True
+        )
 
     @patch("content.math_tutor_views.provider")
     def test_five_accepted_and_sixth_denied_before_provider(self, provider):
@@ -64,7 +82,7 @@ class MathQuotaTests(APITestCase):
 
     @patch("content.math_tutor_quota.timezone.now")
     def test_same_attempt_is_idempotent_and_midnight_sast_resets(self, now):
-        now.return_value = datetime(2026, 12, 11, 21, 58, tzinfo=timezone.utc)
+        now.return_value = datetime(2026, 12, 11, 21, 58, tzinfo=UTC)
         attempt = uuid.uuid4()
         first = self.reserve(self.first, attempt)
         retry = self.reserve(self.first, attempt)
@@ -75,7 +93,7 @@ class MathQuotaTests(APITestCase):
         for _ in range(4):
             self.assertEqual(self.reserve(self.first).status_code, 201)
         self.assertEqual(self.reserve(self.first).status_code, 429)
-        now.return_value = datetime(2026, 12, 11, 22, 0, tzinfo=timezone.utc)
+        now.return_value = datetime(2026, 12, 11, 22, 0, tzinfo=UTC)
         self.assertEqual(self.reserve(self.first, attempt).status_code, 403)
         result = self.reserve(self.first)
         self.assertEqual(result.status_code, 201)
@@ -85,10 +103,13 @@ class MathQuotaTests(APITestCase):
     def test_narration_requires_own_quota_record_and_matching_solution(self, provider):
         token = signing.dumps({"student": self.first.pk, "narration": ["One step"]}, salt=SALT)
         owned, _, _ = start_generation(self.other, uuid.uuid4(), token)
-        self.client.force_authenticate(SupabaseStudentPrincipal(self.first, str(self.first.supabase_user_id), self.first.email))
+        self.client.force_authenticate(
+            SupabaseStudentPrincipal(self.first, str(self.first.supabase_user_id), self.first.email)
+        )
         path = reverse("student-math-tutor-narration")
-        result = self.client.post(path, {"solution_token": token, "generation_id": str(owned.pk), "step": 1},
-                                  format="json", secure=True)
+        result = self.client.post(
+            path, {"solution_token": token, "generation_id": str(owned.pk), "step": 1}, format="json", secure=True
+        )
         self.assertEqual(result.status_code, 403)
         result = self.client.post(path, {"solution_token": token, "step": 1}, format="json", secure=True)
         self.assertEqual(result.status_code, 400)

@@ -15,7 +15,6 @@ from django.core.mail import EmailMultiAlternatives
 
 from content.models import SiteSettings
 
-
 ACADEMY_LOGO_URL = (
     "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/"
     "e1bdde2ef46b5a2f6b9834c6ccf526d04ab35ff3/frontend/public/brand/amaris-academy-icon-192.png"

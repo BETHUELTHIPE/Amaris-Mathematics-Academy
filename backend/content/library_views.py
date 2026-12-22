@@ -271,6 +271,7 @@ class TutorLibraryView(TutorLibraryMixin, LibraryListView):
 
 
 class TutorLibraryDownloadView(TutorLibraryMixin, LibraryDownloadView):
+    @extend_schema(responses={(200, "application/octet-stream"): bytes, 302: None})
     def get(self, request, resource_id):
         book = tutor_textbook_archive.books().get(resource_id) if tutor_textbook_archive.enabled() else None
         if book is None:

@@ -15,7 +15,9 @@ from content.services.official_letterhead import official_letterhead_email
 
 
 def _authorized_recipients(application):
-    recipients = sorted({address.strip().lower() for address in settings.TUTOR_APPLICATION_ADMIN_EMAILS if address.strip()})
+    recipients = sorted(
+        {address.strip().lower() for address in settings.TUTOR_APPLICATION_ADMIN_EMAILS if address.strip()}
+    )
     if not recipients:
         raise ValueError("Recruitment administrator mailbox is not configured.")
     for address in recipients:
@@ -34,8 +36,13 @@ def _review_url(application):
     base = settings.TUTOR_APPLICATION_ADMIN_BASE_URL
     parsed = urlsplit(base)
     if (
-        parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-        or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
         or parsed.hostname.endswith(".onrender.com")
     ):
         raise ValueError("A dedicated HTTPS Django Admin origin is required.")
@@ -60,10 +67,13 @@ def deliver_admin_notice(application_id=None):
             review = _review_url(application)
             # Recipients were verified against Django recruitment permissions.
             # Never include storage paths, raw qualification contents or signed storage URLs.
-            documents = "\n".join(
-                f"- {doc.get_category_display()}: {doc.original_name} ({doc.size_bytes} bytes)"
-                for doc in application.documents.order_by("category", "pk")
-            ) or "No documents recorded."
+            documents = (
+                "\n".join(
+                    f"- {doc.get_category_display()}: {doc.original_name} ({doc.size_bytes} bytes)"
+                    for doc in application.documents.order_by("category", "pk")
+                )
+                or "No documents recorded."
+            )
             body = (
                 f"A new Amaris tutor application requires recruitment review.\n\n"
                 f"Application reference: {application.reference}\n"
@@ -97,7 +107,12 @@ def deliver_admin_notice(application_id=None):
         else:
             application.admin_notice_sent_at = timezone.now()
             application.admin_notice_error = ""
-        application.save(update_fields=[
-            "admin_notice_attempts", "admin_notice_next_attempt_at", "admin_notice_error", "admin_notice_sent_at"
-        ])
+        application.save(
+            update_fields=[
+                "admin_notice_attempts",
+                "admin_notice_next_attempt_at",
+                "admin_notice_error",
+                "admin_notice_sent_at",
+            ]
+        )
         return application.admin_notice_sent_at is not None

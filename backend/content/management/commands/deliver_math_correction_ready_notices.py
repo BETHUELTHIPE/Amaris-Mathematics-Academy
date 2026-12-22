@@ -1,4 +1,5 @@
 """Explicit recovery for already queued, eligible correction-ready notices."""
+
 from django.core.management.base import BaseCommand, CommandError
 
 from content.math_correction_notifications import drain_correction_ready_notices

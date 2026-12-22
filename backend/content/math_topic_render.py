@@ -38,7 +38,8 @@ def render_topic(directory, story, curriculum, archive, *, speak=None):
     )
     topic_title = f'{level_title} · {curriculum["topic"]["title"]}'
     directory = Path(directory)
-    listing, expected = [], []
+    listing: list[str] = []
+    expected = []
     timeline_samples = 0
     audio_file = directory / "topic.wav"
     with wave.open(str(audio_file), "wb") as audio:

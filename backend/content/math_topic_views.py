@@ -7,13 +7,14 @@ from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
-from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
-from .math_student_scope import require_scope
 from .math_required_curriculum import CurriculumUnavailable, required_context
+from .math_student_scope import require_scope
 from .math_topic_lesson import LESSON_SECONDS, archive_context
 from .math_tutor_assets import MathTutorAsset
 from .math_tutor_assets import MathTutorGeneration as Generation
@@ -80,7 +81,29 @@ def topic_status(row, student):
     }
 
 
-class TopicLessonView(MathTutorBase):
+class TopicStatusOutput(serializers.Serializer):
+    """Documents the response built by ``topic_status``."""
+
+    generation_id = serializers.UUIDField()
+    stage = serializers.ChoiceField(choices=Generation.Stage.choices)
+    duration_seconds = serializers.FloatField(allow_null=True)
+    max_duration_seconds = serializers.IntegerField()
+    lesson_kind = serializers.ChoiceField(choices=("teach", "exam_review"))
+    topic = serializers.CharField()
+    grade = serializers.IntegerField()
+    curriculum = serializers.CharField()
+    subject = serializers.CharField()
+    asset_id = serializers.UUIDField(allow_null=True)
+    videos_limit = serializers.IntegerField()
+    videos_remaining = serializers.IntegerField()
+    videos_reset_at = serializers.DateTimeField()
+
+
+class TopicListOutput(serializers.Serializer):
+    items = TopicStatusOutput(many=True)
+
+
+class TopicLessonBase(MathTutorBase):
     parser_classes = (JSONParser,)
 
     def allow_topic(self):
@@ -89,10 +112,17 @@ class TopicLessonView(MathTutorBase):
             raise Unavailable("Full-topic lessons are not yet available.")
         assets_bucket()
 
-    def post(self, request, generation_id=None):
+    def visible_lessons(self):
+        scope = require_scope(self.student)
+        return Generation.objects.filter(
+            student=self.student, topic_request__curriculum=scope.curriculum, topic_request__grade=scope.level
+        )
+
+
+class TopicLessonView(TopicLessonBase):
+    @extend_schema(request=TopicInput, responses={200: TopicStatusOutput, 201: TopicStatusOutput})
+    def post(self, request):
         self.allow_topic()
-        if generation_id is not None:
-            raise MethodNotAllowed("POST")
         form = TopicInput(data=request.data)
         form.is_valid(raise_exception=True)
         fields = form.validated_data
@@ -127,8 +157,9 @@ class TopicLessonView(MathTutorBase):
                 stage=Generation.Stage.FAILED, render_claim=None, claimed_at=None
             )
             active = (
-                Generation.objects.filter(student=self.student, topic_request__curriculum=scope.curriculum,
-                                          topic_request__grade=scope.level)
+                Generation.objects.filter(
+                    student=self.student, topic_request__curriculum=scope.curriculum, topic_request__grade=scope.level
+                )
                 .exclude(stage__in=(Generation.Stage.READY, Generation.Stage.FAILED))
                 .first()
             )
@@ -149,11 +180,15 @@ class TopicLessonView(MathTutorBase):
             transaction.on_commit(lambda: enqueue_topic(row.pk))
         return Response(topic_status(row, self.student), status=201)
 
-    def get(self, request, generation_id=None):
+    @extend_schema(operation_id="v1_student_math_tutor_topics_list", responses=TopicListOutput)
+    def get(self, request):
         self.allow_topic()
-        scope = require_scope(self.student)
-        rows = Generation.objects.filter(student=self.student, topic_request__curriculum=scope.curriculum,
-                                         topic_request__grade=scope.level)
-        if generation_id:
-            return Response(topic_status(get_object_or_404(rows, pk=generation_id), self.student))
-        return Response({"items": [topic_status(row, self.student) for row in rows.order_by("-created_at")[:20]]})
+        rows = self.visible_lessons().order_by("-created_at")[:20]
+        return Response({"items": [topic_status(row, self.student) for row in rows]})
+
+
+class TopicLessonStatusView(TopicLessonBase):
+    @extend_schema(operation_id="v1_student_math_tutor_topics_retrieve", responses=TopicStatusOutput)
+    def get(self, request, generation_id):
+        self.allow_topic()
+        return Response(topic_status(get_object_or_404(self.visible_lessons(), pk=generation_id), self.student))

@@ -1,4 +1,5 @@
 """Durable, paid-owner-only correction rendering without Celery Beat."""
+
 from __future__ import annotations
 
 import logging
@@ -12,10 +13,18 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from .math_student_scope import student_scope
 from .math_activity_models import MathTutorActivity
-from .math_correction_quality import CorrectionRejected, ArtifactRejected, canonical_story, lesson_title, render_canonical_video, verify_video
-from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration as Generation
+from .math_correction_quality import (
+    ArtifactRejected,
+    CorrectionRejected,
+    canonical_story,
+    lesson_title,
+    render_canonical_video,
+    verify_video,
+)
+from .math_student_scope import student_scope
+from .math_tutor_assets import MathTutorAsset as Asset
+from .math_tutor_assets import MathTutorGeneration as Generation
 
 logger = logging.getLogger(__name__)
 MAX_RENDER_ATTEMPTS = 2
@@ -24,12 +33,16 @@ LEASE = timedelta(minutes=12)
 
 def queue_verified_correction(record, student, solution):
     """Run inside the reservation transaction; one click/replay spends one slot."""
-    from .math_tutor_views import Unavailable
     from rest_framework.exceptions import ValidationError
 
+    from .math_tutor_views import Unavailable
+
     if not record.stage:
-        activity = MathTutorActivity.objects.select_related("photo", "mark_review").filter(
-            pk=record.activity_id, student=student).first()
+        activity = (
+            MathTutorActivity.objects.select_related("photo", "mark_review")
+            .filter(pk=record.activity_id, student=student)
+            .first()
+        )
         if activity is None or str(activity.photo_id) != solution.get("source"):
             raise ValidationError("This video must use the photo that was marked.")
         try:
@@ -44,12 +57,12 @@ def queue_verified_correction(record, student, solution):
 
         def send():
             try:
-                render_verified_correction.apply_async(args=(str(record.pk),), queue="default",
-                                                       retry=False)
+                render_verified_correction.apply_async(args=(str(record.pk),), queue="default", retry=False)
             except Exception:
                 logger.warning("verified correction task publish failed")
                 Generation.objects.filter(pk=record.pk, stage=Generation.Stage.QUEUED, render_attempts=0).update(
-                    stage=Generation.Stage.FAILED)
+                    stage=Generation.Stage.FAILED
+                )
 
         transaction.on_commit(send)
     elif record.stage not in Generation.Stage.values:
@@ -87,17 +100,27 @@ def _advance(row, stage):
 
 def _snapshot(row, *, lock=False):
     from .math_tutor_views import paid_access
-    if (not settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED or not settings.AMARIS_MATH_TUTOR_ENABLED
-            or not settings.AMARIS_MATH_ACTIVITY_ENABLED or not row.student.is_active or not paid_access(row.student)):
+
+    if (
+        not settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED
+        or not settings.AMARIS_MATH_TUTOR_ENABLED
+        or not settings.AMARIS_MATH_ACTIVITY_ENABLED
+        or not row.student.is_active
+        or not paid_access(row.student)
+    ):
         raise CorrectionRejected("not_entitled")
     activities = MathTutorActivity.objects.select_related("photo", "mark_review")
     if lock:
         activities = activities.select_for_update(of=("self",))
     activity = activities.filter(pk=row.activity_id, student=row.student).first()
     scope = student_scope(row.student)
-    if (activity is None or scope is None or not scope.allows_activity(activity.track, activity.level)
-            or activity.photo is None or (activity.photo.curriculum, activity.photo.grade)
-            != (scope.curriculum, scope.grade_key)):
+    if (
+        activity is None
+        or scope is None
+        or not scope.allows_activity(activity.track, activity.level)
+        or activity.photo is None
+        or (activity.photo.curriculum, activity.photo.grade) != (scope.curriculum, scope.grade_key)
+    ):
         raise CorrectionRejected("wrong_activity")
     scenes, current = canonical_story(activity)
     if current != row.context_digest:
@@ -111,12 +134,24 @@ def _publish(row, asset_id, key, digest, size):
     if locked.render_claim != row.render_claim or locked.stage != Generation.Stage.SAVING:
         raise CorrectionRejected("claim_lost")
     activity, _ = _snapshot(locked, lock=True)
-    grade = ("ncv-level-" + activity.level if activity.track.startswith("ncv-") else
-                 "grade-" + activity.level if activity.track.startswith(("caps-", "ieb-")) else "tvet")
+    grade = (
+        "ncv-level-" + activity.level
+        if activity.track.startswith("ncv-")
+        else "grade-" + activity.level if activity.track.startswith(("caps-", "ieb-")) else "tvet"
+    )
     asset = Asset.objects.create(
-        id=asset_id, student=locked.student, generation=locked, source=activity.photo,
-        kind=Asset.Kind.LESSON, status=Asset.Status.READY, grade=grade, curriculum=activity.track.partition("-")[0], topic=activity.topic,
-        key=key, mime="video/mp4", byte_count=size,
+        id=asset_id,
+        student=locked.student,
+        generation=locked,
+        source=activity.photo,
+        kind=Asset.Kind.LESSON,
+        status=Asset.Status.READY,
+        grade=grade,
+        curriculum=activity.track.partition("-")[0],
+        topic=activity.topic,
+        key=key,
+        mime="video/mp4",
+        byte_count=size,
     )
     locked.stage = Generation.Stage.READY
     locked.verification_digest = digest
@@ -126,6 +161,7 @@ def _publish(row, asset_id, key, digest, size):
     locked.save(update_fields=("stage", "verification_digest", "verified_at", "claimed_at", "render_claim"))
     if getattr(settings, "AMARIS_MATH_CORRECTION_READY_EMAILS_ENABLED", False):
         from .math_correction_notifications import enqueue_verified_correction
+
         enqueue_verified_correction(asset.pk)
 
 
@@ -144,8 +180,11 @@ def _render(row):
         _snapshot(row)
         _advance(row, Generation.Stage.SAVING)
         asset_id = uuid.uuid4()
-        grade = ("ncv-level-" + activity.level if activity.track.startswith("ncv-") else
-                 "grade-" + activity.level if activity.track.startswith(("caps-", "ieb-")) else "tvet")
+        grade = (
+            "ncv-level-" + activity.level
+            if activity.track.startswith("ncv-")
+            else "grade-" + activity.level if activity.track.startswith(("caps-", "ieb-")) else "tvet"
+        )
         key = build_key(row.student, grade, activity.topic, asset_id)
         size = movie.stat().st_size
         bucket = assets_bucket()
@@ -154,14 +193,25 @@ def _render(row):
             with aws_storage(), movie.open("rb") as data:
                 client = s3()
                 uploaded = True
-                client.put_object(Bucket=bucket, Key=key, Body=data, ContentLength=size,
-                                  ContentType="video/mp4", CacheControl="private, no-store",
-                                  ServerSideEncryption="AES256", ChecksumSHA256=checksum,
-                                  Metadata={"sha256": digest}, IfNoneMatch="*")
+                client.put_object(
+                    Bucket=bucket,
+                    Key=key,
+                    Body=data,
+                    ContentLength=size,
+                    ContentType="video/mp4",
+                    CacheControl="private, no-store",
+                    ServerSideEncryption="AES256",
+                    ChecksumSHA256=checksum,
+                    Metadata={"sha256": digest},
+                    IfNoneMatch="*",
+                )
                 info = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-                if (info["ContentLength"] != size or info["ContentType"] != "video/mp4"
-                        or info.get("ChecksumSHA256") != checksum
-                        or info.get("Metadata", {}).get("sha256") != digest):
+                if (
+                    info["ContentLength"] != size
+                    or info["ContentType"] != "video/mp4"
+                    or info.get("ChecksumSHA256") != checksum
+                    or info.get("Metadata", {}).get("sha256") != digest
+                ):
                     raise ArtifactRejected("storage_did_not_verify")
             _publish(row, asset_id, key, digest, size)
         except Exception:
@@ -176,8 +226,15 @@ def _render(row):
             raise
 
 
-@shared_task(bind=True, ignore_result=True, acks_late=True, reject_on_worker_lost=True,
-             soft_time_limit=620, time_limit=650, max_retries=3)
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    soft_time_limit=620,
+    time_limit=650,
+    max_retries=3,
+)
 def render_verified_correction(self, job_id):
     if not settings.AMARIS_MATH_VERIFIED_CORRECTION_ENABLED:
         return
@@ -201,7 +258,8 @@ def render_verified_correction(self, job_id):
         retry = row.render_attempts < MAX_RENDER_ATTEMPTS and self.request.retries < self.max_retries
     Generation.objects.filter(pk=row.pk, render_claim=row.render_claim).update(
         stage=Generation.Stage.QUEUED if retry else Generation.Stage.FAILED,
-        claimed_at=None, render_claim=None,
+        claimed_at=None,
+        render_claim=None,
     )
     if retry:
         raise self.retry(countdown=8)

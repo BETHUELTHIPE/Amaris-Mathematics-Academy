@@ -1,4 +1,5 @@
 """Five durable generation slots per verified student, based on SAST."""
+
 from __future__ import annotations
 
 import hashlib
@@ -34,7 +35,11 @@ def _used_slots(student, day):
 
 
 def _status(used, reset):
-    return {"videos_limit": DAILY_LIMIT, "videos_remaining": DAILY_LIMIT - len(used), "videos_reset_at": reset.isoformat()}
+    return {
+        "videos_limit": DAILY_LIMIT,
+        "videos_remaining": DAILY_LIMIT - len(used),
+        "videos_reset_at": reset.isoformat(),
+    }
 
 
 def quota_status(student):
@@ -52,15 +57,26 @@ def start_generation(student, attempt, token, *, activity_id=None):
     used = _used_slots(student, day)
     existing = MathTutorGeneration.objects.filter(student=student, attempt=attempt).first()
     if existing is not None:
-        if existing.day != day or existing.expires_at <= now or not hmac.compare_digest(existing.solution_hash, fingerprint):
+        if (
+            existing.day != day
+            or existing.expires_at <= now
+            or not hmac.compare_digest(existing.solution_hash, fingerprint)
+        ):
             raise PermissionDenied("This lesson attempt has expired or belongs to a different solution.")
         return existing, _status(used, reset), False
     if len(used) >= DAILY_LIMIT:
-        raise Throttled(wait=max(1, math.ceil((reset - now).total_seconds())),
-                        detail="You’ve used all five video lessons for today. Your limit resets at midnight South African time.")
+        raise Throttled(
+            wait=max(1, math.ceil((reset - now).total_seconds())),
+            detail="You’ve used all five video lessons for today. Your limit resets at midnight South African time.",
+        )
     slot = next(slot for slot in range(1, DAILY_LIMIT + 1) if slot not in used)
     record = MathTutorGeneration.objects.create(
-        student=student, day=day, slot=slot, attempt=attempt, solution_hash=fingerprint, activity_id=activity_id,
+        student=student,
+        day=day,
+        slot=slot,
+        attempt=attempt,
+        solution_hash=fingerprint,
+        activity_id=activity_id,
         expires_at=min(reset, now + timedelta(minutes=30)),
     )
     return record, _status([*used, slot], reset), True
@@ -68,7 +84,7 @@ def start_generation(student, attempt, token, *, activity_id=None):
 
 def require_generation(student, generation, token, *, lock=False):
     now, day, _ = _clock()
-    rows = MathTutorGeneration.objects
+    rows = MathTutorGeneration.objects.all()
     if lock:
         rows = rows.select_for_update()
     row = rows.filter(pk=generation, student=student, day=day, expires_at__gt=now).first()

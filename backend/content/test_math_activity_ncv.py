@@ -10,7 +10,11 @@ from .math_activity_bank import grade_items, make_items, topics, tracks
 class NcvPracticeTests(unittest.TestCase):
     levels = {
         "ncv-mathematics": {"2": "power-of-a-power", "3": "factorising-quadratics", "4": "complex-number-products"},
-        "ncv-mathematical-literacy": {"2": "fencing-and-perimeter", "3": "workshop-profit", "4": "median-delivery-time"},
+        "ncv-mathematical-literacy": {
+            "2": "fencing-and-perimeter",
+            "3": "workshop-profit",
+            "4": "median-delivery-time",
+        },
     }
 
     def test_new_topics_stay_with_their_subject_and_level(self):
@@ -48,8 +52,8 @@ class NcvPracticeTests(unittest.TestCase):
             return -(denominator.bit_length() - 1)
         if topic == "factorising-quadratics":
             b, c = map(int, re.search(r"x² - (\d+)x \+ (\d+)", prompt).groups())
-            discriminant = b*b - 4*c
-            assert isqrt(discriminant)**2 == discriminant
+            discriminant = b * b - 4 * c
+            assert isqrt(discriminant) ** 2 == discriminant
             return (b + isqrt(discriminant)) // 2
         if topic == "complex-number-products":
             real1, imag1, real2, imag2 = map(int, re.findall(r"\d+", prompt)[:4])

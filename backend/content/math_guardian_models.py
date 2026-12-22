@@ -1,4 +1,5 @@
 """Private evidence records for guardian sharing, separate from academy signup."""
+
 from uuid import uuid4
 
 from django.conf import settings
@@ -18,7 +19,10 @@ class MathTutorGuardianAuthorization(models.Model):
     basis = models.CharField(max_length=20, choices=Basis.choices, blank=True)
     evidence_ref = models.UUIDField(null=True, blank=True)
     reviewed_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
     )
     reviewed_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)
@@ -27,6 +31,7 @@ class MathTutorGuardianAuthorization(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=("student",), condition=Q(closed_at__isnull=True),
-                                    name="math_guardian_one_current"),
+            models.UniqueConstraint(
+                fields=("student",), condition=Q(closed_at__isnull=True), name="math_guardian_one_current"
+            ),
         ]

@@ -1,8 +1,8 @@
 """Supabase S3 storage supporting existing bucket names with spaces."""
 
 import boto3
-from django.core.files.storage import Storage
 from botocore.handlers import validate_bucket_name
+from django.core.files.storage import Storage
 from storages.backends.s3 import S3Storage
 
 

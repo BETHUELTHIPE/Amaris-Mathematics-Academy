@@ -1,4 +1,5 @@
 """Durable, private outbox for verified classroom correction-video notices."""
+
 from uuid import uuid4
 
 from django.db import models
@@ -19,7 +20,9 @@ class MathCorrectionReadyNotice(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     asset = models.ForeignKey(
-        "content.MathTutorAsset", on_delete=models.CASCADE, related_name="correction_ready_notices",
+        "content.MathTutorAsset",
+        on_delete=models.CASCADE,
+        related_name="correction_ready_notices",
     )
     audience = models.CharField(max_length=8, choices=Audience.choices)
     state = models.CharField(max_length=9, choices=State.choices, default=State.PENDING)

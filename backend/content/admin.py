@@ -13,8 +13,6 @@ from django.utils import timezone
 from django.utils.html import format_html
 from kombu.exceptions import OperationalError
 
-from .services.announcement_storage import readable, upload_ready
-
 from .admin_invoices import ArchivedInvoiceAdminMixin
 from .admin_media import VideoAssetForm, begin_admin_upload
 from .models import (
@@ -48,6 +46,7 @@ from .models import (
     YouTubeLessonCopy,
 )
 from .services import paystack
+from .services.announcement_storage import readable, upload_ready
 from .services.live_classes import process_paystack_live_class_payment
 from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
@@ -439,7 +438,8 @@ class AnnouncementAttachmentForm(forms.ModelForm):
         file = self.cleaned_data.get("file")
         if isinstance(file, UploadedFile) and not upload_ready():
             raise forms.ValidationError(
-                "Private announcement storage is not configured. Save the notice without this attachment and ask an administrator to configure storage."
+                "Private announcement storage is not configured. Save the notice without this attachment and ask "
+                "an administrator to configure storage."
             )
         return file
 
@@ -1110,6 +1110,8 @@ class WebVitalBucketAdmin(admin.ModelAdmin):
             "opts": self.model._meta,
         }
         return TemplateResponse(request, "admin/content/webvitalbucket/report.html", context)
+
+
 from . import library_admin  # noqa: E402,F401
 from .tutor_academic_models import TutorAcademicRecord  # noqa: E402
 
@@ -1120,7 +1122,21 @@ class TutorAcademicRecordAdmin(admin.ModelAdmin):
 
     list_display = ("booking", "recorded_by", "attendance", "homework", "score", "updated_at")
     list_filter = ("attendance", "homework")
-    readonly_fields = ("booking", "recorded_by", "attendance", "homework", "score", "homework_original_name", "homework_submitted_at", "homework_primary_at", "homework_backup_at", "homework_backup_attempts", "homework_backup_retry_at", "zoom_joined_at", "updated_at")
+    readonly_fields = (
+        "booking",
+        "recorded_by",
+        "attendance",
+        "homework",
+        "score",
+        "homework_original_name",
+        "homework_submitted_at",
+        "homework_primary_at",
+        "homework_backup_at",
+        "homework_backup_attempts",
+        "homework_backup_retry_at",
+        "zoom_joined_at",
+        "updated_at",
+    )
     fields = readonly_fields
     list_select_related = ("booking", "recorded_by")
 
@@ -1139,8 +1155,8 @@ class TutorAcademicRecordAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
-from . import tutor_personnel_admin  # noqa: E402,F401
 
+from . import tutor_personnel_admin  # noqa: E402,F401
 from .tutor_academic_models import TutorZoomPresence  # noqa: E402
 
 
@@ -1191,5 +1207,7 @@ class TutorTeachingScopeAdmin(admin.ModelAdmin):
         return False  # Deactivate to retain when the assignment was last updated.
 
 
-from . import math_activity_review_admin  # noqa: E402,F401
-from . import math_correction_notification_admin  # noqa: E402,F401
+from . import (  # noqa: E402
+    math_activity_review_admin,  # noqa: F401
+    math_correction_notification_admin,  # noqa: F401
+)

@@ -5,6 +5,7 @@ from urllib.error import URLError
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.exceptions import ValidationError
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers, status
 from rest_framework.parsers import JSONParser
@@ -14,6 +15,8 @@ from rest_framework.throttling import UserRateThrottle
 from .models import VideoAsset
 from .services.course_media import MAX_BYTES, begin_video_upload, enabled_providers, verify_video_upload
 from .tutor_views import TutorOnlyAPIView
+
+UPLOAD_PROVIDERS = (("s3", "s3"), ("vimeo", "vimeo"))
 
 
 class TutorMediaAPIView(TutorOnlyAPIView):
@@ -31,14 +34,14 @@ class UploadStartThrottle(UserRateThrottle):
 
 
 class UploadStartSerializer(serializers.Serializer):
-    provider = serializers.ChoiceField(choices=("s3", "vimeo"))
+    provider = serializers.ChoiceField(choices=UPLOAD_PROVIDERS)
     filename = serializers.CharField(max_length=255)
     title = serializers.CharField(max_length=180)
     size = serializers.IntegerField(min_value=1, max_value=MAX_BYTES)
 
 
 class UploadFinishSerializer(serializers.Serializer):
-    provider = serializers.ChoiceField(choices=("s3", "vimeo"))
+    provider = serializers.ChoiceField(choices=UPLOAD_PROVIDERS)
     submission = serializers.UUIDField()
     ticket = serializers.CharField(max_length=1800)
 
@@ -69,7 +72,7 @@ class TutorVideoUploadView(TutorMediaAPIView):
 class TutorVideoUploadStartView(TutorMediaAPIView):
     throttle_classes = (UploadStartThrottle,)
 
-    @extend_schema(request=UploadStartSerializer, responses=serializers.DictField)
+    @extend_schema(request=UploadStartSerializer, responses=OpenApiTypes.OBJECT)
     def post(self, request):
         serializer = UploadStartSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

@@ -24,8 +24,11 @@ class RealtimeNarrationTests(SimpleTestCase):
             {"type": "session.created"},
             {"type": "session.updated"},
             {"type": "response.created", "response": {"id": "response-private"}},
-            {"type": "response.output_audio.delta", "response_id": response_id,
-             "delta": base64.b64encode(pcm).decode()},
+            {
+                "type": "response.output_audio.delta",
+                "response_id": response_id,
+                "delta": base64.b64encode(pcm).decode(),
+            },
             {"type": "response.done", "response": {"id": "response-private", "status": completed}},
         ]
 
@@ -61,8 +64,9 @@ class RealtimeNarrationTests(SimpleTestCase):
 
     def test_provider_billing_error_is_not_disclosed(self):
         private_value = "PRIVATE_PROVIDER_BODY_DO_NOT_RETURN"
-        conn, _ = self.setup_socket([{"type": "error", "error": {"code": "credit_balance_exhausted",
-                                                                "message": private_value}}])
+        conn, _ = self.setup_socket(
+            [{"type": "error", "error": {"code": "credit_balance_exhausted", "message": private_value}}]
+        )
         with self.assertRaises(RealtimeNarrationUnavailable) as raised:
             realtime_narration(key="key", voice="marin", text="Valid text.")
         self.assertNotIn(private_value, str(raised.exception))
@@ -73,5 +77,5 @@ class RealtimeNarrationTests(SimpleTestCase):
             with self.assertRaises(RealtimeNarrationUnavailable):
                 realtime_narration(key="key", voice="not-a-voice", text="Valid text.")
             with self.assertRaises(RealtimeNarrationUnavailable):
-                realtime_narration(key="key", voice="marin", text="x"*391)
+                realtime_narration(key="key", voice="marin", text="x" * 391)
             connect.assert_not_called()

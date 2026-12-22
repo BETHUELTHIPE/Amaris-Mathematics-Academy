@@ -1,4 +1,5 @@
 """Check the student-visible text against independently calculated answers."""
+
 import re
 import unittest
 from fractions import Fraction
@@ -75,12 +76,14 @@ class CurriculumPracticeTests(unittest.TestCase):
             return at_two.numerator.bit_length() - 1
         if topic == "compound-growth":
             balance, rate = nums
-            return balance * (1 + Fraction(rate, 100))**2
+            return balance * (1 + Fraction(rate, 100)) ** 2
         if topic == "derivative-at-a-point":
             a, b, c, point = nums
+
             # The centred difference is exact for a quadratic.
             def f(t):
-                return a*t**2 + b*t + c
+                return a * t**2 + b * t + c
+
             return Fraction(f(point + 1) - f(point - 1), 2)
         if topic == "unit-prices":
             count, total = nums
@@ -89,7 +92,7 @@ class CurriculumPracticeTests(unittest.TestCase):
             width, height, panel_width, panel_height = nums
             self.assertLess(panel_width, width)
             self.assertLess(panel_height, height)
-            return width*(height-panel_height) + (width-panel_width)*panel_height
+            return width * (height - panel_height) + (width - panel_width) * panel_height
         if topic == "map-scales":
             one, ratio, distance = nums
             self.assertEqual(one, 1)

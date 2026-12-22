@@ -1,8 +1,7 @@
 """Private archive adapter for the Airflow command. This never dispatches email."""
 
-from hashlib import sha256
 import json
-
+from hashlib import sha256
 
 PREFIX = "students/math-tutor/reports/v1/"
 
@@ -17,7 +16,7 @@ def store_once(client, bucket, snapshot):
     subject = snapshot["learner_id"]
     window_start = snapshot["start"]
     kind = snapshot["kind"]
-    snapshot_key = sha256(f"{kind}|{window_start}|{subject}".encode("utf-8")).hexdigest()
+    snapshot_key = sha256(f"{kind}|{window_start}|{subject}".encode()).hexdigest()
     key = f"{PREFIX}{kind}/{window_start[:10]}/{snapshot_key}.json"
     payload = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(payload) > 256 * 1024:

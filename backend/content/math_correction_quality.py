@@ -1,4 +1,5 @@
 """Trusted rendering for correction lessons; never publish a student's browser bytes."""
+
 from __future__ import annotations
 
 import base64
@@ -49,9 +50,11 @@ class Scene:
 
     @property
     def speech(self):
-        return (f"Question {self.number}. {self.question} "
-                f"I read your final answer as {self.submitted}. "
-                f"{' '.join(self.steps)} The correct final answer is {self.answer}.")
+        return (
+            f"Question {self.number}. {self.question} "
+            f"I read your final answer as {self.submitted}. "
+            f"{' '.join(self.steps)} The correct final answer is {self.answer}."
+        )
 
 
 @dataclass(frozen=True)
@@ -69,17 +72,28 @@ def lesson_title(topic, created_at):
 
 def canonical_story(activity):
     """Bind the canonical correction to the source used for the actual mark."""
-    if (activity.status != MathTutorActivity.Status.FINAL or not activity.corrections_at
-            or not activity.submitted_at or not activity.marked_at or not activity.photo_id
-            or activity.photo_id != activity.submitted_photo_id or mark_on_hold(activity)):
+    if (
+        activity.status != MathTutorActivity.Status.FINAL
+        or not activity.corrections_at
+        or not activity.submitted_at
+        or not activity.marked_at
+        or not activity.photo_id
+        or activity.photo_id != activity.submitted_photo_id
+        or mark_on_hold(activity)
+    ):
         raise CorrectionRejected("not_marked_or_held")
     photo = activity.photo
-    if (photo.student_id != activity.student_id or photo.kind != MathTutorAsset.Kind.SOURCE
-            or photo.status != MathTutorAsset.Status.READY or not photo.mime.startswith("image/")):
+    if (
+        photo.student_id != activity.student_id
+        or photo.kind != MathTutorAsset.Kind.SOURCE
+        or photo.status != MathTutorAsset.Status.READY
+        or not photo.mime.startswith("image/")
+    ):
         raise CorrectionRejected("wrong_photo")
     from .math_exam_activity import verify_issued
     from .math_required_curriculum import CurriculumUnavailable
     from .math_tutor_vault import s3
+
     try:
         verify_issued(s3(), activity)
     except CurriculumUnavailable as exc:
@@ -91,25 +105,45 @@ def canonical_story(activity):
         raise CorrectionRejected("incomplete_marks")
     scenes = []
     for index, (row, submitted) in enumerate(zip(rows, readings, strict=True), 1):
-        if (not isinstance(row, dict) or type(row.get("number")) is not int or row["number"] != index
-                or type(row.get("answer")) is not int or type(submitted) is not int
-                or abs(row["answer"]) > 1_000_000_000 or abs(submitted) > 1_000_000_000):
+        if (
+            not isinstance(row, dict)
+            or type(row.get("number")) is not int
+            or row["number"] != index
+            or type(row.get("answer")) is not int
+            or type(submitted) is not int
+            or abs(row["answer"]) > 1_000_000_000
+            or abs(submitted) > 1_000_000_000
+        ):
             raise CorrectionRejected("invalid_answer")
         question, steps = row.get("question"), row.get("steps")
-        if (not isinstance(question, str) or not 1 <= len(question) <= 240 or not question.strip()
-                or not isinstance(steps, list) or not 1 <= len(steps) <= 3
-                or not all(isinstance(step, str) and 1 <= len(step) <= 200 and step.strip() for step in steps)):
+        if (
+            not isinstance(question, str)
+            or not 1 <= len(question) <= 240
+            or not question.strip()
+            or not isinstance(steps, list)
+            or not 1 <= len(steps) <= 3
+            or not all(isinstance(step, str) and 1 <= len(step) <= 200 and step.strip() for step in steps)
+        ):
             raise CorrectionRejected("invalid_instruction")
         if row["answer"] != submitted:
             scenes.append(Scene(index, question, submitted, row["answer"], tuple(steps)))
     if grade_items(rows, readings) != activity.earned_marks or not scenes:
         raise CorrectionRejected("inconsistent_or_no_mistakes")
-    signed_source = {"version": 1, "activity": str(activity.pk), "student": str(activity.student_id),
-                     "source": str(photo.pk), "marked_at": activity.marked_at.isoformat(),
-                     "track": activity.track, "level": activity.level, "topic": activity.topic,
-                     "rubric": rows, "readings": readings}
-    digest = hashlib.sha256(json.dumps(signed_source, ensure_ascii=False, sort_keys=True,
-                                      separators=(",", ":")).encode()).hexdigest()
+    signed_source = {
+        "version": 1,
+        "activity": str(activity.pk),
+        "student": str(activity.student_id),
+        "source": str(photo.pk),
+        "marked_at": activity.marked_at.isoformat(),
+        "track": activity.track,
+        "level": activity.level,
+        "topic": activity.topic,
+        "rubric": rows,
+        "readings": readings,
+    }
+    digest = hashlib.sha256(
+        json.dumps(signed_source, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     return tuple(scenes), digest
 
 
@@ -118,20 +152,47 @@ def render_available():
 
 
 def _run(args, timeout):
-    result = subprocess.run(args, check=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    result = subprocess.run(
+        args, check=True, timeout=timeout, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
     return result.stdout
 
 
 def _ffmpeg(*args, timeout=35):
-    return _run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                 "-filter_threads", "1", "-threads", "1", *map(str, args)], timeout)
+    return _run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-filter_threads",
+            "1",
+            "-threads",
+            "1",
+            *map(str, args),
+        ],
+        timeout,
+    )
 
 
 def _probe(path):
-    return json.loads(_run(["ffprobe", "-v", "error", "-show_entries",
-                            "stream=codec_name,codec_type,width,height:format=duration",
-                            "-of", "json", str(path)], 10))
+    return json.loads(
+        _run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name,codec_type,width,height:format=duration",
+                "-of",
+                "json",
+                str(path),
+            ],
+            10,
+        )
+    )
 
 
 def _duration(probe):
@@ -168,14 +229,43 @@ def _title_card(title, path):
         raise CorrectionRejected("title_card_overflow")
     draw.text((90, 290), title.topic, font=topic_font, fill="#102952")
     draw.text((95, 450), f"Requested  {title.scheduled_local}", font=ImageFont.truetype(FONT, 32), fill="#344e76")
-    draw.text((95, 610), "Amaris AI Tutor  ·  Private student lesson", font=ImageFont.truetype(FONT, 24), fill="#425672")
+    draw.text(
+        (95, 610), "Amaris AI Tutor  ·  Private student lesson", font=ImageFont.truetype(FONT, 24), fill="#425672"
+    )
     card.save(path, "PNG")
 
 
 def _encode_board(board, audio, part):
-    _ffmpeg("-loop", "1", "-framerate", "12", "-i", board, "-i", audio,
-            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "1", "-shortest", part)
+    _ffmpeg(
+        "-loop",
+        "1",
+        "-framerate",
+        "12",
+        "-i",
+        board,
+        "-i",
+        audio,
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "1",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-ar",
+        "48000",
+        "-ac",
+        "1",
+        "-shortest",
+        part,
+    )
     return _duration(_probe(part))
 
 
@@ -215,15 +305,45 @@ def _whiteboard(scene, path, *, step_index):
     image.save(path, "PNG")
 
 
-_SMALL = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-          "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
-          "eighteen", "nineteen")
+_SMALL = (
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+)
 _TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
 _OPERATORS = {
-    "−": " minus ", "-": " minus ", "–": " minus ", "×": " times ", "÷": " divided by ",
-    "/": " over ", "+": " plus ", "=": " equals ", "%": " percent ",
-    "²": " squared ", "±": " plus or minus ", "≠": " does not equal ", "^": " to the power of ",
-    "(": " open bracket ", ")": " close bracket ",
+    "−": " minus ",
+    "-": " minus ",
+    "–": " minus ",
+    "×": " times ",
+    "÷": " divided by ",
+    "/": " over ",
+    "+": " plus ",
+    "=": " equals ",
+    "%": " percent ",
+    "²": " squared ",
+    "±": " plus or minus ",
+    "≠": " does not equal ",
+    "^": " to the power of ",
+    "(": " open bracket ",
+    ")": " close bracket ",
 }
 
 
@@ -246,8 +366,9 @@ def _spell_math(value):
     value = re.sub(r"(?<=\d)\.(?=\d)", " point ", value)
     value = re.sub(r"\bR(\d+)", r" \1 rand ", value)
     value = re.sub(r"(?<=\w)['’](?=\()", " prime ", value)
-    value = re.sub(r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(?=[a-z])", r"\1 ", value,
-                   flags=re.IGNORECASE)
+    value = re.sub(
+        r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(?=[a-z])", r"\1 ", value, flags=re.IGNORECASE
+    )
     value = re.sub(r"(?<=\d)(?=[a-zA-Z])|(?<=[a-zA-Z])(?=\d)", " ", value)
     value = re.sub(r"\d+", lambda m: _int_words(int(m[0])) if len(m[0]) <= 10 else m[0], value)
     value = value.translate(str.maketrans(_OPERATORS))
@@ -281,6 +402,7 @@ def _speech_chunks(text):
 
 def _speak(text, audio):
     import io
+
     from .math_tutor_realtime import realtime_narration
 
     with wave.open(str(audio), "wb") as out:
@@ -290,8 +412,10 @@ def _speak(text, audio):
         for segment in _speech_chunks(text):
             tokens = tuple(re.findall(r"\w+|[^\w\s.,!?;:\"']", segment.casefold()))
             clip = realtime_narration(
-                key=settings.AMARIS_MATH_TUTOR_API_KEY, voice=settings.AMARIS_MATH_TUTOR_VOICE, text=segment,
-                transcript_validator=lambda spoken: tokens == _word_tokens(spoken),
+                key=settings.AMARIS_MATH_TUTOR_API_KEY,
+                voice=settings.AMARIS_MATH_TUTOR_VOICE,
+                text=segment,
+                transcript_validator=lambda spoken, tokens=tokens: tokens == _word_tokens(spoken),
             )
             with wave.open(io.BytesIO(clip), "rb") as wav:
                 if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 24000):
@@ -319,9 +443,11 @@ def render_canonical_video(directory, scenes, *, title):
     expected = [(intro, intro_seconds)]
     for index, scene in enumerate(scenes):
         # Only the current step is visible. Never show a final answer early.
-        narration = [f"Let's look at question {scene.number}. {scene.question} I read your final answer as {scene.submitted}.",
-                     *(f"Step {step_index}. {step}" for step_index, step in enumerate(scene.steps, 1)),
-                     f"Therefore, the correct final answer is {scene.answer}."]
+        narration = [
+            f"Let's look at question {scene.number}. {scene.question} I read your final answer as {scene.submitted}.",
+            *(f"Step {step_index}. {step}" for step_index, step in enumerate(scene.steps, 1)),
+            f"Therefore, the correct final answer is {scene.answer}.",
+        ]
         for step_index, speech in enumerate(narration):
             board = directory / f"board-{index}-{step_index}.png"
             audio = directory / f"audio-{index}-{step_index}.wav"
@@ -346,9 +472,25 @@ def render_canonical_video(directory, scenes, *, title):
     listing = directory / "segments.txt"
     listing.write_text("".join(f"file '{path.name}'\n" for path in segments), encoding="utf-8")
     movie = directory / "verified.mp4"
-    _ffmpeg("-f", "concat", "-safe", "1", "-i", listing, "-c", "copy",
-            "-map_metadata", "-1", "-metadata", f"title={title.topic}",
-            "-metadata", f"artist={ACADEMY_NAME}", "-movflags", "+faststart", movie)
+    _ffmpeg(
+        "-f",
+        "concat",
+        "-safe",
+        "1",
+        "-i",
+        listing,
+        "-c",
+        "copy",
+        "-map_metadata",
+        "-1",
+        "-metadata",
+        f"title={title.topic}",
+        "-metadata",
+        f"artist={ACADEMY_NAME}",
+        "-movflags",
+        "+faststart",
+        movie,
+    )
     if _duration(_probe(movie)) > 900:
         raise ArtifactRejected("lesson_exceeds_15_minutes")
     return movie, expected
@@ -365,9 +507,15 @@ def verify_video(movie, expected):
     streams = media["streams"]
     audio = [stream for stream in streams if stream["codec_type"] == "audio"]
     video = [stream for stream in streams if stream["codec_type"] == "video"]
-    if (len(streams) != 2 or len(audio) != 1 or audio[0]["codec_name"] != "aac" or len(video) != 1
-            or video[0]["codec_name"] != "h264" or (video[0]["width"], video[0]["height"]) != (WIDTH, HEIGHT)
-            or abs(length - sum(seconds for _, seconds in expected)) > 1.0):
+    if (
+        len(streams) != 2
+        or len(audio) != 1
+        or audio[0]["codec_name"] != "aac"
+        or len(video) != 1
+        or video[0]["codec_name"] != "h264"
+        or (video[0]["width"], video[0]["height"]) != (WIDTH, HEIGHT)
+        or abs(length - sum(seconds for _, seconds in expected)) > 1.0
+    ):
         raise ArtifactRejected("video_does_not_match_story")
     # Decode both complete streams to catch truncated files, then compare the
     # rendered frame in the middle of each scene to its approved board.

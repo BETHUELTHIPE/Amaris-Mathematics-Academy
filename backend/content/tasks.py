@@ -7,7 +7,6 @@ from celery import shared_task
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import caches
-from django.core.files.storage import storages
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.db.utils import InterfaceError, OperationalError
@@ -566,6 +565,7 @@ def expire_unpaid_video_requests(_self) -> int:
         ).prefetch_related("documents")[:100]
     )
     from .services.video_requests import video_request_document_storage
+
     count = 0
     for item in expired:
         with transaction.atomic():
@@ -650,15 +650,24 @@ def replicate_private_homework() -> int:
     """Periodically process durable pending backups, including legacy promotion."""
     from content.services.homework_storage import pending_homework, replicate_one
 
-    ids = list(pending_homework(timezone.now()).order_by("homework_backup_retry_at", "pk").values_list("pk", flat=True)[:5])
+    ids = list(
+        pending_homework(timezone.now()).order_by("homework_backup_retry_at", "pk").values_list("pk", flat=True)[:5]
+    )
     return sum(replicate_one(pk) for pk in ids)
 
 
 @shared_task(ignore_result=True)
 def deliver_tutor_personnel_forms() -> int:
-    from content.tutor_personnel_models import TutorPersonnelRecord
     from content.services.tutor_personnel import deliver_one
-    ids = list(TutorPersonnelRecord.objects.filter(submitted_at__isnull=False, emailed_at__isnull=True, retry_at__lte=timezone.now()).order_by("retry_at").values_list("pk", flat=True)[:5])
+    from content.tutor_personnel_models import TutorPersonnelRecord
+
+    ids = list(
+        TutorPersonnelRecord.objects.filter(
+            submitted_at__isnull=False, emailed_at__isnull=True, retry_at__lte=timezone.now()
+        )
+        .order_by("retry_at")
+        .values_list("pk", flat=True)[:5]
+    )
     return sum(deliver_one(pk) for pk in ids)
 
 

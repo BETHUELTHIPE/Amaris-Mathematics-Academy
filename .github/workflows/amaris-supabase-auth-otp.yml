@@ -45,6 +45,8 @@ jobs:
           from pathlib import Path
 
           for p in Path("frontend/email-templates").glob("*.html"):
+              if p.name == "letterhead-shell.html":
+                  continue  # Shared layout; the assembled emails are checked by the unit tests above.
               html = p.read_text(encoding="utf-8")
               assert "{{ .Token }}" in html, f"{p.name} is missing its OTP variable"
           print("Templates contain Supabase-issued token placeholders.")

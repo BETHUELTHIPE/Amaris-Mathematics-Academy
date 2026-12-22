@@ -1,18 +1,18 @@
 """Build private progress and support work items from final AI Tutor marks."""
 
+import os
 from datetime import datetime
 from importlib import import_module
-import os
 
 from django.apps import apps
-from django.core.management.base import BaseCommand, CommandError
 from django.core.exceptions import ImproperlyConfigured
+from django.core.management.base import BaseCommand, CommandError
 from django.db.models import F, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
-from content.math_tutor_reporting import Score, build_snapshot, validate_window
 from content.math_tutor_report_archive import store_once
+from content.math_tutor_reporting import Score, build_snapshot, validate_window
 from content.services.official_letterhead import official_letterhead_html
 
 
@@ -31,7 +31,8 @@ class Command(BaseCommand):
         threshold = options["support_threshold"]
         try:
             start, end = validate_window(
-                datetime.fromisoformat(options["start"]), datetime.fromisoformat(options["end"]),
+                datetime.fromisoformat(options["start"]),
+                datetime.fromisoformat(options["end"]),
                 days=14 if kind == "progress" else 1,
             )
         except ValueError as exc:
@@ -59,23 +60,38 @@ class Command(BaseCommand):
             if site is None:
                 raise ImproperlyConfigured("Official report branding requires the Academy site settings.")
         base = Activity.objects.filter(
-            status="final", student__is_active=True, marked_at__lt=end, earned_marks__isnull=False,
+            status="final",
+            student__is_active=True,
+            marked_at__lt=end,
+            earned_marks__isnull=False,
             possible_marks__gt=0,
         ).exclude(mark_review__status__in=("pending", "voided"))
-        active = base.filter(marked_at__gte=start).order_by("student_id").values_list(
-            "student_id", "student__supabase_user_id",
-        ).distinct()
+        active = (
+            base.filter(marked_at__gte=start)
+            .order_by("student_id")
+            .values_list(
+                "student_id",
+                "student__supabase_user_id",
+            )
+            .distinct()
+        )
         prepared = inserted = 0
         for student_id, learner_id in active.iterator(chunk_size=100):
             history = base.filter(student_id=student_id)
             rows = history.filter(marked_at__gte=start)
-            previous = history.filter(marked_at__lt=start).annotate(
-                scope_row=Window(
-                    expression=RowNumber(),
-                    partition_by=[F("track"), F("level"), F("topic")],
-                    order_by=[F("marked_at").desc(), F("pk").desc()],
+            previous = (
+                history.filter(marked_at__lt=start)
+                .annotate(
+                    scope_row=Window(
+                        expression=RowNumber(),
+                        partition_by=[F("track"), F("level"), F("topic")],
+                        order_by=[F("marked_at").desc(), F("pk").desc()],
+                    )
                 )
-            ).filter(scope_row__lte=threshold) if kind == "support" else history.none()
+                .filter(scope_row__lte=threshold)
+                if kind == "support"
+                else history.none()
+            )
             fields = ("pk", "track", "level", "topic", "marked_at", "earned_marks", "possible_marks")
             scores = [
                 Score(ident, track, level, track, topic, marked, earned, possible)
@@ -84,8 +100,13 @@ class Command(BaseCommand):
             ]
             guardian = guardian_recipient(student_id)
             plan = build_snapshot(
-                learner_id=learner_id, scores=scores, start=start, end=end, kind=kind,
-                guardian_authorization_id=guardian.authorization_id if guardian else None, threshold=threshold,
+                learner_id=learner_id,
+                scores=scores,
+                start=start,
+                end=end,
+                kind=kind,
+                guardian_authorization_id=guardian.authorization_id if guardian else None,
+                threshold=threshold,
             )
             if plan is None:
                 continue
@@ -107,7 +128,9 @@ class Command(BaseCommand):
                         for row in plan.get("support", [])
                     ),
                 ]
-                plan["official_letterhead_html"] = official_letterhead_html(heading=heading, body_lines=lines, site=site)
+                plan["official_letterhead_html"] = official_letterhead_html(
+                    heading=heading, body_lines=lines, site=site
+                )
                 inserted += int(store_once(client, bucket, plan))
         # Do not print learner IDs, names, marks, schoolwork, recipient addresses or report payloads.
         self.stdout.write(f"AI Tutor reports prepared={prepared} archived={inserted} outbound_emails=0")

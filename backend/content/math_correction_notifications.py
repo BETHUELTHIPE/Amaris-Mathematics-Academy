@@ -5,9 +5,10 @@ outbox or task messages. SMTP cannot guarantee exactly-once delivery. A claim
 is committed before contacting SMTP: only a known pre-delivery failure can
 be retried automatically; an ambiguous delivery requires operator review.
 """
-from datetime import timedelta
+
 import logging
 import re
+from datetime import timedelta
 from smtplib import SMTPConnectError, SMTPRecipientsRefused
 from urllib.parse import urlsplit
 
@@ -39,9 +40,13 @@ def _origin():
     value = getattr(settings, "AMARIS_MATH_CLASSROOM_ORIGIN", "").rstrip("/")
     try:
         parsed = urlsplit(value)
-        if (parsed.scheme == "https" and parsed.hostname and parsed.port in (None, 443)
-                and not any((parsed.path, parsed.username, parsed.password, parsed.query, parsed.fragment))
-                and not any(c.isspace() or c in "\\%" for c in value)):
+        if (
+            parsed.scheme == "https"
+            and parsed.hostname
+            and parsed.port in (None, 443)
+            and not any((parsed.path, parsed.username, parsed.password, parsed.query, parsed.fragment))
+            and not any(c.isspace() or c in "\\%" for c in value)
+        ):
             return value
     except ValueError:
         pass
@@ -83,7 +88,9 @@ def _recipient(student, audience):
 
 def _fingerprint(address):
     return salted_hmac(
-        "amaris.math.correction.ready.recipient.v1", address.casefold(), algorithm="sha256",
+        "amaris.math.correction.ready.recipient.v1",
+        address.casefold(),
+        algorithm="sha256",
     ).hexdigest()
 
 
@@ -91,31 +98,50 @@ def _ready(asset):
     if asset is None or asset.status != Asset.Status.READY or asset.kind != Asset.Kind.LESSON:
         return False
     generation = asset.generation
-    if (not generation or getattr(generation, "stage", "") != "ready"
-            or not getattr(generation, "verified_at", None)
-            or not re.fullmatch(r"[0-9a-f]{64}", getattr(generation, "verification_digest", "") or "")):
+    if (
+        not generation
+        or getattr(generation, "stage", "") != "ready"
+        or not getattr(generation, "verified_at", None)
+        or not re.fullmatch(r"[0-9a-f]{64}", getattr(generation, "verification_digest", "") or "")
+    ):
         return False
     activity = generation.activity
     student = asset.student
     return bool(
-        activity and student.is_active and generation.student_id == activity.student_id == student.pk
-        and activity.status == MathTutorActivity.Status.FINAL and activity.marked_at
-        and asset.source_id and asset.source_id == activity.photo_id
-        and asset.source.student_id == student.pk and asset.source.kind == Asset.Kind.SOURCE
-        and asset.source.status == Asset.Status.READY and not mark_on_hold(activity) and paid_access(student)
+        activity
+        and student.is_active
+        and generation.student_id == activity.student_id == student.pk
+        and activity.status == MathTutorActivity.Status.FINAL
+        and activity.marked_at
+        and asset.source_id
+        and asset.source_id == activity.photo_id
+        and asset.source.student_id == student.pk
+        and asset.source.kind == Asset.Kind.SOURCE
+        and asset.source.status == Asset.Status.READY
+        and not mark_on_hold(activity)
+        and paid_access(student)
     )
 
 
 def _asset(asset_id):
-    return Asset.objects.select_related(
-        "student", "source", "generation__activity__mark_review",
-    ).filter(pk=asset_id).first()
+    return (
+        Asset.objects.select_related(
+            "student",
+            "source",
+            "generation__activity__mark_review",
+        )
+        .filter(pk=asset_id)
+        .first()
+    )
 
 
 def _submit(asset_id, countdown=0):
     try:
         deliver_correction_ready_notices.apply_async(
-            kwargs={"asset_id": str(asset_id)}, countdown=countdown, queue="notifications", retry=False,
+            kwargs={"asset_id": str(asset_id)},
+            countdown=countdown,
+            queue="notifications",
+            retry=False,
         )
     except Exception as exc:
         # The durable outbox is still drainable. Do not log addresses, payloads,
@@ -142,7 +168,8 @@ def enqueue_verified_correction(asset_id):
         if pd:
             seen.add(pd)
         _, created = Notice.objects.get_or_create(
-            asset=asset, audience=audience,
+            asset=asset,
+            audience=audience,
             defaults={
                 "state": Notice.State.PENDING if address else Notice.State.WITHHELD,
                 "recipient_fingerprint": pd if address else "",
@@ -188,9 +215,15 @@ def _withhold(row, reason):
 
 def _claim(pk, now):
     with transaction.atomic():
-        row = Notice.objects.select_for_update(of=("self",), skip_locked=True).filter(
-            pk=pk, state=Notice.State.PENDING, available_at__lte=now,
-        ).first()
+        row = (
+            Notice.objects.select_for_update(of=("self",), skip_locked=True)
+            .filter(
+                pk=pk,
+                state=Notice.State.PENDING,
+                available_at__lte=now,
+            )
+            .first()
+        )
         if row is None:
             return False
         if row.created_at < now - _MAX_AGE:
@@ -204,9 +237,15 @@ def _claim(pk, now):
 
 def _deliver(pk, origin):
     with transaction.atomic():
-        target = Notice.objects.filter(pk=pk, state=Notice.State.CLAIMED).values_list(
-            "asset_id", "asset__student_id", "asset__generation__activity_id",
-        ).first()
+        target = (
+            Notice.objects.filter(pk=pk, state=Notice.State.CLAIMED)
+            .values_list(
+                "asset_id",
+                "asset__student_id",
+                "asset__generation__activity_id",
+            )
+            .first()
+        )
         if target is None:
             return False
         asset_id, student_id, activity_id = target
@@ -269,10 +308,14 @@ def drain_correction_ready_notices(*, asset_id=None, limit=25):
     if asset_id is not None:
         candidates = candidates.filter(asset_id=asset_id)
     candidates.filter(state=Notice.State.CLAIMED, claim_at__lt=now - _CLAIM_STALE_AFTER).update(
-        state=Notice.State.UNCERTAIN, reason="worker_claim_expired",
+        state=Notice.State.UNCERTAIN,
+        reason="worker_claim_expired",
     )
-    ids = list(candidates.filter(state=Notice.State.PENDING, available_at__lte=now)
-               .order_by("available_at", "pk").values_list("pk", flat=True)[:max(1, min(50, limit))])
+    ids = list(
+        candidates.filter(state=Notice.State.PENDING, available_at__lte=now)
+        .order_by("available_at", "pk")
+        .values_list("pk", flat=True)[: max(1, min(50, limit))]
+    )
     return sum(_deliver(pk, origin) for pk in ids if _claim(pk, now))
 
 

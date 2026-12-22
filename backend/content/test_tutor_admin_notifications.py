@@ -1,4 +1,5 @@
 """Recruitment notifications use separate authorized recipients and durable retry state."""
+
 from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
@@ -27,10 +28,19 @@ class RecruitmentAdministratorNoticeTests(TestCase):
             "recruitment-test-admin", "recruitment@example.test", "synthetic-unit-test-only"
         )
         self.application = TutorApplication.objects.create(
-            supabase_user_id=uuid4(), email="applicant@example.test", full_name="Synthetic Applicant",
-            phone="0123456789", location="Pretoria", qualification="BSc", institution="Example University",
-            subjects="Mathematics", programmes=["caps"], levels="Grade 12", teaching_experience="Test",
-            availability="Evenings", motivation="Synthetic",
+            supabase_user_id=uuid4(),
+            email="applicant@example.test",
+            full_name="Synthetic Applicant",
+            phone="0123456789",
+            location="Pretoria",
+            qualification="BSc",
+            institution="Example University",
+            subjects="Mathematics",
+            programmes=["caps"],
+            levels="Grade 12",
+            teaching_experience="Test",
+            availability="Evenings",
+            motivation="Synthetic",
         )
 
     def test_previous_release_can_submit_during_blue_green_overlap(self):
@@ -38,10 +48,19 @@ class RecruitmentAdministratorNoticeTests(TestCase):
         previous_application = state.apps.get_model("content", "TutorApplication")
         # The previous code omits the recruitment outbox columns from its INSERT.
         application = previous_application.objects.create(
-            supabase_user_id=uuid4(), email="previous-applicant@example.test", full_name="Previous Version",
-            phone="0123456789", location="Pretoria", qualification="BSc", institution="Example University",
-            subjects="Mathematics", programmes=["caps"], levels="Grade 12", teaching_experience="Test",
-            availability="Evenings", motivation="Synthetic",
+            supabase_user_id=uuid4(),
+            email="previous-applicant@example.test",
+            full_name="Previous Version",
+            phone="0123456789",
+            location="Pretoria",
+            qualification="BSc",
+            institution="Example University",
+            subjects="Mathematics",
+            programmes=["caps"],
+            levels="Grade 12",
+            teaching_experience="Test",
+            availability="Evenings",
+            motivation="Synthetic",
         )
         current = TutorApplication.objects.get(pk=application.pk)
         self.assertEqual(current.admin_notice_attempts, 0)

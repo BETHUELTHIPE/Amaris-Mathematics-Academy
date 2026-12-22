@@ -1,6 +1,7 @@
 from django import forms
 from django.contrib import admin
 from django.utils import timezone
+
 from .tutor_personnel_models import TutorPersonnelRecord as Record
 
 
@@ -46,7 +47,27 @@ class TutorPersonnelAdmin(admin.ModelAdmin):
     def get_fields(self, request, obj=None):
         if obj is None:
             return ("tutor", "body")
-        return ("id", "tutor", "kind", "status", "body", "start_date", "end_date", "signed_name", "tutor_email", "issued_by", "created_at", "submitted_at", "reviewed_by", "reviewed_at", "primary_at", "backup_at", "emailed_at", "attempts", "retry_at")
+        return (
+            "id",
+            "tutor",
+            "kind",
+            "status",
+            "body",
+            "start_date",
+            "end_date",
+            "signed_name",
+            "tutor_email",
+            "issued_by",
+            "created_at",
+            "submitted_at",
+            "reviewed_by",
+            "reviewed_at",
+            "primary_at",
+            "backup_at",
+            "emailed_at",
+            "attempts",
+            "retry_at",
+        )
 
     def get_readonly_fields(self, request, obj=None):
         return self.get_fields(request, obj) if obj else ()
@@ -66,9 +87,13 @@ class TutorPersonnelAdmin(admin.ModelAdmin):
     @admin.action(description="Approve / acknowledge selected submitted requests")
     def approve_requests(self, request, queryset):
         if self.has_module_permission(request):
-            queryset.filter(status=Record.Status.SUBMITTED, kind__in=(Record.Kind.LEAVE, Record.Kind.RESIGNATION)).update(status=Record.Status.APPROVED, reviewed_at=timezone.now(), reviewed_by=request.user)
+            queryset.filter(
+                status=Record.Status.SUBMITTED, kind__in=(Record.Kind.LEAVE, Record.Kind.RESIGNATION)
+            ).update(status=Record.Status.APPROVED, reviewed_at=timezone.now(), reviewed_by=request.user)
 
     @admin.action(description="Decline selected submitted requests")
     def decline_requests(self, request, queryset):
         if self.has_module_permission(request):
-            queryset.filter(status=Record.Status.SUBMITTED, kind__in=(Record.Kind.LEAVE, Record.Kind.RESIGNATION)).update(status=Record.Status.DECLINED, reviewed_at=timezone.now(), reviewed_by=request.user)
+            queryset.filter(
+                status=Record.Status.SUBMITTED, kind__in=(Record.Kind.LEAVE, Record.Kind.RESIGNATION)
+            ).update(status=Record.Status.DECLINED, reviewed_at=timezone.now(), reviewed_by=request.user)

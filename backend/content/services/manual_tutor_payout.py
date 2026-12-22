@@ -15,18 +15,26 @@ from content.tutor_finance_models import TutorContract, TutorEarning, TutorPayme
 
 def _source_delivered(earning):
     if earning.service == TutorContract.Service.COURSE:
-        return Payment.objects.select_for_update().filter(
-            reference=earning.source_reference,
-            status=Payment.Status.PAID,
-            gateway_verified_at__isnull=False,
-            enrollment_id__isnull=False,
-        ).exists()
+        return (
+            Payment.objects.select_for_update()
+            .filter(
+                reference=earning.source_reference,
+                status=Payment.Status.PAID,
+                gateway_verified_at__isnull=False,
+                enrollment_id__isnull=False,
+            )
+            .exists()
+        )
     if earning.service == TutorContract.Service.LIVE_CLASS:
-        return LiveClassBooking.objects.select_for_update().filter(
-            reference=earning.source_reference,
-            status=LiveClassBooking.Status.COMPLETED,
-            gateway_verified_at__isnull=False,
-        ).exists()
+        return (
+            LiveClassBooking.objects.select_for_update()
+            .filter(
+                reference=earning.source_reference,
+                status=LiveClassBooking.Status.COMPLETED,
+                gateway_verified_at__isnull=False,
+            )
+            .exists()
+        )
     if earning.service == TutorContract.Service.VIDEO:
         return (
             VideoRequest.objects.select_for_update()
@@ -43,7 +51,9 @@ def _source_delivered(earning):
 
 
 @transaction.atomic
-def record_settled_eft(*, payout_id, actor, reference, amount, last_four, confirmed_at, bank_verified, live_sale_verified):
+def record_settled_eft(
+    *, payout_id, actor, reference, amount, last_four, confirmed_at, bank_verified, live_sale_verified
+):
     if not (actor.is_active and actor.is_staff and actor.is_superuser):
         raise PermissionDenied
     if not getattr(settings, "TUTOR_MANUAL_EFT_RECORDING_ENABLED", False):
@@ -69,7 +79,9 @@ def record_settled_eft(*, payout_id, actor, reference, amount, last_four, confir
         or confirmed_at > now
         or confirmed_at < earning.payment_verified_at + timedelta(days=SETTLEMENT_HOLD_DAYS)
     ):
-        raise ValidationError("The confirmed bank settlement must be after the earnings hold and cannot be in the future.")
+        raise ValidationError(
+            "The confirmed bank settlement must be after the earnings hold and cannot be in the future."
+        )
     if not _source_delivered(earning):
         raise ValidationError("The underlying student payment or service is no longer eligible.")
     profile = (
@@ -91,8 +103,14 @@ def record_settled_eft(*, payout_id, actor, reference, amount, last_four, confir
             payout.recorded_at = now
             payout.save(
                 update_fields=[
-                    "state", "provider_name", "provider_reference", "bank_last_four",
-                    "confirmed_at", "recorded_by", "recorded_at", "updated_at",
+                    "state",
+                    "provider_name",
+                    "provider_reference",
+                    "bank_last_four",
+                    "confirmed_at",
+                    "recorded_by",
+                    "recorded_at",
+                    "updated_at",
                 ]
             )
     except IntegrityError:

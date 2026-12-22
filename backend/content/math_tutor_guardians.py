@@ -1,4 +1,5 @@
 """Owner contact nomination and recipient resolution. This module never sends mail."""
+
 from datetime import timedelta
 from typing import NamedTuple
 from uuid import UUID
@@ -35,10 +36,18 @@ def guardian_recipient(student_id, *, correction_notice=False):
     student = StudentRecord.objects.filter(pk=student_id, is_active=True).first()
     if student is None or not paid_access(student):
         return None
-    eligible = _open(student.pk).filter(
-        basis__in=Authorization.Basis.values, evidence_ref__isnull=False, expires_at__gt=timezone.now(),
-        reviewed_at__isnull=False, reviewed_by__is_active=True, reviewed_by__is_superuser=True,
-    ).exclude(email="")
+    eligible = (
+        _open(student.pk)
+        .filter(
+            basis__in=Authorization.Basis.values,
+            evidence_ref__isnull=False,
+            expires_at__gt=timezone.now(),
+            reviewed_at__isnull=False,
+            reviewed_by__is_active=True,
+            reviewed_by__is_superuser=True,
+        )
+        .exclude(email="")
+    )
     if correction_notice:
         eligible = eligible.filter(correction_notices_allowed=True)
     row = eligible.first()
@@ -61,8 +70,10 @@ def set_contact(student_id, email):
     if email.casefold() == student.email.casefold():
         raise ValidationError({"email": "Enter a separate parent or guardian email address."})
     current = _open(student.pk).first()
-    if current is not None and current.email == email and (
-        current.expires_at is None or current.expires_at > timezone.now()
+    if (
+        current is not None
+        and current.email == email
+        and (current.expires_at is None or current.expires_at > timezone.now())
     ):
         return current
     _close(student.pk)
@@ -97,8 +108,16 @@ def approve_contact(authorization_id, reviewer, basis, evidence_ref, days, *, co
     row.reviewed_at = now
     row.expires_at = now + timedelta(days=days)
     row.correction_notices_allowed = correction_notices_allowed is True
-    row.save(update_fields=("basis", "evidence_ref", "reviewed_by", "reviewed_at", "expires_at",
-                            "correction_notices_allowed"))
+    row.save(
+        update_fields=(
+            "basis",
+            "evidence_ref",
+            "reviewed_by",
+            "reviewed_at",
+            "expires_at",
+            "correction_notices_allowed",
+        )
+    )
     return row
 
 
@@ -118,11 +137,17 @@ def _response(row):
         status = "pending_review"
         if row.reviewed_at:
             status = (
-                "authorized" if row.expires_at and row.expires_at > timezone.now()
-                and row.reviewed_by and row.reviewed_by.is_active and row.reviewed_by.is_superuser
+                "authorized"
+                if row.expires_at
+                and row.expires_at > timezone.now()
+                and row.reviewed_by
+                and row.reviewed_by.is_active
+                and row.reviewed_by.is_superuser
                 else "expired"
             )
-    return Response({"status": status, "authorization_id": row.pk if row else None, "email": row.email if row else None})
+    return Response(
+        {"status": status, "authorization_id": row.pk if row else None, "email": row.email if row else None}
+    )
 
 
 class GuardianContactView(StudentAPIView):

@@ -51,9 +51,13 @@ def copy_verified(storage, key, data, expected):
 
 
 def pending_homework(now):
-    return TutorAcademicRecord.objects.exclude(homework_file="").filter(
-        homework_backup_at__isnull=True,
-    ).filter(Q(homework_backup_retry_at__isnull=True) | Q(homework_backup_retry_at__lte=now))
+    return (
+        TutorAcademicRecord.objects.exclude(homework_file="")
+        .filter(
+            homework_backup_at__isnull=True,
+        )
+        .filter(Q(homework_backup_retry_at__isnull=True) | Q(homework_backup_retry_at__lte=now))
+    )
 
 
 def replicate_one(pk):
@@ -92,10 +96,14 @@ def replicate_one(pk):
             return False
         record.homework_backup_at = now
         record.homework_backup_retry_at = None
-        record.save(update_fields=[
-            "homework_sha256", "homework_primary_at", "homework_backup_at",
-            "homework_backup_retry_at",
-        ])
+        record.save(
+            update_fields=[
+                "homework_sha256",
+                "homework_primary_at",
+                "homework_backup_at",
+                "homework_backup_retry_at",
+            ]
+        )
         return True
 
 

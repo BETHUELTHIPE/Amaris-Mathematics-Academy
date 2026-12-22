@@ -448,7 +448,7 @@ class AnnouncementMedia(TimeStampedModel):
             raise ValidationError({"file": "Upload a marketing file."})
         from pathlib import Path
 
-        extensions = {
+        extensions: dict[str, set[str]] = {
             self.Kind.IMAGE: {".jpg", ".jpeg", ".png", ".webp"},
             self.Kind.VIDEO: {".mp4", ".webm"},
             self.Kind.PDF: {".pdf"},
@@ -554,8 +554,10 @@ class TutorTeachingScope(TimeStampedModel):
         super().clean()
         if not valid_scope(self.curriculum, self.level):
             raise ValidationError({"level": "Select a valid grade or level for this curriculum."})
-        if self.active and self.tutor_id and not (
-            self.tutor.is_active and self.tutor.groups.filter(name="Tutors").exists()
+        if (
+            self.active
+            and self.tutor_id
+            and not (self.tutor.is_active and self.tutor.groups.filter(name="Tutors").exists())
         ):
             raise ValidationError({"tutor": "Choose an active member of the Tutors group."})
 
@@ -1003,16 +1005,10 @@ class WebVitalBucket(models.Model):
 
 # Django discovers the recruitment models through this application module.
 from .library_models import LibraryResource  # noqa: E402,F401
+from .math_activity_review import MathActivityReview  # noqa: E402,F401
+from .math_correction_notification_models import MathCorrectionReadyNotice  # noqa: E402,F401
+from .math_guardian_models import MathTutorGuardianAuthorization  # noqa: E402,F401
+from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
+from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
 from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
-
-from .math_tutor_assets import MathTutorAsset, MathTutorGeneration  # noqa: E402
-
-from .math_activity_models import MathTutorActivity  # noqa: E402
-from .math_guardian_models import MathTutorGuardianAuthorization  # noqa: E402,F401
-from .math_activity_review import MathActivityReview  # noqa: E402,F401
-from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
-
-from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
-
-from .math_correction_notification_models import MathCorrectionReadyNotice  # noqa: E402,F401

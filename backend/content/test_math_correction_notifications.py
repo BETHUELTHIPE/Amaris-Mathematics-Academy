@@ -16,7 +16,8 @@ from .math_activity_review import MathActivityReview
 from .math_correction_notification_models import MathCorrectionReadyNotice as Notice
 from .math_correction_notifications import drain_correction_ready_notices, enqueue_verified_correction
 from .math_guardian_models import MathTutorGuardianAuthorization as Guardian
-from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration as Generation
+from .math_tutor_assets import MathTutorAsset as Asset
+from .math_tutor_assets import MathTutorGeneration as Generation
 from .math_tutor_guardians import revoke_contact
 from .models import StudentRecord, VideoRequest
 
@@ -33,34 +34,69 @@ class CorrectionReadyNoticesTests(TestCase):
     def setUp(self):
         self.now = timezone.now()
         self.student = StudentRecord.objects.create(
-            supabase_user_id=uuid4(), email="student@example.test",
-            first_name="PRIVATE STUDENT", last_name="PRIVATE SURNAME",
+            supabase_user_id=uuid4(),
+            email="student@example.test",
+            first_name="PRIVATE STUDENT",
+            last_name="PRIVATE SURNAME",
         )
         VideoRequest.objects.create(
-            student=self.student, reference="synthetic-paid-source", idempotency_key=uuid4().hex,
-            programme="caps", subject="mathematics", level="10", topic="synthetic",
-            request_type="chapter_topic", amount=250, status=VideoRequest.Status.QUEUED,
-            paid_at=self.now, gateway_verified_at=self.now, ticket_number="synthetic-ticket",
+            student=self.student,
+            reference="synthetic-paid-source",
+            idempotency_key=uuid4().hex,
+            programme="caps",
+            subject="mathematics",
+            level="10",
+            topic="synthetic",
+            request_type="chapter_topic",
+            amount=250,
+            status=VideoRequest.Status.QUEUED,
+            paid_at=self.now,
+            gateway_verified_at=self.now,
+            ticket_number="synthetic-ticket",
         )
         reviewer = get_user_model().objects.create_superuser(
-            username="fixture-superuser", email="fixture-reviewer@example.test", password=None,
+            username="fixture-superuser",
+            email="fixture-reviewer@example.test",
+            password=None,
         )
         self.guardian = Guardian.objects.create(
-            student=self.student, email="guardian@example.test", correction_notices_allowed=True,
-            basis=Guardian.Basis.MINOR, evidence_ref=uuid4(), reviewed_by=reviewer,
-            reviewed_at=self.now, expires_at=self.now + timedelta(days=3),
+            student=self.student,
+            email="guardian@example.test",
+            correction_notices_allowed=True,
+            basis=Guardian.Basis.MINOR,
+            evidence_ref=uuid4(),
+            reviewed_by=reviewer,
+            reviewed_at=self.now,
+            expires_at=self.now + timedelta(days=3),
         )
         self.source = Asset.objects.create(
-            student=self.student, kind="source", status="ready", grade="grade-10",
-            topic="SECRET LEARNER TOPIC", key="private-student-original-secret",
-            mime="image/png", byte_count=50,
+            student=self.student,
+            kind="source",
+            status="ready",
+            grade="grade-10",
+            topic="SECRET LEARNER TOPIC",
+            key="private-student-original-secret",
+            mime="image/png",
+            byte_count=50,
         )
         self.activity = Activity.objects.create(
-            student=self.student, photo=self.source, submitted_photo=self.source, attempt=uuid4(),
-            day=self.now.date(), slot=1, track="caps", level="10", topic="SECRET ACTIVITY",
-            started_at=self.now - timedelta(minutes=5), submitted_at=self.now - timedelta(minutes=1),
-            deadline_at=self.now + timedelta(minutes=3), status="final", marked_at=self.now,
-            earned_marks=3, possible_marks=5, rubric={"answer": "NEVER DISCLOSE FIXTURE RUBRIC"},
+            student=self.student,
+            photo=self.source,
+            submitted_photo=self.source,
+            attempt=uuid4(),
+            day=self.now.date(),
+            slot=1,
+            track="caps",
+            level="10",
+            topic="SECRET ACTIVITY",
+            started_at=self.now - timedelta(minutes=5),
+            submitted_at=self.now - timedelta(minutes=1),
+            deadline_at=self.now + timedelta(minutes=3),
+            status="final",
+            marked_at=self.now,
+            earned_marks=3,
+            possible_marks=5,
+            rubric={"answer": "NEVER DISCLOSE FIXTURE RUBRIC"},
         )
         proof = {"stage": "ready", "verified_at": self.now, "verification_digest": "a" * 64}
         self.quality_migration_present = {"stage", "verified_at", "verification_digest"}.issubset(
@@ -77,13 +113,26 @@ class CorrectionReadyNoticesTests(TestCase):
                 self.addCleanup(patcher.stop)
             proof = {}
         self.generation = Generation.objects.create(
-            student=self.student, activity=self.activity, day=self.now.date(), slot=1,
-            attempt=uuid4(), solution_hash="b" * 64, expires_at=self.now + timedelta(hours=1), **proof,
+            student=self.student,
+            activity=self.activity,
+            day=self.now.date(),
+            slot=1,
+            attempt=uuid4(),
+            solution_hash="b" * 64,
+            expires_at=self.now + timedelta(hours=1),
+            **proof,
         )
         self.video = Asset.objects.create(
-            student=self.student, generation=self.generation, source=self.source, kind="lesson",
-            status="ready", grade="grade-10", topic="SECRET CORRECTION TOPIC",
-            key="private-student-correction-secret", mime="video/mp4", byte_count=60,
+            student=self.student,
+            generation=self.generation,
+            source=self.source,
+            kind="lesson",
+            status="ready",
+            grade="grade-10",
+            topic="SECRET CORRECTION TOPIC",
+            key="private-student-correction-secret",
+            mime="video/mp4",
+            byte_count=60,
         )
         mail.get_connection()
         mail.outbox.clear()
@@ -99,9 +148,14 @@ class CorrectionReadyNoticesTests(TestCase):
             submit.assert_called_once_with(self.video.pk)
         self.assertEqual(drain_correction_ready_notices(asset_id=self.video.pk), 3)
         self.assertEqual(drain_correction_ready_notices(asset_id=self.video.pk), 0)
-        self.assertEqual({tuple(m.to) for m in mail.outbox}, {
-            ("student@example.test",), ("guardian@example.test",), ("authorized-admin@example.test",),
-        })
+        self.assertEqual(
+            {tuple(m.to) for m in mail.outbox},
+            {
+                ("student@example.test",),
+                ("guardian@example.test",),
+                ("authorized-admin@example.test",),
+            },
+        )
         self.assertEqual(len({m.extra_headers["Message-ID"] for m in mail.outbox}), 3)
         for msg in mail.outbox:
             self.assertFalse(msg.cc or msg.bcc or msg.attachments)
@@ -109,8 +163,13 @@ class CorrectionReadyNoticesTests(TestCase):
             self.assertEqual(msg.alternatives[0][1], "text/html")
             rendered = msg.subject + msg.body + msg.alternatives[0][0]
             for secret in (
-                self.source.key, self.video.key, self.video.topic, self.student.first_name,
-                str(self.activity.pk), str(self.video.pk), self.activity.rubric["answer"],
+                self.source.key,
+                self.video.key,
+                self.video.topic,
+                self.student.first_name,
+                str(self.activity.pk),
+                str(self.video.pk),
+                self.activity.rubric["answer"],
             ):
                 self.assertNotIn(secret, rendered)
             self.assertNotIn("s3.amazonaws.com", rendered)
@@ -119,12 +178,16 @@ class CorrectionReadyNoticesTests(TestCase):
 
     def test_notified_only_for_verified_linked_asset_and_paid_student(self):
         if self.quality_migration_present:
-            Generation.objects.filter(pk=self.generation.pk).update(stage="failed", verified_at=None, verification_digest="")
+            Generation.objects.filter(pk=self.generation.pk).update(
+                stage="failed", verified_at=None, verification_digest=""
+            )
         else:
             self.mock_proof["verified_at"] = None
         self.assertEqual(enqueue_verified_correction(self.video.pk), 0)
         if self.quality_migration_present:
-            Generation.objects.filter(pk=self.generation.pk).update(stage="ready", verified_at=self.now, verification_digest="a" * 64)
+            Generation.objects.filter(pk=self.generation.pk).update(
+                stage="ready", verified_at=self.now, verification_digest="a" * 64
+            )
         else:
             self.mock_proof["verified_at"] = self.now
         Asset.objects.filter(pk=self.video.pk).update(source=None)
@@ -138,8 +201,10 @@ class CorrectionReadyNoticesTests(TestCase):
         Guardian.objects.filter(pk=self.guardian.pk).update(correction_notices_allowed=False)
         self.assertEqual(enqueue_verified_correction(self.video.pk), 2)
         record = Notice.objects.get(audience=Notice.Audience.GUARDIAN)
-        self.assertEqual((record.state, record.reason, record.recipient_fingerprint),
-                         (Notice.State.WITHHELD, "guardian_not_authorized", ""))
+        self.assertEqual(
+            (record.state, record.reason, record.recipient_fingerprint),
+            (Notice.State.WITHHELD, "guardian_not_authorized", ""),
+        )
         Guardian.objects.filter(pk=self.guardian.pk).update(correction_notices_allowed=True)
         self.assertEqual(enqueue_verified_correction(self.video.pk), 0)
         self.assertEqual(drain_correction_ready_notices(), 2)

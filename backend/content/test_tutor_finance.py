@@ -352,12 +352,14 @@ class ProductionTutorFinanceTests(TestCase):
         self.assertEqual(history["total_pages"], 1)
         self.assertEqual(
             history["payments"],
-            [{
-                "reference": "BANK-EFT-12345",
-                "amount": "150.00",
-                "service": payout.earning.get_service_display(),
-                "settled_at": payout.confirmed_at.isoformat(),
-            }],
+            [
+                {
+                    "reference": "BANK-EFT-12345",
+                    "amount": "150.00",
+                    "service": payout.earning.get_service_display(),
+                    "settled_at": payout.confirmed_at.isoformat(),
+                }
+            ],
         )
         self.assertNotIn(self.student.email.encode(), dashboard.content)
         self.assertNotIn(b"1000001234", dashboard.content)

@@ -1,5 +1,7 @@
 """Private storage for AnnouncementMedia only; never retarget the default storage."""
+
 from pathlib import PurePosixPath
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -10,11 +12,14 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.files.storage import Storage, default_storage, storages
 from django.utils.deconstruct import deconstructible
 
-
 PREFIX = "marketing/announcements/aws-v1/"
 TYPES = {
-    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-    ".webp": "image/webp", ".webm": "video/webm", ".mp4": "video/mp4",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".webm": "video/webm",
+    ".mp4": "video/mp4",
     ".pdf": "application/pdf",
 }
 
@@ -29,10 +34,11 @@ def aws_ready():
 
 
 def legacy_ready():
+    default: Any = settings.STORAGES.get("default", {})
     return bool(
         getattr(settings, "SUPABASE_S3_ADMIN_BUCKET", "")
         and getattr(settings, "SUPABASE_S3_ENDPOINT_URL", "")
-        and settings.STORAGES.get("default", {}).get("BACKEND") == "amaris_cms.storage.SupabaseS3Storage"
+        and default.get("BACKEND") == "amaris_cms.storage.SupabaseS3Storage"
     )
 
 
@@ -64,7 +70,8 @@ def _check_host(url, aws):
     parsed = urlsplit(url)
     host = (
         f"{settings.ACADEMY_MEDIA_BUCKET}.s3.{settings.ACADEMY_MEDIA_REGION}.amazonaws.com"
-        if aws else urlsplit(settings.SUPABASE_S3_ENDPOINT_URL).netloc
+        if aws
+        else urlsplit(settings.SUPABASE_S3_ENDPOINT_URL).netloc
     )
     if parsed.scheme != "https" or not host or parsed.netloc != host or not parsed.query or parsed.fragment:
         raise ImproperlyConfigured("Invalid private announcement media URL.")
@@ -90,9 +97,14 @@ class AnnouncementMediaStorage(Storage):
         # Conditional PUT needs only PutObject. A HEAD for a missing key can return 403
         # when the task role deliberately has no ListBucket permission.
         _client().put_object(
-            Bucket=settings.ACADEMY_MEDIA_BUCKET, Key=key, Body=content.file,
-            ContentLength=content.size, ContentType=TYPES[suffix], IfNoneMatch="*",
-            ServerSideEncryption="AES256", CacheControl="private, no-store",
+            Bucket=settings.ACADEMY_MEDIA_BUCKET,
+            Key=key,
+            Body=content.file,
+            ContentLength=content.size,
+            ContentType=TYPES[suffix],
+            IfNoneMatch="*",
+            ServerSideEncryption="AES256",
+            CacheControl="private, no-store",
         )
         return key
 
@@ -108,11 +120,14 @@ class AnnouncementMediaStorage(Storage):
         seconds = max(1, min(int(expire), 120))
         if name.startswith(PREFIX):
             url = _client().generate_presigned_url(
-                "get_object", Params={"Bucket": settings.ACADEMY_MEDIA_BUCKET, "Key": name},
+                "get_object",
+                Params={"Bucket": settings.ACADEMY_MEDIA_BUCKET, "Key": name},
                 ExpiresIn=seconds,
             )
             return _check_host(url, aws=True)
-        return _check_host(default_storage.url(name, expire=seconds), aws=False)
+        # The configured S3 backend accepts an expiry; Django's base Storage does not declare it.
+        backend: Any = default_storage
+        return _check_host(backend.url(name, expire=seconds), aws=False)
 
 
 announcement_files = AnnouncementMediaStorage()

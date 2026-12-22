@@ -1,8 +1,9 @@
 """Release integration: actual Django report command and synthetic private S3 wire."""
-from datetime import datetime, timedelta
-from io import StringIO
+
 import json
 import os
+from datetime import datetime, timedelta
+from io import StringIO
 from unittest.mock import patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -35,30 +36,55 @@ class ClassroomReportReleaseTests(TestCase):
         group = CourseCategory.objects.create(name="Fixture", slug="release-fixture")
         course = Course.objects.create(category=group, title="Fixture", slug="release-fixture", price=100)
         Enrollment.objects.create(student=self.student, course=course, status=Enrollment.Status.ACTIVE)
-        Payment.objects.create(student=self.student, course=course, status=Payment.Status.PAID,
-                               provider=Payment.Provider.PAYFAST, reference="SYNTHETIC-REPORT-RELEASE",
-                               amount=100, paid_at=self.now, gateway_verified_at=self.now)
-        SiteSettings.objects.create(site_name="Amaris Mathematics Academy", email="qa@example.test",
-                                    address="Fixture academy", phone="0000000000", website_url="https://academy.example.test")
+        Payment.objects.create(
+            student=self.student,
+            course=course,
+            status=Payment.Status.PAID,
+            provider=Payment.Provider.PAYFAST,
+            reference="SYNTHETIC-REPORT-RELEASE",
+            amount=100,
+            paid_at=self.now,
+            gateway_verified_at=self.now,
+        )
+        SiteSettings.objects.create(
+            site_name="Amaris Mathematics Academy",
+            email="qa@example.test",
+            address="Fixture academy",
+            phone="0000000000",
+            website_url="https://academy.example.test",
+        )
         self.nomination = set_contact(self.student.pk, "report-guardian@example.test")
 
     def attempt(self, hour, slot, score, level="4"):
         marked_at = self.now - timedelta(days=1, hours=hour)
         return MathTutorActivity.objects.create(
-            student=self.student, day=marked_at.date(), slot=slot, attempt=uuid4(),
-            track="ncv-mathematics", level=level, topic="complex-number-products",
-            started_at=marked_at - timedelta(minutes=5), deadline_at=marked_at + timedelta(minutes=7),
-            marked_at=marked_at, status="final", earned_marks=score, possible_marks=5,
-            rubric=[], readings=[],
+            student=self.student,
+            day=marked_at.date(),
+            slot=slot,
+            attempt=uuid4(),
+            track="ncv-mathematics",
+            level=level,
+            topic="complex-number-products",
+            started_at=marked_at - timedelta(minutes=5),
+            deadline_at=marked_at + timedelta(minutes=7),
+            marked_at=marked_at,
+            status="final",
+            earned_marks=score,
+            possible_marks=5,
+            rubric=[],
+            readings=[],
         )
 
     def run_report(self, kind, *, until=None):
         end = until or self.now - timedelta(days=1)
         output = StringIO()
         call_command(
-            "prepare_math_tutor_reports", kind=kind,
+            "prepare_math_tutor_reports",
+            kind=kind,
             start=(end - timedelta(days=14 if kind == "progress" else 1)).isoformat(),
-            end=end.isoformat(), archive=True, stdout=output,
+            end=end.isoformat(),
+            archive=True,
+            stdout=output,
         )
         return output.getvalue()
 
@@ -83,15 +109,24 @@ class ClassroomReportReleaseTests(TestCase):
                 assert kw["CacheControl"] == "private, no-store" and "ACL" not in kw
                 assert self_id not in key and "@" not in key
                 if key in archived:
-                    raise ClientError({"Error": {"Code": "PreconditionFailed"},
-                                       "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject")
+                    raise ClientError(
+                        {"Error": {"Code": "PreconditionFailed"}, "ResponseMetadata": {"HTTPStatusCode": 412}},
+                        "PutObject",
+                    )
                 archived[key] = json.loads(kw["Body"])
 
         self_ref = self
-        with patch.dict(os.environ, {
-            "AMARIS_MATH_TUTOR_REPORT_ARCHIVE": "1", "AMARIS_MATH_TUTOR_REPORT_BUCKET": "amaris-fixture-only",
-            "AMARIS_MATH_TUTOR_REPORT_REGION": "eu-north-1",
-        }), patch.object(boto3, "client", return_value=PrivateStorage()):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "AMARIS_MATH_TUTOR_REPORT_ARCHIVE": "1",
+                    "AMARIS_MATH_TUTOR_REPORT_BUCKET": "amaris-fixture-only",
+                    "AMARIS_MATH_TUTOR_REPORT_REGION": "eu-north-1",
+                },
+            ),
+            patch.object(boto3, "client", return_value=PrivateStorage()),
+        ):
             self.assertIn("prepared=1 archived=1 outbound_emails=0", self.run_report("progress"))
             self.assertIn("prepared=1 archived=0 outbound_emails=0", self.run_report("progress"))
             self.assertIn("prepared=1 archived=1 outbound_emails=0", self.run_report("support"))

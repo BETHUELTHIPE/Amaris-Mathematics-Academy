@@ -3,12 +3,14 @@
 Only reviewed, rights-cleared excerpts are served. This reader never searches
 the private student vault or follows URLs/keys supplied by a student.
 """
+
 from __future__ import annotations
 
 import hashlib
 import json
 import os
 import re
+from typing import Any
 
 MAX_MANIFEST = 8 * 1024 * 1024
 HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -94,7 +96,9 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
         topics = data["topics"]
         if not isinstance(topics, list) or not topics or len(topics) > 150:
             raise CurriculumUnavailable("Invalid curriculum sequence")
-        names, ids, selected = set(), set(), None
+        names: set[str] = set()
+        ids: set[str] = set()
+        selected = None
         previous = (0, 0)
         for position, row in enumerate(topics, start=1):
             if curriculum == "ncv":
@@ -107,11 +111,15 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
             else:
                 term, week = row["term"], row["week"]
                 order = (term, week)
-                scheduled = (type(term) is int and type(week) is int
-                             and 1 <= term <= 4 and 1 <= week <= 13)
+                scheduled = type(term) is int and type(week) is int and 1 <= term <= 4 and 1 <= week <= 13
                 valid_order = order >= previous
-            if (row["sequence"] != position or not scheduled or not valid_order
-                    or not SLUG.fullmatch(row["id"]) or row["id"] in ids):
+            if (
+                row["sequence"] != position
+                or not scheduled
+                or not valid_order
+                or not SLUG.fullmatch(row["id"])
+                or row["id"] in ids
+            ):
                 raise CurriculumUnavailable("Invalid curriculum sequence")
             previous = order
             ids.add(row["id"])
@@ -129,21 +137,40 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
         required = {"policy", "textbook"}
         if curriculum == "ieb" and grade >= 10:
             required.add("assessment-guideline")
-        found, pairs, source_ids, results = set(), {}, set(), []
+        pairs: dict[Any, Any] = {}
+        found, source_ids, results = set(), set(), []
         for ref in refs:
             kind = ref["kind"]
             key = ref["object_key"]
-            expected = prefix + ("policy/" if kind in {"policy", "assessment-guideline"} else f"topics/{selected['id']}/{kind}/")
-            if (kind not in KINDS or not isinstance(key, str) or not key.startswith(expected)
-                    or any(part in {"", ".", ".."} for part in key.split("/"))
-                    or ref["approved_for_ai"] is not True or not HASH.fullmatch(ref["sha256"])
-                    or not SLUG.fullmatch(ref["id"]) or ref["id"] in source_ids
-                    or not all(isinstance(ref[field], str) and 0 < len(ref[field].strip()) <= limit
-                               for field, limit in (("title", 240), ("locator", 160), ("rights", 500), ("excerpt", 2200)))):
+            expected = prefix + (
+                "policy/" if kind in {"policy", "assessment-guideline"} else f"topics/{selected['id']}/{kind}/"
+            )
+            if (
+                kind not in KINDS
+                or not isinstance(key, str)
+                or not key.startswith(expected)
+                or any(part in {"", ".", ".."} for part in key.split("/"))
+                or ref["approved_for_ai"] is not True
+                or not HASH.fullmatch(ref["sha256"])
+                or not SLUG.fullmatch(ref["id"])
+                or ref["id"] in source_ids
+                or not all(
+                    isinstance(ref[field], str) and 0 < len(ref[field].strip()) <= limit
+                    for field, limit in (("title", 240), ("locator", 160), ("rights", 500), ("excerpt", 2200))
+                )
+            ):
                 raise CurriculumUnavailable("Unapproved or invalid reference")
-            if curriculum == "ieb" and kind in {"assessment-guideline", "exam-paper", "memorandum"} and ref.get("authority") != "IEB":
+            if (
+                curriculum == "ieb"
+                and kind in {"assessment-guideline", "exam-paper", "memorandum"}
+                and ref.get("authority") != "IEB"
+            ):
                 raise CurriculumUnavailable("IEB-issued evidence required")
-            if curriculum == "ncv" and kind in {"policy", "assessment-guideline", "exam-paper", "memorandum"} and ref.get("authority") != "DHET":
+            if (
+                curriculum == "ncv"
+                and kind in {"policy", "assessment-guideline", "exam-paper", "memorandum"}
+                and ref.get("authority") != "DHET"
+            ):
                 raise CurriculumUnavailable("DHET-issued NC(V) evidence required")
             verify_excerpt(client, bucket, ref)
             source_ids.add(ref["id"])
@@ -156,15 +183,21 @@ def required_context(client, *, grade, subject, language, topic, curriculum="cap
                 if kind in kinds:
                     raise CurriculumUnavailable("Duplicate examination pair member")
                 kinds.add(kind)
-            results.append({field: ref[field] for field in
-                            ("id", "kind", "title", "locator", "rights", "excerpt", "sha256")})
+            results.append(
+                {field: ref[field] for field in ("id", "kind", "title", "locator", "rights", "excerpt", "sha256")}
+            )
         if not required <= found or any(kinds != {"exam-paper", "memorandum"} for kinds in pairs.values()):
             raise CurriculumUnavailable("Required curriculum sources are incomplete")
         return {
-            "scope": scope, "academic_year": data["academic_year"], "release_sha256": digest,
-            "topic": {field: selected[field] for field in
-                      (("id", "title", "sequence") if curriculum == "ncv" else
-                       ("id", "title", "term", "week", "sequence"))},
+            "scope": scope,
+            "academic_year": data["academic_year"],
+            "release_sha256": digest,
+            "topic": {
+                field: selected[field]
+                for field in (
+                    ("id", "title", "sequence") if curriculum == "ncv" else ("id", "title", "term", "week", "sequence")
+                )
+            },
             "references": results,
         }
     except CurriculumUnavailable:

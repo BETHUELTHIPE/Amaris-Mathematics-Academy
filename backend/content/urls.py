@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .exam_preparation import ExamPreparationView
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .library_views import (
     LibraryDownloadView,
@@ -15,9 +16,23 @@ from .live_class_views import (
     LiveClassInvoiceDownloadView,
     LiveClassSlotView,
 )
+from .math_activity_views import (
+    ActivityCorrectionsView,
+    ActivityMarkView,
+    ActivityPdfView,
+    ActivityReviewView,
+    ActivitySubmissionView,
+    ActivityView,
+    ActivityWritingView,
+)
+from .math_lesson_watch import MathLessonWatchView
+from .math_topic_views import TopicLessonStatusView, TopicLessonView
+from .math_tutor_guardians import GuardianContactView
+from .math_tutor_presence import MathTutorPresenceView
+from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
+from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
 from .payfast_views import PayFastITNView
 from .paystack_views import paystack_webhook
-from .math_tutor_presence import MathTutorPresenceView
 from .rum import collect_web_vitals
 from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
 from .student_views import (
@@ -84,21 +99,14 @@ router.register("faqs", FAQViewSet, basename="faqs")
 router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
-from .math_activity_views import (
-    ActivityCorrectionsView, ActivityMarkView, ActivityPdfView, ActivityReviewView,
-    ActivitySubmissionView, ActivityView, ActivityWritingView,
-)
-from .math_tutor_guardians import GuardianContactView
-from .math_lesson_watch import MathLessonWatchView
-from .math_topic_views import TopicLessonView
-from .exam_preparation import ExamPreparationView
-from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
-from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
-
 urlpatterns = [
     path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
     path("tutor/personnel/<uuid:record_id>/accept/", TutorContractAcceptView.as_view(), name="tutor-personnel-accept"),
-    path("tutor/personnel/<uuid:record_id>/download/", TutorPersonnelDownloadView.as_view(), name="tutor-personnel-download"),
+    path(
+        "tutor/personnel/<uuid:record_id>/download/",
+        TutorPersonnelDownloadView.as_view(),
+        name="tutor-personnel-download",
+    ),
     path("student/library/textbooks/", StudentTextbookListView.as_view(), name="student-textbooks"),
     path("student/library/textbooks/<slug:book_id>/", StudentTextbookFileView.as_view(), name="student-textbook-file"),
     path("student/library/", LibraryListView.as_view(), name="student-library"),
@@ -126,7 +134,11 @@ urlpatterns = [
     path("assistant/", AmarisAssistantView.as_view(), name="amaris-assistant"),
     path("live-classes/slots/", LiveClassSlotView.as_view(), name="live-class-slots"),
     path("tutor/dashboard/", TutorDashboardView.as_view(), name="tutor-dashboard"),
-    path("student/live-classes/bookings/<str:reference>/homework/", StudentHomeworkView.as_view(), name="student-homework"),
+    path(
+        "student/live-classes/bookings/<str:reference>/homework/",
+        StudentHomeworkView.as_view(),
+        name="student-homework",
+    ),
     path("tutor/bookings/<str:reference>/homework/", TutorHomeworkDownloadView.as_view(), name="tutor-homework"),
     path("webhooks/zoom/attendance/", ZoomAttendanceWebhook.as_view(), name="zoom-attendance-webhook"),
     path("tutor/bookings/<str:reference>/academic/", TutorAcademicBookingView.as_view(), name="tutor-academic-booking"),
@@ -149,20 +161,48 @@ urlpatterns = [
     path("student/math-tutor/guardian/", GuardianContactView.as_view(), name="student-math-guardian"),
     path("student/math-tutor/", MathTutorView.as_view(), name="student-math-tutor"),
     path("student/math-tutor/vault/", MathVaultView.as_view(), name="student-math-vault"),
-    path("student/math-tutor/vault/<uuid:asset_id>/parts/<int:part>/", MathVaultPartView.as_view(), name="student-math-vault-part"),
-    path("student/math-tutor/vault/<uuid:asset_id>/finish/", MathVaultFinishView.as_view(), name="student-math-vault-finish"),
-    path("student/math-tutor/vault/<uuid:asset_id>/progress/", MathLessonWatchView.as_view(), name="student-math-lesson-progress"),
-    path("student/math-tutor/vault/<uuid:asset_id>/watch/", MathVaultPlaybackView.as_view(), name="student-math-vault-watch"),
+    path(
+        "student/math-tutor/vault/<uuid:asset_id>/parts/<int:part>/",
+        MathVaultPartView.as_view(),
+        name="student-math-vault-part",
+    ),
+    path(
+        "student/math-tutor/vault/<uuid:asset_id>/finish/",
+        MathVaultFinishView.as_view(),
+        name="student-math-vault-finish",
+    ),
+    path(
+        "student/math-tutor/vault/<uuid:asset_id>/progress/",
+        MathLessonWatchView.as_view(),
+        name="student-math-lesson-progress",
+    ),
+    path(
+        "student/math-tutor/vault/<uuid:asset_id>/watch/",
+        MathVaultPlaybackView.as_view(),
+        name="student-math-vault-watch",
+    ),
     path("student/math-tutor/activities/", ActivityView.as_view(), name="student-math-activities"),
     path("student/math-tutor/activities/review/", ActivityReviewView.as_view(), name="student-math-activity-review"),
     path("student/math-tutor/activities/writing/", ActivityWritingView.as_view(), name="student-math-activity-writing"),
-    path("student/math-tutor/activities/submission/", ActivitySubmissionView.as_view(), name="student-math-activity-submission"),
+    path(
+        "student/math-tutor/activities/submission/",
+        ActivitySubmissionView.as_view(),
+        name="student-math-activity-submission",
+    ),
     path("student/math-tutor/activities/mark/", ActivityMarkView.as_view(), name="student-math-activity-mark"),
-    path("student/math-tutor/activities/corrections/", ActivityCorrectionsView.as_view(), name="student-math-activity-corrections"),
+    path(
+        "student/math-tutor/activities/corrections/",
+        ActivityCorrectionsView.as_view(),
+        name="student-math-activity-corrections",
+    ),
     path("student/math-tutor/activities/<uuid:pk>/pdf/", ActivityPdfView.as_view(), name="student-math-activity-pdf"),
     path("student/exam-preparations/", ExamPreparationView.as_view(), name="student-exam-preparations"),
     path("student/math-tutor/topics/", TopicLessonView.as_view(), name="student-math-topic-lessons"),
-    path("student/math-tutor/topics/<uuid:generation_id>/", TopicLessonView.as_view(), name="student-math-topic-status"),
+    path(
+        "student/math-tutor/topics/<uuid:generation_id>/",
+        TopicLessonStatusView.as_view(),
+        name="student-math-topic-status",
+    ),
     path("student/math-tutor/generation/", MathTutorGenerationView.as_view(), name="student-math-tutor-generation"),
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),

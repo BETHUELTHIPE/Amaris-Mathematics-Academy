@@ -23,7 +23,7 @@ def segment_document(span: ReadableSpan) -> dict[str, Any]:
     if context is None or not context.is_valid or span.start_time is None or span.end_time is None:
         raise ValueError("AWS X-Ray needs a completed span with a valid trace context.")
     attrs = span.resource.attributes
-    service, environment = attrs["service.name"], attrs["deployment.environment.name"]
+    service, environment = str(attrs["service.name"]), str(attrs["deployment.environment.name"])
     root = span.parent is None or span.kind in (SpanKind.SERVER, SpanKind.CONSUMER)
     segment: dict[str, Any] = {
         "name": f"{service}-{environment}" if root else span.name,
@@ -64,7 +64,7 @@ class XRaySpanExporter(SpanExporter):
 
     def __init__(self, client: Any = None):
         if client is None:
-            region = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION", "")
+            region = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or ""
             if not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-\d", region):
                 raise ValueError("Configure the AWS Region for trace export.")
             client = boto3.client(

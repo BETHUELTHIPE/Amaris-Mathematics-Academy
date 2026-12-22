@@ -117,7 +117,17 @@ class StudentHomeworkView(PrivateHomeworkView):
                 record.homework_original_name = Path(upload.name).name[:255]
                 record.homework_submitted_at = timezone.now()
                 record.homework = "submitted"
-                record.save(update_fields=["homework_file", "homework_original_name", "homework_submitted_at", "homework", "homework_sha256", "homework_primary_at", "updated_at"])
+                record.save(
+                    update_fields=[
+                        "homework_file",
+                        "homework_original_name",
+                        "homework_submitted_at",
+                        "homework",
+                        "homework_sha256",
+                        "homework_primary_at",
+                        "updated_at",
+                    ]
+                )
             return Response(self.state(record), status=201)
         except Exception as exc:
             if stored:
@@ -143,8 +153,10 @@ class TutorHomeworkDownloadView(PrivateHomeworkView):
             raise NotFound()
         try:
             return FileResponse(
-                homework_download(record), as_attachment=True,
-                filename=record.homework_original_name, content_type="application/octet-stream",
+                homework_download(record),
+                as_attachment=True,
+                filename=record.homework_original_name,
+                content_type="application/octet-stream",
             )
         except (OSError, BotoCoreError, ClientError) as exc:
             raise HomeworkUnavailable() from exc

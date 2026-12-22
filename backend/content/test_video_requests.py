@@ -123,13 +123,20 @@ class VideoRequestWorkflowTests(TestCase):
     def test_new_aws_request_uploads_use_separate_private_store_and_expire_in_same_store(self):
         from django.conf import settings
         from django.core.files.storage import storages
+
         document = SimpleUploadedFile("worksheet.pdf", b"%PDF-1.4 synthetic", content_type="application/pdf")
-        with TemporaryDirectory() as aws, override_settings(
-            AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS=True,
-            STORAGES={**settings.STORAGES, "video_request_documents_aws": {
-                "BACKEND": "django.core.files.storage.FileSystemStorage",
-                "OPTIONS": {"location": aws},
-            }},
+        with (
+            TemporaryDirectory() as aws,
+            override_settings(
+                AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS=True,
+                STORAGES={
+                    **settings.STORAGES,
+                    "video_request_documents_aws": {
+                        "BACKEND": "django.core.files.storage.FileSystemStorage",
+                        "OPTIONS": {"location": aws},
+                    },
+                },
+            ),
         ):
             item = VideoRequest.objects.get(reference=self.create_checkout(documents=(document,)).request_reference)
             row = item.documents.get()

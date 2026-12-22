@@ -36,7 +36,6 @@ class OfficialLetterheadTests(SimpleTestCase):
         self.assertIn("amaris-academy-icon-192.png", html)
         self.assertNotIn("<strong>Web:</strong>", html)
 
-
     @override_settings(PUBLIC_SITE_URL="https://academy.example.test")
     @patch("content.services.official_letterhead.SiteSettings.objects.first", return_value=None)
     def test_multipart_notice_has_company_letterhead_and_keeps_bcc_private(self, _site):

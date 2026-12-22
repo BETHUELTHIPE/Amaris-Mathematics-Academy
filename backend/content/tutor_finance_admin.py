@@ -12,12 +12,11 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
-from django.utils.html import format_html
 from django.utils.decorators import method_decorator
+from django.utils.html import format_html
 from django.views.decorators.debug import sensitive_post_parameters
 
 from .services.manual_tutor_payout import record_settled_eft
-
 from .tutor_finance_models import (
     TutorContract,
     TutorCourseAssignment,
@@ -173,7 +172,9 @@ class SettledTutorEFTForm(forms.Form):
         label="Unique bank transfer reference",
         help_text="Use the actual bank receipt reference, not the student's booking or payment reference.",
     )
-    amount = forms.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"), label="Settled amount (ZAR)")
+    amount = forms.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01"), label="Settled amount (ZAR)"
+    )
     last_four = forms.RegexField(regex=r"^[0-9]{4}$", label="Beneficiary account ending", max_length=4)
     confirmed_at = forms.DateTimeField(label="Bank settlement date and time (South Africa)")
     live_sale_verified = forms.BooleanField(
@@ -187,7 +188,13 @@ class SettledTutorEFTForm(forms.Form):
 @admin.register(TutorPayout)
 class TutorPayoutAdmin(FinanceSuperuserAdmin):
     list_display = (
-        "earning", "payout_status", "provider_name", "provider_reference", "confirmed_at", "receipt_emailed_at", "record_eft_link",
+        "earning",
+        "payout_status",
+        "provider_name",
+        "provider_reference",
+        "confirmed_at",
+        "receipt_emailed_at",
+        "record_eft_link",
     )
     list_filter = ("state",)
     readonly_fields = [field.name for field in TutorPayout._meta.fields]
@@ -238,7 +245,9 @@ class TutorPayoutAdmin(FinanceSuperuserAdmin):
                     form.add_error(None, error)
                 else:
                     self.log_change(request, payout, "Recorded an externally settled manual bank transfer.")
-                    self.message_user(request, "Settled EFT recorded. The tutor confirmation is queued.", messages.SUCCESS)
+                    self.message_user(
+                        request, "Settled EFT recorded. The tutor confirmation is queued.", messages.SUCCESS
+                    )
                     return redirect("admin:content_tutorpayout_change", payout.pk)
         return TemplateResponse(
             request,

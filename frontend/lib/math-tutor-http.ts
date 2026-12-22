@@ -1,4 +1,5 @@
 import { isMathNarrationMime } from "@/lib/math-narration-content";
+import { withFormulaHtml } from "@/lib/math-formula";
 import { getStudentIdentity } from "@/lib/auth";
 import { boundedBody } from "@/lib/library-http";
 import { LibraryError } from "@/lib/library-api";
@@ -33,7 +34,8 @@ export async function mathTutorPost(request: Request, action: "solve" | "narrati
       return error("AI Mathematics Tutor is temporarily unavailable.", 503);
     }
     const retryAfter = response.headers.get("retry-after");
-    return new Response(response.body, {
+    const content = action === "solve" && response.ok ? JSON.stringify(withFormulaHtml(await response.json())) : response.body;
+    return new Response(content, {
       status: response.status, headers: { ...HEADERS, "Content-Type": mime, ...(retryAfter ? { "Retry-After": retryAfter } : {}) },
     });
   } catch (caught) {

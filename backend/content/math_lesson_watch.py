@@ -1,4 +1,5 @@
 """Owner-only correction video progress. Browser playback is not an attendance or grading signal."""
+
 from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -10,10 +11,10 @@ from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
-from .math_tutor_vault import scope_assets
 from .math_activity_review import mark_on_hold
 from .math_lesson_watch_models import MathLessonWatch as Watch
 from .math_tutor_assets import MathTutorAsset as Asset
+from .math_tutor_vault import scope_assets
 from .math_tutor_views import MathTutorBase
 
 MAX_MS = 30 * 60 * 1000
@@ -21,7 +22,9 @@ GAP_MS = 250
 
 
 def fingerprint(student):
-    return salted_hmac("amaris-math-watch-recipient-v1", student.email.strip().casefold(), algorithm="sha256").hexdigest()
+    return salted_hmac(
+        "amaris-math-watch-recipient-v1", student.email.strip().casefold(), algorithm="sha256"
+    ).hexdigest()
 
 
 class WatchInput(serializers.Serializer):
@@ -41,8 +44,7 @@ class WatchInput(serializers.Serializer):
 
 
 def payload(watch):
-    return {"prefix_ms": watch.prefix_ms if watch else 0,
-            "finished": bool(watch and watch.finished_at)}
+    return {"prefix_ms": watch.prefix_ms if watch else 0, "finished": bool(watch and watch.finished_at)}
 
 
 def record_playback(asset, values, email_hash, now):
@@ -53,8 +55,14 @@ def record_playback(asset, values, email_hash, now):
         if not watch:
             if values["start_ms"] > GAP_MS or values["end_ms"] > 6500:
                 return None
-            return Watch.objects.create(asset=asset, email_fingerprint=email_hash, started_at=now,
-                                        last_advance_at=now, prefix_ms=values["end_ms"], duration_ms=values["duration_ms"])
+            return Watch.objects.create(
+                asset=asset,
+                email_fingerprint=email_hash,
+                started_at=now,
+                last_advance_at=now,
+                prefix_ms=values["end_ms"],
+                duration_ms=values["duration_ms"],
+            )
         if watch.finished_at:
             return watch
         reported_duration = values["duration_ms"]
@@ -66,18 +74,26 @@ def record_playback(asset, values, email_hash, now):
         # A seek past the watched prefix is not continuous playback. Limit new
         # credit by wall time since the last change; duplicated pings add none.
         elapsed_ms = max(0, (now - watch.last_advance_at).total_seconds() * 1000)
-        if (values["start_ms"] <= prefix + GAP_MS and endpoint > prefix
-                and endpoint - prefix <= max(2500, elapsed_ms * 2.25 + 500)):
+        if (
+            values["start_ms"] <= prefix + GAP_MS
+            and endpoint > prefix
+            and endpoint - prefix <= max(2500, elapsed_ms * 2.25 + 500)
+        ):
             watch.prefix_ms = endpoint
             watch.last_advance_at = now
         if duration and endpoint > duration + 750:
             return watch
         if duration and not watch.duration_ms:
             watch.duration_ms = duration
-        if (values["ended"] and duration >= 1000 and endpoint >= duration - GAP_MS
-                and values["start_ms"] <= prefix + GAP_MS and endpoint >= watch.prefix_ms - GAP_MS
-                and watch.prefix_ms >= duration * .95
-                and (now - watch.started_at).total_seconds() * 1000 >= duration * .40):
+        if (
+            values["ended"]
+            and duration >= 1000
+            and endpoint >= duration - GAP_MS
+            and values["start_ms"] <= prefix + GAP_MS
+            and endpoint >= watch.prefix_ms - GAP_MS
+            and watch.prefix_ms >= duration * 0.95
+            and (now - watch.started_at).total_seconds() * 1000 >= duration * 0.40
+        ):
             watch.finished_at = now
         if email_hash and email_hash != watch.email_fingerprint:
             watch.email_fingerprint = email_hash
@@ -94,9 +110,13 @@ class MathLessonWatchView(MathTutorBase):
         if not getattr(settings, "AMARIS_MATH_CLASSROOM_WATCH_ENABLED", False):
             raise NotFound()
         asset = get_object_or_404(
-            scope_assets(Asset.objects.select_related("generation__activity"), self.student), pk=asset_id,
-            kind=Asset.Kind.LESSON, status=Asset.Status.READY, mime__in=("video/mp4", "video/webm"),
-            generation__student=self.student, generation__activity__student=self.student,
+            scope_assets(Asset.objects.select_related("generation__activity"), self.student),
+            pk=asset_id,
+            kind=Asset.Kind.LESSON,
+            status=Asset.Status.READY,
+            mime__in=("video/mp4", "video/webm"),
+            generation__student=self.student,
+            generation__activity__student=self.student,
             generation__activity__status="final",
         )
         if mark_on_hold(asset.generation.activity):

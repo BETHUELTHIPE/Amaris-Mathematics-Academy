@@ -20,18 +20,24 @@ from .models import Course, CourseCategory, Enrollment, Payment, StudentRecord
 
 
 @override_settings(
-    AMARIS_MATH_TUTOR_PRESENCE_ENABLED=True, AMARIS_MATH_TUTOR_ENABLED=True,
+    AMARIS_MATH_TUTOR_PRESENCE_ENABLED=True,
+    AMARIS_MATH_TUTOR_ENABLED=True,
     AMARIS_MATH_TUTOR_API_KEY="fixture-not-a-provider-key",
-    STORAGES={**settings.STORAGES, "staticfiles": {
-        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
-    }},
+    STORAGES={
+        **settings.STORAGES,
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+        },
+    },
 )
 class MathTutorPresenceTests(APITestCase):
     def setUp(self):
         self.now = timezone.now()
         self.course = Course.objects.create(
             category=CourseCategory.objects.create(name="Presence fixtures", slug="presence-fixtures"),
-            title="Presence course", slug="presence-course", price=100,
+            title="Presence course",
+            slug="presence-course",
+            price=100,
         )
         self.learner = self.student()
         self.payment = self.pay(self.learner)
@@ -39,22 +45,34 @@ class MathTutorPresenceTests(APITestCase):
         self.data_url = reverse("admin:ai_tutor_live_data")
         self.admin_url = reverse("admin:ai_tutor_live")
         self.ordinary_staff = get_user_model().objects.create_user(username="presence-limited", is_staff=True)
-        self.superuser = get_user_model().objects.create_user(username="presence-super", is_staff=True, is_superuser=True)
+        self.superuser = get_user_model().objects.create_user(
+            username="presence-super", is_staff=True, is_superuser=True
+        )
         self.web = Client()
 
     @staticmethod
     def student():
         ident = uuid4()
         return StudentRecord.objects.create(
-            supabase_user_id=ident, email=f"{ident}@example.test", first_name="Private", last_name="Name",
-            curriculum="caps", academic_level="Grade 7",
+            supabase_user_id=ident,
+            email=f"{ident}@example.test",
+            first_name="Private",
+            last_name="Name",
+            curriculum="caps",
+            academic_level="Grade 7",
         )
 
     def pay(self, student):
         Enrollment.objects.create(student=student, course=self.course, status=Enrollment.Status.ACTIVE)
         return Payment.objects.create(
-            student=student, course=self.course, status=Payment.Status.PAID, provider=Payment.Provider.PAYFAST,
-            reference=f"presence-{student.pk}", amount=100, paid_at=self.now, gateway_verified_at=self.now,
+            student=student,
+            course=self.course,
+            status=Payment.Status.PAID,
+            provider=Payment.Provider.PAYFAST,
+            reference=f"presence-{student.pk}",
+            amount=100,
+            paid_at=self.now,
+            gateway_verified_at=self.now,
         )
 
     def login_student(self, student=None):
@@ -118,11 +136,13 @@ class MathTutorPresenceTests(APITestCase):
         ended = self.student()
         self.pay(ended)
         outsider = self.student()
-        MathTutorPresence.objects.bulk_create([
-            MathTutorPresence(student=self.learner, last_seen=self.now - timedelta(seconds=7)),
-            MathTutorPresence(student=ended, last_seen=self.now - timedelta(seconds=91)),
-            MathTutorPresence(student=outsider, last_seen=self.now),
-        ])
+        MathTutorPresence.objects.bulk_create(
+            [
+                MathTutorPresence(student=self.learner, last_seen=self.now - timedelta(seconds=7)),
+                MathTutorPresence(student=ended, last_seen=self.now - timedelta(seconds=91)),
+                MathTutorPresence(student=outsider, last_seen=self.now),
+            ]
+        )
         data = self.snapshot()
         self.assertEqual(data["window_seconds"], 90)
         self.assertEqual(data["active_count"], 1)
@@ -142,10 +162,12 @@ class MathTutorPresenceTests(APITestCase):
 
     def test_stale_cleanup_is_bounded_and_milestones_exclude_old_attempts(self):
         other = self.student()
-        MathTutorPresence.objects.bulk_create([
-            MathTutorPresence(student=self.learner, last_seen=self.now - timedelta(seconds=301)),
-            MathTutorPresence(student=other, last_seen=self.now - timedelta(seconds=100)),
-        ])
+        MathTutorPresence.objects.bulk_create(
+            [
+                MathTutorPresence(student=self.learner, last_seen=self.now - timedelta(seconds=301)),
+                MathTutorPresence(student=other, last_seen=self.now - timedelta(seconds=100)),
+            ]
+        )
         command_output = StringIO()
         call_command("prune_math_tutor_presence", stdout=command_output)
         self.assertIn("rows removed: 1", command_output.getvalue())
@@ -154,17 +176,30 @@ class MathTutorPresenceTests(APITestCase):
         for elapsed in (60, 60 * 60 * 25):
             at = self.now - timedelta(seconds=elapsed)
             MathTutorActivity.objects.create(
-                student=self.learner, day=at.date(), slot=1, attempt=uuid4(), track="caps-mathematics",
-                level="7", topic="linear-equations", started_at=at,
-                deadline_at=at + timedelta(minutes=12), marked_at=at + timedelta(seconds=6),
-                corrections_at=at + timedelta(seconds=10), status="final",
-                earned_marks=4, possible_marks=5, rubric=[], readings=[],
+                student=self.learner,
+                day=at.date(),
+                slot=1,
+                attempt=uuid4(),
+                track="caps-mathematics",
+                level="7",
+                topic="linear-equations",
+                started_at=at,
+                deadline_at=at + timedelta(minutes=12),
+                marked_at=at + timedelta(seconds=6),
+                corrections_at=at + timedelta(seconds=10),
+                status="final",
+                earned_marks=4,
+                possible_marks=5,
+                rubric=[],
+                readings=[],
             )
         result = self.snapshot()
         counts = {entry["key"]: entry["count"] for entry in result["milestones"]}
         self.assertEqual(result["activity_window_hours"], 24)
-        self.assertEqual({key: counts[key] for key in ("assigned", "marked", "corrected")},
-                         {"assigned": 1, "marked": 1, "corrected": 1})
+        self.assertEqual(
+            {key: counts[key] for key in ("assigned", "marked", "corrected")},
+            {"assigned": 1, "marked": 1, "corrected": 1},
+        )
 
     def test_migration_enables_rls(self):
         if connection.vendor != "postgresql":

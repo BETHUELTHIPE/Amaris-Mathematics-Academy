@@ -59,9 +59,7 @@ class AWSTutorRouteContractTests(TestCase):
     def get_as(self, name, **overrides):
         payload = {**self.payload, **overrides}
         with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=payload):
-            return self.client.get(
-                reverse(name), secure=True, HTTP_AUTHORIZATION="Bearer synthetic-route-test"
-            )
+            return self.client.get(reverse(name), secure=True, HTTP_AUTHORIZATION="Bearer synthetic-route-test")
 
     def test_approved_tutor_can_read_private_endpoints(self):
         for name in ("tutor-dashboard", "tutor-earnings", "tutor-library", "tutor-applications"):

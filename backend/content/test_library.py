@@ -47,11 +47,13 @@ class LibraryTests(TestCase):
         self.other.groups.add(Group.objects.get(name="Tutors"))
         self.root = get_user_model().objects.create_superuser("root", "root@example.test", "unit-test-password")
         for curriculum, level in (
-            ("caps", "Grade 12"), ("caps", "Grade 11"), ("ieb", "Grade 12"), ("ncv", "NCV Level 3")
+            ("caps", "Grade 12"),
+            ("caps", "Grade 11"),
+            ("ieb", "Grade 12"),
+            ("ncv", "NCV Level 3"),
         ):
             TutorTeachingScope.objects.create(tutor=self.tutor, curriculum=curriculum, level=level)
         TutorTeachingScope.objects.create(tutor=self.other, curriculum="caps", level="Grade 12")
-
 
     def file(self, name="algebra.pdf", content=b"%PDF-1.7\nSynthetic worksheet\n%%EOF"):
         return SimpleUploadedFile(name, content, content_type="application/octet-stream")
@@ -209,8 +211,12 @@ class LibraryTests(TestCase):
         self.assertEqual(listing.data["results"], [])
         self.assertEqual(listing.data["teaching_scopes"], [])
         self.assertEqual(self.request("get", reverse("tutor-library-download", args=[resource.pk])).status_code, 404)
-        self.assertEqual(self.request("patch", reverse("tutor-library-update", args=[resource.pk]),
-                                      {"is_published": False}, format="json").status_code, 404)
+        self.assertEqual(
+            self.request(
+                "patch", reverse("tutor-library-update", args=[resource.pk]), {"is_published": False}, format="json"
+            ).status_code,
+            404,
+        )
         self.assertEqual(self.request("post", reverse("tutor-library"), self.data()).status_code, 403)
         self.assertTrue(LibraryResource.objects.get(pk=resource.pk).is_published)
 
@@ -224,8 +230,11 @@ class LibraryTests(TestCase):
         self.assertEqual(result.status_code, 302)
         scope = TutorTeachingScope.objects.get(tutor=self.other, curriculum="ieb")
         self.assertTrue(scope.active)
-        self.client.post(reverse("admin:content_tutorteachingscope_change", args=[scope.pk]),
-                         {"tutor": self.other.pk, "curriculum": "ieb", "level": "Grade 10"}, secure=True)
+        self.client.post(
+            reverse("admin:content_tutorteachingscope_change", args=[scope.pk]),
+            {"tutor": self.other.pk, "curriculum": "ieb", "level": "Grade 10"},
+            secure=True,
+        )
         scope.refresh_from_db()
         self.assertFalse(scope.active)
         self.other.is_staff = True

@@ -21,15 +21,17 @@ def main():
         audio.setframerate(24000)
         audio.writeframes(pcm)
     wav = fixture.getvalue()
+    # The intercepted route normally returns formulas typeset on the server.
+    typeset = '<span class="katex"><math><mi>x</mi></math></span>'
     payload = {
         "status": "solved", "question": "Solve 2x + 3 = 11",
         "steps": [
-            {"title": "Subtract 3", "explanation": "Subtract three from both sides.", "latex": "2x=8",
+            {"title": "Subtract 3", "explanation": "Subtract three from both sides.", "latex_html": typeset,
              "board": "2x = 8", "narration": "Subtract three from both sides."},
-            {"title": "Divide by 2", "explanation": "Divide both sides by two.", "latex": "x=4",
+            {"title": "Divide by 2", "explanation": "Divide both sides by two.", "latex_html": typeset,
              "board": "x = 4", "narration": "Divide both sides by two."},
         ],
-        "answer": "x is four.", "answer_latex": "x=4", "check": "2(4) + 3 = 11.",
+        "answer": "x is four.", "answer_html": typeset, "check": "2(4) + 3 = 11.",
         "solution_token": "synthetic-owner-bound-fixture",
         "related_references": [
             {"edition": "fixture", "title": "Mathematics Grade 12 fixture",

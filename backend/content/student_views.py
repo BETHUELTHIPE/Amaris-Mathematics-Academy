@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.files.storage import storages
 from django.db import transaction
@@ -181,7 +183,7 @@ class StudentOrdersView(StudentAPIView):
     @extend_schema(responses=StudentOrderSerializer(many=True))
     def get(self, request):
         student = request.user.student
-        orders = []
+        orders: list[dict[str, Any]] = []
 
         payments = Payment.objects.filter(student=student).select_related("course", "invoice")[:100]
         for payment in payments:
@@ -257,7 +259,7 @@ class StudentNotificationsView(StudentAPIView):
     @extend_schema(responses=StudentNotificationSerializer(many=True))
     def get(self, request):
         student = request.user.student
-        notifications = []
+        notifications: list[dict[str, Any]] = []
 
         payment_notifications = (
             NotificationOutbox.objects.filter(payment__student=student)
@@ -313,19 +315,19 @@ class StudentNotificationsView(StudentAPIView):
                 "Your private explanation is ready to watch.",
             ),
         )
-        for item in VideoRequest.objects.filter(student=student)[:100]:
+        for video_request in VideoRequest.objects.filter(student=student)[:100]:
             for field, title, message in video_events:
-                occurred_at = getattr(item, field)
+                occurred_at = getattr(video_request, field)
                 if occurred_at:
                     notifications.append(
                         {
-                            "id": f"video-{field}-{item.pk}",
+                            "id": f"video-{field}-{video_request.pk}",
                             "category": "video_request",
                             "title": title,
-                            "message": f"{item.topic}: {message}",
+                            "message": f"{video_request.topic}: {message}",
                             "delivery_status": "Sent",
                             "occurred_at": occurred_at,
-                            "href": f"/request-a-video/confirmation?reference={item.reference}",
+                            "href": f"/request-a-video/confirmation?reference={video_request.reference}",
                         }
                     )
 
@@ -546,7 +548,7 @@ class AcceptancePaymentCompleteView(StudentAPIView):
             {
                 "payment_reference": payment.reference,
                 "status": payment.status,
-                "enrollment_status": payment.enrollment.status if payment.enrollment_id else None,
+                "enrollment_status": payment.enrollment.status if payment.enrollment else None,
             }
         )
 
@@ -599,7 +601,7 @@ class PaymentStatusView(StudentAPIView):
                 "status": payment.status,
                 "course_slug": payment.course.slug,
                 "paid_at": payment.paid_at,
-                "enrollment_status": payment.enrollment.status if payment.enrollment_id else None,
+                "enrollment_status": payment.enrollment.status if payment.enrollment else None,
             }
         )
 

@@ -1,4 +1,5 @@
 """Offline, allowlisted curriculum references. No network or student data."""
+
 from __future__ import annotations
 
 import hashlib
@@ -16,7 +17,9 @@ TOTAL_HTML_BYTES = 35_000_000
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 ID = re.compile(r"[a-z][a-z0-9_-]{1,90}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
-EDITION = re.compile(r"https://www\.siyavula\.com/downloads/books/[a-z-]+/[A-Za-z0-9_-]+_CC-BY\.epub(?:\?download=1)?\Z")
+EDITION = re.compile(
+    r"https://www\.siyavula\.com/downloads/books/[a-z-]+/[A-Za-z0-9_-]+_CC-BY\.epub(?:\?download=1)?\Z"
+)
 SKIP = {"style", "script", "svg", "head", "nav", "iframe", "object"}
 BLOCK = {"h1", "h2", "h3", "p", "li", "section", "div", "br", "tr"}
 
@@ -57,7 +60,7 @@ def _chunks(text):
         if not part or len(WORDS.findall(part)) < 3:
             continue
         for start in range(0, len(part), 640):
-            small = part[start:start + 640]
+            small = part[start : start + 640]
             if length + len(small) > 1100 and window:
                 yield "\n".join(window)
                 window, length = [], 0
@@ -90,8 +93,7 @@ def build_index(catalog, approved, directory, output):
     if rows.get("schema_version") != 1 or not isinstance(hashes, dict) or not hashes:
         raise ValueError("Expected source catalog v1 and nonempty edition SHA-256 allowlist")
     indexable = {row["id"]: row for row in rows["books"] if _permitted(row)}
-    if any(not ID.fullmatch(key) or key not in indexable or not HASH.fullmatch(value)
-           for key, value in hashes.items()):
+    if any(not ID.fullmatch(key) or key not in indexable or not HASH.fullmatch(value) for key, value in hashes.items()):
         raise ValueError("Allowlist entry does not match an explicitly permitted edition")
     output = Path(output).absolute()
     temp = output.with_name(output.name + ".new")
@@ -100,7 +102,11 @@ def build_index(catalog, approved, directory, output):
     counts = {}
     try:
         with sqlite3.connect(temp) as db:
-            db.execute("CREATE VIRTUAL TABLE refs USING fts5(body, edition UNINDEXED, title UNINDEXED, url UNINDEXED, license_url UNINDEXED, section UNINDEXED, grade UNINDEXED, subject UNINDEXED, language UNINDEXED)")
+            db.execute(
+                "CREATE VIRTUAL TABLE refs USING fts5(body, edition UNINDEXED, title UNINDEXED, url UNINDEXED, "
+                "license_url UNINDEXED, section UNINDEXED, grade UNINDEXED, subject UNINDEXED, language "
+                "UNINDEXED)"
+            )
             for key, digest in sorted(hashes.items()):
                 row = indexable[key]
                 book = Path(directory) / f"{key}.epub"
@@ -112,8 +118,7 @@ def build_index(catalog, approved, directory, output):
                 entries = set()
                 n = 0
                 with ZipFile(book) as epub:
-                    if (epub.getinfo("mimetype").file_size != 20
-                            or epub.read("mimetype") != b"application/epub+zip"):
+                    if epub.getinfo("mimetype").file_size != 20 or epub.read("mimetype") != b"application/epub+zip":
                         raise ValueError(f"Invalid EPUB: {key}")
                     files = [i for i in epub.infolist() if i.filename.lower().endswith((".html", ".xhtml", ".htm"))]
                     if not files or len(files) > 500 or sum(i.file_size for i in files) > TOTAL_HTML_BYTES:
@@ -127,10 +132,20 @@ def build_index(catalog, approved, directory, output):
                         parser.close()
                         section = Path(part.filename).name[:150]
                         for body in _chunks("".join(parser.parts)):
-                            db.execute("INSERT INTO refs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                       (body, key, row["title"], row["asset"],
-                                        row["license_url"], section, row["grade"],
-                                        row["subject"].replace("_", "-"), row["language"]))
+                            db.execute(
+                                "INSERT INTO refs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (
+                                    body,
+                                    key,
+                                    row["title"],
+                                    row["asset"],
+                                    row["license_url"],
+                                    section,
+                                    row["grade"],
+                                    row["subject"].replace("_", "-"),
+                                    row["language"],
+                                ),
+                            )
                             n += 1
                 if n == 0:
                     raise ValueError(f"No extractable text for edition: {key}")
@@ -159,16 +174,18 @@ def find_references(index, *, curriculum, grade, subject, language, topic):
             ORDER BY rank LIMIT 3""",
             (" OR ".join(f'"{word}"' for word in words), grade, subject, language),
         ).fetchall()
-    return [dict(zip(("edition", "title", "url", "license_url", "section", "excerpt"), row)) for row in records]
+    return [
+        dict(zip(("edition", "title", "url", "license_url", "section", "excerpt"), row, strict=True)) for row in records
+    ]
 
 
 if __name__ == "__main__":
     import argparse
+
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("catalog")
     cli.add_argument("approved_hashes")
     cli.add_argument("epub_directory")
     cli.add_argument("output_index")
     args = cli.parse_args()
-    print(json.dumps(build_index(args.catalog, args.approved_hashes, args.epub_directory,
-                                 args.output_index), indent=2))
+    print(json.dumps(build_index(args.catalog, args.approved_hashes, args.epub_directory, args.output_index), indent=2))

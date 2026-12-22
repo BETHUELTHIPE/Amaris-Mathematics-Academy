@@ -19,11 +19,18 @@ class CurriculumReferenceTests(unittest.TestCase):
         self.edition = "caps-mathematics-11-en-learner-epub"
         self.book = self.root / f"{self.edition}.epub"
         self.metadata = {
-            "id": self.edition, "use": "corpus_candidate", "license": "CC-BY-3.0",
+            "id": self.edition,
+            "use": "corpus_candidate",
+            "license": "CC-BY-3.0",
             "license_url": "https://creativecommons.org/licenses/by/3.0/",
-            "format": "epub", "curriculum": "caps", "publisher": "Siyavula",
-            "source": "https://www.siyavula.com/read", "grade": 11,
-            "subject": "mathematics", "language": "en", "title": "Synthetic maths fixture",
+            "format": "epub",
+            "curriculum": "caps",
+            "publisher": "Siyavula",
+            "source": "https://www.siyavula.com/read",
+            "grade": 11,
+            "subject": "mathematics",
+            "language": "en",
+            "title": "Synthetic maths fixture",
             "asset": "https://www.siyavula.com/downloads/books/maths/Fixture_CC-BY.epub",
         }
         self.write_catalog()
@@ -45,19 +52,34 @@ class CurriculumReferenceTests(unittest.TestCase):
         return build_index(self.catalog, self.hashes, self.root, self.index)
 
     def query(self, **override):
-        return find_references(self.index, **({"curriculum": "caps", "grade": 11,
-            "subject": "mathematics", "language": "en", "topic": "probability outcomes"} | override))
+        return find_references(
+            self.index,
+            **(
+                {
+                    "curriculum": "caps",
+                    "grade": 11,
+                    "subject": "mathematics",
+                    "language": "en",
+                    "topic": "probability outcomes",
+                }
+                | override
+            ),
+        )
 
     def test_exact_scoping_attribution_and_script_exclusion(self):
         self.assertEqual(self.build(), {self.edition: 1})
-        result, = self.query()
+        (result,) = self.query()
         self.assertEqual(result["edition"], self.edition)
         self.assertEqual(result["section"], "probability.xhtml")
         self.assertEqual(result["url"], self.metadata["asset"])
         self.assertIn("equally likely", result["excerpt"])
         self.assertNotIn("Hidden script", result["excerpt"])
-        for mismatch in (dict(grade=12), dict(subject="mathematical-literacy"),
-                         dict(language="af"), dict(curriculum="ncv")):
+        for mismatch in (
+            dict(grade=12),
+            dict(subject="mathematical-literacy"),
+            dict(language="af"),
+            dict(curriculum="ncv"),
+        ):
             self.assertEqual(self.query(**mismatch), [])
 
     def test_invalid_match_syntax_is_treated_as_text(self):

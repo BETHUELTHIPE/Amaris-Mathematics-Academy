@@ -1,6 +1,7 @@
 """Superuser upload controls in the existing VideoAsset change form."""
 
 import json
+from urllib.error import URLError
 from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -9,7 +10,6 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import JsonResponse
 from django.urls import reverse
 from django.utils.html import format_html
-from urllib.error import URLError
 
 from .models import VideoAsset
 from .services.course_media import FOLDER_URL, begin_video_upload, enabled_providers, verify_video_upload

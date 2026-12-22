@@ -48,9 +48,9 @@ class MonitoringAdminTests(SimpleTestCase):
         request.user = self.superuser
         response = self.site.monitoring_home(request)
         links = response.context_data["aws_monitoring_links"]
-        self.assertEqual([row["title"] for row in links], [
-            "ECS services", "CloudWatch logs", "CloudWatch alarms", "X-Ray traces"
-        ])
+        self.assertEqual(
+            [row["title"] for row in links], ["ECS services", "CloudWatch logs", "CloudWatch alarms", "X-Ray traces"]
+        )
         self.assertTrue(all(row["url"].startswith("https://eu-north-1.console.aws.amazon.com/") for row in links))
         self.assertEqual(response.context_data["monitoring_services"], [])
 

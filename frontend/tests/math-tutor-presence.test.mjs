@@ -9,6 +9,7 @@ const originalFetch = globalThis.fetch;
 const fixture = globalThis.__mathPresenceFixture = {};
 const fake = "\0math-presence:";
 const vite = await createServer({
+  define: { __E2E_SYNTHETIC_STUDENT__: "false", __E2E_SYNTHETIC_WORKFLOWS__: "false" },
   root, configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
   resolve: { alias: { "@": root } },
   plugins: [{
@@ -25,13 +26,16 @@ const vite = await createServer({
       if (id.endsWith("next/server")) return 'export const NextResponse = Response;';
       if (id.endsWith("server-only")) return "export {};";
       if (id.endsWith("/lib/auth") || id.endsWith("/lib/auth.ts")) {
-        return "export const getVerifiedStudentAccessToken = async () => globalThis.__mathPresenceFixture.token;";
+        return "export const getVerifiedStudentAccessToken = async () => globalThis.__mathPresenceFixture.token;" +
+          "export const getStudentIdentity = async () => ({ emailVerified: true });" +
+          "export const requireVerifiedStudent = getStudentIdentity;";
       }
       return 'export const createSupabaseServerClient = async () => { throw new Error("Unexpected auth fixture call"); };';
     },
   }],
 });
 const { POST } = await vite.ssrLoadModule("/app/dashboard/ai-math-tutor/presence/route.ts");
+const { POST: solve } = await vite.ssrLoadModule("/app/dashboard/ai-math-tutor/solve/route.ts");
 const origin = "https://school.example.test";
 function pulse(body, supplied = {}) {
   return new Request(origin + "/dashboard/ai-math-tutor/presence", {
@@ -104,4 +108,26 @@ test("only the fixed minimal payload reaches the presence endpoint", async () =>
   }
   fixture.respond = () => new Response("private internal detail", { status: 403 });
   assert.equal(await (await POST(pulse("{}"))).text(), '{"detail":"Live status is unavailable."}');
+});
+
+test("solve responses carry server-typeset formulas and pass errors through unchanged", async () => {
+  const ask = () => solve(new Request(origin + "/dashboard/ai-math-tutor/solve", {
+    method: "POST", body: '{"question":"x"}',
+    headers: { "Content-Type": "application/json", "Origin": origin, "Sec-Fetch-Site": "same-origin" },
+  }));
+  fixture.respond = () => Response.json({ status: "solved", answer_latex: "x=2", answer_html: "<b>no</b>",
+    steps: [{ title: "One", latex: "x^2" }] });
+  const solved = await ask();
+  assert.equal(solved.status, 200);
+  assert.equal(solved.headers.get("content-type"), "application/json");
+  const body = await solved.json();
+  assert.match(body.answer_html, /^<span class="katex-display">/);
+  assert.match(body.steps[0].latex_html, /katex/);
+  let calls = 0;
+  fixture.respond = () => calls++ ? Response.json({ detail: "Limit" }, { status: 429, headers: { "Retry-After": "60" } })
+    : Response.json({ eligible: true });
+  const limited = await ask();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "60");
+  assert.deepEqual(await limited.json(), { detail: "Limit" });
 });

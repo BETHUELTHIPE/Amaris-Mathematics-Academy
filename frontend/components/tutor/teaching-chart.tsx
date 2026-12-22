@@ -1,23 +1,18 @@
-"use client";
-
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine } from "recharts";
+import { axisTop, ChartFrame } from "@/components/tutor/chart-frame";
 
 type Row = { label: string; value: number };
 
 export function TeachingChart({ rows, target }: { rows: Row[]; target?: number }) {
+  const top = axisTop([...rows.map(row => row.value), target ?? 0]);
   return <>
-    <div className="mt-4 h-60 w-full min-w-0" aria-hidden="true">
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={rows} margin={{ top: 8, right: 12, bottom: 12, left: 0 }}>
-          <CartesianGrid vertical={false} strokeDasharray="3 3" />
-          <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={20} />
-          <YAxis tick={{ fontSize: 11 }} domain={[0, target ? Math.max(target, ...rows.map(row => row.value)) : "auto"]} />
-          <Tooltip />
-          {target !== undefined && <ReferenceLine y={target} stroke="#a16207" strokeDasharray="5 4" />}
-          <Bar dataKey="value" name="Total" fill="#1f5bbd" radius={[5, 5, 0, 0]} isAnimationActive={false} />
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
+    <ChartFrame className="h-60" top={top} labels={rows.map(row => row.label)}>
+      <div className="absolute inset-0 flex items-end">
+        {rows.map((row, index) => <div key={index} title={`${row.label}: ${row.value}`} className="flex h-full min-w-0 flex-1 items-end justify-center">
+          <div className="w-4/5 rounded-t-[5px] bg-[#1f5bbd]" style={{ height: `${Math.max(0, row.value) / top * 100}%` }} />
+        </div>)}
+      </div>
+      {target !== undefined && <div className="absolute inset-x-0 border-t border-dashed border-[#a16207]" style={{ bottom: `${target / top * 100}%` }} />}
+    </ChartFrame>
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer font-medium text-[#1f5bbd]">View data</summary>
       <table className="mt-2 w-full text-left"><thead><tr><th scope="col">Period or topic</th><th scope="col">Total</th></tr></thead>

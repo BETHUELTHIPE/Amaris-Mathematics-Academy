@@ -1,12 +1,12 @@
 """Private AI Tutor reporting. No network, storage, or email side effects here."""
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Iterable
+from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
-
 
 SAST = ZoneInfo("Africa/Johannesburg")
 PASS_PERCENT = 80
@@ -51,8 +51,14 @@ def validate_window(start, end, *, days):
 
 
 def build_snapshot(
-    *, learner_id: UUID, scores: Iterable[Score], start: datetime, end: datetime,
-    kind: str, guardian_authorization_id: UUID | None = None, threshold: int = 3,
+    *,
+    learner_id: UUID,
+    scores: Iterable[Score],
+    start: datetime,
+    end: datetime,
+    kind: str,
+    guardian_authorization_id: UUID | None = None,
+    threshold: int = 3,
 ):
     """Build one immutable, replay-safe work item per learner and reporting window.
 
@@ -81,15 +87,20 @@ def build_snapshot(
         snapshot["marks"] = [
             {
                 "attempt_id": str(entry.attempt_id),
-                "track": entry.track, "level": entry.level, "subject": entry.subject, "topic": entry.topic,
+                "track": entry.track,
+                "level": entry.level,
+                "subject": entry.subject,
+                "topic": entry.topic,
                 "marked_at": entry.marked_at.astimezone(SAST).isoformat(),
-                "awarded": entry.awarded, "possible": entry.possible, "passed": entry.passed,
+                "awarded": entry.awarded,
+                "possible": entry.possible,
+                "passed": entry.passed,
             }
             for entry in inside
         ]
         return snapshot
     streaks = defaultdict(int)
-    open_thresholds = {}
+    open_thresholds: dict[Any, Any] = {}
     for entry in timeline:
         if entry.marked_at >= end:
             break
@@ -104,8 +115,12 @@ def build_snapshot(
         return None
     snapshot["support"] = [
         {
-            "attempt_id": str(entry.attempt_id), "track": entry.track, "level": entry.level,
-            "subject": entry.subject, "topic": entry.topic, "threshold": threshold,
+            "attempt_id": str(entry.attempt_id),
+            "track": entry.track,
+            "level": entry.level,
+            "subject": entry.subject,
+            "topic": entry.topic,
+            "threshold": threshold,
         }
         for _, entry in sorted(open_thresholds.items())
     ]

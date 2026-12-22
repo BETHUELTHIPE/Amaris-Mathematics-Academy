@@ -77,7 +77,10 @@ def render_document(document: InvoiceDocument) -> bytes:
         raise ValueError("Invoice line items do not match its verified total.")
     site = SiteSettings.objects.first() or SiteSettings()
     letterhead, body_top = pdf_letterhead(
-        site, label="Invoice", title=f"Invoice {document.number}", reference=document.number,
+        site,
+        label="Invoice",
+        title=f"Invoice {document.number}",
+        reference=document.number,
     )
 
     billed_to = [

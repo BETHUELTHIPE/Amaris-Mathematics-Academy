@@ -47,9 +47,7 @@ def tutor_history(tutor, *, now=None):
     )
     taught_slots = slots.filter(pk__in=completed.values("slot_id"))
     earnings = (
-        TutorEarning.objects.filter(tutor=tutor, currency="ZAR")
-        .exclude(state=TutorEarning.State.REVERSED)
-        .order_by()
+        TutorEarning.objects.filter(tutor=tutor, currency="ZAR").exclude(state=TutorEarning.State.REVERSED).order_by()
     )
     duration = ExpressionWrapper(F("ends_at") - F("starts_at"), output_field=DurationField())
     totals = bookings.aggregate(

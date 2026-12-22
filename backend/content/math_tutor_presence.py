@@ -41,6 +41,7 @@ class MathTutorPresenceView(MathTutorBase):
             raise NotFound()
         self.allow_feature()
         MathTutorPresence.objects.update_or_create(
-            student_id=self.student.pk, defaults={"last_seen": timezone.now()},
+            student_id=self.student.pk,
+            defaults={"last_seen": timezone.now()},
         )
         return Response(status=204)

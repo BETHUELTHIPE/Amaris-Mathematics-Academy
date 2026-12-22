@@ -41,10 +41,16 @@ class MathStudentScopeTests(TestCase):
             ("ieb", "Grade 10", "grade-10"),
             ("ncv", "NCV Level 3", "ncv-level-3"),
         ):
-            self.assertEqual(require_matching_scope(learner(curriculum, label), curriculum, grade_key).grade_key,
-                             grade_key)
-        for curriculum, label in (("", "Grade 10"), ("ieb", "NCV Level 3"), ("ncv", "Grade 10"),
-                                  ("caps", "Grade 13"), ("university", "University")):
+            self.assertEqual(
+                require_matching_scope(learner(curriculum, label), curriculum, grade_key).grade_key, grade_key
+            )
+        for curriculum, label in (
+            ("", "Grade 10"),
+            ("ieb", "NCV Level 3"),
+            ("ncv", "Grade 10"),
+            ("caps", "Grade 13"),
+            ("university", "University"),
+        ):
             self.assertIsNone(student_scope(learner(curriculum, label)))
 
     @patch("content.math_tutor_views.paid_access", return_value=True)
@@ -54,30 +60,46 @@ class MathStudentScopeTests(TestCase):
     @patch("content.math_tutor_vault.s3")
     def test_wrong_grade_or_curriculum_rejected_before_sources_or_s3(self, storage, options, sources, references, paid):
         student = learner("caps", "Grade 10")
-        response = self.invoke(MathTutorView, student,
-                               {"grade": "grade-10", "reference_curriculum": "ieb", "topic": "Algebra"})
+        response = self.invoke(
+            MathTutorView, student, {"grade": "grade-10", "reference_curriculum": "ieb", "topic": "Algebra"}
+        )
         self.assertEqual(response.status_code, 403)
         for curriculum, grade in (("caps", 11), ("ieb", 10), ("ncv", 3)):
             with self.subTest(curriculum=curriculum, grade=grade):
-                response = self.invoke(TopicLessonView, student,
-                                       {"attempt": str(uuid4()), "grade": grade, "curriculum": curriculum,
-                                        "topic": "algebra", "subject": "mathematics"})
+                response = self.invoke(
+                    TopicLessonView,
+                    student,
+                    {
+                        "attempt": str(uuid4()),
+                        "grade": grade,
+                        "curriculum": curriculum,
+                        "topic": "algebra",
+                        "subject": "mathematics",
+                    },
+                )
                 self.assertEqual(response.status_code, 403)
-        response = self.invoke(ActivityView, student,
-                               {"attempt": str(uuid4()), "track": "ieb-mathematics", "level": "10",
-                                "topic": "number-patterns"})
+        response = self.invoke(
+            ActivityView,
+            student,
+            {"attempt": str(uuid4()), "track": "ieb-mathematics", "level": "10", "topic": "number-patterns"},
+        )
         self.assertEqual(response.status_code, 403)
-        response = self.invoke(MathVaultView, student,
-                               {"kind": "source", "grade": "grade-11", "topic": "Algebra",
-                                "mime": "application/pdf", "size": 200})
+        response = self.invoke(
+            MathVaultView,
+            student,
+            {"kind": "source", "grade": "grade-11", "topic": "Algebra", "mime": "application/pdf", "size": 200},
+        )
         self.assertEqual(response.status_code, 403)
         for provider in (storage, options, sources, references):
             provider.assert_not_called()
 
     @patch("content.math_tutor_views.paid_access", return_value=False)
     def test_matching_scope_does_not_bypass_payment(self, paid):
-        response = self.invoke(MathTutorView, learner("caps", "Grade 10"),
-                               {"grade": "grade-10", "reference_curriculum": "caps", "topic": "Algebra"})
+        response = self.invoke(
+            MathTutorView,
+            learner("caps", "Grade 10"),
+            {"grade": "grade-10", "reference_curriculum": "caps", "topic": "Algebra"},
+        )
         self.assertEqual(response.status_code, 403)
         paid.assert_called_once()
 
@@ -99,16 +121,31 @@ class MathStudentVaultScopeTests(APITestCase):
     @patch("content.math_tutor_views.paid_access", return_value=True)
     @patch("content.math_tutor_vault.s3")
     def test_vault_lists_and_serves_only_the_current_scope(self, s3, paid):
-        student = StudentRecord.objects.create(supabase_user_id=uuid4(), email="vault-scope@example.test",
-                                               first_name="Math", last_name="Student", academic_level="Grade 10")
+        student = StudentRecord.objects.create(
+            supabase_user_id=uuid4(),
+            email="vault-scope@example.test",
+            first_name="Math",
+            last_name="Student",
+            academic_level="Grade 10",
+        )
         # This branch's student-profile curriculum field is provided by the registration stack.
         student.curriculum = "caps"
         self.client.force_authenticate(SupabaseStudentPrincipal(student, str(student.supabase_user_id), student.email))
         records = []
         for curriculum, grade in (("caps", "grade-10"), ("ieb", "grade-10"), ("caps", "grade-11"), ("", "grade-10")):
-            records.append(MathTutorAsset.objects.create(student=student, curriculum=curriculum, grade=grade,
-                topic="algebra", key=f"synthetic/{uuid4()}", mime="application/pdf", byte_count=9,
-                kind=MathTutorAsset.Kind.SOURCE, status=MathTutorAsset.Status.READY))
+            records.append(
+                MathTutorAsset.objects.create(
+                    student=student,
+                    curriculum=curriculum,
+                    grade=grade,
+                    topic="algebra",
+                    key=f"synthetic/{uuid4()}",
+                    mime="application/pdf",
+                    byte_count=9,
+                    kind=MathTutorAsset.Kind.SOURCE,
+                    status=MathTutorAsset.Status.READY,
+                )
+            )
         response = self.client.get(reverse("student-math-vault"), secure=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual([item["id"] for item in response.data["items"]], [str(records[0].pk)])

@@ -12,7 +12,11 @@ class MathTutorActivity(models.Model):
     student = models.ForeignKey("content.StudentRecord", on_delete=models.PROTECT, related_name="math_activities")
     photo = models.OneToOneField("content.MathTutorAsset", null=True, blank=True, on_delete=models.PROTECT)
     submitted_photo = models.OneToOneField(
-        "content.MathTutorAsset", null=True, blank=True, on_delete=models.PROTECT, related_name="submitted_activity",
+        "content.MathTutorAsset",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="submitted_activity",
     )
     writing_at = models.DateTimeField(null=True, blank=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
@@ -40,15 +44,27 @@ class MathTutorActivity(models.Model):
             models.UniqueConstraint(fields=("student", "attempt"), name="math_activity_attempt"),
             models.CheckConstraint(condition=models.Q(slot__range=(1, 5)), name="math_activity_slot_limit"),
             models.CheckConstraint(
-                condition=(models.Q(submitted_at__isnull=True, submitted_photo__isnull=True)
-                           | models.Q(submitted_at__isnull=False, submitted_photo__isnull=False,
-                                      submitted_at__gte=models.F("started_at"), submitted_at__lte=models.F("deadline_at"))),
+                condition=(
+                    models.Q(submitted_at__isnull=True, submitted_photo__isnull=True)
+                    | models.Q(
+                        submitted_at__isnull=False,
+                        submitted_photo__isnull=False,
+                        submitted_at__gte=models.F("started_at"),
+                        submitted_at__lte=models.F("deadline_at"),
+                    )
+                ),
                 name="math_activity_valid_submission",
             ),
             models.CheckConstraint(
-                condition=(models.Q(status="open", earned_marks__isnull=True, marked_at__isnull=True)
-                           | models.Q(status="final", earned_marks__isnull=False,
-                                      earned_marks__lte=models.F("possible_marks"), marked_at__isnull=False)),
+                condition=(
+                    models.Q(status="open", earned_marks__isnull=True, marked_at__isnull=True)
+                    | models.Q(
+                        status="final",
+                        earned_marks__isnull=False,
+                        earned_marks__lte=models.F("possible_marks"),
+                        marked_at__isnull=False,
+                    )
+                ),
                 name="math_activity_final_marks",
             ),
         ]

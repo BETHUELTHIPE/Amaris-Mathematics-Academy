@@ -1,4 +1,5 @@
 """Superuser-only readiness notification operations, without recipients."""
+
 from django.contrib import admin
 
 from .math_correction_notification_models import MathCorrectionReadyNotice

@@ -186,44 +186,74 @@ class TutorSelfServiceTests(TestCase):
 
         now = timezone.now()
         student = StudentRecord.objects.create(
-            supabase_user_id=uuid.uuid4(), email="history@example.test",
+            supabase_user_id=uuid.uuid4(),
+            email="history@example.test",
         )
         contract = TutorContract.objects.create(
-            tutor=self.tutor, service=TutorContract.Service.LIVE_CLASS,
-            tutor_percent=Decimal("40"), contract_reference="history-test",
+            tutor=self.tutor,
+            service=TutorContract.Service.LIVE_CLASS,
+            tutor_percent=Decimal("40"),
+            contract_reference="history-test",
         )
         starts = now - timedelta(days=2)
         for index in range(125):
             start = starts - timedelta(hours=3 * index)
             slot = TutorAvailabilitySlot.objects.create(
-                tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
-                starts_at=start, ends_at=start + timedelta(hours=2),
+                tutor=self.tutor,
+                programme="caps",
+                subject="mathematics",
+                level="Grade 12",
+                starts_at=start,
+                ends_at=start + timedelta(hours=2),
                 zoom_join_url="https://zoom.example.test/j/123456789",
             )
             booking = LiveClassBooking.objects.create(
-                reference=f"history-{index}", idempotency_key=f"history-{index}",
-                student=student, slot=slot, programme=slot.programme, subject=slot.subject,
-                level=slot.level, topic="Functions", amount=Decimal("500"),
-                status=LiveClassBooking.Status.COMPLETED, gateway_verified_at=start,
+                reference=f"history-{index}",
+                idempotency_key=f"history-{index}",
+                student=student,
+                slot=slot,
+                programme=slot.programme,
+                subject=slot.subject,
+                level=slot.level,
+                topic="Functions",
+                amount=Decimal("500"),
+                status=LiveClassBooking.Status.COMPLETED,
+                gateway_verified_at=start,
             )
             TutorEarning.objects.create(
-                tutor=self.tutor, contract=contract, service=contract.service,
-                source_reference=booking.reference, service_label="Class",
-                gross=Decimal("500"), tutor_percent=Decimal("40"),
-                tutor_amount=Decimal("200"), academy_amount=Decimal("300"),
-                payment_verified_at=start, state=TutorEarning.State.READY,
+                tutor=self.tutor,
+                contract=contract,
+                service=contract.service,
+                source_reference=booking.reference,
+                service_label="Class",
+                gross=Decimal("500"),
+                tutor_percent=Decimal("40"),
+                tutor_amount=Decimal("200"),
+                academy_amount=Decimal("300"),
+                payment_verified_at=start,
+                state=TutorEarning.State.READY,
             )
         # Reversed ledger entries must not inflate earnings.
         TutorEarning.objects.filter(source_reference="history-0").update(state=TutorEarning.State.REVERSED)
         # Older than the graph window, but still part of all-time activity.
         old = now - timedelta(days=400)
         TutorAvailabilitySlot.objects.create(
-            tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
-            starts_at=old, ends_at=old + timedelta(hours=1), is_active=False,
+            tutor=self.tutor,
+            programme="caps",
+            subject="mathematics",
+            level="Grade 12",
+            starts_at=old,
+            ends_at=old + timedelta(hours=1),
+            is_active=False,
         )
         TutorAvailabilitySlot.objects.create(
-            tutor=self.other_tutor, programme="caps", subject="mathematics", level="Grade 12",
-            starts_at=starts, ends_at=starts + timedelta(hours=1), is_active=False,
+            tutor=self.other_tutor,
+            programme="caps",
+            subject="mathematics",
+            level="Grade 12",
+            starts_at=starts,
+            ends_at=starts + timedelta(hours=1),
+            is_active=False,
         )
         response = self.request("get", reverse("tutor-dashboard"))
         self.assertEqual(response.status_code, 200)
@@ -231,10 +261,18 @@ class TutorSelfServiceTests(TestCase):
         self.assertEqual(len(response.data["slots"]), 120)
         self.assertEqual(len(response.data["bookings"]), 120)
         analytics = response.data["analytics"]
-        self.assertEqual(analytics["totals"], {
-            "slots": 126, "bookings": 125, "completed_bookings": 125, "students": 1,
-            "completed_sessions": 125, "scheduled_teaching_hours": 250.0, "earnings": "24800.00",
-        })
+        self.assertEqual(
+            analytics["totals"],
+            {
+                "slots": 126,
+                "bookings": 125,
+                "completed_bookings": 125,
+                "students": 1,
+                "completed_sessions": 125,
+                "scheduled_teaching_hours": 250.0,
+                "earnings": "24800.00",
+            },
+        )
         self.assertEqual(len(analytics["monthly"]), 12)
         self.assertEqual(sum(row["slots"] for row in analytics["monthly"]), 125)
         self.assertEqual(sum(row["bookings"] for row in analytics["monthly"]), 125)
@@ -262,16 +300,31 @@ class TutorSelfServiceTests(TestCase):
         now = timezone.now()
         start = now - timedelta(hours=4)
         slot = TutorAvailabilitySlot.objects.create(
-            tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
-            starts_at=start, ends_at=start + timedelta(hours=1), zoom_join_url="https://zoom.example.test/j/1",
+            tutor=self.tutor,
+            programme="caps",
+            subject="mathematics",
+            level="Grade 12",
+            starts_at=start,
+            ends_at=start + timedelta(hours=1),
+            zoom_join_url="https://zoom.example.test/j/1",
         )
         student = StudentRecord.objects.create(
-            supabase_user_id=uuid.uuid4(), email="academic@example.test", first_name="Test", last_name="Student",
+            supabase_user_id=uuid.uuid4(),
+            email="academic@example.test",
+            first_name="Test",
+            last_name="Student",
         )
         booking = LiveClassBooking.objects.create(
-            reference="academic-test", idempotency_key="academic-test", student=student, slot=slot,
-            programme=slot.programme, subject=slot.subject, level=slot.level, topic="Algebra",
-            amount=Decimal("250"), status=LiveClassBooking.Status.CONFIRMED,
+            reference="academic-test",
+            idempotency_key="academic-test",
+            student=student,
+            slot=slot,
+            programme=slot.programme,
+            subject=slot.subject,
+            level=slot.level,
+            topic="Algebra",
+            amount=Decimal("250"),
+            status=LiveClassBooking.Status.CONFIRMED,
         )
         route = reverse("tutor-academic-booking", args=[booking.reference])
         payload = {"attendance": "attended", "homework": "submitted", "score": 0}
@@ -309,20 +362,40 @@ class TutorSelfServiceTests(TestCase):
         now = timezone.now()
         start = now - timedelta(hours=3)
         slot = TutorAvailabilitySlot.objects.create(
-            tutor=self.tutor, programme="caps", subject="mathematics", level="Grade 12",
-            starts_at=start, ends_at=start + timedelta(hours=1),
+            tutor=self.tutor,
+            programme="caps",
+            subject="mathematics",
+            level="Grade 12",
+            starts_at=start,
+            ends_at=start + timedelta(hours=1),
             zoom_join_url="https://us02web.zoom.us/j/12345678901",
         )
         student = StudentRecord.objects.create(
-            supabase_user_id=uuid.uuid4(), email="homework@example.test", first_name="Test", last_name="Student",
+            supabase_user_id=uuid.uuid4(),
+            email="homework@example.test",
+            first_name="Test",
+            last_name="Student",
         )
         booking = LiveClassBooking.objects.create(
-            reference="homework-test", idempotency_key="homework-test", student=student, slot=slot,
-            programme=slot.programme, subject=slot.subject, level=slot.level, topic="Algebra",
-            amount=Decimal("250"), status=LiveClassBooking.Status.CONFIRMED, gateway_verified_at=start,
+            reference="homework-test",
+            idempotency_key="homework-test",
+            student=student,
+            slot=slot,
+            programme=slot.programme,
+            subject=slot.subject,
+            level=slot.level,
+            topic="Algebra",
+            amount=Decimal("250"),
+            status=LiveClassBooking.Status.CONFIRMED,
+            gateway_verified_at=start,
         )
         academic_route = reverse("tutor-academic-booking", args=[booking.reference])
-        self.assertEqual(self.request("patch", academic_route, data={"attendance": "", "homework": "assigned", "score": None}).status_code, 200)
+        self.assertEqual(
+            self.request(
+                "patch", academic_route, data={"attendance": "", "homework": "assigned", "score": None}
+            ).status_code,
+            200,
+        )
         route = reverse("student-homework", args=[booking.reference])
         download = reverse("tutor-homework", args=[booking.reference])
         principal = {"id": str(student.supabase_user_id), "email": student.email, "email_confirmed_at": now.isoformat()}
@@ -331,17 +404,58 @@ class TutorSelfServiceTests(TestCase):
             primary = FileSystemStorage(location=directory)
             secondary = FileSystemStorage(location=backup_dir)
             self._check_homework_storage_roundtrip(
-                field, primary, secondary, booking, student, principal, route, download,
+                field,
+                primary,
+                secondary,
+                booking,
+                student,
+                principal,
+                route,
+                download,
             )
-        event = {"event": "meeting.participant_joined", "payload": {"account_id": "academy", "object": {"id": 12345678901, "participant": {"email": student.email, "join_time": (start + timedelta(minutes=5)).isoformat()}}}}
+        event = {
+            "event": "meeting.participant_joined",
+            "payload": {
+                "account_id": "academy",
+                "object": {
+                    "id": 12345678901,
+                    "participant": {"email": student.email, "join_time": (start + timedelta(minutes=5)).isoformat()},
+                },
+            },
+        }
         raw = json.dumps(event).encode()
         stamp = str(int(time.time()))
-        signature = "v0=" + hmac.new(b"unit-test-secret", b"v0:" + stamp.encode() + b":" + raw, hashlib.sha256).hexdigest()
+        signature = (
+            "v0=" + hmac.new(b"unit-test-secret", b"v0:" + stamp.encode() + b":" + raw, hashlib.sha256).hexdigest()
+        )
         webhook = reverse("zoom-attendance-webhook")
-        with patch.dict("os.environ", {"ZOOM_ATTENDANCE_WEBHOOK_SECRET": "unit-test-secret", "ZOOM_ATTENDANCE_ACCOUNT_ID": "academy"}):
-            self.assertEqual(self.client.post(webhook, raw, content_type="application/json", HTTP_X_ZM_REQUEST_TIMESTAMP=stamp, HTTP_X_ZM_SIGNATURE="bad", secure=True).status_code, 403)
+        with patch.dict(
+            "os.environ",
+            {"ZOOM_ATTENDANCE_WEBHOOK_SECRET": "unit-test-secret", "ZOOM_ATTENDANCE_ACCOUNT_ID": "academy"},
+        ):
+            self.assertEqual(
+                self.client.post(
+                    webhook,
+                    raw,
+                    content_type="application/json",
+                    HTTP_X_ZM_REQUEST_TIMESTAMP=stamp,
+                    HTTP_X_ZM_SIGNATURE="bad",
+                    secure=True,
+                ).status_code,
+                403,
+            )
             for _ in range(2):
-                self.assertEqual(self.client.post(webhook, raw, content_type="application/json", HTTP_X_ZM_REQUEST_TIMESTAMP=stamp, HTTP_X_ZM_SIGNATURE=signature, secure=True).status_code, 204)
+                self.assertEqual(
+                    self.client.post(
+                        webhook,
+                        raw,
+                        content_type="application/json",
+                        HTTP_X_ZM_REQUEST_TIMESTAMP=stamp,
+                        HTTP_X_ZM_SIGNATURE=signature,
+                        secure=True,
+                    ).status_code,
+                    204,
+                )
         record = TutorAcademicRecord.objects.get(booking=booking)
         self.assertEqual(record.attendance, "attended")
         self.assertEqual(record.homework, "submitted")
@@ -350,28 +464,46 @@ class TutorSelfServiceTests(TestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)
 
-
-    def _check_homework_storage_roundtrip(self, field, primary, secondary, booking, student, principal, route, download):
+    def _check_homework_storage_roundtrip(
+        self, field, primary, secondary, booking, student, principal, route, download
+    ):
         import hashlib
+
         from django.core.files.base import ContentFile
         from django.core.files.uploadedfile import SimpleUploadedFile
         from django.core.signals import request_finished
         from django.db import close_old_connections
-        from content.tutor_academic_models import TutorAcademicRecord
-        from content.services.homework_storage import replicate_one, homework_download
 
-        with patch.object(field, "storage", primary), patch("content.services.homework_storage.storages", {"homework_secondary": secondary}):
+        from content.services.homework_storage import homework_download, replicate_one
+        from content.tutor_academic_models import TutorAcademicRecord
+
+        with (
+            patch.object(field, "storage", primary),
+            patch("content.services.homework_storage.storages", {"homework_secondary": secondary}),
+        ):
             with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=principal):
                 auth = {"HTTP_AUTHORIZATION": "Bearer unit-test", "secure": True}
                 self.assertEqual(self.client.get(route, **auth).status_code, 200)
                 with patch.object(primary, "_save", side_effect=OSError("S3 unavailable")):
-                    failed = self.client.post(route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth)
+                    failed = self.client.post(
+                        route,
+                        {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")},
+                        format="multipart",
+                        **auth,
+                    )
                     self.assertEqual(failed.status_code, 503)
                 self.assertFalse(TutorAcademicRecord.objects.get(booking=booking).homework_file)
-                response = self.client.post(route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth)
+                response = self.client.post(
+                    route, {"file": SimpleUploadedFile("homework.txt", b"Algebra solution")}, format="multipart", **auth
+                )
                 self.assertEqual(response.status_code, 201, response.data)
                 self.assertTrue(response.data["submitted"])
-                self.assertEqual(self.client.post(route, {"file": SimpleUploadedFile("duplicate.txt", b"Duplicate")}, format="multipart", **auth).status_code, 409)
+                self.assertEqual(
+                    self.client.post(
+                        route, {"file": SimpleUploadedFile("duplicate.txt", b"Duplicate")}, format="multipart", **auth
+                    ).status_code,
+                    409,
+                )
             record = TutorAcademicRecord.objects.get(booking=booking)
             key = record.homework_file.name
             self.assertEqual(record.homework_sha256, hashlib.sha256(b"Algebra solution").hexdigest())
@@ -396,7 +528,9 @@ class TutorSelfServiceTests(TestCase):
                 self.assertEqual(homework_download(record).read(), b"Algebra solution")
             unrelated = {**principal, "id": str(uuid.uuid4()), "email": "unrelated@example.test"}
             with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=unrelated):
-                self.assertEqual(self.client.get(route, HTTP_AUTHORIZATION="Bearer unit-test", secure=True).status_code, 404)
+                self.assertEqual(
+                    self.client.get(route, HTTP_AUTHORIZATION="Bearer unit-test", secure=True).status_code, 404
+                )
             self.assertEqual(self.request("get", download, email=self.other_tutor.email).status_code, 404)
             response = self.request("get", download)
             self.assertEqual(response.status_code, 200)
@@ -407,7 +541,9 @@ class TutorSelfServiceTests(TestCase):
                 request_finished.connect(close_old_connections)
             # Existing Supabase-primary objects must be promoted without loss.
             primary.delete(key)
-            TutorAcademicRecord.objects.filter(pk=record.pk).update(homework_primary_at=None, homework_backup_at=None, homework_sha256="")
+            TutorAcademicRecord.objects.filter(pk=record.pk).update(
+                homework_primary_at=None, homework_backup_at=None, homework_sha256=""
+            )
             self.assertTrue(replicate_one(record.pk))
             record.refresh_from_db()
             self.assertIsNotNone(record.homework_primary_at)

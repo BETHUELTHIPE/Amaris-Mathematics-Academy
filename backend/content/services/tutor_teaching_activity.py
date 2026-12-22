@@ -14,23 +14,17 @@ def tutor_teaching_activity(tutor, *, now=None):
     now = timezone.localtime(now or timezone.now(), SAST)
     monday = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
     first = monday - timedelta(weeks=7)
-    completed = (
-        LiveClassBooking.objects.filter(
-            slot__tutor=tutor,
-            slot__starts_at__gte=first,
-            slot__ends_at__lte=now,
-            status=LiveClassBooking.Status.COMPLETED,
-            gateway_verified_at__isnull=False,
-        )
-        .order_by()
-    )
+    completed = LiveClassBooking.objects.filter(
+        slot__tutor=tutor,
+        slot__starts_at__gte=first,
+        slot__ends_at__lte=now,
+        status=LiveClassBooking.Status.COMPLETED,
+        gateway_verified_at__isnull=False,
+    ).order_by()
     # A teaching slot may have multiple booking rows. Count its duration only once.
     # If several topics exist for one slot, use the earliest recorded completed booking.
     topic = completed.filter(slot_id=OuterRef("pk")).order_by("created_at", "pk").values("topic")[:1]
-    slots = (
-        TutorAvailabilitySlot.objects.filter(tutor=tutor, pk__in=completed.values("slot_id"))
-        .order_by()
-    )
+    slots = TutorAvailabilitySlot.objects.filter(tutor=tutor, pk__in=completed.values("slot_id")).order_by()
     duration = ExpressionWrapper(F("ends_at") - F("starts_at"), output_field=DurationField())
     total = slots.aggregate(sessions=Count("pk"), duration=Sum(duration))
     weeks = {}
@@ -43,7 +37,8 @@ def tutor_teaching_activity(tutor, *, now=None):
         .annotate(sessions=Count("pk"), duration=Sum(duration))
     ):
         weeks[row["week"].date().isoformat()].update(
-            sessions=row["sessions"], hours=_hours(row["duration"]),
+            sessions=row["sessions"],
+            hours=_hours(row["duration"]),
         )
     topics = [
         {"topic": row["topic"] or "Unspecified", "sessions": row["sessions"], "hours": _hours(row["duration"])}
@@ -61,9 +56,7 @@ def tutor_teaching_activity(tutor, *, now=None):
     )
     students = [
         {
-            "student": (
-                f"{row['student__first_name']} {row['student__last_name']}".strip() or "Unnamed student"
-            ),
+            "student": (f"{row['student__first_name']} {row['student__last_name']}".strip() or "Unnamed student"),
             "course": f"{row['programme'].upper()} / {row['level']}",
             "sessions": row["sessions"],
         }

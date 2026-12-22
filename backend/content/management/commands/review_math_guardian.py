@@ -1,4 +1,5 @@
 """Record completed offline verification; this command does not send email."""
+
 from uuid import UUID
 
 from django.contrib.auth import get_user_model
@@ -20,7 +21,8 @@ class Command(BaseCommand):
         parser.add_argument("--days", type=int, required=True)
         parser.add_argument("--verified-authority-and-mailbox", action="store_true")
         parser.add_argument(
-            "--verified-correction-notice-authority", action="store_true",
+            "--verified-correction-notice-authority",
+            action="store_true",
             help="Also confirm that the reviewed evidence explicitly permits correction-video readiness notices.",
         )
 
@@ -31,9 +33,14 @@ class Command(BaseCommand):
         if reviewer is None:
             raise CommandError("Reviewer not found.")
         try:
-            approve_contact(options["authorization_id"], reviewer, options["basis"],
-                            options["evidence_ref"], options["days"],
-                            correction_notices_allowed=options["verified_correction_notice_authority"])
+            approve_contact(
+                options["authorization_id"],
+                reviewer,
+                options["basis"],
+                options["evidence_ref"],
+                options["days"],
+                correction_notices_allowed=options["verified_correction_notice_authority"],
+            )
         except ValidationError as exc:
             raise CommandError(exc.messages[0]) from None
         self.stdout.write("Guardian authorization recorded. No email sent.")

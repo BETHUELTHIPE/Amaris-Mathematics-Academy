@@ -155,7 +155,7 @@ class Tracker:
             related = self.student_path.replace(".", "__") + "__"
             selected += [related + "first_name", related + "last_name"]
         joins = {field.rsplit("__", 1)[0] for field in selected if "__" in field}
-        records = self.model.objects.only(*selected).order_by("-updated_at", "-pk")
+        records = self.model._default_manager.only(*selected).order_by("-updated_at", "-pk")
         if self.model is Enrollment:
             records = records.annotate(has_verified_purchase=verified_course_purchase())
         return records.select_related(*sorted(joins)) if joins else records
@@ -313,7 +313,7 @@ def render_student_workflows(site, request, stream=None):
     # Poll the exact page, never copy unbounded or unexpected query parameters into the refresh URL.
     poll_query = {"fragment": "1"}
     if page is not None:
-        poll_query["page"] = page.number
+        poll_query["page"] = str(page.number)
     request.current_app = site.name
     fragment = request.GET.get("fragment") == "1"
     response = TemplateResponse(

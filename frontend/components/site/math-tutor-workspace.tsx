@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CorrectionLessonPlayer } from "@/components/site/correction-lesson-player";
 import { MathActivityPanel } from "@/components/site/math-activity-panel";
-import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createWhiteboardVideo, supportedWhiteboardFormat, type WhiteboardStep } from "@/lib/math-whiteboard";
 import { MathVideoProgress } from "@/components/site/math-video-progress";
@@ -28,7 +27,7 @@ function publisherSources(values: Reference[] | undefined) {
   });
 }
 
-type Step = WhiteboardStep & { latex: string };
+type Step = WhiteboardStep & { latex_html?: string };
 type Answer = {
   status: "solved" | "clarify";
   corrections?: boolean;
@@ -36,7 +35,7 @@ type Answer = {
   clarification?: string;
   steps?: Step[];
   answer?: string;
-  answer_latex?: string;
+  answer_html?: string;
   check?: string;
   solution_token?: string;
   pages?: [number, number, number];
@@ -46,9 +45,9 @@ type Answer = {
 const input = "mt-1 w-full min-w-0 rounded-lg border border-[#aebed4] bg-white p-3 text-[#0b2347]";
 const button = "inline-flex min-h-11 items-center justify-center rounded-xl bg-[#0b2a5b] px-4 py-3 text-sm font-bold text-white hover:bg-[#1a457e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0b2a5b] disabled:opacity-60";
 
-function Formula({ latex }: { latex?: string }) {
-  if (!latex) return null;
-  const html = katex.renderToString(latex, { displayMode: true, throwOnError: false, trust: false, maxExpand: 200, maxSize: 12 });
+// The solve route typesets formulas on the server; see lib/math-formula.ts.
+function Formula({ html }: { html?: string }) {
+  if (!html) return null;
   return <div className="overflow-x-auto rounded-lg bg-[#edf4ff] px-3 text-[#0b2347]" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
@@ -411,8 +410,8 @@ export function MathTutorWorkspace({ school, canPractise, canNarrate, initialQuo
       setAnswer({ status: "solved", corrections: true, question: "Let’s clear up these mistakes",
         answer: "Try a new question on the same topic when you’re ready.", check: "Review the method before starting your next activity.",
         steps: result.mistakes.flatMap(mistake => [...mistake.steps.map((step, index) => ({
-          title: `Question ${mistake.number} — Step ${index + 1}`, explanation: step, board: step, narration: "", latex: "",
-        })), { title: `Question ${mistake.number} — Final answer`, explanation: String(mistake.answer), board: String(mistake.answer), narration: "", latex: "" }]), solution_token: result.solution_token ?? undefined });
+          title: `Question ${mistake.number} — Step ${index + 1}`, explanation: step, board: step, narration: "",
+        })), { title: `Question ${mistake.number} — Final answer`, explanation: String(mistake.answer), board: String(mistake.answer), narration: "" }]), solution_token: result.solution_token ?? undefined });
     } : undefined} />}
     {notice && <p role="status" className="rounded-xl bg-[#eaf3ff] p-4 text-[#0b2347]">{notice}</p>}
     {error && <p role="alert" className="rounded-xl bg-[#fff1ee] p-4 text-[#812416]">{error}</p>}
@@ -424,11 +423,11 @@ export function MathTutorWorkspace({ school, canPractise, canNarrate, initialQuo
       <ol className="mt-5 space-y-3">{answer.steps?.slice(visibleStep, visibleStep + 1).map((step, index) => <li key={visibleStep + index} className="space-y-2 rounded-xl border border-[#dbe4f2] p-4">
         <h3 className="font-bold text-[#0b2347]">{visibleStep + index + 1}. {step.title}</h3>
         <p className="leading-7 text-[#344764]">{step.explanation}</p>
-        <Formula latex={step.latex} />
+        <Formula html={step.latex_html} />
       </li>)}</ol>
       <div className="mt-3 flex flex-wrap items-center gap-3"><button type="button" className={button} disabled={visibleStep === 0} onClick={() => setVisibleStep(v => v - 1)}>Previous step</button><button type="button" className={button} disabled={visibleStep >= (answer.steps?.length ?? 0)} onClick={() => setVisibleStep(v => v + 1)}>{visibleStep + 1 === (answer.steps?.length ?? 0) ? "Show final answer" : "Next step"}</button></div>
       {visibleStep >= (answer.steps?.length ?? 0) && <div className="mt-4 space-y-2 rounded-xl bg-[#eaf6ee] p-4 text-[#173d2a]">
-        <h3 className="font-bold">Final answer</h3><p>{answer.answer}</p><Formula latex={answer.answer_latex} />
+        <h3 className="font-bold">Final answer</h3><p>{answer.answer}</p><Formula html={answer.answer_html} />
         <p><strong>Check:</strong> {answer.check}</p>
       </div>}
       {references.length > 0 && <aside className="mt-4 rounded-xl border border-[#dbe4f2] p-4 text-sm" aria-label="Related textbook references">

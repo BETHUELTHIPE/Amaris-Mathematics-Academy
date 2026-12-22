@@ -10,7 +10,6 @@ from .math_exam_activity import issue, options, verify_issued
 from .math_required_curriculum import CurriculumUnavailable
 from .test_math_required_curriculum import evidence_objects, s3_fixture
 
-
 SCOPE = "ieb/grade-12/mathematics/en/number-patterns"
 
 
@@ -22,13 +21,23 @@ def fixture(scope=SCOPE, paper_number=1, authority="IEB"):
         year = 2015 + n
         row = {"year": year, "sitting": "main", "paper_number": paper_number, "question_number": "2.1"}
         for field, kind in (("question", "exam-paper"), ("memorandum", "memorandum")):
-            row[field] = {"id": f"{kind}-{n}", "pair_id": f"pair-{n}", "kind": kind,
-                          "authority": authority, "year": year, "title": "Synthetic test fixture only",
-                          "locator": "Question 2.1", "rights": "Synthetic fixture",
-                          "approved_for_ai": True, "object_key": prefix + f"{kind}/{year}/fixture.json",
-                          "excerpt": f"Fixture question {n}" if field == "question" else
-                              json.dumps({**row_identity(row), "marks": 1, "answer": n,
-                                          "steps": [f"Fixture step {n}"]})}
+            row[field] = {
+                "id": f"{kind}-{n}",
+                "pair_id": f"pair-{n}",
+                "kind": kind,
+                "authority": authority,
+                "year": year,
+                "title": "Synthetic test fixture only",
+                "locator": "Question 2.1",
+                "rights": "Synthetic fixture",
+                "approved_for_ai": True,
+                "object_key": prefix + f"{kind}/{year}/fixture.json",
+                "excerpt": (
+                    f"Fixture question {n}"
+                    if field == "question"
+                    else json.dumps({**row_identity(row), "marks": 1, "answer": n, "steps": [f"Fixture step {n}"]})
+                ),
+            }
         pairs.append(row)
     return {"schema_version": 1, "scope": scope, "pairs": pairs}
 
@@ -49,8 +58,10 @@ class ExamActivityTests(unittest.TestCase):
         raw = json.dumps(data).encode()
         client = Mock()
         s3_fixture(client, prefix + "activity-archive.json", raw, objects)
-        env = {"AMARIS_MATH_CURRICULUM_BUCKET": "private-fixture",
-               "AMARIS_MATH_ACTIVITY_ARCHIVE_HASHES": json.dumps({scope: hashlib.sha256(raw).hexdigest()})}
+        env = {
+            "AMARIS_MATH_CURRICULUM_BUCKET": "private-fixture",
+            "AMARIS_MATH_ACTIVITY_ARCHIVE_HASHES": json.dumps({scope: hashlib.sha256(raw).hexdigest()}),
+        }
         return client, env
 
     def test_exact_memo_and_fresh_questions(self):
@@ -58,12 +69,18 @@ class ExamActivityTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(options(), {"ieb-mathematics": {"12": ["number-patterns"]}})
             first = issue(client, "ieb-mathematics", "12", "number-patterns", uuid.uuid4())
-            second = issue(client, "ieb-mathematics", "12", "number-patterns", uuid.uuid4(),
-                           excluded=[row["provenance"]["pair_id"] for row in first])
-            self.assertFalse({r["provenance"]["pair_id"] for r in first} &
-                             {r["provenance"]["pair_id"] for r in second})
-            activity = SimpleNamespace(track="ieb-mathematics", level="12", topic="number-patterns",
-                                       rubric=first, possible_marks=5)
+            second = issue(
+                client,
+                "ieb-mathematics",
+                "12",
+                "number-patterns",
+                uuid.uuid4(),
+                excluded=[row["provenance"]["pair_id"] for row in first],
+            )
+            self.assertFalse({r["provenance"]["pair_id"] for r in first} & {r["provenance"]["pair_id"] for r in second})
+            activity = SimpleNamespace(
+                track="ieb-mathematics", level="12", topic="number-patterns", rubric=first, possible_marks=5
+            )
             self.assertTrue(verify_issued(client, activity))
             first[0]["answer"] += 1
             with self.assertRaises(CurriculumUnavailable):
@@ -82,8 +99,7 @@ class ExamActivityTests(unittest.TestCase):
                     items = issue(client, track, level, topic, uuid.uuid4())
                     self.assertEqual(len(items), 5)
                     self.assertTrue(all(item["provenance"]["scope"] == scope for item in items))
-                    activity = SimpleNamespace(track=track, level=level, topic=topic,
-                                               rubric=items, possible_marks=5)
+                    activity = SimpleNamespace(track=track, level=level, topic=topic, rubric=items, possible_marks=5)
                     self.assertTrue(verify_issued(client, activity))
 
     def test_wrong_scope_unapproved_memo_and_tampered_bytes_fail_closed(self):

@@ -5,7 +5,7 @@ import math
 import struct
 import uuid
 import wave
-from datetime import datetime, timedelta, timezone as utc
+from datetime import UTC, datetime, timedelta
 from unittest import skipUnless
 from unittest.mock import Mock, patch
 
@@ -20,10 +20,18 @@ from .math_activity_bank import make_items
 from .math_activity_models import MathTutorActivity as Activity
 from .math_activity_review import MathActivityReview
 from .math_correction_quality import (
-    ArtifactRejected, Scene, _whiteboard, _word_tokens, canonical_story, lesson_title, render_available, verify_video,
+    ArtifactRejected,
+    Scene,
+    _whiteboard,
+    _word_tokens,
+    canonical_story,
+    lesson_title,
+    render_available,
+    verify_video,
 )
 from .math_correction_tasks import render_verified_correction
-from .math_tutor_assets import MathTutorAsset as Asset, MathTutorGeneration as Generation
+from .math_tutor_assets import MathTutorAsset as Asset
+from .math_tutor_assets import MathTutorGeneration as Generation
 from .math_tutor_realtime import RealtimeNarrationUnavailable, realtime_narration
 from .models import StudentRecord
 
@@ -41,26 +49,29 @@ def fixture_audio():
 
 class NarrationProofTests(SimpleTestCase):
     def test_title_uses_curriculum_label_and_south_african_date(self):
-        when = datetime(2026, 12, 11, 22, 58, tzinfo=utc.utc)
+        when = datetime(2026, 12, 11, 22, 58, tzinfo=UTC)
         title = lesson_title("number-patterns", when)
         self.assertEqual(title.topic, "Number patterns")
         self.assertEqual(title.scheduled_local, "12 December 2026  •  00:58 SAST")
         self.assertEqual(lesson_title("algebra", when).topic, "Algebra")
 
-
     def test_board_shows_current_step_and_final_only_at_end(self):
-        from tempfile import TemporaryDirectory
         from pathlib import Path
+        from tempfile import TemporaryDirectory
         from unittest.mock import patch
+
         from PIL import ImageDraw
+
         scene = Scene(1, "Synthetic question", 7, 8, ("First distinct step", "Second distinct step"))
         if not render_available():
             self.skipTest("Renderer fonts unavailable")
         original = ImageDraw.ImageDraw.text
         words = []
+
         def capture(draw, xy, text, *args, **kwargs):
             words.append(text)
             return original(draw, xy, text, *args, **kwargs)
+
         with TemporaryDirectory() as tmp, patch.object(ImageDraw.ImageDraw, "text", capture):
             _whiteboard(scene, Path(tmp) / "step.png", step_index=1)
             self.assertIn("Step 1. First distinct step", words)
@@ -79,24 +90,42 @@ class NarrationProofTests(SimpleTestCase):
         self.assertNotEqual(_word_tokens("5 ÷ 2"), _word_tokens("5 × 2"))
 
     def response_audio(self, text=None, item="audio-item"):
-        pcm = b"\x01\x02"*2400
+        pcm = b"\x01\x02" * 2400
         response = {"id": "response-id"}
         events = [
             {"type": "session.updated"},
             {"type": "response.created", "response": response},
-            {"type": "response.output_audio.delta", "response_id": "response-id",
-             "item_id": "audio-item", "output_index": 0, "content_index": 0,
-             "delta": base64.b64encode(pcm).decode()},
+            {
+                "type": "response.output_audio.delta",
+                "response_id": "response-id",
+                "item_id": "audio-item",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": base64.b64encode(pcm).decode(),
+            },
         ]
         if text is not None:
-            events.append({"type": "response.output_audio_transcript.done", "response_id": "response-id",
-                           "item_id": item, "output_index": 0, "content_index": 0, "transcript": text})
+            events.append(
+                {
+                    "type": "response.output_audio_transcript.done",
+                    "response_id": "response-id",
+                    "item_id": item,
+                    "output_index": 0,
+                    "content_index": 0,
+                    "transcript": text,
+                }
+            )
         events.append({"type": "response.done", "response": {**response, "status": "completed"}})
         websocket = Mock()
         websocket.recv.side_effect = [json.dumps(e) for e in events]
-        checker = lambda spoken: _word_tokens(spoken) == _word_tokens("minus four")
+
+        def checker(spoken):
+            return _word_tokens(spoken) == _word_tokens("minus four")
+
         with patch("content.math_tutor_realtime.websocket.create_connection", return_value=websocket):
-            return realtime_narration(key="fixture-only", voice="marin", text="minus four", transcript_validator=checker)
+            return realtime_narration(
+                key="fixture-only", voice="marin", text="minus four", transcript_validator=checker
+            )
 
     def test_provider_transcript_is_bound_to_the_recorded_audio_part(self):
         self.assertTrue(self.response_audio("−4.").startswith(b"RIFF"))
@@ -105,21 +134,33 @@ class NarrationProofTests(SimpleTestCase):
                 self.response_audio(transcript, item)
 
 
-@override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="fixture",
-                   AMARIS_MATH_TUTOR_SPEECH_MODEL="gpt-realtime-2.1-mini",
-                   AMARIS_MATH_TUTOR_S3_BUCKET="fixture-private-only",
-                   AMARIS_MATH_ACTIVITY_ENABLED=True, AMARIS_MATH_VERIFIED_CORRECTION_ENABLED=True)
+@override_settings(
+    AMARIS_MATH_TUTOR_ENABLED=True,
+    AMARIS_MATH_TUTOR_API_KEY="fixture",
+    AMARIS_MATH_TUTOR_SPEECH_MODEL="gpt-realtime-2.1-mini",
+    AMARIS_MATH_TUTOR_S3_BUCKET="fixture-private-only",
+    AMARIS_MATH_ACTIVITY_ENABLED=True,
+    AMARIS_MATH_VERIFIED_CORRECTION_ENABLED=True,
+)
 class CorrectionQualityAPITests(APITestCase):
     def setUp(self):
         self.owner, self.other = [self.make_student() for _ in range(2)]
         for name in ("paid_access", "reserve_usage"):
-            obj = patch("content.math_tutor_views."+name, return_value=True)
+            obj = patch("content.math_tutor_views." + name, return_value=True)
             obj.start()
             self.addCleanup(obj.stop)
         begin = timezone.now() - timedelta(minutes=2)
-        self.photo = Asset.objects.create(student=self.owner, kind=Asset.Kind.SOURCE, status=Asset.Status.READY,
-                                          grade="grade-7", curriculum="caps", topic="number-patterns", key="fixture/photo",
-                                          mime="image/png", byte_count=2000)
+        self.photo = Asset.objects.create(
+            student=self.owner,
+            kind=Asset.Kind.SOURCE,
+            status=Asset.Status.READY,
+            grade="grade-7",
+            curriculum="caps",
+            topic="number-patterns",
+            key="fixture/photo",
+            mime="image/png",
+            byte_count=2000,
+        )
         identity = uuid.uuid4()
         rubric = make_items("caps-mathematics", "7", "number-patterns", identity)
         # Legacy render fixture exercises the rendering pipeline only; the
@@ -132,15 +173,32 @@ class CorrectionQualityAPITests(APITestCase):
             self.addCleanup(checker.stop)
         readings = [r["answer"] for r in rubric]
         readings[1] += 7
-        self.activity = Activity.objects.create(id=identity, student=self.owner, photo=self.photo, submitted_photo=self.photo,
-                                                attempt=uuid.uuid4(), day=begin.date(), slot=1, track="caps-mathematics",
-                                                level="7", topic="number-patterns", writing_at=begin, submitted_at=begin,
-                                                started_at=begin, deadline_at=begin+timedelta(minutes=12),
-                                                marked_at=timezone.now(), status=Activity.Status.FINAL, rubric=rubric,
-                                                readings=readings, earned_marks=4, possible_marks=5)
+        self.activity = Activity.objects.create(
+            id=identity,
+            student=self.owner,
+            photo=self.photo,
+            submitted_photo=self.photo,
+            attempt=uuid.uuid4(),
+            day=begin.date(),
+            slot=1,
+            track="caps-mathematics",
+            level="7",
+            topic="number-patterns",
+            writing_at=begin,
+            submitted_at=begin,
+            started_at=begin,
+            deadline_at=begin + timedelta(minutes=12),
+            marked_at=timezone.now(),
+            status=Activity.Status.FINAL,
+            rubric=rubric,
+            readings=readings,
+            earned_marks=4,
+            possible_marks=5,
+        )
         self.sign_in(self.owner)
-        corr = self.client.post(reverse("student-math-activity-corrections"), {"activity": self.activity.pk},
-                                format="json", secure=True)
+        corr = self.client.post(
+            reverse("student-math-activity-corrections"), {"activity": self.activity.pk}, format="json", secure=True
+        )
         self.assertEqual(corr.status_code, 200)
         self.token = corr.data["solution_token"]
         self.attempt = uuid.uuid4()
@@ -148,8 +206,9 @@ class CorrectionQualityAPITests(APITestCase):
     @staticmethod
     def make_student():
         ident = uuid.uuid4()
-        return StudentRecord.objects.create(supabase_user_id=ident, email=f"{ident}@example.test",
-                                            curriculum="caps", academic_level="Grade 7")
+        return StudentRecord.objects.create(
+            supabase_user_id=ident, email=f"{ident}@example.test", curriculum="caps", academic_level="Grade 7"
+        )
 
     def sign_in(self, student):
         self.client.force_authenticate(SupabaseStudentPrincipal(student, str(student.supabase_user_id), student.email))
@@ -177,10 +236,20 @@ class CorrectionQualityAPITests(APITestCase):
         self.assertEqual(second_tab.data["generation_id"], first.data["generation_id"])
         self.assertEqual(second_tab.data["videos_remaining"], 4)
         queue.assert_called_once()
-        result = self.client.post(reverse("student-math-vault"), {
-            "kind": "lesson", "grade": "grade-7", "topic": "number-patterns", "size": 10,
-            "mime": "video/mp4", "solution_token": self.token, "generation_id": first.data["generation_id"],
-        }, format="json", secure=True)
+        result = self.client.post(
+            reverse("student-math-vault"),
+            {
+                "kind": "lesson",
+                "grade": "grade-7",
+                "topic": "number-patterns",
+                "size": 10,
+                "mime": "video/mp4",
+                "solution_token": self.token,
+                "generation_id": first.data["generation_id"],
+            },
+            format="json",
+            secure=True,
+        )
         self.assertEqual(result.status_code, 400)
         self.assertFalse(Asset.objects.filter(kind=Asset.Kind.LESSON).exists())
 
@@ -242,13 +311,18 @@ class CorrectionQualityAPITests(APITestCase):
 
         def head(**args):
             call = client.put_object.call_args.kwargs
-            return {"ContentLength": len(saved["bytes"]), "ContentType": "video/mp4",
-                    "ChecksumSHA256": call["ChecksumSHA256"], "Metadata": call["Metadata"]}
+            return {
+                "ContentLength": len(saved["bytes"]),
+                "ContentType": "video/mp4",
+                "ChecksumSHA256": call["ChecksumSHA256"],
+                "Metadata": call["Metadata"],
+            }
 
         client.put_object.side_effect = put
         client.head_object.side_effect = head
         response = self.request_generation()
         row = Generation.objects.get(pk=response.data["generation_id"])
+
         def prove_media_checks(movie, expected):
             # Check that playable but visually unrelated media is rejected by
             # the real checker, not just when a mock raises a quality error.
@@ -277,11 +351,15 @@ class CorrectionQualityAPITests(APITestCase):
         storyboard, digest = canonical_story(Activity.objects.get(pk=self.activity.pk))
         self.assertEqual([scene.number for scene in storyboard], [2])
         self.assertEqual(row.context_digest, digest)
-        self.assertIn(str(video.pk), [item["id"] for item in self.client.get(
-            reverse("student-math-vault"), secure=True).data["items"]])
+        self.assertIn(
+            str(video.pk),
+            [item["id"] for item in self.client.get(reverse("student-math-vault"), secure=True).data["items"]],
+        )
         MathActivityReview.objects.create(activity=self.activity, reason="Please review the reported final answer.")
-        self.assertNotIn(str(video.pk), [item["id"] for item in self.client.get(
-            reverse("student-math-vault"), secure=True).data["items"]])
+        self.assertNotIn(
+            str(video.pk),
+            [item["id"] for item in self.client.get(reverse("student-math-vault"), secure=True).data["items"]],
+        )
         private_player = reverse("student-math-vault-watch", args=[video.pk])
         self.assertEqual(self.client.get(private_player, secure=True).status_code, 404)
         client.get_object.assert_not_called()

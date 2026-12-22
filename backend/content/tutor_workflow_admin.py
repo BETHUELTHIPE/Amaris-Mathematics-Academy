@@ -1,6 +1,8 @@
 """Superuser read model for Amaris tutor operations."""
 
+from collections.abc import Callable
 from datetime import timedelta
+from typing import Any
 from urllib.parse import urlencode
 
 from django.contrib.auth import get_user_model
@@ -77,7 +79,7 @@ def _weekly_uploads(now):
 
 def _recent_streams(now):
     tutor_ids = _tutors().values("pk")
-    sources = (
+    sources: tuple[tuple[str, Any, str, str, tuple[str, ...], Callable], ...] = (
         (
             "Availability",
             TutorAvailabilitySlot,
@@ -182,7 +184,7 @@ def _recent_streams(now):
         )
         rows = []
         for record in recent:
-            teacher = record
+            teacher: Any = record
             for part in tutor.split("__"):
                 teacher = getattr(teacher, part)
             state, label = describe(record)
@@ -224,8 +226,10 @@ def render_tutor_workflows(site, request):
         roster = roster.filter(has_video_upload=True)
     else:
         status_filter = ""
-    page = Paginator(roster.only("first_name", "last_name", "username").order_by("first_name", "last_name", "pk"), 24)
-    page = page.get_page(request.GET.get("page", "1"))
+    paginator = Paginator(
+        roster.only("first_name", "last_name", "username").order_by("first_name", "last_name", "pk"), 24
+    )
+    page = paginator.get_page(request.GET.get("page", "1"))
     daily = _weekly_uploads(now)
     query = {"status": status_filter, "page": page.number}
     fragment = request.GET.get("fragment") == "1"

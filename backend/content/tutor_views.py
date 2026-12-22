@@ -116,10 +116,14 @@ class TutorAcademicBookingView(TutorOnlyAPIView):
         serializer = TutorAcademicWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            booking = eligible_bookings(request.user, timezone.now()).select_for_update().filter(reference=reference).first()
+            booking = (
+                eligible_bookings(request.user, timezone.now()).select_for_update().filter(reference=reference).first()
+            )
             if booking is None:
                 return Response({"detail": "Eligible tutor booking not found."}, status=status.HTTP_404_NOT_FOUND)
-            record, _ = TutorAcademicRecord.objects.get_or_create(booking=booking, defaults={"recorded_by": request.user})
+            record, _ = TutorAcademicRecord.objects.get_or_create(
+                booking=booking, defaults={"recorded_by": request.user}
+            )
             for key, value in serializer.validated_data.items():
                 if key == "homework" and record.homework_file:
                     continue

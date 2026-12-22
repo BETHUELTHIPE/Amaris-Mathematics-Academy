@@ -3,9 +3,8 @@ import io
 import json
 import uuid
 from unittest.mock import Mock, patch
-from botocore.response import StreamingBody
-from content.math_tutor_assets import MathTutorAsset
 
+from botocore.response import StreamingBody
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
@@ -16,28 +15,54 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.test import APITestCase
 
 from content.authentication import SupabaseStudentPrincipal
+from content.math_tutor_assets import MathTutorAsset
 from content.math_tutor_views import prepare_document
 from content.models import Course, CourseCategory, Enrollment, Payment, StudentRecord
 
 
 def provider_answer(status="solved"):
     data = {
-        "status": status, "question": "Solve 2x + 3 = 11.", "answer": "x is 4.",
-        "answer_latex": "x=4", "check": "2(4) + 3 = 11.", "clarification": "Is the coefficient two?",
+        "status": status,
+        "question": "Solve 2x + 3 = 11.",
+        "answer": "x is 4.",
+        "answer_latex": "x=4",
+        "check": "2(4) + 3 = 11.",
+        "clarification": "Is the coefficient two?",
         "steps": [
-            {"title": "Subtract 3", "explanation": "Subtract three from both sides.",
-             "source_ids": ["fixture"], "latex": "2x=8", "board": "2x = 8", "narration": "Subtract three from both sides. Two x equals eight."},
-            {"title": "Divide by 2", "explanation": "Divide both sides by two.",
-             "source_ids": ["fixture"], "latex": "x=4", "board": "x = 4", "narration": "Divide by two. X equals four."},
+            {
+                "title": "Subtract 3",
+                "explanation": "Subtract three from both sides.",
+                "source_ids": ["fixture"],
+                "latex": "2x=8",
+                "board": "2x = 8",
+                "narration": "Subtract three from both sides. Two x equals eight.",
+            },
+            {
+                "title": "Divide by 2",
+                "explanation": "Divide both sides by two.",
+                "source_ids": ["fixture"],
+                "latex": "x=4",
+                "board": "x = 4",
+                "narration": "Divide by two. X equals four.",
+            },
         ],
     }
-    return json.dumps({"status": "completed", "output": [
-        {"type": "message", "content": [{"type": "output_text", "text": json.dumps(data)}]},
-    ]}).encode()
+    return json.dumps(
+        {
+            "status": "completed",
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": json.dumps(data)}]},
+            ],
+        }
+    ).encode()
 
 
-@override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="synthetic",
-                   AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture-speech", AMARIS_MATH_TUTOR_S3_BUCKET="fixture-bucket")
+@override_settings(
+    AMARIS_MATH_TUTOR_ENABLED=True,
+    AMARIS_MATH_TUTOR_API_KEY="synthetic",
+    AMARIS_MATH_TUTOR_SPEECH_MODEL="fixture-speech",
+    AMARIS_MATH_TUTOR_S3_BUCKET="fixture-bucket",
+)
 class MathTutorTests(APITestCase):
     def setUp(self):
         category = CourseCategory.objects.create(name="Maths", slug="maths")
@@ -46,11 +71,16 @@ class MathTutorTests(APITestCase):
         self.other = self.make_student("other")
         self.solve = reverse("student-math-tutor")
         self.narrate = reverse("student-math-tutor-narration")
-        curriculum_patch = patch("content.math_tutor_views.required_context", return_value={
-            "scope": "caps/grade-12/mathematics/en", "academic_year": 2026,
-            "topic": {"id": "algebra", "sequence": 1}, "release_sha256": "a" * 64,
-            "references": [{"id": "fixture", "kind": "textbook", "excerpt": "Synthetic reference excerpt."}],
-        })
+        curriculum_patch = patch(
+            "content.math_tutor_views.required_context",
+            return_value={
+                "scope": "caps/grade-12/mathematics/en",
+                "academic_year": 2026,
+                "topic": {"id": "algebra", "sequence": 1},
+                "release_sha256": "a" * 64,
+                "references": [{"id": "fixture", "kind": "textbook", "excerpt": "Synthetic reference excerpt."}],
+            },
+        )
         self.curriculum = curriculum_patch.start()
         self.addCleanup(curriculum_patch.stop)
         s3_patch = patch("content.math_tutor_vault.s3")
@@ -61,14 +91,16 @@ class MathTutorTests(APITestCase):
     @patch("content.math_tutor_views.provider", return_value=provider_answer())
     def test_selected_reference_context_and_metadata_are_private(self, provider, _quota):
         from content.math_required_curriculum import CurriculumUnavailable
+
         self.pay(self.student)
         self.sign_in(self.student)
         body = {"question": "2x+3=11", "grade": "grade-12", "topic": "Algebra"}
         self.assertEqual(self.client.post(self.solve, body, format="json", secure=True).status_code, 400)
         provider.assert_not_called()
         self.curriculum.assert_not_called()
-        response = self.client.post(self.solve, {**body, "reference_subject": "mathematics"},
-                                    format="json", secure=True)
+        response = self.client.post(
+            self.solve, {**body, "reference_subject": "mathematics"}, format="json", secure=True
+        )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["related_references"][0]["id"], "fixture")
         self.assertNotIn("excerpt", response.data["related_references"][0])
@@ -76,8 +108,12 @@ class MathTutorTests(APITestCase):
         self.assertFalse(provider.call_args.args[1]["store"])
         provider.reset_mock()
         self.curriculum.side_effect = CurriculumUnavailable()
-        self.assertEqual(self.client.post(self.solve, {**body, "reference_subject": "mathematics"},
-                                         format="json", secure=True).status_code, 503)
+        self.assertEqual(
+            self.client.post(
+                self.solve, {**body, "reference_subject": "mathematics"}, format="json", secure=True
+            ).status_code,
+            503,
+        )
         provider.assert_not_called()
 
     @patch("content.math_tutor_views.reserve_usage")
@@ -86,8 +122,13 @@ class MathTutorTests(APITestCase):
         self.pay(self.student)
         self.sign_in(self.student)
         self.register(self.student, "ncv", "NCV Level 3")
-        body = {"grade": "ncv-level-3", "topic": "Complex Numbers", "reference_subject": "mathematics",
-                "reference_curriculum": "ncv", "reference_language": "en"}
+        body = {
+            "grade": "ncv-level-3",
+            "topic": "Complex Numbers",
+            "reference_subject": "mathematics",
+            "reference_curriculum": "ncv",
+            "reference_language": "en",
+        }
         response = self.client.post(self.solve, body, format="json", secure=True)
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self.curriculum.call_args.kwargs["grade"], 3)
@@ -105,8 +146,12 @@ class MathTutorTests(APITestCase):
         self.pay(self.student)
         self.sign_in(self.student)
         self.register(self.student, "ieb", "Grade 10")
-        body = {"grade": "grade-10", "topic": "Algebra", "reference_subject": "mathematics",
-                "reference_curriculum": "ieb"}
+        body = {
+            "grade": "grade-10",
+            "topic": "Algebra",
+            "reference_subject": "mathematics",
+            "reference_curriculum": "ieb",
+        }
         response = self.client.post(self.solve, body, format="json", secure=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.curriculum.call_args.kwargs["grade"], 10)
@@ -126,17 +171,31 @@ class MathTutorTests(APITestCase):
     @patch("content.math_tutor_realtime.realtime_narration", return_value=b"RIFF-fixture-WAVE")
     def test_owner_only_realtime_wav_uses_the_validated_solution(self, speak, provider, _quota):
         from content.math_tutor_realtime import RealtimeNarrationUnavailable
+
         self.pay(self.student)
         self.pay(self.other)
         self.sign_in(self.student)
         for student in (self.student, self.other):
             self.register(student, "caps", "Grade 10")
-        solve = self.client.post(self.solve, {"grade": "grade-10", "topic": "Linear equations", "question": "2x+3=11", "reference_subject": "mathematics"},
-                                 format="json", secure=True)
+        solve = self.client.post(
+            self.solve,
+            {
+                "grade": "grade-10",
+                "topic": "Linear equations",
+                "question": "2x+3=11",
+                "reference_subject": "mathematics",
+            },
+            format="json",
+            secure=True,
+        )
         self.assertEqual(solve.status_code, 200)
         token = solve.data["solution_token"]
-        ticket = self.client.post(reverse("student-math-tutor-generation"),
-                                  {"attempt": str(uuid.uuid4()), "solution_token": token}, format="json", secure=True)
+        ticket = self.client.post(
+            reverse("student-math-tutor-generation"),
+            {"attempt": str(uuid.uuid4()), "solution_token": token},
+            format="json",
+            secure=True,
+        )
         self.assertEqual(ticket.status_code, 201)
         data = {"solution_token": token, "generation_id": ticket.data["generation_id"], "step": 2}
         self.sign_in(self.other)
@@ -156,9 +215,14 @@ class MathTutorTests(APITestCase):
         self.assertNotIn(b"fixture-sensitive-error", unavailable.content)
 
     def make_student(self, name):
-        return StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email=f"{name}@example.test",
-                                            first_name=name, last_name="Fixture",
-                                            curriculum="caps", academic_level="Grade 12")
+        return StudentRecord.objects.create(
+            supabase_user_id=uuid.uuid4(),
+            email=f"{name}@example.test",
+            first_name=name,
+            last_name="Fixture",
+            curriculum="caps",
+            academic_level="Grade 12",
+        )
 
     def register(self, student, curriculum, academic_level):
         student.curriculum, student.academic_level = curriculum, academic_level
@@ -169,10 +233,16 @@ class MathTutorTests(APITestCase):
 
     def pay(self, student, verified=True):
         Enrollment.objects.create(student=student, course=self.course, status=Enrollment.Status.ACTIVE)
-        return Payment.objects.create(student=student, course=self.course, reference=f"math-fixture-{student.pk}",
-                                      provider=Payment.Provider.PAYFAST, status=Payment.Status.PAID,
-                                      amount=100, paid_at=timezone.now(),
-                                      gateway_verified_at=timezone.now() if verified else None)
+        return Payment.objects.create(
+            student=student,
+            course=self.course,
+            reference=f"math-fixture-{student.pk}",
+            provider=Payment.Provider.PAYFAST,
+            status=Payment.Status.PAID,
+            amount=100,
+            paid_at=timezone.now(),
+            gateway_verified_at=timezone.now() if verified else None,
+        )
 
     def test_signed_out_unpaid_and_unverified_payment_fail_before_provider(self):
         with patch("content.math_tutor_views.provider") as provider:
@@ -180,7 +250,9 @@ class MathTutorTests(APITestCase):
             self.sign_in(self.student)
             self.assertEqual(self.client.get(self.solve, secure=True).status_code, 403)
             self.pay(self.student, False)
-            self.assertEqual(self.client.post(self.solve, {"question": "2x=8"}, format="multipart", secure=True).status_code, 403)
+            self.assertEqual(
+                self.client.post(self.solve, {"question": "2x=8"}, format="multipart", secure=True).status_code, 403
+            )
             provider.assert_not_called()
 
     def test_feature_disabled_even_for_paid_students(self):
@@ -198,8 +270,15 @@ class MathTutorTests(APITestCase):
         buf = io.BytesIO()
         Image.new("RGB", (20, 20), "white").save(buf, "PNG")
         saved = MathTutorAsset.objects.create(
-            student=self.student, kind="source", status="ready", grade="grade-12", curriculum="caps", topic="Algebra",
-            mime="image/png", byte_count=len(buf.getvalue()), key="private/test-photo",
+            student=self.student,
+            kind="source",
+            status="ready",
+            grade="grade-12",
+            curriculum="caps",
+            topic="Algebra",
+            mime="image/png",
+            byte_count=len(buf.getvalue()),
+            key="private/test-photo",
         )
         store = Mock()
         store.get_object.return_value = {
@@ -207,8 +286,18 @@ class MathTutorTests(APITestCase):
             "ContentLength": len(buf.getvalue()),
         }
         with patch("content.math_tutor_vault.s3", return_value=store):
-            response = self.client.post(self.solve, {"question": "2x+3=11", "asset": str(saved.pk),
-                                       "grade": "grade-12", "topic": "Algebra", "reference_subject": "mathematics"}, format="json", secure=True)
+            response = self.client.post(
+                self.solve,
+                {
+                    "question": "2x+3=11",
+                    "asset": str(saved.pk),
+                    "grade": "grade-12",
+                    "topic": "Algebra",
+                    "reference_subject": "mathematics",
+                },
+                format="json",
+                secure=True,
+            )
         store.get_object.assert_called_once_with(Bucket="fixture-bucket", Key="private/test-photo")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Cache-Control"], "private, no-store")
@@ -219,8 +308,12 @@ class MathTutorTests(APITestCase):
         self.assertTrue(sent["input"][1]["content"][1]["image_url"].startswith("data:image/jpeg;base64,"))
         self.assertNotIn("signed-work.png", str(sent))
         signed = response.data["solution_token"]
-        ticket = self.client.post(reverse("student-math-tutor-generation"),
-                                  {"solution_token": signed, "attempt": str(uuid.uuid4())}, format="json", secure=True)
+        ticket = self.client.post(
+            reverse("student-math-tutor-generation"),
+            {"solution_token": signed, "attempt": str(uuid.uuid4())},
+            format="json",
+            secure=True,
+        )
         self.assertEqual(ticket.status_code, 201)
         payload = {"solution_token": signed, "generation_id": ticket.data["generation_id"], "step": 2}
         self.sign_in(self.other)
@@ -240,7 +333,17 @@ class MathTutorTests(APITestCase):
     def test_unclear_questions_do_not_receive_a_solution_or_video_token(self, provider, quota):
         self.pay(self.student)
         self.sign_in(self.student)
-        result = self.client.post(self.solve, {"question": "blurred example", "grade": "grade-12", "topic": "Algebra", "reference_subject": "mathematics"}, format="json", secure=True)
+        result = self.client.post(
+            self.solve,
+            {
+                "question": "blurred example",
+                "grade": "grade-12",
+                "topic": "Algebra",
+                "reference_subject": "mathematics",
+            },
+            format="json",
+            secure=True,
+        )
         self.assertEqual(result.data, {"status": "clarify", "clarification": "Is the coefficient two?"})
 
     def test_large_pdf_is_sent_to_provider_only_as_selected_pages(self):
@@ -268,6 +371,11 @@ class MathTutorTests(APITestCase):
         self.sign_in(self.student)
         with patch("content.math_tutor_views.caches") as caches:
             caches.__getitem__.return_value.add.side_effect = ConnectionError()
-            result = self.client.post(self.solve, {"question":"2x=8", "grade":"grade-12", "topic":"Algebra", "reference_subject":"mathematics"}, format="json", secure=True)
+            result = self.client.post(
+                self.solve,
+                {"question": "2x=8", "grade": "grade-12", "topic": "Algebra", "reference_subject": "mathematics"},
+                format="json",
+                secure=True,
+            )
         self.assertEqual(result.status_code, 503)
         provider.assert_not_called()

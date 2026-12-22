@@ -219,12 +219,13 @@ class StudentJourneyApiTests(APITestCase):
         checks = (
             ("get", "student-lesson", [self.course.slug, self.lesson.slug], {}),
             ("get", "student-resume", [self.course.slug], {}),
-            ("patch", "student-progress", [], {
-                "course_slug": self.course.slug, "lesson_slug": self.lesson.slug, "position_seconds": 4
-            }),
-            ("post", "student-checkout", [], {
-                "course_slug": self.course.slug, "idempotency_key": "out-of-scope"
-            }),
+            (
+                "patch",
+                "student-progress",
+                [],
+                {"course_slug": self.course.slug, "lesson_slug": self.lesson.slug, "position_seconds": 4},
+            ),
+            ("post", "student-checkout", [], {"course_slug": self.course.slug, "idempotency_key": "out-of-scope"}),
         )
         for curriculum, level in (("CAPS", "Grade 11"), ("IEB", "Grade 10"), ("CAPS", "Grades 9–11")):
             self.course.curriculum, self.course.academic_level = curriculum, level

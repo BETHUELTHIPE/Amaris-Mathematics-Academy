@@ -74,9 +74,7 @@ course_files = CourseFileStorage()
 def enabled_providers():
     return {
         "s3": bool(settings.ACADEMY_MEDIA_BUCKET),
-        "vimeo": bool(
-            settings.ACADEMY_VIMEO_TOKEN and settings.ACADEMY_VIMEO_EMBED_DOMAINS
-        ),
+        "vimeo": bool(settings.ACADEMY_VIMEO_TOKEN and settings.ACADEMY_VIMEO_EMBED_DOMAINS),
     }
 
 
@@ -201,9 +199,7 @@ def verify_video_upload(ticket, *, user_id, asset_id, provider, scope="admin"):
     try:
         claims = signing.loads(ticket, salt="academy-video-upload", max_age=6 * 3600)
     except signing.BadSignature:
-        raise ValidationError(
-            "This upload authorization expired. Upload the file again."
-        ) from None
+        raise ValidationError("This upload authorization expired. Upload the file again.") from None
     if (
         claims["admin"] != str(user_id)
         or claims.get("scope", "admin") != scope
@@ -211,28 +207,20 @@ def verify_video_upload(ticket, *, user_id, asset_id, provider, scope="admin"):
         or claims["provider"] != provider
         or not enabled_providers().get(provider)
     ):
-        raise ValidationError(
-            "This upload does not belong to the selected asset and destination."
-        )
+        raise ValidationError("This upload does not belong to the selected asset and destination.")
     reference = claims["ref"]
     try:
         if provider == "s3":
-            obj = s3_client().head_object(
-                Bucket=settings.ACADEMY_MEDIA_BUCKET, Key=reference
-            )
+            obj = s3_client().head_object(Bucket=settings.ACADEMY_MEDIA_BUCKET, Key=reference)
             expected_type = S3_FORMATS[PurePath(reference).suffix]
             if (
                 obj["ContentLength"] != claims["size"]
                 or obj.get("ContentType") != expected_type
                 or obj.get("ServerSideEncryption") != "AES256"
             ):
-                raise ValidationError(
-                    "The file in S3 does not match the authorized upload."
-                )
+                raise ValidationError("The file in S3 does not match the authorized upload.")
         else:
-            video = _vimeo(
-                f"/videos/{reference}?fields=uri,upload.status,privacy,parent_folder.uri"
-            )
+            video = _vimeo(f"/videos/{reference}?fields=uri,upload.status,privacy,parent_folder.uri")
             privacy = video.get("privacy") or {}
             if (
                 video.get("uri") != f"/videos/{reference}"
@@ -242,9 +230,7 @@ def verify_video_upload(ticket, *, user_id, asset_id, provider, scope="admin"):
                 or privacy.get("download") is not False
                 or (video.get("parent_folder") or {}).get("uri") != FOLDER
             ):
-                raise ValidationError(
-                    "Vimeo has not confirmed the completed upload and embed restrictions."
-                )
+                raise ValidationError("Vimeo has not confirmed the completed upload and embed restrictions.")
     except (BotoCoreError, ClientError, URLError, TimeoutError, ValueError):
         raise ValidationError(
             "The provider could not verify the file. Wait for the upload to finish and try saving again."
@@ -253,18 +239,14 @@ def verify_video_upload(ticket, *, user_id, asset_id, provider, scope="admin"):
 
 
 def lesson_playback_url(video):
-    if video.provider == video.Provider.VIMEO and re.fullmatch(
-        r"[1-9][0-9]{0,18}", video.vimeo_video_id
-    ):
+    if video.provider == video.Provider.VIMEO and re.fullmatch(r"[1-9][0-9]{0,18}", video.vimeo_video_id):
         return f"https://player.vimeo.com/video/{video.vimeo_video_id}"
     if video.provider != video.Provider.S3:
         return ""
     try:
         if video.aws_media_key and settings.ACADEMY_MEDIA_BUCKET:
             return storages["academy_media"].url(video.aws_media_key)
-        if video.source_file and getattr(
-            video.source_file.storage, "querystring_auth", False
-        ):
+        if video.source_file and getattr(video.source_file.storage, "querystring_auth", False):
             return video.source_file.url
     except (BotoCoreError, ClientError):
         return ""

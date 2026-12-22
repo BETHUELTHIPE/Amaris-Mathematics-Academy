@@ -24,7 +24,6 @@ class TutorTextbookArchiveTests(TestCase):
         for grade in range(7, 13):
             TutorTeachingScope.objects.create(tutor=tutor, curriculum="caps", level=f"Grade {grade}")
 
-
     def setUp(self):
         self.client = APIClient()
         self.token_id = str(uuid4())

@@ -31,7 +31,10 @@ class GuardianAuthorizationTests(APITestCase):
 
     def _learner(self, name):
         return StudentRecord.objects.create(
-            supabase_user_id=uuid4(), email=f"{name}@example.test", first_name="QA", last_name=name,
+            supabase_user_id=uuid4(),
+            email=f"{name}@example.test",
+            first_name="QA",
+            last_name=name,
         )
 
     def _login(self, actor):
@@ -46,8 +49,13 @@ class GuardianAuthorizationTests(APITestCase):
 
     def _review(self, nomination, *, attested=True, basis=Authorization.Basis.MINOR):
         call_command(
-            "review_math_guardian", nomination, reviewer_id=self.reviewer.pk, days=90,
-            evidence_ref=uuid4(), basis=basis, verified_authority_and_mailbox=attested,
+            "review_math_guardian",
+            nomination,
+            reviewer_id=self.reviewer.pk,
+            days=90,
+            evidence_ref=uuid4(),
+            basis=basis,
+            verified_authority_and_mailbox=attested,
             stdout=StringIO(),
         )
 
