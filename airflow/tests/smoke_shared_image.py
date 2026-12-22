@@ -56,7 +56,8 @@ def main():
     flags = [
         item
         for k in env
-        if k.startswith(("SHARED_AIRFLOW_", "DJANGO_", "DATABASE_", "SUPABASE_DATABASE_")) or k in {"PORT", "WEB_CONCURRENCY", "SERVICE_ROLE"}
+        if k.startswith(("SHARED_AIRFLOW_", "DJANGO_", "DATABASE_", "SUPABASE_DATABASE_"))
+        or k in {"PORT", "WEB_CONCURRENCY", "SERVICE_ROLE"}
         for item in ("-e", k)
     ]
     try:
