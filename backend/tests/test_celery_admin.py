@@ -60,13 +60,15 @@ class AutomatedTasksAdminTests(TestCase):
         name = "worker_only.classroom_job"
         inspector = MagicMock()
         inspector.registered.return_value = {"private-host": [name, name, {"bad": True}]}
-        inspector.active.return_value = {"private-host": [
-            {"name": name, "id": "private-job-id", "args": "private-student-email", "kwargs": "auth-key"}
-        ]}
+        inspector.active.return_value = {
+            "private-host": [
+                {"name": name, "id": "private-job-id", "args": "private-student-email", "kwargs": "auth-key"}
+            ]
+        }
         inspector.reserved.return_value = {"private-host": []}
-        inspector.scheduled.return_value = {"private-host": [
-            {"eta": "private-time", "request": {"name": name, "kwargs": "unpublished-report"}}
-        ]}
+        inspector.scheduled.return_value = {
+            "private-host": [{"eta": "private-time", "request": {"name": name, "kwargs": "unpublished-report"}}]
+        }
         with (
             patch.object(celery_admin.app, "connection_for_read") as connect,
             patch.object(celery_admin.app.control, "inspect", return_value=inspector),
@@ -114,12 +116,20 @@ class AutomatedTasksAdminTests(TestCase):
     def test_schedule_only_tasks_remain_listed_without_arguments(self):
         self.client.force_login(self.admin)
         config = {
-            "future-review": {"task": "review.future_task", "schedule": crontab(hour=7, minute=0),
-                              "args": ["private-note"], "options": {"queue": "reviews"}},
+            "future-review": {
+                "task": "review.future_task",
+                "schedule": crontab(hour=7, minute=0),
+                "args": ["private-note"],
+                "options": {"queue": "reviews"},
+            },
         }
-        fixture = SimpleNamespace(conf=SimpleNamespace(
-            beat_schedule=config, task_routes={}, task_default_queue="default",
-        ))
+        fixture = SimpleNamespace(
+            conf=SimpleNamespace(
+                beat_schedule=config,
+                task_routes={},
+                task_default_queue="default",
+            )
+        )
         with (
             patch.object(celery_admin, "app", fixture),
             patch.object(celery_admin, "_registered_here", return_value=()),
@@ -133,6 +143,7 @@ class AutomatedTasksAdminTests(TestCase):
     def test_real_isolated_worker_registers_in_admin(self):
         self.client.force_login(self.admin)
         with Celery("admin-task-fixture", broker="memory://", set_as_current=False) as worker_app:
+
             @worker_app.task(name="fixture.catalog_probe", shared=False)
             def local_task():
                 return "fixture-action-not-run"
