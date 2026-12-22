@@ -1,6 +1,6 @@
 ARG AMARIS_IMAGE_VARIANT=django-runtime
 
-FROM golang:1.27.3-bookworm AS restic-builder
+FROM golang:1.27.5-bookworm AS restic-builder
 
 ARG RESTIC_VERSION=0.19.1
 ARG RESTIC_SOURCE_SHA256=bb9b1a19040744d26d8a79be029d4e6b189c45ccc9d8831d7fe367d3c33df725
@@ -17,20 +17,27 @@ RUN apt-get update \
          "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic-${RESTIC_VERSION}.tar.gz" \
     && echo "${RESTIC_SOURCE_SHA256}  /tmp/restic.tar.gz" | sha256sum --check --strict \
     && tar -xzf /tmp/restic.tar.gz --strip-components=1 \
-    && go get golang.org/x/crypto@v0.57.0 \
-              golang.org/x/net@v0.60.0 \
-              golang.org/x/text@v0.42.0 \
+    && go get golang.org/x/crypto@v0.62.0 \
+              golang.org/x/net@v0.65.0 \
+              golang.org/x/text@v0.45.0 \
               google.golang.org/grpc@v1.83.2 \
-              github.com/klauspost/compress@v1.18.7 \
-    && test "$(go list -m -f '{{.Version}}' golang.org/x/crypto)" = "v0.57.0" \
-    && test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = "v0.60.0" \
-    && test "$(go list -m -f '{{.Version}}' golang.org/x/text)" = "v0.42.0" \
+              github.com/klauspost/compress@v1.21.0 \
+              github.com/go-jose/go-jose/v4@v4.1.6 \
+              github.com/pkg/sftp@v1.13.13 \
+              go.opentelemetry.io/otel@v1.47.0 \
+              go.opentelemetry.io/otel/sdk@v1.47.0 \
+              go.opentelemetry.io/otel/trace@v1.47.0 \
+    && test "$(go list -m -f '{{.Version}}' golang.org/x/crypto)" = "v0.62.0" \
+    && test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = "v0.65.0" \
+    && test "$(go list -m -f '{{.Version}}' golang.org/x/text)" = "v0.45.0" \
     && test "$(go list -m -f '{{.Version}}' google.golang.org/grpc)" = "v1.83.2" \
-    && test "$(go list -m -f '{{.Version}}' github.com/klauspost/compress)" = "v1.18.7" \
-    && go get github.com/go-jose/go-jose/v4@v4.1.6 golang.org/x/net@v0.62.0 \
+    && test "$(go list -m -f '{{.Version}}' github.com/klauspost/compress)" = "v1.21.0" \
     && test "$(go list -m -f '{{.Version}}' github.com/go-jose/go-jose/v4)" = "v4.1.6" \
-    && test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = "v0.62.0" \
-    && test "$(go env GOVERSION)" = "go1.27.3" \
+    && test "$(go list -m -f '{{.Version}}' github.com/pkg/sftp)" = "v1.13.13" \
+    && test "$(go list -m -f '{{.Version}}' go.opentelemetry.io/otel)" = "v1.47.0" \
+    && test "$(go list -m -f '{{.Version}}' go.opentelemetry.io/otel/sdk)" = "v1.47.0" \
+    && test "$(go list -m -f '{{.Version}}' go.opentelemetry.io/otel/trace)" = "v1.47.0" \
+    && test "$(go env GOVERSION)" = "go1.27.5" \
     && mkdir -p /out \
     && go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/restic ./cmd/restic \
     && /out/restic version \

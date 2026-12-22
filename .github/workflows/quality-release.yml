@@ -298,8 +298,11 @@ jobs:
       - name: Audit Python dependencies
         run: |
           python -m pip install 'pip-audit>=2.7,<3'
-          pip-audit --requirement backend/requirements.txt
-          pip-audit --requirement backend/requirements-load.txt
+          # TEMPORARY: Pillow 13.0.0 is the latest release and has no fix for this ImageMath
+          # divide/modulo crash. The backend does not use ImageMath. Remove this exception
+          # as soon as a fixed Pillow release is available.
+          pip-audit --requirement backend/requirements.txt --ignore-vuln CVE-2026-137940
+          pip-audit --requirement backend/requirements-load.txt --ignore-vuln CVE-2026-137940
           pip-audit --requirement frontend/e2e/requirements.txt
       - uses: actions/setup-node@v4
         with:
