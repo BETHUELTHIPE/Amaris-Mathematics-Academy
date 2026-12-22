@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from .services.announcement_storage import announcement_files
 from .services.course_media import course_files
+from .student_curriculum import CURRICULUM_CHOICES, valid_scope
 
 
 class TimeStampedModel(models.Model):
@@ -517,14 +518,49 @@ class StudentRecord(TimeStampedModel):
     last_name = models.CharField(max_length=80)
     mobile = models.CharField(max_length=30, blank=True)
     institution = models.CharField(max_length=160, blank=True)
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
     academic_level = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["last_name", "first_name"]
 
+    def clean(self):
+        super().clean()
+        if self.curriculum and not valid_scope(self.curriculum, self.academic_level):
+            raise ValidationError({"academic_level": "Select a level for this curriculum."})
+
     def __str__(self) -> str:
         return f"{self.first_name} {self.last_name} ({self.email})"
+
+
+class TutorTeachingScope(TimeStampedModel):
+    """A Library grant assigned by an administrator, not tutor-supplied profile data."""
+
+    tutor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="approved_teaching_scopes"
+    )
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES)
+    level = models.CharField(max_length=100)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("tutor", "curriculum", "level")
+        constraints = [
+            models.UniqueConstraint(fields=("tutor", "curriculum", "level"), name="unique_tutor_teaching_scope"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not valid_scope(self.curriculum, self.level):
+            raise ValidationError({"level": "Select a valid grade or level for this curriculum."})
+        if self.active and self.tutor_id and not (
+            self.tutor.is_active and self.tutor.groups.filter(name="Tutors").exists()
+        ):
+            raise ValidationError({"tutor": "Choose an active member of the Tutors group."})
+
+    def __str__(self):
+        return f"{self.tutor} • {self.get_curriculum_display()} • {self.level}"
 
 
 # Tutor-selected sessions may run for whole hours up to one day.
@@ -966,9 +1002,8 @@ class WebVitalBucket(models.Model):
 
 
 # Django discovers the recruitment models through this application module.
-from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .library_models import LibraryResource  # noqa: E402,F401
-
+from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
 
 from .math_tutor_assets import MathTutorAsset, MathTutorGeneration  # noqa: E402

@@ -28,7 +28,7 @@ from .math_student_scope import require_matching_scope, require_scope
 from .models import LiveClassBooking, VideoRequest
 from .math_required_curriculum import CurriculumUnavailable, required_context
 from .math_tutor_quota import quota_status, require_generation, start_generation
-from .student_views import StudentAPIView, _paid_enrollments
+from .student_views import StudentAPIView, verified_enrollments
 
 MAX_UPLOAD = 12 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
@@ -69,7 +69,7 @@ class NarrationInput(serializers.Serializer):
 def paid_workspace_sources(student_id):
     """Apply the same verified-payment policy to admission and live roster."""
     return (
-        _paid_enrollments(student_id),
+        verified_enrollments(student_id),
         LiveClassBooking.objects.filter(
             student_id=student_id,
             status__in=(LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED),

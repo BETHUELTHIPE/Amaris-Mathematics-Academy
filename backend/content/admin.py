@@ -40,6 +40,7 @@ from .models import (
     StudentRecord,
     Testimonial,
     TutorAvailabilitySlot,
+    TutorTeachingScope,
     VideoAsset,
     VideoRequest,
     VideoRequestDocument,
@@ -514,8 +515,8 @@ class PaymentInline(admin.TabularInline):
 
 @admin.register(StudentRecord)
 class StudentRecordAdmin(TimeStampedAdmin):
-    list_display = ("email", "first_name", "last_name", "academic_level", "institution", "is_active")
-    list_filter = ("is_active", "academic_level", "institution")
+    list_display = ("email", "first_name", "last_name", "curriculum", "academic_level", "institution", "is_active")
+    list_filter = ("is_active", "curriculum", "academic_level", "institution")
     list_editable = ("is_active",)
     search_fields = ("email", "first_name", "last_name", "mobile", "institution", "supabase_user_id")
     readonly_fields = ("supabase_user_id", "email", "created_at", "updated_at")
@@ -1110,8 +1111,6 @@ class WebVitalBucketAdmin(admin.ModelAdmin):
         }
         return TemplateResponse(request, "admin/content/webvitalbucket/report.html", context)
 from . import library_admin  # noqa: E402,F401
-
-
 from .tutor_academic_models import TutorAcademicRecord  # noqa: E402
 
 
@@ -1166,6 +1165,30 @@ class TutorZoomPresenceAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(TutorTeachingScope)
+class TutorTeachingScopeAdmin(admin.ModelAdmin):
+    list_display = ("tutor", "curriculum", "level", "active", "updated_at")
+    list_filter = ("curriculum", "active")
+    list_select_related = ("tutor",)
+    autocomplete_fields = ("tutor",)
+    search_fields = ("tutor__email", "tutor__username", "level")
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False  # Deactivate to retain when the assignment was last updated.
 
 
 from . import math_activity_review_admin  # noqa: E402,F401

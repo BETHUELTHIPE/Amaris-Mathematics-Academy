@@ -85,6 +85,7 @@ class MathTutorTests(APITestCase):
     def test_ncv_levels_two_to_four_use_their_own_curriculum_and_subject(self, provider, _quota):
         self.pay(self.student)
         self.sign_in(self.student)
+        self.register(self.student, "ncv", "NCV Level 3")
         body = {"grade": "ncv-level-3", "topic": "Complex Numbers", "reference_subject": "mathematics",
                 "reference_curriculum": "ncv", "reference_language": "en"}
         response = self.client.post(self.solve, body, format="json", secure=True)
@@ -95,7 +96,7 @@ class MathTutorTests(APITestCase):
         provider.assert_called_once()
         provider.reset_mock()
         mismatch = {**body, "reference_curriculum": "caps"}
-        self.assertEqual(self.client.post(self.solve, mismatch, format="json", secure=True).status_code, 400)
+        self.assertEqual(self.client.post(self.solve, mismatch, format="json", secure=True).status_code, 403)
         provider.assert_not_called()
 
     @patch("content.math_tutor_views.reserve_usage")
@@ -103,6 +104,7 @@ class MathTutorTests(APITestCase):
     def test_grade_and_topic_are_sufficient_and_step_citations_required(self, provider, quota):
         self.pay(self.student)
         self.sign_in(self.student)
+        self.register(self.student, "ieb", "Grade 10")
         body = {"grade": "grade-10", "topic": "Algebra", "reference_subject": "mathematics",
                 "reference_curriculum": "ieb"}
         response = self.client.post(self.solve, body, format="json", secure=True)
@@ -127,6 +129,8 @@ class MathTutorTests(APITestCase):
         self.pay(self.student)
         self.pay(self.other)
         self.sign_in(self.student)
+        for student in (self.student, self.other):
+            self.register(student, "caps", "Grade 10")
         solve = self.client.post(self.solve, {"grade": "grade-10", "topic": "Linear equations", "question": "2x+3=11", "reference_subject": "mathematics"},
                                  format="json", secure=True)
         self.assertEqual(solve.status_code, 200)
@@ -153,7 +157,12 @@ class MathTutorTests(APITestCase):
 
     def make_student(self, name):
         return StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email=f"{name}@example.test",
-                                            first_name=name, last_name="Fixture")
+                                            first_name=name, last_name="Fixture",
+                                            curriculum="caps", academic_level="Grade 12")
+
+    def register(self, student, curriculum, academic_level):
+        student.curriculum, student.academic_level = curriculum, academic_level
+        student.save(update_fields=("curriculum", "academic_level"))
 
     def sign_in(self, student):
         self.client.force_authenticate(SupabaseStudentPrincipal(student, str(student.supabase_user_id), student.email))
@@ -189,7 +198,7 @@ class MathTutorTests(APITestCase):
         buf = io.BytesIO()
         Image.new("RGB", (20, 20), "white").save(buf, "PNG")
         saved = MathTutorAsset.objects.create(
-            student=self.student, kind="source", status="ready", grade="grade-12", topic="Algebra",
+            student=self.student, kind="source", status="ready", grade="grade-12", curriculum="caps", topic="Algebra",
             mime="image/png", byte_count=len(buf.getvalue()), key="private/test-photo",
         )
         store = Mock()

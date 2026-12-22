@@ -8,6 +8,7 @@ attempts PayFast payments. The screenshots are intentionally fictitious.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -39,6 +40,7 @@ def run() -> None:
                 context = browser.new_context(
                     viewport=viewport,
                     locale="en-ZA",
+                    has_touch=name == "narrow-mobile",
                     timezone_id="Africa/Johannesburg",
                     reduced_motion="reduce",
                 )
@@ -49,6 +51,14 @@ def run() -> None:
                     check(response is not None and response.status == 200, "Dashboard did not return HTTP 200")
                     page.get_by_role("heading", name="My learning workflows").wait_for(state="visible")
                     check(page.get_by_role("heading", name="Welcome, Responsive.").is_visible(), "Synthetic verified student was not authenticated")
+                    banner = page.locator('section[aria-labelledby="student-dashboard-title"]')
+                    contact = banner.get_by_role("region", name="Your contact details")
+                    check(contact.count() == 1, "Contact details must be in the welcome header")
+                    check(contact.locator("dt").all_text_contents() == ["Full name", "Email address", "Cell phone number"], "Expected all three contact labels")
+                    check(contact.locator("dd").all_text_contents() == ["Responsive Student", "responsive.student@example.test", "+12025550142"], "Expected the signed-in student's exact contact details")
+                    contact_box = contact.bounding_box()
+                    check(contact_box is not None and contact_box["y"] + contact_box["height"] <= viewport["height"], "All contact details must be visible without scrolling")
+                    check(page.get_by_role("region", name="Your contact details").count() == 1, "Contact details must not be duplicated")
                     check(page.locator("#my-workflows article").count() == 4, "Expected four synthetic student-owned workflows")
                     nav = page.get_by_role("navigation", name="Dashboard navigation")
                     link = nav.get_by_role("link", name="My workflows")
@@ -77,8 +87,8 @@ def run() -> None:
 
                     page.add_script_tag(path=str(AXE))
                     report = page.evaluate("""async () => {
-                      const element = document.querySelector('#my-workflows');
-                      return axe.run(element, {
+                      const sections = {include: ['#my-workflows', 'section[aria-labelledby="student-dashboard-title"]']};
+                      return axe.run(sections, {
                         runOnly: {type: 'tag', values: ['wcag2a','wcag2aa','wcag21aa','wcag22aa']},
                         resultTypes: ['violations'],
                       });
@@ -92,7 +102,20 @@ def run() -> None:
                     refresh.click()
                     page.get_by_role("heading", name="My learning workflows").wait_for(state="visible")
                     check(page.locator("#my-workflows article").count() == 4, "Refreshing lost workflow cards")
-                    print("PASS " + name + " authenticated synthetic visual, workflow states, accessibility, refresh", flush=True)
+                    booking = page.get_by_role("link", name="Book an online class", exact=True)
+                    check(booking.count() == 1, "Expected one dashboard booking action")
+                    box = booking.bounding_box()
+                    check(box is not None and box["height"] >= 44 and box["y"] + box["height"] <= viewport["height"], "Booking action must be immediately visible with a usable tap target")
+                    check(booking.get_attribute("href") == "/book-online-live-class", "Booking action must use the canonical booking route")
+                    if name == "narrow-mobile":
+                        booking.tap()
+                    else:
+                        booking.focus()
+                        booking.press("Enter")
+                    page.wait_for_url(re.compile(r"/book-online-live-class/?$"))
+                    page.get_by_role("heading", name="Choose your programme, topic and tutor time.").wait_for(state="visible")
+                    page.get_by_role("combobox", name="Programme", exact=True).wait_for(state="visible")
+                    print("PASS " + name + " student contact header and authenticated booking navigation, workflow states, accessibility, refresh", flush=True)
                 except Exception:
                     page.screenshot(path=str(OUT / (name + "-failure.png")), full_page=True)
                     raise

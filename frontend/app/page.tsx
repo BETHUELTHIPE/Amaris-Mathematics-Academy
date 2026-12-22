@@ -1,4 +1,5 @@
 /* eslint-disable @next/next/no-html-link-for-pages -- public homepage CTAs intentionally use full-page anchors to avoid Link hydration and prefetch work */
+import Image from "next/image";
 import { Suspense } from "react";
 import { preload } from "react-dom";
 import { ArrowRight, BookOpenCheck, Check, CirclePlay, GraduationCap, ShieldCheck } from "lucide-react";
@@ -6,6 +7,7 @@ import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { AmarisAssistantLauncher } from "@/components/site/amaris-assistant-launcher";
 import { formatRand } from "@/lib/courses";
+import { academyBrand } from "@/lib/brand";
 import { getManagedCourses } from "@/lib/cms";
 
 function FeaturedCoursesPlaceholder() {
@@ -38,7 +40,15 @@ function InitialHeaderShell() {
     <div className="sticky top-0 z-50 bg-[#07152d] text-white" aria-hidden="true">
       <div className="h-9 border-b border-white/10 bg-[#041026]" />
       <div className="mx-auto flex h-20 max-w-7xl items-center gap-3 px-5 lg:px-8">
-        <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-[#ffcc66] font-black text-[#07152d] sm:size-14">A</span>
+        <Image
+          src={academyBrand.logoPath}
+          alt=""
+          width={56}
+          height={56}
+          loading="eager"
+          unoptimized
+          className="size-12 shrink-0 rounded-xl bg-white object-contain p-1 sm:size-14"
+        />
         <span className="font-semibold tracking-tight">Amaris <span className="hidden text-white/60 sm:inline">Mathematics Academy</span></span>
       </div>
     </div>

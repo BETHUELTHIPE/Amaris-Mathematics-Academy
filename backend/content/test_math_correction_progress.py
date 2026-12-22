@@ -19,8 +19,8 @@ from .models import StudentRecord
                    AMARIS_MATH_ACTIVITY_ENABLED=True, AMARIS_MATH_VERIFIED_CORRECTION_ENABLED=True)
 class CorrectionProgressTests(APITestCase):
     def setUp(self):
-        self.owner = StudentRecord.objects.create(supabase_user_id=uuid4(), email="owner@example.test")
-        self.other = StudentRecord.objects.create(supabase_user_id=uuid4(), email="other@example.test")
+        self.owner = StudentRecord.objects.create(supabase_user_id=uuid4(), email="owner@example.test", curriculum="caps", academic_level="Grade 7")
+        self.other = StudentRecord.objects.create(supabase_user_id=uuid4(), email="other@example.test", curriculum="caps", academic_level="Grade 7")
         self.authenticate(self.owner)
         now = timezone.now()
         self.activity = MathTutorActivity.objects.create(
@@ -43,7 +43,7 @@ class CorrectionProgressTests(APITestCase):
     def lesson(self, generation, owner):
         return MathTutorAsset.objects.create(
             student=owner, generation=generation, kind=MathTutorAsset.Kind.LESSON,
-            status=MathTutorAsset.Status.READY, grade="grade-7", topic=self.activity.topic,
+            status=MathTutorAsset.Status.READY, grade="grade-7", curriculum="caps", topic=self.activity.topic,
             key=f"qa/opaque/{uuid4()}", byte_count=100, mime="video/mp4",
         )
 

@@ -6,6 +6,12 @@ export type AnnouncementMedia = {
   download_url: string;
 };
 
+// Media is served through the website gateway; never expose an internal CMS
+// hostname or follow the URL contained in CMS data.
+export function announcementMediaPath(id: number): string | null {
+  return Number.isSafeInteger(id) && id > 0 ? `/api/v1/marketing-media/${id}/` : null;
+}
+
 export function safeCmsMediaUrl(value: string, cmsApiUrl?: string): string | null {
   if (!cmsApiUrl || !value || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
   try {
@@ -59,7 +65,7 @@ export function prepareAnnouncements(value: unknown, now = Date.now()): Announce
       media: Array.isArray(item.media) ? item.media.filter((asset: unknown): asset is AnnouncementMedia => {
         if (!asset || typeof asset !== "object") return false;
         const candidate = asset as Record<string, unknown>;
-        return Number.isSafeInteger(candidate.id) && typeof candidate.title === "string" &&
+        return typeof candidate.id === "number" && announcementMediaPath(candidate.id) !== null && typeof candidate.title === "string" &&
           typeof candidate.download_url === "string" &&
           ["image", "video", "pdf"].includes(String(candidate.kind)) &&
           Number.isSafeInteger(candidate.order);

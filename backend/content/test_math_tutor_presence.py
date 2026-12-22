@@ -47,6 +47,7 @@ class MathTutorPresenceTests(APITestCase):
         ident = uuid4()
         return StudentRecord.objects.create(
             supabase_user_id=ident, email=f"{ident}@example.test", first_name="Private", last_name="Name",
+            curriculum="caps", academic_level="Grade 7",
         )
 
     def pay(self, student):

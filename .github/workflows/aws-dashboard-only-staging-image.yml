@@ -1,0 +1,121 @@
+name: Verify and publish dashboard-only ECS staging image
+on:
+  push:
+    branches: [qa/aws-staging-dashboard-release-20261210]
+permissions: {contents: read}
+concurrency:
+  group: amaris-dashboard-only-package
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Typecheck and focused frontend regressions
+        working-directory: frontend
+        run: |
+          npm ci --no-fund --no-audit
+          npm run typecheck
+          node --test tests/google-registration.test.mjs tests/student-responsive-contract.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.15'
+      - name: Verify signed-in routes and contact privacy in the ECS frontend
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f amaris-dash-browser >/dev/null 2>&1 || true' EXIT
+          docker build -f deploy/aws/frontend.Dockerfile -t amaris-dash:browser frontend
+          python -m pip install 'playwright==1.60.0'
+          python -m playwright install --with-deps chromium
+          docker run -d --network host --name amaris-dash-browser \
+            -e HOST=127.0.0.1 -e SITE_URL=http://127.0.0.1:3000 \
+            -e SUPABASE_URL=http://127.0.0.1:8899 -e SUPABASE_PUBLISHABLE_KEY=synthetic-dashboard-key \
+            -e CMS_API_URL=http://127.0.0.1:8000/api/v1 amaris-dash:browser
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+          DASHBOARD_ARTIFACTS=dashboard-lab python -u frontend/e2e/student_dashboard_speed.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dashboard-staging-privacy-lab
+          path: dashboard-lab
+          retention-days: 7
+  image:
+    needs: browser
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_ACCOUNT: '110156539003'
+      REPO: amaris-staging-frontend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exact native ECS image and check health
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker build -f deploy/aws/frontend.Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t amaris-dash:arm64 frontend
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-dash:arm64)" = arm64
+          trap 'docker rm -f amaris-dash-arm >/dev/null 2>&1 || true' EXIT
+          docker run -d --name amaris-dash-arm -p 127.0.0.1:3000:3000 -e SITE_URL=https://16.171.164.5 amaris-dash:arm64
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-dash:arm64
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Publish an immutable candidate tag without changing ECS
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$AWS_ACCOUNT"
+          aws ecr describe-repositories --registry-id "$AWS_ACCOUNT" --repository-names "$REPO" >/dev/null
+          registry="$AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+          tag="student-dashboard-$GITHUB_SHA"
+          config="$(docker image inspect --format '{{.Id}}' amaris-dash:arm64)"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          lookup() { aws ecr batch-get-image --registry-id "$AWS_ACCOUNT" --repository-name "$REPO" --image-ids "imageTag=$tag"; }
+          result="$(lookup)"
+          if jq -e '.images|length==0' <<<"$result" >/dev/null; then
+            jq -e '.failures[0].failureCode=="ImageNotFound"' <<<"$result" >/dev/null
+            aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+            docker tag amaris-dash:arm64 "$registry/$REPO:$tag"
+            docker push "$registry/$REPO:$tag"
+            result="$(lookup)"
+          fi
+          jq -e --arg config "$config" '(.images[0].imageManifest|fromjson|.config.digest)==$config' <<<"$result" >/dev/null
+          digest="$(jq -er '.images[0].imageId.imageDigest|select(test("^sha256:[0-9a-f]{64}$"))' <<<"$result")"
+          echo "Staging image digest $digest for $GITHUB_SHA. No ECS update was run."

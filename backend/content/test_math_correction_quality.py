@@ -118,7 +118,7 @@ class CorrectionQualityAPITests(APITestCase):
             self.addCleanup(obj.stop)
         begin = timezone.now() - timedelta(minutes=2)
         self.photo = Asset.objects.create(student=self.owner, kind=Asset.Kind.SOURCE, status=Asset.Status.READY,
-                                          grade="grade-7", topic="number-patterns", key="fixture/photo",
+                                          grade="grade-7", curriculum="caps", topic="number-patterns", key="fixture/photo",
                                           mime="image/png", byte_count=2000)
         identity = uuid.uuid4()
         rubric = make_items("caps-mathematics", "7", "number-patterns", identity)
@@ -148,7 +148,8 @@ class CorrectionQualityAPITests(APITestCase):
     @staticmethod
     def make_student():
         ident = uuid.uuid4()
-        return StudentRecord.objects.create(supabase_user_id=ident, email=f"{ident}@example.test")
+        return StudentRecord.objects.create(supabase_user_id=ident, email=f"{ident}@example.test",
+                                            curriculum="caps", academic_level="Grade 7")
 
     def sign_in(self, student):
         self.client.force_authenticate(SupabaseStudentPrincipal(student, str(student.supabase_user_id), student.email))

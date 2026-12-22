@@ -10,7 +10,8 @@ from drf_spectacular.utils import extend_schema
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
-from .library_views import PrivateLibraryView, LibraryStorageUnavailable
+from .library_views import LibraryStorageUnavailable, PrivateLibraryView
+from .student_curriculum import student_scope
 import boto3
 from botocore.config import Config
 
@@ -25,6 +26,17 @@ BY_ID = {row["id"]: row for row in BOOKS}
 MIME = {"pdf": "application/pdf", "epub": "application/epub+zip"}
 
 
+def textbook_matches(row, student):
+    curriculum, level = student_scope(student)
+    if not curriculum or row["curriculum"] != curriculum:
+        return False
+    if curriculum not in ("caps", "ieb"):
+        # The archived NC(V) aliases only point to CAPS originals. Their
+        # level equivalence has not been reviewed for scoped student access.
+        return False
+    return level == f"Grade {row['level']}" and row["source_grade"] == row["level"]
+
+
 def metadata(row):
     return {k: v for k, v in row.items() if k not in ("key", "sha256")}
 
@@ -32,7 +44,7 @@ def metadata(row):
 @extend_schema(exclude=True)
 class StudentTextbookListView(PrivateLibraryView):
     def get(self, request):
-        return Response({"books": [metadata(row) for row in BOOKS],
+        return Response({"books": [metadata(row) for row in BOOKS if textbook_matches(row, request.user.student)],
                          "license_note": "Original unmodified editions. Retain original attribution and licence notices. IEB and NC(V) materials are supplementary, not complete official textbooks."})
 
 
@@ -40,7 +52,7 @@ class StudentTextbookListView(PrivateLibraryView):
 class StudentTextbookFileView(PrivateLibraryView):
     def get(self, request, book_id):
         row = BY_ID.get(book_id)
-        if not row:
+        if not row or not textbook_matches(row, request.user.student):
             raise NotFound("Textbook not found.")
         mode = request.query_params.get("mode", "download")
         if mode not in ("read", "download") or (mode == "read" and row["format"] != "pdf"):

@@ -22,7 +22,8 @@ from content.models import StudentRecord
 def student():
     ident = uuid.uuid4()
     return StudentRecord.objects.create(supabase_user_id=ident, email=f"{ident}@example.test",
-                                        first_name="Quota", last_name="Fixture")
+                                        first_name="Quota", last_name="Fixture",
+                                        curriculum="caps", academic_level="Grade 12")
 
 
 @override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_TUTOR_API_KEY="fixture",
@@ -41,7 +42,7 @@ class MathQuotaTests(APITestCase):
         self.client.force_authenticate(SupabaseStudentPrincipal(owner, str(owner.supabase_user_id), owner.email))
         signer = (token_owner or owner).pk
         if signer not in self.signed_tokens:
-            self.signed_tokens[signer] = signing.dumps({"student": signer, "grade": "grade-12",
+            self.signed_tokens[signer] = signing.dumps({"student": signer, "grade": "grade-12", "curriculum": "caps",
                                                        "topic": "Algebra", "narration": ["One step"]}, salt=SALT)
         token = self.signed_tokens[signer]
         return self.client.post(self.path, {"attempt": str(attempt or uuid.uuid4()), "solution_token": token},

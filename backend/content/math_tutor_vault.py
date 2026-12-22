@@ -136,8 +136,8 @@ class MathVaultView(MathTutorBase):
             raise ValidationError("Unsupported file type or size.")
         grade, topic, source, generation = fields["grade"], " ".join(fields["topic"].split()), None, None
         scope = require_scope(self.student)
-        require_matching_scope(self.student, scope.curriculum, grade)
         if fields["kind"] == Asset.Kind.LESSON:
+            # A lesson's grade comes from its signed solution, whose scope is checked when it is read.
             from .math_tutor_views import read_solution_token
             signed = fields.get("solution_token", "")
             token = read_solution_token(self.student, signed)
@@ -152,6 +152,8 @@ class MathVaultView(MathTutorBase):
             grade, topic = token["grade"], token["topic"]
             if token.get("source"):
                 source = owner_asset(self.student, token["source"], kind=Asset.Kind.SOURCE, status=Asset.Status.READY)
+        else:
+            require_matching_scope(self.student, scope.curriculum, grade)
         reserve_usage(self.student, "upload")
         asset_id = uuid.uuid4()
         key = build_key(self.student, grade, topic, asset_id)

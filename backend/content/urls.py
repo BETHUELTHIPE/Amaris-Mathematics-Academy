@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .student_textbook_views import StudentTextbookListView, StudentTextbookFileView
+from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .library_views import (
     LibraryDownloadView,
     LibraryListView,
@@ -19,6 +19,7 @@ from .payfast_views import PayFastITNView
 from .paystack_views import paystack_webhook
 from .math_tutor_presence import MathTutorPresenceView
 from .rum import collect_web_vitals
+from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
 from .student_views import (
     AcceptancePaymentCompleteView,
     AcceptanceSeedView,
@@ -28,6 +29,7 @@ from .student_views import (
     ResumeView,
     StudentCourseInvoiceDownloadView,
     StudentCoursesView,
+    StudentCurriculumView,
     StudentLessonView,
     StudentNotificationsView,
     StudentOrdersView,
@@ -38,10 +40,14 @@ from .tutor_application_views import (
     TutorApplicationView,
 )
 from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStartView, TutorVideoUploadView
-from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
-from .zoom_attendance_views import ZoomAttendanceWebhook
-from .tutor_personnel_views import TutorPersonnelListView, TutorContractAcceptView, TutorPersonnelDownloadView
-from .tutor_views import TutorAcademicBookingView, TutorDashboardView, TutorEarningsView, TutorSlotCreateView, TutorSlotUpdateView
+from .tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
+from .tutor_views import (
+    TutorAcademicBookingView,
+    TutorDashboardView,
+    TutorEarningsView,
+    TutorSlotCreateView,
+    TutorSlotUpdateView,
+)
 from .video_request_views import (
     VideoRequestCheckoutView,
     VideoRequestInvoiceDownloadView,
@@ -65,6 +71,7 @@ from .views import (
     TestimonialViewSet,
     public_marketing_media,
 )
+from .zoom_attendance_views import ZoomAttendanceWebhook
 
 router = DefaultRouter()
 router.register("navigation", NavigationViewSet, basename="navigation")
@@ -159,6 +166,7 @@ urlpatterns = [
     path("student/math-tutor/generation/", MathTutorGenerationView.as_view(), name="student-math-tutor-generation"),
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
+    path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),
     path(

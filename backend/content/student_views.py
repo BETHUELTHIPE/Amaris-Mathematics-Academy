@@ -10,7 +10,7 @@ from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -41,6 +41,7 @@ from .services.course_entitlement import verified_course_purchase
 from .services.course_media import lesson_playback_url
 from .services.invoices import InvoiceArchiveError, archive_invoice_pdf, invoice_storage_path
 from .services.payments import PaymentSecurityError, _payfast_mode, create_checkout, process_payfast_notification
+from .student_curriculum import CURRICULUM_CHOICES, matching_courses, pin_scope, student_scope, valid_scope
 
 
 class CheckoutRequestSerializer(serializers.Serializer):
@@ -95,12 +96,50 @@ class StudentAPIView(APIView):
         return response
 
 
-def _paid_enrollments(student):
+class StudentCurriculumSerializer(serializers.Serializer):
+    curriculum = serializers.ChoiceField(choices=CURRICULUM_CHOICES)
+    academic_level = serializers.CharField(max_length=100)
+
+    def validate(self, attrs):
+        if not valid_scope(attrs["curriculum"], attrs["academic_level"]):
+            raise serializers.ValidationError({"academic_level": "Select a level for this curriculum."})
+        return attrs
+
+
+class CurriculumAlreadyAssigned(APIException):
+    status_code = 409
+    default_detail = "Your curriculum or level is already saved. Contact Amaris to change it."
+
+
+class StudentCurriculumView(StudentAPIView):
+    @extend_schema(responses=StudentCurriculumSerializer)
+    def get(self, request):
+        curriculum, level = student_scope(self.student)
+        return Response({"curriculum": curriculum, "academic_level": level})
+
+    @extend_schema(request=StudentCurriculumSerializer, responses=StudentCurriculumSerializer)
+    def post(self, request):
+        serializer = StudentCurriculumSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        wanted = values["curriculum"], values["academic_level"]
+        if pin_scope(self.student, *wanted) != wanted:
+            raise CurriculumAlreadyAssigned()
+        return Response(values)
+
+
+def verified_enrollments(student):
+    """Every verified paid enrolment, whatever its curriculum. Accepts a student, id or OuterRef."""
     return Enrollment.objects.filter(
         verified_course_purchase(),
         student=student,
         status__in=(Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED),
     )
+
+
+def _paid_enrollments(student):
+    """Verified enrolments whose course matches the student's registered curriculum and level."""
+    return matching_courses(verified_enrollments(student), student, prefix="course__")
 
 
 class StudentCoursesView(StudentAPIView):
@@ -403,8 +442,8 @@ class AcceptanceSeedView(StudentAPIView):
                 "title": "Synthetic Acceptance Mathematics",
                 "short_description": "Synthetic release-acceptance course.",
                 "description": "No real student, payment, or academic data is used.",
-                "curriculum": "Synthetic",
-                "academic_level": "Acceptance",
+                "curriculum": "CAPS",
+                "academic_level": "Grade 12",
                 "price": "1.00",
                 "status": Course.Status.PUBLISHED,
                 "featured": False,
@@ -519,7 +558,7 @@ class CheckoutView(StudentAPIView):
         serializer.is_valid(raise_exception=True)
         values = serializer.validated_data
         course = get_object_or_404(
-            Course,
+            matching_courses(Course.objects.all(), self.student),
             slug=values["course_slug"],
             status=Course.Status.PUBLISHED,
             is_published=True,

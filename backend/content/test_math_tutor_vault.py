@@ -22,7 +22,8 @@ class VaultTests(APITestCase):
     def setUp(self):
         self.students = [
             StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email=f"student{i}@example.test",
-                                         first_name="Private", last_name="Student", mobile="+12025550142")
+                                         first_name="Private", last_name="Student", mobile="+12025550142",
+                                         curriculum="caps", academic_level="Grade 12")
             for i in range(2)
         ]
         for name, fake in (
@@ -71,9 +72,9 @@ class VaultTests(APITestCase):
 
     def test_lesson_uses_grade_topic_and_source_from_own_signed_solution(self):
         source = MathTutorAsset.objects.create(student=self.students[0], kind="source", status="ready",
-                                              grade="grade-11", topic="Functions", mime="application/pdf",
+                                              grade="grade-12", curriculum="caps", topic="Functions", mime="application/pdf",
                                               byte_count=8, key="private-source")
-        token = signing.dumps({"student":self.students[0].pk,"grade":"grade-11","topic":"Functions",
+        token = signing.dumps({"student":self.students[0].pk,"grade":"grade-12","curriculum":"caps","topic":"Functions",
                                "source":str(source.pk), "narration":["fixture"]}, salt=SALT)
         generation, _, _ = start_generation(self.students[0], uuid.uuid4(), token)
         payload = {"kind":"lesson","grade":"other","topic":"wrong","mime":"video/webm","size":8,
@@ -85,7 +86,7 @@ class VaultTests(APITestCase):
         self.login(self.students[0])
         r = self.client.post(reverse("student-math-vault"), payload, format="json", secure=True)
         self.assertEqual(r.status_code, 201)
-        self.assertEqual((r.data["grade"],r.data["topic"],r.data["source_id"]), ("grade-11","Functions",str(source.pk)))
+        self.assertEqual((r.data["grade"],r.data["topic"],r.data["source_id"]), ("grade-12","Functions",str(source.pk)))
         retry = self.client.post(reverse("student-math-vault"), payload, format="json", secure=True)
         self.assertEqual(retry.status_code, 200)
         self.assertEqual(retry.data["id"], r.data["id"])
@@ -93,7 +94,7 @@ class VaultTests(APITestCase):
 
     def test_watch_has_no_share_url_only_owner_and_streams_exact_range(self):
         record = MathTutorAsset.objects.create(student=self.students[0], kind="lesson", status="ready",
-                                              grade="grade-11", topic="Functions", mime="video/webm",
+                                              grade="grade-12", curriculum="caps", topic="Functions", mime="video/webm",
                                               byte_count=9, key="private-lesson")
         path = reverse("student-math-vault-watch",args=[record.pk])
         self.login(self.students[1])

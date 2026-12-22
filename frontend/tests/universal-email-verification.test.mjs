@@ -69,6 +69,7 @@ test("all current website entry points require authoritative confirmed email", (
   const backend = read("../../backend/content/authentication.py");
   const tutorApi = read("../lib/tutor-api.ts");
   const applicantApi = read("../lib/tutor-applications.ts");
+  const sessionAuth = read("../lib/auth.ts");
   const authState = read("../app/api/auth-state/route.ts");
   assert.match(student, /hasVerifiedAccountEmail\(supabase\.auth\)/);
   assert.match(tutor, /hasVerifiedAccountEmail\(supabase\.auth\)/);
@@ -77,7 +78,10 @@ test("all current website entry points require authoritative confirmed email", (
   assert.match(google, /signOut\(\{ scope: "local" \}\)/);
   assert.match(link, /hasVerifiedAccountEmail\(supabase\.auth\)/);
   assert.match(backend, /email_confirmed_at/);
-  assert.match(tutorApi, /user\.email_confirmed_at/);
+  assert.match(tutorApi, /await getVerifiedStudentAccessToken\(\)/);
+  assert.match(sessionAuth, /supabase\.auth\.getUser\(/);
+  assert.match(sessionAuth, /user\.email_confirmed_at/);
+  assert.match(sessionAuth, /verified\?\.student\.emailVerified/);
   assert.match(applicantApi, /email_confirmed_at/);
   assert.match(authState, /authenticated: Boolean\(student\?\.emailVerified\)/);
 });

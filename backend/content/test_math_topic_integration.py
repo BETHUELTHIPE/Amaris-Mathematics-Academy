@@ -33,6 +33,7 @@ class TopicIntegrationTests(APITransactionTestCase):
         self.owner = self.make_student("topic-owner")
         self.other = self.make_student("topic-other")
         for student in (self.owner, self.other):
+            self.register(student, "caps", "Grade 10")
             now = timezone.now()
             VideoRequest.objects.create(
                 student=student,
@@ -60,6 +61,7 @@ class TopicIntegrationTests(APITransactionTestCase):
         }
 
     make_student = StudentFixture.make_student
+    register = StudentFixture.register
     sign_in = StudentFixture.sign_in
 
     @patch("content.math_topic_views.reserve_usage")
@@ -159,6 +161,7 @@ class TopicIntegrationTests(APITransactionTestCase):
             self.assertEqual(self.client.post(self.path, self.fields, format="json", secure=True).status_code, 503)
         sources.assert_not_called()
         unpaid = self.make_student("topic-unpaid")
+        self.register(unpaid, "caps", "Grade 10")
         self.sign_in(unpaid)
         self.assertEqual(self.client.post(self.path, self.fields, format="json", secure=True).status_code, 403)
         sources.assert_not_called()

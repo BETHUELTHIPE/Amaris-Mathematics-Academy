@@ -6,23 +6,27 @@ from unittest.mock import patch
 from django.urls import reverse
 from rest_framework.test import APIClient, APISimpleTestCase
 
-from .student_textbook_views import BOOKS, BY_ID, MIME
+from .student_textbook_views import BOOKS, MIME
 
 
 class StudentTextbookTests(APISimpleTestCase):
     def setUp(self):
-        self.client.force_authenticate(user=SimpleNamespace(pk=1, is_authenticated=True))
-        self.pdf = next(row for row in BOOKS if row["format"] == "pdf")
-        self.epub = next(row for row in BOOKS if row["format"] == "epub")
+        self.authenticate("caps", "Grade 10")
+        self.pdf = next(row for row in BOOKS if row["curriculum"] == "caps" and row["level"] == 10 and row["format"] == "pdf")
+        self.epub = next(row for row in BOOKS if row["curriculum"] == "caps" and row["level"] == 10 and row["format"] == "epub")
+
+    def authenticate(self, curriculum, level):
+        student = SimpleNamespace(curriculum=curriculum, academic_level=level)
+        self.client.force_authenticate(user=SimpleNamespace(pk=1, is_authenticated=True, student=student))
 
     def path(self, row):
         return reverse("student-textbook-file", kwargs={"book_id": row["id"]})
 
-    def test_catalogue_has_all_learner_entries_and_no_storage_keys(self):
+    def test_catalogue_has_exact_grade_and_curriculum_no_storage_keys(self):
         result = self.client.get(reverse("student-textbooks"), secure=True)
         self.assertEqual(result.status_code, 200)
-        self.assertEqual(len(result.data["books"]), 80)
-        self.assertEqual(len(BY_ID), 80)
+        self.assertTrue(result.data["books"])
+        self.assertEqual({(row["curriculum"], row["level"]) for row in result.data["books"]}, {("caps", 10)})
         self.assertNotIn("key", result.data["books"][0])
         self.assertNotIn("sha256", result.data["books"][0])
         self.assertEqual(result["Cache-Control"], "private, no-store")
@@ -31,9 +35,22 @@ class StudentTextbookTests(APISimpleTestCase):
     def test_anonymous_and_unknown_book_cannot_access_storage(self, storage):
         result = APIClient().get(self.path(self.pdf), secure=True)
         self.assertIn(result.status_code, (401,403))
-        self.client.force_authenticate(user=SimpleNamespace(pk=1,is_authenticated=True))
+        self.authenticate("caps", "Grade 10")
         result = self.client.get(reverse("student-textbook-file",kwargs={"book_id":"unknown"}),secure=True)
         self.assertEqual(result.status_code,404)
+        storage.assert_not_called()
+
+    @patch("content.student_textbook_views.s3")
+    def test_unmatched_grade_curriculum_and_unreviewed_alias_never_sign(self, storage):
+        path = self.path(self.pdf)
+        for curriculum, level in (("caps", "Grade 12"), ("ieb", "Grade 10"), ("", ""), ("ncv", "NCV Level 3")):
+            self.authenticate(curriculum, level)
+            self.assertEqual(self.client.get(path, secure=True).status_code, 404)
+        self.assertEqual(self.client.get(reverse("student-textbooks"), secure=True).data["books"], [])
+        self.authenticate("ieb", "Grade 10")
+        rows = self.client.get(reverse("student-textbooks"), secure=True).data["books"]
+        self.assertTrue(rows)
+        self.assertTrue(all(row["supplementary"] and row["level"] == 10 and row["curriculum"] == "ieb" for row in rows))
         storage.assert_not_called()
 
     @patch("content.student_textbook_views.s3")

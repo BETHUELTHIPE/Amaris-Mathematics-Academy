@@ -34,7 +34,8 @@ class LessonWatchTests(APITestCase):
     @staticmethod
     def owner():
         identity = uuid4()
-        return StudentRecord.objects.create(supabase_user_id=identity, email=f"{identity}@example.test")
+        return StudentRecord.objects.create(supabase_user_id=identity, email=f"{identity}@example.test",
+                                            curriculum="caps", academic_level="Grade 7")
 
     def use(self, student, auth=None):
         self.client.force_authenticate(SupabaseStudentPrincipal(student, str(student.supabase_user_id), student.email), token=auth)
@@ -47,7 +48,7 @@ class LessonWatchTests(APITestCase):
         generation = MathTutorGeneration.objects.create(student=student, attempt=uuid4(), activity=row,
             day=self.now.date(), slot=1, solution_hash="a"*64, expires_at=self.now+timedelta(hours=1))
         return MathTutorAsset.objects.create(student=student, generation=generation, kind="lesson",
-            status="ready", grade="grade-7", topic="Test correction", key=f"private/{uuid4()}", mime="video/webm", byte_count=42)
+            status="ready", grade="grade-7", curriculum="caps", topic="Test correction", key=f"private/{uuid4()}", mime="video/webm", byte_count=42)
 
     def ping(self, elapsed, start, end, ended=False, duration=12000):
         with patch("content.math_lesson_watch.timezone.now", return_value=self.now+timedelta(seconds=elapsed)):

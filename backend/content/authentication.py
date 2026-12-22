@@ -17,6 +17,7 @@ from rest_framework.authentication import BaseAuthentication, get_authorization_
 from rest_framework.exceptions import APIException, AuthenticationFailed
 
 from .models import StudentRecord
+from .student_curriculum import pin_scope
 
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_OIDC_JWKS = "https://token.actions.githubusercontent.com/.well-known/jwks"
@@ -120,6 +121,10 @@ class SupabaseStudentAuthentication(BaseAuthentication):
         if not student.is_active:
             raise AuthenticationFailed("This student profile is inactive.")
 
+        metadata = user_payload.get("user_metadata")
+        if isinstance(metadata, dict):
+            pin_scope(student, metadata.get("curriculum"), metadata.get("academic_level"))
+
         principal = SupabaseStudentPrincipal(
             student=student,
             supabase_user_id=user_id,
@@ -194,6 +199,7 @@ class SupabaseStudentAuthentication(BaseAuthentication):
         )
         if not student.is_active:
             raise AuthenticationFailed("The synthetic student profile is inactive.")
+        pin_scope(student, "caps", "Grade 12")
         principal = SupabaseStudentPrincipal(
             student=student,
             supabase_user_id=str(student_id),

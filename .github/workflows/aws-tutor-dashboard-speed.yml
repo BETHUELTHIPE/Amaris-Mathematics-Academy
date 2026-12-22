@@ -1,0 +1,159 @@
+name: Test and package tutor dashboard speed for AWS staging
+on:
+  push:
+    branches: [qa/aws-tutor-dashboard-speed-20261210]
+permissions: {contents: read}
+concurrency:
+  group: amaris-tutor-dashboard-staging-package
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/amaris_tutor_speed_e2e
+      DJANGO_DEBUG: 'true'
+      SUPABASE_DATABASE_REQUIRED: 'false'
+      AMARIS_OTEL_ENABLED: 'false'
+      DJANGO_CACHE_URL: redis://127.0.0.1:6379/0
+      DJANGO_PUBLIC_CACHE_URL: redis://127.0.0.1:6379/1
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+      SUPABASE_URL: http://127.0.0.1:8899
+      SUPABASE_PUBLISHABLE_KEY: synthetic-dashboard-key
+      CMS_API_URL: http://127.0.0.1:8000/api/v1
+      TUTOR_DJANGO_PORT: '8001'
+      HOST: 127.0.0.1
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: amaris_tutor_speed_e2e
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d amaris_tutor_speed_e2e" --health-interval 4s --health-timeout 4s --health-retries 15
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "valkey-cli ping" --health-interval 4s --health-timeout 4s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 09545cfb213a126adaf660cee8c8add37b458483
+          path: shipped-frontend
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 89ae4dd9a0d934b04da37b6afcc26572daedb41e
+          path: shipped-backend
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13.15'}
+      - name: Verify frontend types and affected route contracts
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          node --test tests/tutor-portal-contract.test.mjs tests/dashboard-streaming-performance.test.mjs tests/private-dashboard-pagination.test.mjs
+      - name: Run packaged tutor frontend workflows against the exact staging backend source
+        run: |
+          set -euo pipefail
+          export TUTOR_BACKEND_ROOT="$PWD/shipped-backend/backend"
+          python -m pip install --quiet -r "$TUTOR_BACKEND_ROOT/requirements-dev.txt" 'playwright==1.60.0'
+          python "$TUTOR_BACKEND_ROOT/manage.py" migrate --noinput
+          python "$TUTOR_BACKEND_ROOT/manage.py" collectstatic --noinput --verbosity 0
+          python "$TUTOR_BACKEND_ROOT/manage.py" test content.test_tutor_dashboard content.test_tutor_finance content.test_library content.test_tutor_personnel content.test_tutor_media content.test_course_media --noinput
+          python -m playwright install --with-deps chromium
+          docker build -f shipped-frontend/deploy/aws/frontend.Dockerfile -t tutor-dash-baseline:qa shipped-frontend/frontend
+          docker build -f deploy/aws/frontend.Dockerfile -t tutor-dash-candidate:qa frontend
+          python "$TUTOR_BACKEND_ROOT/manage.py" runserver 127.0.0.1:8001 --noreload > "$RUNNER_TEMP/tutor-django.log" 2>&1 &
+          backend=$!
+          trap 'kill "$backend" 2>/dev/null || true; docker rm -f tutor-baseline tutor-candidate >/dev/null 2>&1 || true' EXIT
+          for app in baseline candidate; do
+            port=3000
+            if [[ "$app" == baseline ]]; then port=3001; fi
+            docker run -d --network host --name "tutor-$app" -e "SITE_URL=http://127.0.0.1:$port" -e "PORT=$port" \
+              -e HOST -e CMS_API_URL -e SUPABASE_URL -e SUPABASE_PUBLISHABLE_KEY "tutor-dash-$app:qa"
+            curl -fsS --retry 15 --retry-all-errors --retry-delay 2 "http://127.0.0.1:$port/health/ready"
+          done
+          python -u frontend/e2e/tutor_workflow_speed.py
+  image:
+    needs: browser
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    environment:
+      name: staging
+      deployment: false
+    permissions: {contents: read, id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_PAGER: ''
+      AWS_ROLE: ${{ vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_ACCOUNT: '110156539003'
+      REPO: amaris-staging-frontend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exact native ECS image and check health
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker build -f deploy/aws/frontend.Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=https://16.171.164.5 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t amaris-tutor-dash:arm64 frontend
+          test "$(docker image inspect --format '{{.Architecture}}' amaris-tutor-dash:arm64)" = arm64
+          trap 'docker rm -f amaris-tutor-dash-arm >/dev/null 2>&1 || true' EXIT
+          docker run -d --name amaris-tutor-dash-arm -p 127.0.0.1:3000:3000 -e SITE_URL=https://16.171.164.5 amaris-tutor-dash:arm64
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health/ready
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: amaris-tutor-dash:arm64
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Publish an immutable candidate tag without changing ECS
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$AWS_ACCOUNT"
+          aws ecr describe-repositories --registry-id "$AWS_ACCOUNT" --repository-names "$REPO" >/dev/null
+          registry="$AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+          tag="tutor-dashboard-$GITHUB_SHA"
+          config="$(docker image inspect --format '{{.Id}}' amaris-tutor-dash:arm64)"
+          trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
+          lookup() { aws ecr batch-get-image --registry-id "$AWS_ACCOUNT" --repository-name "$REPO" --image-ids "imageTag=$tag"; }
+          result="$(lookup)"
+          if jq -e '.images|length==0' <<<"$result" >/dev/null; then
+            jq -e '.failures[0].failureCode=="ImageNotFound"' <<<"$result" >/dev/null
+            aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+            docker tag amaris-tutor-dash:arm64 "$registry/$REPO:$tag"
+            docker push "$registry/$REPO:$tag"
+            result="$(lookup)"
+          fi
+          jq -e --arg config "$config" '(.images[0].imageManifest|fromjson|.config.digest)==$config' <<<"$result" >/dev/null
+          digest="$(jq -er '.images[0].imageId.imageDigest|select(test("^sha256:[0-9a-f]{64}$"))' <<<"$result")"
+          echo "Staging image digest $digest for $GITHUB_SHA. No ECS update was run."

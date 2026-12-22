@@ -1,5 +1,6 @@
 "use server";
 
+import { studentCurriculum } from "@/lib/student-curriculum";
 import { parseLocation } from "@/lib/location-server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -33,12 +34,17 @@ const registrationSchema = z
       .regex(/^\+?[0-9 ()-]{7,24}$/, "Enter a valid mobile number."),
     province: z.string().trim().min(2).max(160),
     institution: z.string().trim().min(2).max(120),
-    academicLevel: z.string().trim().min(2).max(80),
+    curriculum: z.string(),
+    academicLevel: z.string(),
     password: passwordSchema,
     confirmPassword: z.string(),
     termsAccepted: z.literal(true, {
       message: "Accept the Terms and Privacy Policy to register.",
     }),
+  })
+  .refine((values) => studentCurriculum(values.curriculum, values.academicLevel) !== null, {
+    path: ["academicLevel"],
+    message: "Choose a curriculum and a grade or level that belongs to it.",
   })
   .refine((values) => values.password === values.confirmPassword, {
     path: ["confirmPassword"],
@@ -61,6 +67,7 @@ export async function registerAction(formData: FormData) {
     mobile: formData.get("mobile"),
     province: location.value.province,
     institution: formData.get("institution"),
+    curriculum: formData.get("curriculum"),
     academicLevel: formData.get("academicLevel"),
     password: formData.get("password"),
     confirmPassword: formData.get("confirmPassword"),
@@ -91,6 +98,7 @@ export async function registerAction(formData: FormData) {
           mobile: values.mobile,
           ...location.value,
           institution: values.institution,
+          curriculum: values.curriculum,
           academic_level: values.academicLevel,
           terms_accepted_at: new Date().toISOString(),
         },

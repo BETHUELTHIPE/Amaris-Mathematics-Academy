@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone as utc
 from threading import Barrier
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.db import connection, connections
@@ -77,7 +77,13 @@ class ActivityTests(APITestCase):
     @staticmethod
     def make_student():
         ident = uuid.uuid4()
-        return StudentRecord.objects.create(supabase_user_id=ident, email=f"{ident}@example.test")
+        return StudentRecord.objects.create(supabase_user_id=ident, email=f"{ident}@example.test",
+                                            curriculum="caps", academic_level="Grade 7")
+
+    @staticmethod
+    def register(student, curriculum, academic_level):
+        student.curriculum, student.academic_level = curriculum, academic_level
+        student.save(update_fields=("curriculum", "academic_level"))
 
     def authenticate(self, student):
         self.client.force_authenticate(SupabaseStudentPrincipal(student, str(student.supabase_user_id), student.email))
@@ -152,7 +158,7 @@ class ActivityTests(APITestCase):
         )
         lesson = Asset.objects.create(
             student=self.owner, generation=generation, source=photo, kind=Asset.Kind.LESSON,
-            status=Asset.Status.PENDING, grade="grade-7", topic="number-patterns",
+            status=Asset.Status.PENDING, grade="grade-7", curriculum="caps", topic="number-patterns",
             key="isolated-video", byte_count=100, mime="video/mp4",
         )
         path = reverse("student-math-activities")
@@ -184,7 +190,8 @@ class ActivityTests(APITestCase):
         self.assertIsNone(row.submitted_at)
 
     def test_paid_verified_and_valid_level(self):
-        self.assertEqual(self.start(track="caps-mathematical-literacy", level="7").status_code, 400)
+        self.assertEqual(self.start(topic="not-a-topic").status_code, 400)
+        self.assertEqual(self.start(track="ncv-mathematics", level="4", topic="complex-number-products").status_code, 403)
         with patch("content.math_tutor_views.paid_access", return_value=False):
             self.assertEqual(self.start().status_code, 403)
         with self.settings(AMARIS_MATH_ACTIVITY_ENABLED=False):
@@ -195,9 +202,12 @@ class ActivityTests(APITestCase):
     def test_grade_specific_options_start_and_preserve_a_signed_grade(self):
         endpoints = reverse("student-math-activities")
         listed = self.client.get(endpoints, secure=True)
-        self.assertIn("straight-line-gradient", listed.data["options"]["caps-mathematics"]["9"])
-        self.assertNotIn("straight-line-gradient", listed.data["options"]["caps-mathematics"]["7"])
+        self.assertEqual(listed.data["options"], {"caps-mathematics": {"7": ["number-patterns"]}})
         self.assertEqual(self.start(topic="straight-line-gradient").status_code, 400)
+        self.assertEqual(self.start(level="9", topic="straight-line-gradient").status_code, 403)
+        self.register(self.owner, "caps", "Grade 9")
+        listed = self.client.get(endpoints, secure=True)
+        self.assertEqual(listed.data["options"], {"caps-mathematics": {"9": ["straight-line-gradient"]}})
         self.assertEqual(self.start(level="9", topic="straight-line-gradient").status_code, 201)
         row = MathTutorActivity.objects.get()
         jpeg = io.BytesIO()
@@ -234,11 +244,10 @@ class ActivityTests(APITestCase):
     def test_ncv_level_four_activity_persists_and_hides_the_answer_key(self):
         endpoint = reverse("student-math-activities")
         topic = "complex-number-products"
+        self.register(self.owner, "ncv", "NCV Level 4")
         options = self.client.get(endpoint, secure=True).data["options"]
-        self.assertIn(topic, options["ncv-mathematics"]["4"])
-        self.assertNotIn(topic, options["ncv-mathematics"]["3"])
-        self.assertNotIn(topic, options["ncv-mathematical-literacy"]["4"])
-        self.assertEqual(self.start(track="ncv-mathematics", level="3", topic=topic).status_code, 400)
+        self.assertEqual(options, {"ncv-mathematics": {"4": [topic]}})
+        self.assertEqual(self.start(track="ncv-mathematics", level="3", topic=topic).status_code, 403)
         attempt = uuid.uuid4()
         params = {"track": "ncv-mathematics", "level": "4", "topic": topic}
         created = self.start(attempt, **params)
@@ -282,20 +291,18 @@ class ActivityTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("no-store", response["Cache-Control"])
         with self.assertNumQueries(1):
-            queried = _recent_progress(MathTutorActivity.objects.filter(student=self.owner), today_sast)
+            queried = _recent_progress(MathTutorActivity.objects.filter(student=self.owner, level="7"), today_sast)
         self.assertEqual(queried, response.data["progress"])
         self.assertEqual(response.data["progress"], {"days": 30, "topics": [
-            {"track": "caps-mathematics", "level": "8", "topic": "number-patterns", "marked": 1,
-             "met_target": 1, "latest_earned": 5, "latest_possible": 5, "latest_met_target": True},
             {"track": "caps-mathematics", "level": "7", "topic": "number-patterns", "marked": 2,
              "met_target": 1, "latest_earned": 3, "latest_possible": 5, "latest_met_target": False},
         ]})
         review = MathActivityReview.objects.create(activity=original, reason="Synthetic pending mark")
-        pending = self.client.get(endpoint, secure=True).data["progress"]["topics"][1]
+        pending = self.client.get(endpoint, secure=True).data["progress"]["topics"][0]
         self.assertEqual((pending["marked"], pending["latest_earned"], pending["latest_met_target"]), (1, 4, True))
         review.status, review.reviewed_at, review.reviewed_by = "confirmed", self.clock.return_value, moderator
         review.save(update_fields=("status", "reviewed_at", "reviewed_by"))
-        confirmed = self.client.get(endpoint, secure=True).data["progress"]["topics"][1]
+        confirmed = self.client.get(endpoint, secure=True).data["progress"]["topics"][0]
         self.assertEqual((confirmed["marked"], confirmed["latest_earned"]), (2, 3))
         self.authenticate(self.other)
         peer = self.client.get(endpoint, secure=True).data["progress"]["topics"]
@@ -307,7 +314,7 @@ class ActivityTests(APITestCase):
         attempt = uuid.uuid4()
         first = self.start(attempt)
         self.assertEqual(first.status_code, 201)
-        self.assertEqual(set(first.data["questions"][0]), {"number", "question"})
+        self.assertEqual(set(first.data["questions"][0]), {"number", "question", "source"})
         self.assertEqual(self.start(attempt).data["id"], first.data["id"])
         self.assertEqual(self.start().status_code, 400)
         for step in range(1, 5):
@@ -326,7 +333,7 @@ class ActivityTests(APITestCase):
 
     def photo(self):
         return Asset.objects.create(student=self.owner, kind=Asset.Kind.SOURCE, status=Asset.Status.READY,
-                                    grade="grade-7", topic="number-patterns", key=str(uuid.uuid4()),
+                                    grade="grade-7", curriculum="caps", topic="number-patterns", key=str(uuid.uuid4()),
                                     byte_count=100, mime="image/jpeg")
 
     def mark(self, row, photo):

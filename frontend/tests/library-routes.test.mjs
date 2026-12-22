@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+process.env.SUPABASE_URL = "https://auth.example.test";
+process.env.SUPABASE_PUBLISHABLE_KEY = "synthetic-public-key";
 import test, { after, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
@@ -26,7 +28,11 @@ const vite = await createServer({
       if (id.endsWith("next/server")) return `export class NextResponse extends Response { static json(value, init = {}) { return new NextResponse(JSON.stringify(value), { ...init, headers: { ...init.headers, "content-type": "application/json" } }); } }`;
       return `export async function createSupabaseServerClient() { return { auth: {
         getUser: async () => ({ data: { user: globalThis.__libraryTest.user }, error: null }),
-        getSession: async () => ({ data: { session: { access_token: "synthetic-verified-token" } }, error: null })
+        getClaims: async () => ({ data: { claims: globalThis.__libraryTest.user
+          ? { sub: globalThis.__libraryTest.claimSubject ?? globalThis.__libraryTest.user.id } : null }, error: null }),
+        getSession: async () => ({ data: { session: {
+          access_token: "synthetic-verified-token", user: globalThis.__libraryTest.user,
+        } }, error: null })
       } }; }`;
     },
   }],
@@ -36,6 +42,8 @@ const publication = await vite.ssrLoadModule("/app/api/library/[id]/route.ts");
 const download = await vite.ssrLoadModule("/app/api/library/[id]/download/route.ts");
 const { boundedBody } = await vite.ssrLoadModule("/lib/library-http.ts");
 const { LibraryShelf } = await vite.ssrLoadModule("/components/library/library-shelf.tsx");
+const { OfficialLibrarySources } = await vite.ssrLoadModule("/components/library/official-library-sources.tsx");
+const { TutorTextbookArchive } = await vite.ssrLoadModule("/components/library/tutor-textbook-archive.tsx");
 const { LibraryUpload } = await vite.ssrLoadModule("/components/library/library-controls.tsx");
 const id = "b692f777-c486-4543-8d31-0d9b693e1e4a";
 const context = { params: Promise.resolve({ id }) };
@@ -48,6 +56,7 @@ function form() {
 }
 beforeEach(() => {
   state.user = { email_confirmed_at: "2026-10-31", id: "synthetic-user" };
+  state.claimSubject = null;
   state.calls = [];
   state.respond = () => Response.json({ results: [], count: 0, page: 1, page_size: 24 });
   globalThis.fetch = async (url, init) => { state.calls.push({ url: String(url), init }); return state.respond(String(url), init); };
@@ -110,6 +119,13 @@ test("publication update cannot forward ownership or arbitrary metadata", async 
   assert.match(state.calls[0].url, /\/tutor\/library\//);
 });
 
+test("the tutor Library rejects a token with a different authoritative subject", async () => {
+  state.claimSubject = "another-student";
+  const response = await download.GET(new Request(`${origin}/api/library/${id}/download?role=tutor`), context);
+  assert.equal(response.status, 401);
+  assert.equal(state.calls.length, 0);
+});
+
 test("student download redirects to the private signed URL without forwarding the token", async () => {
   state.respond = () => new Response(null, { status: 302, headers: { Location: "https://storage.example.test/file?signature=synthetic" } });
   const response = await download.GET(new Request(`${origin}/api/library/${id}/download`), context);
@@ -155,10 +171,65 @@ test("Library cards render escaped metadata, role-specific downloads and tutor-o
 });
 
 test("upload form renders labeled file input, sharing permission and required teaching metadata", () => {
-  const html = renderToStaticMarkup(createElement(LibraryUpload));
-  for (const name of ["title", "resource_type", "subject", "level", "file", "sharing_permitted"]) assert.ok(html.includes(`name="${name}"`));
+  const html = renderToStaticMarkup(createElement(LibraryUpload, { teachingScopes: [{ curriculum: "caps", level: "Grade 10" }] }));
+  assert.match(html, /value="caps"/);
+  assert.doesNotMatch(html, /value="ieb"|value="ncv"/);
+  for (const name of ["title", "resource_type", "subject", "curriculum", "level", "file", "sharing_permitted"]) assert.ok(html.includes(`name="${name}"`));
   assert.match(html, /accept=".pdf,.docx,.xlsx,.pptx,.txt"/);
   assert.match(html, /Maximum 50 MB/);
   assert.match(html, /Upload to Library/);
   assert.match(html, /<summary/);
+});
+
+test("PDF preview requests the same authenticated route with inline disposition", async () => {
+  state.respond = () => new Response("%PDF-1.7", { headers: { "Content-Type": "application/pdf", "Content-Disposition": 'inline; filename="memo.pdf"' } });
+  const response = await download.GET(new Request(`${origin}/api/library/${id}/download?view=inline`), context);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-disposition"), 'inline; filename="memo.pdf"');
+  assert.equal(await response.text(), "%PDF-1.7");
+  assert.match(state.calls[0].url, /\/download\/\?view=inline$/);
+  state.respond = () => new Response("<script>bad</script>", { headers: { "Content-Type": "text/html" } });
+  assert.equal((await download.GET(new Request(`${origin}/api/library/${id}/download?view=inline`), context)).status, 400);
+  state.user = null;
+  assert.equal((await download.GET(new Request(`${origin}/api/library/${id}/download?view=inline`), context)).status, 401);
+});
+
+test("student shelf shows named exam and memo filters, and previews PDFs but not Office documents", () => {
+  const fixture = { id, title: "Past paper", description: "", resource_type: "past_paper", subject: "Mathematics", level: "Grade 12", original_name: "paper.pdf", size_bytes: 100, is_published: true, can_manage: false };
+  const render = content_type => renderToStaticMarkup(createElement(LibraryShelf, { role: "student", query: {}, data: { results: [{ ...fixture, content_type }], count: 1, page: 1, page_size: 24 } }));
+  assert.match(render("application/pdf"), /view=inline/);
+  assert.match(render("application/pdf"), /value="memorandum"/);
+  assert.match(render("application/pdf"), /value="past_paper"/);
+  assert.doesNotMatch(render("application/vnd.openxmlformats-officedocument.wordprocessingml.document"), /view=inline/);
+});
+
+test("only CAPS Grade 12 gets official matric paper and memo shortcuts", () => {
+  const render = (curriculum, academic_level, examOnly = false) => renderToStaticMarkup(createElement(OfficialLibrarySources, { scope: { curriculum, academic_level }, examOnly }));
+  const matric = render("caps", "Grade 12");
+  assert.match(matric, /href="https:\/\/www.siyavula.com\/read\/za\/mathematics\/grade-12"/);
+  assert.match(matric, /Open question paper/);
+  assert.match(matric, /Open memorandum/);
+  assert.match(matric, /rel="noreferrer"/);
+  const grade10 = render("caps", "Grade 10");
+  assert.match(grade10, /grade-10"/);
+  for (const value of [grade10, render("caps", "Grade 10", true), render("ieb", "Grade 12"), render("ncv", "NCV Level 3")]) {
+    assert.doesNotMatch(value, /education\.gov\.za|Grade 12 · November/);
+  }
+  assert.doesNotMatch(render("ieb", "Grade 10"), /siyavula\.com/);
+});
+
+test("the Tutor textbook section groups labelled editions and renders authenticated actions", () => {
+  const book = { id, title: "Mathematics Grade 10", grade: 10, language: "en", format: "pdf",
+    license: "CC-BY-ND-3.0", license_url: "https://creativecommons.org/licenses/by-nd/3.0/", bytes: 1024 };
+  const html = renderToStaticMarkup(createElement(TutorTextbookArchive, { books: [
+    book, { ...book, id: "b692f777-c486-4543-8d31-0d9b693e1e4b", grade: 12, format: "epub" },
+  ] }));
+  assert.match(html, /Siyavula textbooks/);
+  assert.match(html, /Grade 10/);
+  assert.match(html, /Grade 12/);
+  assert.match(html, /role=tutor&amp;view=inline/);
+  assert.equal((html.match(/view=inline/g) ?? []).length, 1);
+  assert.match(html, /EPUB/);
+  assert.doesNotMatch(html, /amazonaws\.com/);
+  assert.equal(renderToStaticMarkup(createElement(TutorTextbookArchive, { books: [] })), "");
 });

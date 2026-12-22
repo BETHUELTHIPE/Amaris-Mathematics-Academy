@@ -27,7 +27,7 @@ class AdminRegistrationTests(TestCase):
     def test_private_workflow_models_are_not_exposed_as_general_admin_tables(self):
         intentionally_private = {
             "MathTutorAsset", "MathTutorGeneration", "MathTutorActivity", "MathTutorGuardianAuthorization",
-            "MathTutorPresence",
+            "MathTutorPresence", "MathLessonWatch",
         }
         unregistered = {
             model.__name__ for model in apps.get_app_config("content").get_models() if model not in admin.site._registry

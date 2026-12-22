@@ -45,7 +45,7 @@ test("private pages authenticate and bound rendered lists with server-only links
   assert.match(orders, /requireVerifiedStudent\("\/dashboard\/orders"\)/);
   assert.match(notifications, /requireVerifiedStudent\("\/dashboard\/notifications"\)/);
   assert.match(tutor, /dashboard = await getTutorDashboard\(\)/);
-  assert.match(tutor, /getTutorEarnings\(\)/);
+  assert.match(tutor, /getTutorEarnings\(notices\.payments_page\)/);
   assert.match(api, /cache: "no-store"/);
   assert.match(tutorApi, /cache: "no-store"/);
   assert.match(tutor, /createTutorSlotAction|updateTutorSlotAction|pauseTutorSlotAction/);

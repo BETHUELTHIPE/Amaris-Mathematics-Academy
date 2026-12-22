@@ -2,7 +2,7 @@ import io
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from io import StringIO
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -19,6 +19,7 @@ from .math_activity_models import MathTutorActivity
 from .math_activity_review import MathActivityReview
 from .math_tutor_assets import MathTutorAsset
 from .models import StudentRecord
+from .test_math_activity import fixture_issue
 
 
 @override_settings(AMARIS_MATH_TUTOR_ENABLED=True, AMARIS_MATH_ACTIVITY_ENABLED=True,
@@ -30,9 +31,10 @@ class ClassroomReviewTests(APITestCase):
     def setUp(self):
         students=[]
         for name in ("review-owner", "review-peer"):
-            students.append(StudentRecord.objects.create(supabase_user_id=uuid4(), email=f"{name}@example.test"))
+            students.append(StudentRecord.objects.create(supabase_user_id=uuid4(), email=f"{name}@example.test",
+                                                        curriculum="caps", academic_level="Grade 7"))
         self.owner, self.peer=students
-        self.photo=MathTutorAsset.objects.create(student=self.owner, kind="source", status="ready", grade="grade-7",
+        self.photo=MathTutorAsset.objects.create(student=self.owner, kind="source", status="ready", grade="grade-7", curriculum="caps",
                        topic="number-patterns", byte_count=10, mime="image/jpeg", key="fictional/private.jpg")
         mark=datetime(2026, 11, 21, 10, tzinfo=ZoneInfo("Africa/Johannesburg"))
         self.activity=MathTutorActivity.objects.create(student=self.owner, photo=self.photo, level="7",
@@ -43,6 +45,17 @@ class ClassroomReviewTests(APITestCase):
         self.paid=patch("content.math_tutor_views.paid_access",return_value=True)
         self.paid.start()
         self.addCleanup(self.paid.stop)
+        # The examination archive is synthetic here; test_math_exam_activity covers its verification.
+        for name, replacement in (
+            ("content.math_activity_views.s3", {"return_value": Mock()}),
+            ("content.math_activity_views.verify_issued", {"return_value": True}),
+            ("content.math_activity_views.issue", {"side_effect": fixture_issue}),
+            ("content.math_activity_views.options",
+             {"return_value": {"caps-mathematics": {"7": ["number-patterns", "linear-equations"]}}}),
+        ):
+            fixture = patch(name, **replacement)
+            fixture.start()
+            self.addCleanup(fixture.stop)
         self.authenticate(self.owner)
         self.review_endpoint=reverse("student-math-activity-review")
 
@@ -109,7 +122,8 @@ class ClassroomReviewTests(APITestCase):
         img=io.BytesIO()
         Image.new("RGB",(120,120),"white").save(img,"JPEG")
         @contextmanager
-        def source(user,id):
+        def source(user,id,*,staff_review=False):
+            self.assertTrue(staff_review)
             self.assertEqual((user,id),(self.owner,self.photo.pk))
             data=io.BytesIO(img.getvalue())
             data.size=len(img.getvalue())
