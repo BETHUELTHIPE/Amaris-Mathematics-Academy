@@ -61,10 +61,10 @@ jobs:
               now = datetime.now(timezone.utc)
               for metric in ("DatabaseConnections", "WriteIOPS", "FreeStorageSpace"):
                   points = cloudwatch.get_metric_statistics(
-                      Namespace="AWS/RDS", MetricName=metric, StartTime=now - timedelta(days=3), EndTime=now, Period=43200,
+                      Namespace="AWS/RDS", MetricName=metric, StartTime=now - timedelta(hours=16), EndTime=now, Period=3600,
                       Dimensions=[{"Name": "DBInstanceIdentifier", "Value": NAME}], Statistics=["Average", "Maximum"])["Datapoints"]
                   points.sort(key=lambda p: p["Timestamp"])
-                  show("METRIC", name=metric, average=[round(p["Average"], 2) for p in points], peak=[round(p["Maximum"], 2) for p in points])
+                  show("METRIC", name=metric, first=points[0]["Timestamp"], last=points[-1]["Timestamp"], average=[round(p["Average"], 2) for p in points], peak=[round(p["Maximum"], 2) for p in points])
 
           def permissions():
               me = boto3.client("sts").get_caller_identity()["Arn"]
@@ -80,7 +80,7 @@ jobs:
                    iam_login=db["IAMDatabaseAuthenticationEnabled"])
 
           attempt("activity", "eu-north-1", activity)
-          attempt("permissions", "eu-north-1", permissions)
-          attempt("protection", "eu-north-1", protection)
+
+
           print("Finished. Nothing was changed.")
           PY
