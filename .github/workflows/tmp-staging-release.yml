@@ -1,5 +1,5 @@
 name: Temporary staging release for PR 625
-# fifth try, queue running again: rollout of the images published by run 51316849755; the backup from that run was restored and verified
+# look at registry images
 on:
   push:
     branches: [claude/project-thread-b4tszq]
@@ -7,11 +7,11 @@ on:
 permissions: {contents: read}
 concurrency: {group: amaris-staging-single-web-release, cancel-in-progress: false}
 jobs:
-  rollout:
+  look:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: {name: staging, deployment: false}
-    env: &images
+    env: 
       NEW_BACKEND: sha256:08866f9549c2923749ebc05fc4f84ceb435ec2e78f114ca82b2c8baa09ee80d7
       NEW_FRONTEND: sha256:2f70d04979e4349bd2537b4db6717ecceb88467fcdf2e379559b74744770c4e7
       TAG_BACKEND: pr625-backend-51316849755-1
@@ -28,32 +28,5 @@ jobs:
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
       - run: python -m pip install -q 'boto3>=1.42,<2'
-      - run: python -u deploy/tmp-staging-release/worker_up.py
-      - name: Upgrade the database and switch visitors over only after private checks pass
-        run: python -u deploy/tmp-staging-release/rollout.py
-  accept:
-    needs: rollout
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    environment: {name: staging, deployment: false}
-    env: *images
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with: {persist-credentials: false}
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          aws-region: eu-north-1
-          allowed-account-ids: '110156539003'
-          mask-aws-account-id: true
-      - run: python -m pip install -q 'boto3>=1.42,<2' playwright==1.66.1 && python -m playwright install --with-deps chromium >/dev/null
-      - run: python -u deploy/tmp-staging-release/accept.py
-      - if: always()
-        run: |
-          mkdir -p /tmp/shots; tar -C /tmp/shots -czf /tmp/shots.tgz .
-          openssl smime -encrypt -binary -aes256 -outform DER -in /tmp/shots.tgz -out shots.der deploy/tmp-staging-release/shots.pem
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: {name: checkout-pages, path: shots.der, retention-days: 1}
+      - name: Bring the queue back with the worker paused
+        run: python -u deploy/tmp-staging-release/look3.py
