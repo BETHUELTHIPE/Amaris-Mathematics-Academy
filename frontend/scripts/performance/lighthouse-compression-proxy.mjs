@@ -1,5 +1,5 @@
 import http from "node:http";
-import { createBrotliCompress, createGzip } from "node:zlib";
+import { constants, createBrotliCompress, createGzip } from "node:zlib";
 
 const upstreamHost = process.env.LIGHTHOUSE_UPSTREAM_HOST ?? "127.0.0.1";
 const upstreamPort = Number(process.env.LIGHTHOUSE_UPSTREAM_PORT ?? "4173");
@@ -36,7 +36,12 @@ const server = http.createServer((request, response) => {
 
       if (isCompressible(contentType) && accepted.includes("br")) {
         responseHeaders["content-encoding"] = "br";
-        compressor = createBrotliCompress();
+        // Built assets are compressed ahead of time at the highest level. HTML is
+        // compressed on every request, where servers use a fast level: the highest
+        // level adds about 300 ms to each page that no visitor would wait for.
+        compressor = contentType.startsWith("text/html")
+          ? createBrotliCompress({ params: { [constants.BROTLI_PARAM_QUALITY]: 5 } })
+          : createBrotliCompress();
       } else if (isCompressible(contentType) && accepted.includes("gzip")) {
         responseHeaders["content-encoding"] = "gzip";
         compressor = createGzip();

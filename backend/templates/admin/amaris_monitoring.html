@@ -1,31 +1,59 @@
 {% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'content/admin-monitoring-panel.js' %}"></script>{% endblock %}
 {% block content %}
-  <h1>Private operations monitoring</h1>
-  {% if monitoring_enabled %}
-    <p>These consoles are proxied through Django Admin and require an active superuser session.</p>
-    <div class="card mb-3"><div class="card-body">
-      <h2>Grafana</h2>
-      <p>View Django, Celery and infrastructure metrics.</p>
-      <a class="btn btn-primary" href="{% url 'admin:amaris_monitoring_console' tool='grafana' %}">Open Grafana</a>
-    </div></div>
-    <div class="card mb-3"><div class="card-body">
-      <h2>Prometheus</h2>
-      <p>Inspect scrape targets, PromQL queries and alert rules.</p>
-      <a class="btn btn-outline-primary" href="{% url 'admin:amaris_monitoring_console' tool='prometheus' %}">Open Prometheus</a>
-    </div></div>
-    <div class="card mb-3"><div class="card-body">
-      <h2>Flower</h2>
-      <p>Inspect Celery workers and tasks in read-only mode.</p>
-      <a class="btn btn-outline-primary" href="{% url 'admin:amaris_monitoring_console' tool='flower' %}">Open Flower</a>
-    </div></div>
-  {% else %}
-    <p><strong>Unconfigured:</strong> monitoring services are not yet connected to this Django host.</p>
+<div class="ama-workspace">
+  <header class="ama-hero"><div><p class="ama-eyebrow">AMARIS OPERATIONS · PRIVATE ACCESS</p>
+    <h2>Operations monitoring</h2>
+    <p>Open infrastructure, workflow, and worker dashboards without leaving the Admin workspace.</p></div>
+    <a class="ama-hero-action" href="{% url 'admin:index' %}">Admin workspace</a>
+  </header>
+  <section aria-labelledby="ama-workflows"><h2 class="ama-section-title" id="ama-workflows">Workflow dashboards</h2>
+    <div class="ama-grid">
+      <article class="ama-card"><h3>Student and tutor workflows</h3><p>Inspect booking, payments, teaching and delivery milestones.</p>
+        <ul class="ama-shortcuts">
+          <li><a href="{% url 'admin:amaris_student_workflows' %}">Student workflows</a></li>
+          <li><a href="{% url 'admin:amaris_tutor_workflows' %}">Tutor workflows</a></li>
+          <li><a href="{% url 'admin:amaris_video_workflow' %}">Video request tracker</a></li>
+          <li><a href="{% url 'admin:ai_tutor_live' %}">AI Tutor live monitor</a></li>
+        </ul>
+      </article>
+      <article class="ama-card"><h3>Automated tasks</h3><p>View Celery task types, Beat schedules and live worker activity.</p>
+        <a href="{% url 'admin:amaris_automated_tasks' %}">Open Automated tasks</a>
+      </article>
+      <article class="ama-card"><h3>Apache Airflow</h3><p>Separate Airflow run charts and the native operator console.</p>
+        <ul class="ama-shortcuts">
+          <li><a href="{% url 'admin:amaris_airflow_home' %}">Airflow workflow monitor</a></li>
+          <li><a href="{% url 'admin:amaris_airflow_runs' %}">Live Airflow workflow runs</a>
+            <span class="ama-status">{% if airflow_reader_configured %}Read-only connection configured{% else %}Data source not connected{% endif %}</span></li>
+          <li>{% if airflow_ui_url %}
+                <a href="{{ airflow_ui_url }}" target="_blank" rel="noopener noreferrer">Open Airflow UI</a>
+                <span class="ama-status">Sign in to Airflow with your own account.</span>
+              {% else %}
+                <strong>Native Airflow UI</strong><span class="ama-status ama-caution">Airflow UI is not connected</span>
+              {% endif %}</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+  <section aria-labelledby="ama-private-consoles">
+    <div class="ama-section-head"><h2 class="ama-section-title" id="ama-private-consoles">Private monitoring consoles</h2>
+      <button type="button" id="ama-monitor-refresh" class="btn btn-outline-secondary btn-sm" hidden>Refresh tool status</button></div>
+    <p>Service checks run after the page opens. Console access is read-only.</p>
+    <p id="ama-monitor-status" class="ama-status" role="status"></p>
+    <section id="ama-monitor-panel" aria-label="Monitoring tools" data-url="{% url 'admin:amaris_monitoring_status' %}">
+      {% include "admin/amaris_monitoring_console_cards.html" %}
+    </section>
+  </section>
+  {% if aws_monitoring_links %}
+  <section aria-labelledby="ama-aws"><h2 class="ama-section-title" id="ama-aws">AWS consoles</h2>
+    <p>These consoles open in a new tab and use your AWS sign-in and IAM permissions.</p>
+    <div class="ama-grid">
+      {% for tool in aws_monitoring_links %}
+      <article class="ama-card"><h3><a href="{{ tool.url }}" target="_blank" rel="noopener noreferrer">{{ tool.title }} <span aria-hidden="true">↗</span></a></h3><p>{{ tool.description }}</p></article>
+      {% endfor %}
+    </div>
+  </section>
   {% endif %}
-  <div class="card mb-3"><div class="card-body">
-    <h2>Apache Airflow</h2>
-    <p>Superuser-only, read-only workflow progress, latest execution state and task failures. The Airflow API must be configured separately.</p>
-    <a class="btn btn-outline-primary" href="{% url 'admin:amaris_airflow_home' %}">Open Airflow workflow monitor</a>
-  </div></div>
-  <a class="btn btn-outline-primary" href="{% url 'admin:amaris_automated_tasks' %}">Automated tasks</a>
-  <a href="{% url 'admin:index' %}">Return to Django Admin</a>
+</div>
 {% endblock %}

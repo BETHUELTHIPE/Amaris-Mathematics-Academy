@@ -6,6 +6,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Browser, Page, sync_playwright
 
@@ -14,6 +15,7 @@ ARTIFACT_DIR = Path(os.getenv("E2E_ARTIFACT_DIR", "artifacts/e2e"))
 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 
 VIEWPORTS = {
+    "narrow-mobile": {"width": 320, "height": 700},
     "mobile": {"width": 390, "height": 844},
     "tablet": {"width": 834, "height": 1112},
     "desktop": {"width": 1440, "height": 1000},
@@ -70,24 +72,34 @@ def check_site_logo(page: Page, viewport_name: str) -> None:
     page.evaluate("window.scrollTo(0, 0)")
 
 
+def open_courses_group(navigation) -> None:
+    """Course links sit inside a collapsed group in the current header."""
+    group = navigation.locator("details").filter(has=navigation.page.locator('a[href="/courses"]')).first
+    require(not group.locator('a[href="/courses"]').is_visible(), "The Courses group should start collapsed")
+    group.locator("summary").click()
+
+
 def check_navigation(page: Page, viewport_name: str) -> None:
     goto(page, "/")
     check_site_logo(page, viewport_name)
-    if viewport_name in {"mobile", "tablet"}:
+    if viewport_name in {"narrow-mobile", "mobile", "tablet"}:
         menu = page.locator("summary").filter(has_text="Menu")
         require(menu.is_visible(), f"Compact navigation menu is missing on {viewport_name}")
         menu.click()
-        courses = page.locator('details a[href="/courses"]').first
+        navigation = page.get_by_role("navigation", name="Mobile navigation")
+        open_courses_group(navigation)
+        courses = navigation.locator('a[href="/courses"]')
         require(courses.is_visible(), f"Courses navigation is not available from the {viewport_name} menu")
     else:
         navigation = page.get_by_role("navigation", name="Main navigation")
         require(navigation.is_visible(), "Desktop main navigation is not visible")
-        require(navigation.get_by_role("link", name="Courses").is_visible(), "Desktop Courses link is not visible")
+        open_courses_group(navigation)
+        require(navigation.locator('a[href="/courses"]').is_visible(), "Desktop Courses link is not visible")
     assert_no_horizontal_overflow(page, "navigation")
 
 
 def check_form(page: Page) -> None:
-    goto(page, "/contact")
+    goto(page, "/contact?country=ZA&province=Gauteng&city=Pretoria")
     page.locator("#fullName").fill("Responsive Test Student")
     page.locator("#email").fill("responsive.student@example.test")
     page.locator("#phone").fill("0710000000")
@@ -105,7 +117,7 @@ def check_form(page: Page) -> None:
 
 
 def check_contact_required_fields(page: Page) -> None:
-    goto(page, "/contact")
+    goto(page, "/contact?country=ZA&province=Gauteng&city=Pretoria")
     # Isolate validation from a draft saved by the preceding journey, including
     # one whose hydration effect has not restored its values yet on mobile.
     page.evaluate("sessionStorage.removeItem('amaris:safe-draft:contact-enquiry-v1')")
@@ -152,7 +164,7 @@ def check_contact_required_fields(page: Page) -> None:
 
 
 def check_offline_recovery(page: Page) -> None:
-    goto(page, "/contact")
+    goto(page, "/contact?country=ZA&province=Gauteng&city=Pretoria")
     page.locator("#fullName").fill("Offline Synthetic Student")
     page.locator("#email").fill("offline.student@example.test")
     page.locator("#phone").fill("0710000000")
@@ -176,6 +188,9 @@ def check_offline_recovery(page: Page) -> None:
 
     page.context.set_offline(True)
     try:
+        # Confirm browser offline state before submitting. This keeps the test
+        # deterministic if Chromium dispatches its offline event asynchronously.
+        page.wait_for_function("() => navigator.onLine === false", timeout=5_000)
         page.keyboard.press("Enter")
         notice = page.locator("#connection-recovery")
         notice.wait_for(state="visible", timeout=5_000)
@@ -188,7 +203,7 @@ def check_offline_recovery(page: Page) -> None:
             "Nothing will be submitted until you reconnect." in notice.locator("[data-recovery-message]").inner_text(),
             "Offline submission protection message is missing",
         )
-        require(page.url.endswith("/contact"), "Offline form submission unexpectedly navigated away")
+        require(urlsplit(page.url).path == "/contact", "Offline form submission unexpectedly navigated away")
     finally:
         page.context.set_offline(False)
 
@@ -203,8 +218,60 @@ def check_offline_recovery(page: Page) -> None:
         "Connection-restored state did not appear after reconnecting",
     )
 
-def check_slow_submission(page: Page) -> None:
+
+def check_draft_keeps_typing(page: Page) -> None:
+    """A saved draft must not be written into the field a visitor is already using."""
     goto(page, "/contact")
+    page.evaluate(
+        """() => sessionStorage.setItem('amaris:safe-draft:contact-enquiry-v1', JSON.stringify({
+          version: 1, expiresAt: Date.now() + 600000,
+          values: { fullName: 'Saved Synthetic Student', email: 'saved.student@example.test' },
+        }))"""
+    )
+    held: list = []
+    holding = True
+
+    def hold_scripts(route, request) -> None:
+        if holding and request.resource_type == "script":
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/*", hold_scripts)
+    try:
+        # Scripts are held back, so the draft is restored only after the email field is in use.
+        page.goto(f"{BASE_URL}/contact?country=ZA&province=Gauteng&city=Pretoria", wait_until="commit", timeout=30_000)
+        page.locator("#email").focus()
+        require(page.locator("#fullName").input_value() == "", "Draft was restored before the scripts ran")
+        holding = False
+        for route in held:
+            route.continue_()
+        page.wait_for_function("() => document.querySelector('#fullName').value === 'Saved Synthetic Student'", timeout=15_000)
+        page.keyboard.type("new.student@example.test")
+        entered = page.locator("#email").input_value()
+        require(entered == "new.student@example.test", f"Saved draft was mixed into the email field: {entered}")
+    finally:
+        page.unroute("**/*", hold_scripts)
+        page.evaluate("() => sessionStorage.clear()")
+
+
+def describe_enquiry_form(page: Page) -> str:
+    """Explain a stuck submission in the log. Only synthetic values are ever entered here."""
+    return page.evaluate(
+        """() => JSON.stringify({
+          online: navigator.onLine,
+          ready: document.readyState,
+          button: [...document.querySelectorAll('form button[type=submit]')].map(b => [b.innerText.trim(), b.disabled]),
+          alerts: [...document.querySelectorAll('[role=alert]')].map(e => e.innerText.trim()).filter(Boolean),
+          recovery: document.querySelector('#connection-recovery')?.innerText,
+          fields: [...document.querySelectorAll('form [name]')].filter(e => e.type !== 'hidden').map(e =>
+            [e.name, e.type === 'checkbox' ? e.checked : e.value.slice(0, 24), e.validationMessage]),
+        })"""
+    )
+
+
+def check_slow_submission(page: Page) -> None:
+    goto(page, "/contact?country=ZA&province=Gauteng&city=Pretoria")
     page.locator("#fullName").fill("Slow Network Synthetic Student")
     page.locator("#email").fill("slow.network.student@example.test")
     page.locator("#phone").fill("0710000000")
@@ -212,8 +279,11 @@ def check_slow_submission(page: Page) -> None:
     page.locator("#message").fill("Synthetic delayed submission used to verify slow-network recovery without data loss.")
     page.locator("#consent").check()
 
+    posts: list[str] = []
+
     def delay_contact_post(route, request) -> None:
         if request.method == "POST":
+            posts.append(f"{time.monotonic() - started:.1f}s sent")
             time.sleep(2.0)
         route.continue_()
 
@@ -222,22 +292,58 @@ def check_slow_submission(page: Page) -> None:
     try:
         page.get_by_role("button", name=re.compile("Send enquiry")).click()
         success = page.get_by_text("Enquiry received", exact=True)
-        success.wait_for(state="visible", timeout=12_000)
+        try:
+            success.wait_for(state="visible", timeout=12_000)
+        except Exception as exc:
+            raise AssertionError(f"Enquiry was not confirmed. posts={posts} form={describe_enquiry_form(page)}") from exc
         elapsed = time.monotonic() - started
         require(elapsed >= 1.8, f"Slow-network delay was not exercised: elapsed={elapsed:.2f}s")
         require(success.is_visible(), "Delayed enquiry did not recover to a success state")
-        require(page.url.endswith("/contact"), "Delayed submission navigated away unexpectedly")
+        require(urlsplit(page.url).path == "/contact", "Delayed submission navigated away unexpectedly")
     finally:
         page.unroute("**/contact*", delay_contact_post)
 
 
 def check_dashboard(page: Page) -> None:
     goto(page, "/dashboard")
-    require(page.get_by_text("Student dashboard", exact=True).is_visible(), "Student dashboard label is not visible")
+    page.get_by_text("Student workspace", exact=True).wait_for(state="visible", timeout=10_000)
     require(page.get_by_role("heading", name=re.compile(r"Welcome, Responsive\.")).is_visible(), "Synthetic student dashboard did not render")
     require(page.get_by_role("navigation", name="Dashboard navigation").is_visible(), "Dashboard navigation is not visible")
+    # On a 320px screen the shelf is below the fold. Scroll the actual
+    # anchor into view before asserting; do not treat offscreen content as missing.
+    shelf = page.locator("#my-courses")
+    require(shelf.count() == 1, "Dashboard needs exactly one My courses target")
+    shelf.scroll_into_view_if_needed(timeout=10000)
+    require(page.get_by_text("Your course shelf is waiting.", exact=True).is_visible(),
+            "Dashboard course shelf is not visible after scrolling")
+
+    navigation = page.get_by_role("navigation", name="Dashboard navigation")
+    require(navigation.is_visible(), "Dashboard navigation is not visible")
+    course_link = navigation.get_by_role("link", name="My courses")
+    require(course_link.is_visible(), "My courses is not navigable on this viewport")
+    require(course_link.get_attribute("href") == "/dashboard#my-courses", "My courses does not link to its section")
+    require(page.locator("#my-courses").count() == 1, "Dashboard needs exactly one My courses target")
+    course_link.focus()
+    require(course_link.evaluate("(el) => document.activeElement === el"), "Dashboard course link is not keyboard focusable")
     require(page.get_by_text("Your course shelf is waiting.", exact=True).is_visible(), "Dashboard course shelf is not visible")
     assert_no_horizontal_overflow(page, "dashboard")
+
+    orders_link = navigation.get_by_role("link", name="Orders & payments")
+    notifications_link = navigation.get_by_role("link", name="Notifications")
+    require(orders_link.get_attribute("href") == "/dashboard/orders", "Orders navigation has the wrong destination")
+    require(notifications_link.get_attribute("href") == "/dashboard/notifications", "Notifications navigation has the wrong destination")
+
+    goto(page, "/dashboard/orders")
+    page.get_by_role("heading", name="Orders & payments", exact=True).wait_for(state="visible", timeout=10_000)
+    require(page.get_by_role("heading", name="No orders yet.", exact=True).is_visible(), "Orders empty state is not visible")
+    assert_no_horizontal_overflow(page, "orders")
+
+    goto(page, "/dashboard/notifications")
+    page.get_by_role("heading", name="Notifications", exact=True).wait_for(state="visible", timeout=10_000)
+    require(page.get_by_role("heading", name="You’re all caught up.", exact=True).is_visible(), "Notifications empty state is not visible")
+    assert_no_horizontal_overflow(page, "notifications")
+
+    goto(page, "/dashboard")
 
 
 def check_table(page: Page) -> None:
@@ -284,6 +390,7 @@ CHECKS = (
     ("forms", check_form),
     ("contact-required-fields", check_contact_required_fields),
     ("offline-recovery", check_offline_recovery),
+    ("draft-keeps-typing", check_draft_keeps_typing),
     ("slow-submission", check_slow_submission),
     ("dashboard", check_dashboard),
     ("tables", check_table),
@@ -433,22 +540,25 @@ def check_no_javascript_progressive_enhancement(browser: Browser, engine_name: s
         locale="en-ZA",
         timezone_id="Africa/Johannesburg",
         java_script_enabled=False,
+        reduced_motion="reduce",
     )
     page = context.new_page()
     page.set_default_timeout(15_000)
     try:
         goto(page, "/")
-        menu = page.locator("summary").filter(has_text="Menu")
+        menu = page.locator("summary").filter(has_text="Menu", visible=True)
         require(menu.is_visible(), "No-JavaScript compact navigation menu is missing")
         menu.click()
-        courses_link = page.locator('details a[href="/courses"]').first
+        navigation = page.get_by_role("navigation", name="Mobile navigation")
+        open_courses_group(navigation)
+        courses_link = navigation.locator('a[href="/courses"]')
         require(courses_link.is_visible(), "Courses link is unavailable without JavaScript")
         courses_link.focus()
         page.keyboard.press("Enter")
         page.wait_for_url("**/courses*", wait_until="domcontentloaded")
         require("/courses" in page.url, "Navigation to courses failed without JavaScript")
 
-        goto(page, "/contact")
+        goto(page, "/contact?country=ZA&province=Gauteng&city=Pretoria")
         page.locator("#fullName").fill("No JS Synthetic Student")
         page.locator("#email").fill("nojs.student@example.test")
         page.locator("#phone").fill("0710000000")

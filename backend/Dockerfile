@@ -55,7 +55,7 @@ WORKDIR /app
 
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install --no-install-recommends -y ca-certificates libpq5 postgresql-client \
+    && apt-get install --no-install-recommends -y ca-certificates ffmpeg fonts-dejavu-core libpq5 postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=restic-builder /out/restic /usr/local/bin/restic

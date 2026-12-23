@@ -6,7 +6,6 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from django.conf import settings
-from django.core.mail import EmailMessage
 from django.db.models import Q
 from django.utils import timezone
 
@@ -20,6 +19,9 @@ from content.models import (
     PricingPlan,
     SiteSettings,
 )
+from content.services.official_letterhead import official_letterhead_email
+
+from .live_classes import LIVE_CLASS_PRICE
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +124,13 @@ def build_website_context() -> str:
             (
                 f"- Password recovery: {_public_url('/forgot-password')}. The student enters their registration "
                 "email and, if an account exists, receives a secure reset link."
+            ),
+            (
+                f"- Live Zoom classes: {_public_url('/book-online-live-class')}. "
+                f"Live Zoom sessions can last 1 to 24 whole hours at R{LIVE_CLASS_PRICE:.0f} per hour. "
+                "The available duration is set by the tutor. "
+                "Students choose an available tutor, time, and class topic. "
+                "Recorded course lesson counts and total hours vary by course."
             ),
         ]
     )
@@ -257,7 +266,7 @@ def _call_openai(enquiry: ContactEnquiry, website_context: str) -> tuple[str, st
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is not configured.")
 
-    model = getattr(settings, "OPENAI_ENQUIRY_MODEL", "gpt-5.6-luna")
+    model = getattr(settings, "OPENAI_ENQUIRY_MODEL", "gpt-6-luna")
     timeout = float(getattr(settings, "OPENAI_ENQUIRY_TIMEOUT_SECONDS", 10))
     public_site_url = getattr(settings, "PUBLIC_SITE_URL", "")
 
@@ -351,12 +360,14 @@ def auto_reply_to_enquiry(enquiry: ContactEnquiry) -> AutoReplyResult:
         site = SiteSettings.objects.first()
         reply_to = [site.email] if site and site.email else None
         clean_subject = _clean(enquiry.subject, 120).title() or "Your enquiry"
-        message = EmailMessage(
+        message = official_letterhead_email(
             subject=f"Re: {clean_subject} — Amaris Mathematics Academy",
-            body=reply_text,
-            from_email=None,
+            heading=f"Response to your {clean_subject} enquiry",
+            body_lines=reply_text.splitlines(),
+            reference=f"ENQ-{enquiry.pk}",
             to=[enquiry.email],
             reply_to=reply_to,
+            site=site,
         )
         sent = message.send(fail_silently=False)
         if sent != 1:

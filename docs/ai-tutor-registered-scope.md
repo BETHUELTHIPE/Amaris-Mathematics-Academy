@@ -1,0 +1,7 @@
+# AI Tutor scope rollout prerequisite
+
+Apply this change together with the authoritative StudentRecord curriculum registration migration. It expects `curriculum` to be one of `caps`, `ieb`, `ncv` and `academic_level` to be the matching canonical Grade 7–12 or NCV Level 2–4. Students have no AI Tutor scope until both are set. University and adult registrations are not enrolled in AI Tutor school content. Verified payment and approved source checks remain separate requirements.
+
+Before releasing to Stockholm, join the Django migration branches (including asset migration 0048) using the integrated graph. Update synthetic test fixtures and the student-facing AI Tutor selectors to reflect the capability response's `curriculum` and `grade` and hide alternatives; use that same scope for lesson, solve and activities calls. Do not enable AI Tutor just to exercise these controls.
+
+Pre-existing Vault rows have an empty asset curriculum. Because names such as Grade 10 are not sufficient to distinguish CAPS from IEB, existing rows without proven provenance are not automatically reassigned. They remain in storage for staff review and cannot be streamed by students. A prior same-student solution token lacking curriculum expires immediately when scoped validation is deployed. Past activity and topic history with recorded curriculum is shown only in the matching current scope. A grade-only label in a model or S3 directory never grants access.

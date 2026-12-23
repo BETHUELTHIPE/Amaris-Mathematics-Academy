@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "programme": "Amaris fortnightly mastery",
+  "days": 14,
+  "study_days": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    8,
+    9,
+    10,
+    11,
+    12
+  ],
+  "review_days": [
+    6,
+    7,
+    13,
+    14
+  ],
+  "video_max_seconds": 900,
+  "default_target_percent": 80,
+  "minimum_outcome_percent": 70,
+  "assessment": "Two independent approved assessments with at least 80% each, at least 70% for every assessed outcome, and all required outcomes assessed; no mastery claim when approved material or assessment is missing.",
+  "remediation": "Revisit unmet outcomes with new matched questions and feedback, then reassess. A 14-day target is not a guarantee. Do not unlock next mastery block automatically on elapsed time; maintain school pacing separately.",
+  "minutes": {
+    "mathematics": 90,
+    "mathematical-literacy": 60,
+    "complex": 120,
+    "senior-phase-mathematics": 60
+  },
+  "sessions": [
+    {
+      "day": 1,
+      "focus": "Diagnostic and prerequisite refresh"
+    },
+    {
+      "day": 2,
+      "focus": "Teach first outcome, then guided examples"
+    },
+    {
+      "day": 3,
+      "focus": "Teach next outcomes and guided practice"
+    },
+    {
+      "day": 4,
+      "focus": "Independent written practice"
+    },
+    {
+      "day": 5,
+      "focus": "Mixed questions and checkpoint"
+    },
+    {
+      "day": 8,
+      "focus": "Retrieval practice and address weak outcomes"
+    },
+    {
+      "day": 9,
+      "focus": "Remaining outcomes and worked applications"
+    },
+    {
+      "day": 10,
+      "focus": "Approved past-paper activity, mark against matching memo"
+    },
+    {
+      "day": 11,
+      "focus": "Independent mastery assessment A, progressive corrections"
+    },
+    {
+      "day": 12,
+      "focus": "Independent mastery assessment B with fresh questions"
+    }
+  ],
+  "review": "Days 6 and 13 optional spaced review; days 7 and 14 rest or targeted catch-up. Day 14 review results and next topic decision. Additional review time excluded from core hours.",
+  "allocation": {
+    "mathematics": "15 hours over ten study days",
+    "mathematical_literacy": "10 hours over ten study days",
+    "complex": "20 hours over ten study days"
+  },
+  "scope_rules": [
+    "Exact curriculum, grade or level, subject, language and canonical topic folder. Never combine evidence across curricula or levels.",
+    "One physical topic prefix per scope; repeated syllabus occurrences are separate sequence entries pointing to the same folder.",
+    "Preserve official order metadata, no invented official week or term. IEB order is provisional shared CAPS alignment, school-specific order requires confirmation. NC(V) guide order is not an official term calendar.",
+    "A broad outcome that cannot be mastered in one block needs sequenced subtopics within its parent folder; do not omit outcomes to meet a date.",
+    "Only source-approved excerpts and actual question-paper/memo pairs may become live. Candidate folder indexes are not active releases.",
+    "Do not duplicate whole books per topic; preserve immutable original and store matched excerpt references/segments in topic folder. Unknown locators and missing content remain gaps."
+  ],
+  "school_reference": "https://www.education.gov.za/Curriculum/NationalCurriculumStatementsGradesR-12/2023ATPs.aspx",
+  "ieb_reference": "https://www.ieb.co.za/assessment/high-schools/national-senior-certificate/nsc-subject-assessment-guidelines",
+  "ncv_reference": "https://www.dhet.gov.za/SitePages/DocCurriculumDocuments.aspx"
+}

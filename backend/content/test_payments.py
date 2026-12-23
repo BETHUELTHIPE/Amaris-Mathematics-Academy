@@ -20,6 +20,7 @@ from content.services.payments import (
     PAYMENT_CANCELLED,
     PaymentSecurityError,
     authoritative_payment_status,
+    build_payfast_notify_url,
     create_checkout,
     process_payfast_notification,
 )
@@ -39,6 +40,20 @@ class MockPayFastGateway:
         if isinstance(outcome, BaseException):
             raise outcome
         return bool(outcome)
+
+
+class PayFastUrlConfigurationTests(TestCase):
+    def test_notify_url_accepts_backend_origin(self):
+        self.assertEqual(
+            build_payfast_notify_url("https://api.example.test"),
+            "https://api.example.test/api/v1/payfast/itn/",
+        )
+
+    def test_notify_url_does_not_duplicate_api_prefix(self):
+        self.assertEqual(
+            build_payfast_notify_url("https://api.example.test/api/v1/"),
+            "https://api.example.test/api/v1/payfast/itn/",
+        )
 
 
 class PayFastPaymentAuthorityTests(TestCase):
@@ -141,6 +156,14 @@ class PayFastPaymentAuthorityTests(TestCase):
         self.assertIsNotNone(payment.gateway_verified_at)
         self.assert_no_fulfilment()
 
+    def test_late_paid_callback_does_not_restore_a_refunded_purchase(self):
+        Payment.objects.filter(reference=self.checkout.payment_reference).update(status=Payment.Status.REFUNDED)
+        result = process_payfast_notification(self.callback(), gateway=MockPayFastGateway(True))
+        self.assertFalse(result.accepted)
+        self.assertEqual(result.reason, "refunded_payment_is_immutable")
+        self.assertEqual(Payment.objects.get(reference=self.checkout.payment_reference).status, Payment.Status.REFUNDED)
+        self.assert_no_fulfilment()
+
     def test_successful_verified_callback_atomically_activates_service_and_creates_artifacts(
         self,
     ):
@@ -182,6 +205,8 @@ class PayFastPaymentAuthorityTests(TestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, [self.student.email])
         self.assertIn(self.course.title, mail.outbox[0].subject)
+        self.assertEqual(mail.outbox[0].attachments[0][2], "application/pdf")
+        self.assertTrue(mail.outbox[0].attachments[0][1].startswith(b"%PDF"))
 
         self.assertEqual(deliver_transactional_email.run(), 0)
         self.assertEqual(len(mail.outbox), 1)

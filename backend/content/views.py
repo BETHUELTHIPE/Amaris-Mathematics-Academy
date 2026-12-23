@@ -1,13 +1,9 @@
-from urllib.parse import urlparse
-
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Count, Prefetch, Q
 from django.http import Http404, HttpResponseNotAllowed, HttpResponseRedirect
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_page, never_cache
-from drf_spectacular.utils import extend_schema
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -30,14 +26,11 @@ from .models import (
     Testimonial,
 )
 from .serializers import (
-    AmarisAssistantRequestSerializer,
-    AmarisAssistantResponseSerializer,
     AnnouncementSerializer,
     ContactEnquirySerializer,
     CourseCategorySerializer,
     CourseSerializer,
     CourseSummarySerializer,
-    ErrorDetailSerializer,
     FAQSerializer,
     NavigationItemSerializer,
     PageSerializer,
@@ -46,7 +39,7 @@ from .serializers import (
     SiteSettingsSerializer,
     TestimonialSerializer,
 )
-from .services.assistant import answer_website_question
+from .services.announcement_storage import readable
 
 
 def public_cache(seconds: int):
@@ -172,7 +165,7 @@ class FAQViewSet(viewsets.ReadOnlyModelViewSet):
         return FAQ.objects.filter(live_filter()).order_by("order")
 
 
-@public_cache(settings.SITE_BOOTSTRAP_CACHE_SECONDS)
+@method_decorator(never_cache, name="dispatch")
 class AnnouncementViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = AnnouncementSerializer
     pagination_class = None
@@ -198,16 +191,14 @@ def public_marketing_media(request, pk):
         .filter(Q(announcement__expires_at__isnull=True) | Q(announcement__expires_at__gt=now))
         .first()
     )
-    if not asset:
+    if not asset or not readable(asset.file.name):
         raise Http404()
-    if not settings.CMS_STORAGE_BUCKET_NAME:
+    seconds = 120
+    if asset.announcement.expires_at:
+        seconds = min(seconds, int((asset.announcement.expires_at - now).total_seconds()))
+    if seconds < 1:
         raise Http404()
-    url = asset.file.storage.url(asset.file.name, expire=120)
-    # S3 backend signs this URL. Do not accept untrusted arbitrary redirect hosts.
-    parsed = urlparse(url)
-    endpoint = urlparse(settings.AWS_S3_ENDPOINT_URL)
-    if parsed.scheme != "https" or not endpoint.hostname or parsed.hostname != endpoint.hostname:
-        raise ImproperlyConfigured("Invalid CMS S3 storage endpoint for marketing media.")
+    url = asset.file.storage.url(asset.file.name, expire=seconds)
     response = HttpResponseRedirect(url)
     response["Cache-Control"] = "private, no-store"
     response["Referrer-Policy"] = "no-referrer"
@@ -222,49 +213,6 @@ class ContactEnquiryViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
     queryset = ContactEnquiry.objects.none()
     serializer_class = ContactEnquirySerializer
     throttle_classes = (EnquiryThrottle,)
-
-
-class AssistantThrottle(AnonRateThrottle):
-    scope = "assistant"
-
-
-class AmarisAssistantView(generics.GenericAPIView):
-    serializer_class = AmarisAssistantRequestSerializer
-    throttle_classes = (AssistantThrottle,)
-
-    @extend_schema(
-        request=AmarisAssistantRequestSerializer,
-        responses={
-            200: AmarisAssistantResponseSerializer,
-            400: ErrorDetailSerializer,
-            503: ErrorDetailSerializer,
-        },
-    )
-    def post(self, request):
-        message = request.data.get("message")
-        if not isinstance(message, str) or not message.strip():
-            return Response({"detail": "Enter a question for Amaris Assistant."}, status=status.HTTP_400_BAD_REQUEST)
-        if len(message) > 1200:
-            return Response(
-                {"detail": "Keep your question under 1,200 characters."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if not getattr(settings, "OPENAI_API_KEY", ""):
-            return Response(
-                {"detail": "Amaris Assistant is temporarily unavailable."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-
-        try:
-            answer, _response_id = answer_website_question(message)
-        except (RuntimeError, ValueError):
-            return Response(
-                {"detail": "Amaris Assistant is temporarily unavailable."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-
-        return Response({"answer": answer}, status=status.HTTP_200_OK)
 
 
 @public_cache(settings.SITE_BOOTSTRAP_CACHE_SECONDS)

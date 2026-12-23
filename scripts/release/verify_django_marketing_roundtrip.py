@@ -31,7 +31,7 @@ from verify_supabase_media_roundtrip import BUCKET, ENDPOINT, files  # noqa: E40
 def main():
     if connection.vendor != "sqlite":
         raise RuntimeError("BLOCK: live integration test must never use a remote database")
-    if settings.CMS_STORAGE_BUCKET_NAME != BUCKET:
+    if settings.SUPABASE_S3_ADMIN_BUCKET != BUCKET:
         raise RuntimeError("BLOCK: wrong CMS storage bucket")
     if settings.STORAGES["default"]["BACKEND"] != "storages.backends.s3.S3Storage":
         raise RuntimeError("BLOCK: default Django storage is not Supabase S3")

@@ -46,6 +46,8 @@ def main():
         DJANGO_DEBUG="false",
         DJANGO_SECRET_KEY="ci-only-django-secret-value",
         DATABASE_SSL_REQUIRED="false",
+        # A local synthetic Postgres stands in for Supabase here.
+        SUPABASE_DATABASE_REQUIRED="false",
         DJANGO_ALLOWED_HOSTS="localhost,127.0.0.1",
         PORT="10000",
         WEB_CONCURRENCY="1",
@@ -54,7 +56,8 @@ def main():
     flags = [
         item
         for k in env
-        if k.startswith(("SHARED_AIRFLOW_", "DJANGO_", "DATABASE_")) or k in {"PORT", "WEB_CONCURRENCY", "SERVICE_ROLE"}
+        if k.startswith(("SHARED_AIRFLOW_", "DJANGO_", "DATABASE_", "SUPABASE_DATABASE_"))
+        or k in {"PORT", "WEB_CONCURRENCY", "SERVICE_ROLE"}
         for item in ("-e", k)
     ]
     try:

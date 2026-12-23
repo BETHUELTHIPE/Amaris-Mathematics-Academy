@@ -1,0 +1,17 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+  <p>Pay the tutor through Amaris's bank. This form only records a transfer that has already settled.</p>
+  <p><strong>Tutor:</strong> {{ payout.earning.tutor.get_username }}<br>
+     <strong>Amount due:</strong> R {{ payout.earning.tutor_amount }}<br>
+     <strong>Service reference:</strong> {{ payout.earning.source_reference }}</p>
+  {% if payout.state == "awaiting_provider" and payout.earning.state == "ready" %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button type="submit" class="default">Record settled EFT</button>
+    </form>
+  {% else %}
+    <p>This payout is not eligible for manual confirmation.</p>
+  {% endif %}
+  <p><a href="{% url 'admin:content_tutorpayout_changelist' %}">Back to tutor payouts</a></p>
+{% endblock %}

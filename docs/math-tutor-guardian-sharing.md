@@ -1,0 +1,14 @@
+# Guardian notifications: consent and recipient gate
+
+Both switches default off: `AMARIS_MATH_GUARDIAN_NOMINATION_ENABLED` and `AMARIS_MATH_GUARDIAN_REPORTS_ENABLED`.
+This candidate records review; it does not send email or grant a guardian access to a dashboard.
+
+A paid learner may nominate a separate contact. A nomination alone never authorizes any messages. Treat address entry as optional where legal authority has not been verified; do not present it as permission to share educational records. Accept revocation at any time regardless of paid eligibility. Replacement closes the old authorization immediately; its address is removed from the row and never copied into queued work.
+
+Before enabling nominations, Amaris's information officer should approve the notice, records retention, evidence handling, and authorized reviewer process. The adult learner must independently and explicitly opt in; no adult progress is shared merely because a parent email was entered. Before approving a minor's nomination, a trained reviewer must confirm the recipient’s identity/authority, competent-person permission and purpose, scope and validity of that permission, and verify control of the exact mailbox. Mailbox verification alone is insufficient. Store approved evidence in an access-restricted internal system; only its opaque reference belongs in this table. Never include names, addresses, marks, links or authorizing documents in command arguments or logs.
+
+After offline review, an authorized operator may record it using `review_math_guardian AUTHORIZATION_UUID --reviewer-id STAFF_ID --basis adult_opt_in|competent_person --evidence-ref PRIVATE_UUID --days 90 --verified-authority-and-mailbox`. The reviewer must be active and superuser. Authorizations expire in at most 180 days. Retest revocation, replacement, consent expiry and guardian sign-in before enabling live reporting. Add and review a retention/deletion process for evidence and closed audit records before collecting real contacts.
+
+Queue only the student and authorization IDs. Re-resolve `guardian_recipient(student_id)` immediately before a send or link access and compare its authorization ID with the queued ID; drop stale work silently, do not redirect historical reports to a newly nominated mailbox. No guardian emails before a genuinely guardian-authenticated, owner-scoped report portal and reviewed notice are available. Use minimal mail without scores, images, PDFs, exact support triggers, or student PII in notification subjects. Keep guardian notices separate from administrator and student mail.
+
+Official privacy reference: [Information Regulator, POPIA provisions on children’s personal information](https://inforegulator.org.za/knowledge-base/category/popia/chapter-3-conditions-for-lawful-processing/part-c-processing-of-personal-information-of-children/).

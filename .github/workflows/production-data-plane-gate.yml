@@ -1,0 +1,100 @@
+name: Production Data Plane Gate
+
+on:
+  push:
+    branches: [production-release-20260923]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-data-plane-gate
+  cancel-in-progress: false
+
+jobs:
+  backend-release:
+    name: Django production release checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: synthetic-production-gate-only
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DJANGO_CSRF_TRUSTED_ORIGINS: https://example.test
+      CORS_ALLOWED_ORIGINS: https://example.test
+      DATABASE_URL: sqlite:////tmp/amaris-production-gate.sqlite3
+      DATABASE_SSL_REQUIRED: "false"
+      SUPABASE_DATABASE_REQUIRED: "false"
+      SUPABASE_STORAGE_ENABLED: "false"
+      PAYFAST_MODE: sandbox
+      PAYFAST_MERCHANT_ID: synthetic
+      PAYFAST_MERCHANT_KEY: synthetic
+      PAYFAST_PASSPHRASE: synthetic
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install locked backend dependencies
+        run: pip install -r requirements.txt
+      - name: Django deployment checks
+        run: python manage.py check --deploy
+      - name: Migration consistency
+        run: python manage.py makemigrations --check --dry-run
+      - name: Supabase-only database policy
+        run: python manage.py test tests.test_supabase_database_policy
+      - name: Payment and invoice archive regression
+        run: python manage.py test content.test_payments content.test_payfast_security content.test_invoice_archive
+      - name: Student authorization regression
+        run: python manage.py test content.test_student_api
+      - name: Live class booking regression
+        run: python manage.py test content.test_live_classes content.test_booking_migration
+
+  aws-production-infrastructure:
+    name: Require existing AWS production services and readiness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_PRODUCTION_REGION }}
+      AWS_CLUSTER: ${{ vars.AWS_PRODUCTION_CLUSTER }}
+      AWS_WEB_SERVICE: ${{ vars.AWS_PRODUCTION_WEB_SERVICE }}
+      AWS_JOBS_SERVICE: ${{ vars.AWS_PRODUCTION_JOBS_SERVICE }}
+      AWS_SITE: ${{ vars.AWS_PRODUCTION_SITE_URL }}
+      AWS_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME }}
+    steps:
+      - name: Require dedicated production configuration
+        run: |
+          set -euo pipefail
+          for key in AWS_REGION AWS_CLUSTER AWS_WEB_SERVICE AWS_JOBS_SERVICE AWS_SITE AWS_ROLE; do
+            test -n "${!key:-}" || { echo "::error::Missing $key"; exit 1; }
+          done
+          [[ "$AWS_SITE" == https://* && "$AWS_CLUSTER" != *staging* && "$AWS_WEB_SERVICE" != *staging* && "$AWS_JOBS_SERVICE" != *staging* && "$AWS_SITE" != *16.171.164.5* ]]
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Verify existing ECS replicas and automatic rollback without deploying
+        run: |
+          set -euo pipefail
+          aws ecs describe-services --cluster "$AWS_CLUSTER" --services "$AWS_WEB_SERVICE" "$AWS_JOBS_SERVICE" > "$RUNNER_TEMP/services.json"
+          jq -e --arg web "$AWS_WEB_SERVICE" --arg jobs "$AWS_JOBS_SERVICE" '
+            (.failures|length)==0 and (.services|length)==2 and
+            all(.services[]; .status=="ACTIVE" and .desiredCount==.runningCount and .pendingCount==0 and (.deployments|length)==1) and
+            any(.services[]; .serviceName==$web and .desiredCount>=2 and .deploymentConfiguration.strategy=="BLUE_GREEN" and .deploymentConfiguration.alarms.enable and .deploymentConfiguration.alarms.rollback) and
+            any(.services[]; .serviceName==$jobs and .desiredCount==1)
+          ' "$RUNNER_TEMP/services.json" >/dev/null
+          curl -fsS --max-time 15 "$AWS_SITE/health/ready/" >/dev/null
+          curl -fsS --max-time 15 "$AWS_SITE/health/dependencies/" | jq -e '.dependencies.postgresql and .dependencies.redis' >/dev/null
+          echo 'PASS: existing production ECS readiness and rollback configuration; full release acceptance is still required.'
