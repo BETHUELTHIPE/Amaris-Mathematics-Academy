@@ -1,0 +1,42 @@
+# Website data in private AWS S3
+
+| Data | How it reaches S3 | How often | Kept for |
+|---|---|---|---|
+| Staging and live databases (Supabase) | Workflow **Database backup to S3** | Every day at 03:23 South African time | 35 days; the copy from the 1st of each month for 400 days |
+| Files in Supabase storage | Lambdas `amaris-staging-storage-mirror` and `amaris-production-storage-mirror` | Every hour | See the mirror buckets |
+| Course media, announcements, homework, tutor personnel files | Written straight to S3 by the website | At upload | Until removed |
+
+S3 holds copies of the database. The live database stays in Supabase, because S3 cannot run one.
+
+Backups are in `amaris-staging-db-recovery-<account>-eu-north-1` and `amaris-production-db-recovery-<account>-eu-north-1`,
+under `daily/` and `monthly/`. Both buckets are private, encrypted at rest and versioned. Clean-up rules cover only those two folders.
+
+Each run downloads its own backup from S3, restores it into a throwaway database with no network, and compares the row
+count of every table. Only backups that pass get the tag `restore-tested=yes`. If a run fails, it emails the AWS alarm address.
+The backup includes the `auth` schema (sign-in accounts) only when the database login may read it; the run says which.
+
+The monthly encrypted GitHub backup in [monthly-production-backups.md](monthly-production-backups.md) is separate and still runs.
+
+## Restore
+
+1. Stop changes to the website, and keep the damaged database.
+2. In the S3 bucket, choose the newest backup from before the problem that has the tag `restore-tested=yes`, and download it.
+3. Create a **new** Supabase project with PostgreSQL 17. Never restore over the live database.
+4. Restore the application tables. Every new project already has its own `public` and `auth` schemas, so load the
+   sign-in rows first if the backup includes them:
+
+   ```bash
+   pg_restore --data-only --no-owner --no-privileges --schema=auth --table=users --table=identities -d "$NEW_DATABASE_URL" backup.dump
+   pg_restore --list backup.dump | grep -v ' SCHEMA - public' > contents
+   pg_restore --use-list=contents --schema=public --exit-on-error --no-owner --no-privileges -d "$NEW_DATABASE_URL" backup.dump
+   ```
+
+5. The backup leaves out database permissions. Check the row-level security rules and grants before connecting the website.
+6. Compare payments with PayFast for anything paid after the backup, then point the website at the new database.
+
+The nightly check proves that the backup loads into plain PostgreSQL 17. Steps 3 to 5 have not been rehearsed on a new Supabase project.
+
+## Run it by hand
+
+Open **Actions → Database backup to S3 → Run workflow** on `main`. To create or check the buckets, run
+`python scripts/backup/database_to_s3.py setup` with AWS administrator access.

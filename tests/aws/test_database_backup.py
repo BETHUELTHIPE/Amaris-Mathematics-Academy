@@ -1,0 +1,63 @@
+import datetime
+import importlib.util
+import unittest
+from pathlib import Path
+
+PATH = Path(__file__).resolve().parents[2] / "scripts/backup/database_to_s3.py"
+SPEC = importlib.util.spec_from_file_location("database_to_s3", PATH)
+backup = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(backup)
+
+PROJECT = backup.PROJECTS["staging"]
+URL = "postgresql://{user}:secret@{host}:5432/postgres"
+POOLER = "aws-0-eu-north-1.pooler.supabase.com"
+
+
+class DatabaseBackupTest(unittest.TestCase):
+    def test_monthly_copy_only_on_the_first(self):
+        self.assertEqual(backup.object_keys(datetime.datetime(2027, 1, 2), "7"), ["daily/2027-01-02-7.dump"])
+        self.assertEqual(
+            backup.object_keys(datetime.datetime(2027, 1, 1), "7"),
+            ["daily/2027-01-01-7.dump", "monthly/2027-01-01-7.dump"],
+        )
+
+    def test_connection_must_be_the_named_project(self):
+        for user, host in ((f"postgres.{PROJECT}", POOLER), ("postgres", f"db.{PROJECT}.supabase.co")):
+            url = URL.format(user=user, host=host)
+            self.assertEqual(backup.check_connection(url, PROJECT), url)
+        other = backup.PROJECTS["production"]
+        for user, host in ((f"postgres.{other}", POOLER), ("postgres", "db.example.com")):
+            with self.assertRaises(backup.Blocked) as caught:
+                backup.check_connection(URL.format(user=user, host=host), PROJECT)
+            self.assertNotIn("secret", str(caught.exception))
+
+    def test_counts_may_move_only_while_the_backup_ran(self):
+        self.assertEqual(backup.compare({"a": 1, "b": 5}, {"a": 2, "b": 5}, {"a": 3, "b": 5}), (2, 7))
+        with self.assertRaises(backup.Blocked):
+            backup.compare({"a": 1}, {"a": 0}, {"a": 3})
+        with self.assertRaises(backup.Blocked):
+            backup.compare({"a": 1, "b": 1}, {"a": 1}, {"a": 1, "b": 1})
+        with self.assertRaises(backup.Blocked):
+            backup.compare({}, {}, {})
+
+    def test_other_cleanup_rules_are_kept_and_ours_replaced(self):
+        other = {"ID": "someone-else"}
+        rules = backup.lifecycle_rules([other, {"ID": "amaris-daily-backups", "Status": "Disabled"}])
+        self.assertEqual(rules, [other, *backup.RULES])
+        self.assertTrue(all(rule["Filter"]["Prefix"] in ("daily/", "monthly/") for rule in backup.RULES))
+
+    def test_database_errors_never_reach_the_public_log(self):
+        with self.assertRaises(backup.Blocked) as caught:
+            backup.run(
+                [
+                    "sh",
+                    "-c",
+                    "echo 'to host secret.example: permission denied for table users Key (email)=(x@y)' >&2; exit 1",
+                ],
+                "it",
+            )
+        self.assertEqual(str(caught.exception), "it failed: permission denied for table users")
+
+
+if __name__ == "__main__":
+    unittest.main()
