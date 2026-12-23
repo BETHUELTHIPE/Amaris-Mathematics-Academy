@@ -79,6 +79,14 @@ try:
                 except Exception:
                     print("SANDBOX", what, "no picture", flush=True)
         browser.close()
+    for _ in range(6):
+        now = inside("status")
+        if now["live class"]["status"] == "confirmed" and now["course"]["status"] == "paid" and now["video request"]["status"] == "queued":
+            break
+        time.sleep(8)
+    print("STATUS before email", now, flush=True)
+    print("INSIDE mail", inside("mail"), flush=True)
+    time.sleep(10)
     last = None
     for _ in range(8):
         now = inside("status")

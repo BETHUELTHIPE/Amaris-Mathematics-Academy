@@ -80,6 +80,23 @@ elif mode == "status":
         out["course"] = dict(status=p.status, enrolled=bool(p.enrollment_id), mail=list(NotificationOutbox.objects.filter(payment=p).values_list("status", flat=True)))
     v = VideoRequest.objects.get(idempotency_key=key("vr"))
     out["video request"] = dict(status=v.status, **{f.name: bool(getattr(v, f.name)) for f in v._meta.fields if f.name.endswith("_sent_at")})
+elif mode == "mail":
+    # Staging has no scheduler, so hand the worker the email jobs once, and only if every waiting message is a test one.
+    from django.db.models import Q
+    from amaris_cms.celery import app
+    boxes = NotificationOutbox.objects.filter(status="queued")
+    classes = LiveClassBooking.objects.filter(status="confirmed").filter(Q(confirmation_sent_at=None) | Q(tutor_confirmation_sent_at=None) | Q(admin_confirmation_sent_at=None))
+    videos = VideoRequest.objects.filter(Q(status="queued", confirmation_sent_at=None) | Q(status="queued", position_one_sent_at=None) | Q(status="recording", recording_sent_at=None) | Q(status="ready", ready_notification_sent_at=None))
+    real = dict(course=boxes.exclude(destination__contains="+pr625").count(), classes=classes.exclude(student__email__contains="+pr625").count(), videos=videos.exclude(student__email__contains="+pr625").count())
+    out["waiting"] = dict(course=boxes.count(), classes=classes.count(), videos=videos.count())
+    out["not_test"] = real
+    if not real["course"]:
+        for _ in range(boxes.count()):
+            app.send_task("content.tasks.deliver_transactional_email", queue="notifications")
+    if not real["classes"]:
+        app.send_task("content.tasks.deliver_live_class_confirmation", queue="notifications")
+    if not real["videos"]:
+        app.send_task("content.tasks.deliver_video_request_notifications", queue="notifications")
 elif mode == "features":
     ref = LiveClassBooking.objects.get(idempotency_key=key("lc")).reference
     out["booking_page"] = call(LiveClassBookingStatusView, reference=ref).data["status"]
@@ -95,4 +112,6 @@ elif mode == "features":
 elif mode == "finish":
     out["slots_closed"] = TutorAvailabilitySlot.objects.filter(tutor__username=f"pr625-tutor-{run}").update(is_active=False)
     out["student_closed"] = StudentRecord.objects.filter(supabase_user_id=sid).update(is_active=False)
+    # Test video requests must not hold a place in the tutors' queue.
+    out["videos_cancelled"] = VideoRequest.objects.filter(student__email__contains="+pr625", topic="PR 625 staging test", status__in=["queued", "pending_payment"]).update(status="cancelled")
 print("ACCEPT " + json.dumps(out, default=str))
