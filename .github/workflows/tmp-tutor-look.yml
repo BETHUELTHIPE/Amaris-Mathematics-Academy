@@ -1,5 +1,5 @@
 name: Temporary AI Tutor readiness look
-# look 2
+# look 3
 on:
   push:
     branches: [claude/project-thread-b4tszq]
@@ -23,7 +23,7 @@ jobs:
           mask-aws-account-id: true
       - run: python -m pip install -q 'boto3>=1.42,<2'
       - run: |
-          python -m pip install -q defusedxml pypdf
+          python -m pip install -q defusedxml pillow playwright==1.66.1 && python -m playwright install --with-deps chromium >/dev/null
           AMARIS_LIVE_QA_ENVIRONMENT=staging python scripts/resolve_staging_curriculum_bucket.py | tail -1
           set -a; . "$GITHUB_ENV"; set +a
-          python -u deploy/tmp-staging-images/book_look.py
+          python -u deploy/tmp-staging-images/book_pages.py
