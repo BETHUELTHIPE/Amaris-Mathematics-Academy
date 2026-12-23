@@ -32,7 +32,8 @@ export async function getLiveClassSlots(filters: {
       `${cmsBaseUrl}/live-classes/slots/?${query.toString()}`,
       {
         headers: { Accept: "application/json" },
-        next: { revalidate: 30 },
+        // A saved copy can offer a class another student has just paid for.
+        cache: "no-store",
         signal: AbortSignal.timeout(4_000),
       },
     );
