@@ -21,10 +21,5 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - run: python -m pip install -q 'boto3>=1.42,<2' && docker pull -q postgres:17-alpine
-      - run: bash deploy/tmp-rds-move/tunnel.sh
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.13', cache: pip, cache-dependency-path: backend/requirements.txt}
-      - run: python -m pip install -q -r backend/requirements.txt
-      - run: python -u deploy/tmp-rds-move/rehearse.py
-# run 2
+      - run: python -m pip install -q 'boto3>=1.42,<2'
+      - run: python -u deploy/tmp-rds-move/look3.py
