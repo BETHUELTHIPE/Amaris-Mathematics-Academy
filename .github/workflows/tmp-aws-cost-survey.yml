@@ -1,0 +1,219 @@
+# Temporary, read-only. Lists what costs money on AWS; remove afterwards.
+# The repository is public: never print hosts, addresses, account ids, ARNs, bill amounts, settings values or credentials.
+name: Survey AWS running costs (read-only)
+on:
+  push:
+    branches: [claude/project-thread-q2trai]
+    paths: [.github/workflows/tmp-aws-cost-survey.yml]
+permissions: {}
+concurrency:
+  group: amaris-aws-cost-survey
+jobs:
+  survey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    env:
+      AWS_DEFAULT_REGION: eu-north-1
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # A leftover session token breaks permanent keys, so send it only with temporary ones.
+          aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - name: List what is running
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import json, re
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timedelta, timezone
+
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import BotoCoreError, ClientError
+
+          NOW = datetime.now(timezone.utc)
+          CFG = Config(connect_timeout=5, read_timeout=20, retries={"max_attempts": 3})
+
+          def aws(name):
+              return boto3.session.Session().client(name, config=CFG)
+
+          def clean(text):
+              text = re.sub(r"arn:aws[^\s\",]*[/:]", "", text)
+              text = re.sub(r"\b\d{12}\b", "<acct>", text)
+              text = re.sub(r"\b\d{1,3}(\.\d{1,3}){3}\b", "<ip>", text)
+              text = re.sub(r"\b[\w.-]+\.(amazonaws|amazon)\.com\b", "<host>", text)
+              return re.sub(r"\b(i|vol|snap|eni|eipalloc|vpc|subnet|nat|vpce|sg|ami)-[0-9a-f]{8,}\b",
+                            lambda m: m.group(0)[:m.group(0).index("-") + 5], text)
+
+          def pages(client, op, key, **kw):
+              return [x for p in client.get_paginator(op).paginate(**kw) for x in p[key]]
+
+          def tag(x, k="Name"):
+              return next((t["Value"] for t in x.get("Tags", []) if t["Key"] == k), None)
+
+          def metric(ns, name, dims, days=14, stat="Average", total=False):
+              pts = aws("cloudwatch").get_metric_statistics(
+                  Namespace=ns, MetricName=name, StartTime=NOW - timedelta(days=days), EndTime=NOW, Period=86400,
+                  Dimensions=[{"Name": k, "Value": v} for k, v in dims.items()], Statistics=[stat, "Maximum"] if stat != "Maximum" else [stat])["Datapoints"]
+              if not pts:
+                  return None
+              vals = [p[stat] for p in pts]
+              return round(sum(vals), 1) if total else {"avg": round(sum(vals) / len(vals), 2), "max": round(max(p["Maximum"] for p in pts), 2), "days": len(pts)}
+
+          def ecs():
+              c = aws("ecs"); out = []
+              for cl in c.list_clusters()["clusterArns"]:
+                  d = c.describe_clusters(clusters=[cl], include=["SETTINGS"])["clusters"][0]
+                  out.append({"cluster": d["clusterName"], "tasks": d["runningTasksCount"], "hosts": d["registeredContainerInstancesCount"], "settings": d.get("settings")})
+                  arns = pages(c, "list_services", "serviceArns", cluster=cl)
+                  for i in range(0, len(arns), 10):
+                      for s in c.describe_services(cluster=cl, services=arns[i:i + 10])["services"]:
+                          t = c.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"]
+                          dims = {"ClusterName": d["clusterName"], "ServiceName": s["serviceName"]}
+                          out.append({"service": s["serviceName"], "cluster": d["clusterName"], "desired": s["desiredCount"], "running": s["runningCount"],
+                              "launch": s.get("launchType"), "cp": s.get("capacityProviderStrategy"), "cpu": t.get("cpu"), "mem": t.get("memory"),
+                              "arch": t.get("runtimePlatform"), "containers": [[x["name"], x.get("cpu"), x.get("memory"), x.get("memoryReservation")] for x in t["containerDefinitions"]],
+                              "public_ip": s.get("networkConfiguration", {}).get("awsvpcConfiguration", {}).get("assignPublicIp"),
+                              "lbs": len(s.get("loadBalancers", [])), "created": s["createdAt"], "events": [str(e["createdAt"])[:16] + " " + e["message"][:140] for e in s["events"][:2]],
+                              "cpu_pct": metric("AWS/ECS", "CPUUtilization", dims), "mem_pct": metric("AWS/ECS", "MemoryUtilization", dims)})
+                  for ta in pages(c, "list_tasks", "taskArns", cluster=cl):
+                      t = c.describe_tasks(cluster=cl, tasks=[ta])["tasks"][0]
+                      out.append({"task": t["group"], "launch": t.get("launchType"), "cp": t.get("capacityProviderName"), "cpu": t.get("cpu"), "mem": t.get("memory"), "started": t.get("startedAt"), "status": t["lastStatus"]})
+              return out
+
+          def ec2():
+              c = aws("ec2"); out = []
+              for r in pages(c, "describe_instances", "Reservations"):
+                  for i in r["Instances"]:
+                      dims = {"InstanceId": i["InstanceId"]}
+                      out.append({"instance": i["InstanceId"], "name": tag(i), "type": i["InstanceType"], "state": i["State"]["Name"], "launched": i["LaunchTime"],
+                          "public_ip": bool(i.get("PublicIpAddress")), "credits": None, "cpu_pct": metric("AWS/EC2", "CPUUtilization", dims), "monitoring": i["Monitoring"]["State"],
+                          "lifecycle": i.get("InstanceLifecycle"), "asg": tag(i, "aws:autoscaling:groupName"), "stopped_why": i.get("StateTransitionReason")})
+              return out
+
+          def volumes():
+              return [{"vol": v["VolumeId"], "name": tag(v), "gb": v["Size"], "type": v["VolumeType"], "iops": v.get("Iops"), "state": v["State"], "to": [a["InstanceId"] for a in v["Attachments"]], "created": v["CreateTime"]}
+                      for v in pages(aws("ec2"), "describe_volumes", "Volumes")]
+
+          def snapshots():
+              s = pages(aws("ec2"), "describe_snapshots", "Snapshots", OwnerIds=["self"])
+              return [{"count": len(s), "gb_full": sum(x["VolumeSize"] for x in s), "oldest": min((x["StartTime"] for x in s), default=None)}]
+
+          def addresses():
+              c = aws("ec2")
+              eips = [{"eip": tag(a), "attached": "AssociationId" in a} for a in c.describe_addresses()["Addresses"]]
+              enis = pages(c, "describe_network_interfaces", "NetworkInterfaces")
+              return eips + [{"public_ipv4_total": sum(1 for e in enis if e.get("Association")), "by": Counter(e["InterfaceType"] for e in enis if e.get("Association"))}]
+
+          def nat():
+              c = aws("ec2"); out = []
+              for n in pages(c, "describe_nat_gateways", "NatGateways"):
+                  out.append({"nat": n["NatGatewayId"], "name": tag(n), "state": n["State"], "created": n["CreateTime"],
+                      "bytes_14d": metric("AWS/NATGateway", "BytesOutToDestination", {"NatGatewayId": n["NatGatewayId"]}, stat="Sum", total=True)})
+              ids = {n["NatGatewayId"] for n in pages(c, "describe_nat_gateways", "NatGateways") if n["State"] == "available"}
+              for rt in pages(c, "describe_route_tables", "RouteTables"):
+                  for r in rt["Routes"]:
+                      if r.get("NatGatewayId") in ids:
+                          out.append({"route_table_using_nat": tag(rt), "subnets": sum(1 for a in rt["Associations"] if a.get("SubnetId"))})
+              return out
+
+          def endpoints():
+              return [{"endpoint": e["ServiceName"], "type": e["VpcEndpointType"], "azs": len(e.get("SubnetIds", [])), "state": e["State"], "name": tag(e)}
+                      for e in pages(aws("ec2"), "describe_vpc_endpoints", "VpcEndpoints")]
+
+          def elb():
+              c = aws("elbv2"); out = []
+              for l in pages(c, "describe_load_balancers", "LoadBalancers"):
+                  dim = l["LoadBalancerArn"].split("loadbalancer/")[1]
+                  ns = "AWS/ApplicationELB" if l["Type"] == "application" else "AWS/NetworkELB"
+                  out.append({"lb": l["LoadBalancerName"], "type": l["Type"], "scheme": l["Scheme"], "azs": len(l["AvailabilityZones"]), "created": l["CreatedTime"],
+                      "requests_14d": metric(ns, "RequestCount", {"LoadBalancer": dim}, stat="Sum", total=True), "lcu": metric(ns, "ConsumedLCUs", {"LoadBalancer": dim})})
+              for t in pages(c, "describe_target_groups", "TargetGroups"):
+                  h = c.describe_target_health(TargetGroupArn=t["TargetGroupArn"])["TargetHealthDescriptions"]
+                  out.append({"tg": t["TargetGroupName"], "used_by_lbs": len(t["LoadBalancerArns"]), "health": Counter(x["TargetHealth"]["State"] for x in h)})
+              return out
+
+          def rds():
+              return [{"db": d["DBInstanceIdentifier"], "class": d["DBInstanceClass"], "engine": d["Engine"], "gb": d["AllocatedStorage"], "type": d["StorageType"], "multi_az": d["MultiAZ"], "public": d["PubliclyAccessible"],
+                       "status": d["DBInstanceStatus"], "insights": d.get("DatabaseInsightsMode"), "backup_days": d["BackupRetentionPeriod"], "created": d.get("InstanceCreateTime"),
+                       "cpu": metric("AWS/RDS", "CPUUtilization", {"DBInstanceIdentifier": d["DBInstanceIdentifier"]}), "conns": metric("AWS/RDS", "DatabaseConnections", {"DBInstanceIdentifier": d["DBInstanceIdentifier"]})}
+                      for d in pages(aws("rds"), "describe_db_instances", "DBInstances")]
+
+          def cache():
+              c = aws("elasticache"); out = []
+              for d in pages(c, "describe_cache_clusters", "CacheClusters"):
+                  dims = {"CacheClusterId": d["CacheClusterId"]}
+                  out.append({"cache": d["CacheClusterId"], "type": d["CacheNodeType"], "nodes": d["NumCacheNodes"], "engine": d["Engine"], "created": d.get("CacheClusterCreateTime"),
+                      "conns": metric("AWS/ElastiCache", "CurrConnections", dims), "cmds_14d": metric("AWS/ElastiCache", "GetTypeCmds", dims, stat="Sum", total=True)})
+              out += [{"serverless": s["ServerlessCacheName"], "status": s["Status"], "limits": s.get("CacheUsageLimits"), "created": s.get("CreateTime")} for s in c.describe_serverless_caches()["ServerlessCaches"]]
+              return out
+
+          def ecr():
+              c = aws("ecr"); out = []
+              for r in pages(c, "describe_repositories", "repositories"):
+                  im = pages(c, "describe_images", "imageDetails", repositoryName=r["repositoryName"])
+                  try:
+                      c.get_lifecycle_policy(repositoryName=r["repositoryName"]); life = True
+                  except ClientError as e:
+                      life = e.response["Error"]["Code"]
+                  out.append({"repo": r["repositoryName"], "images": len(im), "gb": round(sum(i.get("imageSizeInBytes", 0) for i in im) / 1e9, 2), "lifecycle": life})
+              return out
+
+          def logs():
+              g = pages(aws("logs"), "describe_log_groups", "logGroups")
+              g.sort(key=lambda x: -x.get("storedBytes", 0))
+              return [{"groups": len(g), "gb": round(sum(x.get("storedBytes", 0) for x in g) / 1e9, 3)}] + [{"log": x["logGroupName"], "mb": round(x.get("storedBytes", 0) / 1e6, 1), "days": x.get("retentionInDays", "forever")} for x in g[:20]]
+
+          def misc():
+              out = [{"alarms": len(pages(aws("cloudwatch"), "describe_alarms", "MetricAlarms"))},
+                     {"dashboards": len(pages(aws("cloudwatch"), "list_dashboards", "DashboardEntries"))},
+                     {"secrets": len(pages(aws("secretsmanager"), "list_secrets", "SecretList"))}]
+              return out
+
+          def asg():
+              return [{"asg": a["AutoScalingGroupName"], "min": a["MinSize"], "max": a["MaxSize"], "desired": a["DesiredCapacity"]} for a in pages(aws("autoscaling"), "describe_auto_scaling_groups", "AutoScalingGroups")]
+
+          def scaling():
+              return [{"target": s["ResourceId"], "min": s["MinCapacity"], "max": s["MaxCapacity"]} for s in pages(aws("application-autoscaling"), "describe_scalable_targets", "ScalableTargets", ServiceNamespace="ecs")]
+
+          def stacks():
+              return [{"stack": s["StackName"], "status": s["StackStatus"], "created": s["CreationTime"]} for s in pages(aws("cloudformation"), "describe_stacks", "Stacks")]
+
+          def bill():
+              # Shares only: amounts are private. One request.
+              r = boto3.client("ce", region_name="us-east-1", config=CFG).get_cost_and_usage(
+                  TimePeriod={"Start": str((NOW - timedelta(days=14)).date()), "End": str(NOW.date())}, Granularity="MONTHLY", Metrics=["UnblendedCost"],
+                  Filter={"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund", "Tax"]}}},
+                  GroupBy=[{"Type": "DIMENSION", "Key": "REGION"}, {"Type": "DIMENSION", "Key": "USAGE_TYPE"}])
+              tot = Counter()
+              for t in r["ResultsByTime"]:
+                  for g in t["Groups"]:
+                      tot[" | ".join(g["Keys"])] += float(g["Metrics"]["UnblendedCost"]["Amount"])
+              s = sum(tot.values()) or 1
+              return [{"usage": k, "share_pct": round(100 * v / s, 1)} for k, v in tot.most_common(40) if v / s > 0.002]
+
+          def run(f):
+              try:
+                  return f.__name__, f()
+              except ClientError as e:
+                  return f.__name__, [{"REFUSED": e.response["Error"]["Code"], "op": e.operation_name}]
+              except BotoCoreError as e:
+                  return f.__name__, [{"UNREACHABLE": type(e).__name__}]
+              except Exception as e:
+                  return f.__name__, [{"SCRIPT_ERROR": type(e).__name__, "line": e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else 0, "key": str(e)[:60]}]
+
+          with ThreadPoolExecutor(10) as pool:
+              for name, rows in pool.map(run, [ecs, ec2, volumes, snapshots, addresses, nat, endpoints, elb, rds, cache, ecr, logs, misc, asg, scaling, stacks, bill]):
+                  print("==", name, flush=True)
+                  for row in rows:
+                      print(clean(json.dumps(row, default=str)), flush=True)
+          print("Finished. Nothing was changed.")
+          PY
