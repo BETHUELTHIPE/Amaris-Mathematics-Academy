@@ -1,7 +1,9 @@
 """Back up the website database to private S3, then prove the S3 copy restores.
 
 python scripts/backup/database_to_s3.py setup              create or check the buckets and their clean-up rules
-python scripts/backup/database_to_s3.py staging|production back up, then restore the S3 copy and compare every table
+python scripts/backup/database_to_s3.py SITE  back up one database, then restore the S3 copy and compare every table
+
+SITE is staging (Supabase), staging-rds (AWS, needs scripts/backup/rds_tunnel.sh first) or production (Supabase).
 
 The Actions log is public, so nothing here prints hosts, credentials, rows or raw database errors.
 """
@@ -26,7 +28,18 @@ REGION = "eu-north-1"
 IMAGE = "postgres:17-alpine"
 RESTORE = "amaris-backup-restore-check"
 PROJECTS = {"staging": "atyhhjwwxgzeurnwayay", "production": "epkcuseloinygkakxxdu"}
+# Schemas each backup must hold. Sign-in accounts and the assistant's history stay in Supabase after the move to RDS.
+REQUIRED = {
+    "staging": ["public", "auth", "amaris_assistant"],
+    "staging-rds": ["public", "amaris_reporting"],
+    "production": ["public"],
+}
+# Added when they exist and the login may read them.
+OPTIONAL = {"production": ["auth", "amaris_assistant"]}
 STAGING_PARAMETER = "/amaris/aws-staging/backend"
+RDS_PARAMETER = "/amaris/staging/app-postgres/rds/runtime"
+RDS_TUNNEL = "127.0.0.1:6543"
+RDS_DATABASE = "amaris_web_staging"
 PRODUCTION_CONNECTION = Path(__file__).resolve().parents[1] / "release/production_backup_connection.py"
 READ_ONLY = "-c default_transaction_read_only=on -c statement_timeout=300000"
 RULES = [
@@ -59,9 +72,9 @@ def bucket_name(environment, account):
     return f"amaris-{environment}-db-recovery-{account}-{REGION}"
 
 
-def object_keys(now, run):
+def object_keys(now, site, run):
     """Return the daily key, plus a monthly key on the first day of the month."""
-    name = f"{now:%Y-%m-%d}-{run}.dump"
+    name = f"{now:%Y-%m-%d}-{site}-{run}.dump"
     return [f"daily/{name}"] + ([f"monthly/{name}"] if now.day == 1 else [])
 
 
@@ -78,6 +91,20 @@ def check_connection(value, project):
     ):
         raise Blocked("the database connection is not the expected Supabase project")
     return value
+
+
+def tunnel_connection(value):
+    """Send the saved RDS login through the private tunnel to the website's database."""
+    url = urlsplit(value.strip())
+    login, at, host = url.netloc.rpartition("@")
+    expected = (url.hostname or "").endswith(f".{REGION}.rds.amazonaws.com")
+    if (
+        url.scheme not in ("postgres", "postgresql")
+        or not (at and url.password and expected)
+        or re.search(r"\s", login)
+    ):
+        raise Blocked("the saved connection is not the expected RDS database")
+    return f"postgresql://{login}@{RDS_TUNNEL}/{RDS_DATABASE}"
 
 
 def compare(before, restored, after):
@@ -101,10 +128,9 @@ def run(command, what, **kwargs):
 
 
 def source(work, *command):
-    return [
-        "docker", "run", "--rm", "-i", "--env-file", str(work / "db.env"), "-e", "PGSSLMODE=require",
-        "-e", f"PGOPTIONS={READ_ONLY}", IMAGE, "sh", "-ec", 'exec "$@" --dbname="$SOURCE_DATABASE_URL"', "sh", *command,
-    ]  # fmt: skip
+    docker = ["docker", "run", "--rm", "-i", "--network", "host", "--env-file", str(work / "db.env")]
+    settings = ["-e", "PGSSLMODE=require", "-e", f"PGOPTIONS={READ_ONLY}"]
+    return [*docker, *settings, IMAGE, "sh", "-ec", 'exec "$@" --dbname="$SOURCE_DATABASE_URL"', "sh", *command]
 
 
 def query_source(work, sql):
@@ -122,24 +148,35 @@ def counts_sql(schemas):
     return COUNTS.replace("SCHEMAS", ",".join(f"'{s}'" for s in schemas))
 
 
-def write_connection(environment, work):
-    if environment == "production":
+def write_connection(site, work):
+    if site == "production":
         run([sys.executable, str(PRODUCTION_CONNECTION), str(work)], "preparing the production connection")
         return
-    value = boto3.client("ssm", region_name=REGION).get_parameter(Name=STAGING_PARAMETER, WithDecryption=True)
-    lines = value["Parameter"]["Value"].splitlines()
-    url = next((x.partition("=")[2].strip().strip("\"'") for x in lines if x.startswith("DATABASE_URL=")), "")
-    check_connection(url, PROJECTS[environment])
+    name = RDS_PARAMETER if site == "staging-rds" else STAGING_PARAMETER
+    reply = boto3.client("ssm", region_name=REGION).get_parameter(Name=name, WithDecryption=True)
+    value = reply["Parameter"]["Value"]
+    lines = [x.partition("=")[2].strip().strip("\"'") for x in value.splitlines() if x.startswith("DATABASE_URL=")]
+    if site == "staging-rds":
+        url = tunnel_connection(lines[0] if lines else value)
+    else:
+        url = check_connection(lines[0] if lines else "", PROJECTS[site])
     (work / "db.env").write_text(f"SOURCE_DATABASE_URL={url}\n")
 
 
+def choose_schemas(site, readable):
+    missing = [name for name in REQUIRED[site] if name not in readable]
+    if missing:
+        raise Blocked(f"this login may not read all of: {', '.join(missing)}")
+    return REQUIRED[site] + [name for name in OPTIONAL.get(site, []) if name in readable]
+
+
 def readable_schemas(work):
-    """Include the sign-in accounts when this login may read all of them."""
-    sql = """select has_schema_privilege('auth','usage')
-      and coalesce(bool_and(has_table_privilege(c.oid,'select')),false)
-      from pg_class c join pg_namespace n on n.oid=c.relnamespace
-      where n.nspname='auth' and c.relkind in ('r','p','S')"""
-    return ["public", "auth"] if query_source(work, sql) == "t" else ["public"]
+    """Name the schemas in which this login may read every table and counter."""
+    sql = """select n.nspname from pg_namespace n
+      where n.nspname in ('public','auth','amaris_assistant','amaris_reporting') and has_schema_privilege(n.oid,'usage')
+      and not exists (select 1 from pg_class c where c.relnamespace=n.oid and c.relkind in ('r','p','S')
+        and not has_table_privilege(c.oid,'select'))"""
+    return query_source(work, sql).splitlines()
 
 
 def restore(work, dump, schemas):
@@ -197,18 +234,18 @@ def check_bucket(s3, bucket, owner):
         raise Blocked("the backup bucket does not keep versions")
 
 
-def backup(environment):
+def backup(site):
     s3 = boto3.client("s3", region_name=REGION)
     account = boto3.client("sts", region_name=REGION).get_caller_identity()["Account"]
-    bucket, owner = bucket_name(environment, account), {"ExpectedBucketOwner": account}
+    bucket, owner = bucket_name(site.removesuffix("-rds"), account), {"ExpectedBucketOwner": account}
     check_bucket(s3, bucket, owner)
-    keys = object_keys(datetime.datetime.now(datetime.UTC), os.getenv("GITHUB_RUN_ID", "manual"))
+    keys = object_keys(datetime.datetime.now(datetime.UTC), site, os.getenv("GITHUB_RUN_ID", "manual"))
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         try:
-            write_connection(environment, work)
-            schemas = readable_schemas(work)
+            write_connection(site, work)
+            schemas = choose_schemas(site, readable_schemas(work))
             before = json.loads(query_source(work, counts_sql(schemas)))
             dump = work / "app.dump"
             command = ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--lock-wait-timeout=10s"]
@@ -231,8 +268,11 @@ def backup(environment):
         finally:
             subprocess.run(["docker", "rm", "-f", RESTORE], capture_output=True)
     size = round(s3.head_object(Bucket=bucket, Key=keys[0], **owner)["ContentLength"] / 1e6, 2)
-    print(f"PASS: {environment} saved to S3 and restored from it: {tables} tables, {rows} rows, {size} MB")
-    print("Sign-in accounts:", "included" if "auth" in schemas else "NOT included, this login may not read them")
+    print(f"PASS: {site} saved to S3 and restored from it: {tables} tables, {rows} rows, {size} MB")
+    print("Included:", ", ".join(schemas))
+    left_out = [name for name in OPTIONAL.get(site, []) if name not in schemas]
+    if left_out:
+        print("NOT included, missing or not readable by this login:", ", ".join(left_out))
     print("Saved as:", ", ".join(keys))
 
 
@@ -273,7 +313,7 @@ def setup():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=["setup", *PROJECTS])
+    parser.add_argument("action", choices=["setup", *REQUIRED])
     action = parser.parse_args().action
     try:
         setup() if action == "setup" else backup(action)
