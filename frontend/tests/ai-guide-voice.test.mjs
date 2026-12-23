@@ -9,13 +9,12 @@ const read = (path) => readFileSync(url(path), "utf8");
 const lessons = JSON.parse(read("lib/ai-guide-lessons.json"));
 const { recordings } = JSON.parse(read("lib/ai-guide-recordings.json"));
 
-test("every recording in use says the current words of its step", () => {
+test("every guide step has a recording of its current words", () => {
   assert.equal(new Set(lessons.map((lesson) => lesson.id)).size, lessons.length);
-  // The device voice reads a step that has no recording.
-  for (const id of Object.keys(recordings)) {
-    const { spoken } = lessons.find((lesson) => lesson.id === id);
+  assert.deepEqual(Object.keys(recordings).sort(), lessons.map((lesson) => lesson.id).sort());
+  for (const { id, spoken } of lessons) {
     const words = createHash("sha256").update(spoken).digest("hex");
-    assert.equal(recordings[id], words, `${id}: run scripts/record_ai_guide_voice.py again`);
+    assert.equal(recordings[id], words, `${id}: run voice/record_guide.py again`);
     assert.ok(existsSync(url(`public/ai-guide/${id}.mp3`)), id);
   }
 });
@@ -34,5 +33,5 @@ test("the website lets its own pages use the microphone", () => {
 test("spoken answers are fetched by saved turn, never by text", () => {
   const component = read("components/site/amaris-assistant.tsx");
   assert.match(component, /action=speech/);
-  assert.match(component, /JSON\.stringify\(\{ request_id: turn\.id \}\)/);
+  assert.match(component, /JSON\.stringify\(\{ request_id: turn\.id, part \}\)/);
 });

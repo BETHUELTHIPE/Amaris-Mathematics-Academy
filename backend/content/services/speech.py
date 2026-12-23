@@ -1,23 +1,23 @@
-"""Speak a saved Amaris Assistant answer with a natural Amazon Polly voice.
+"""Speak a saved Amaris Assistant answer in the Amaris voice, which runs beside the website (see voice/README.md).
 
 The browser's own voice stays the backup, so every failure here only changes how the answer sounds.
 """
 
+import json
 import logging
 import re
+from http.client import HTTPException
+from urllib.request import Request, urlopen
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
-from django.core.cache import caches
-from django.utils import timezone
-from redis.exceptions import RedisError
 
 logger = logging.getLogger(__name__)
 
-# Amazon Polly accepts at most 3,000 billed characters in one request.
-MAX_CHARACTERS = 3000
+# Speech starts after the first part is ready, and each part is made while the one before it plays.
+PART_CHARACTERS = 120
+MAX_PART_CHARACTERS = 1000
+# The website stops waiting after 20 seconds.
+TIMEOUT_SECONDS = 18
 
 
 class SpeechUnavailable(RuntimeError):
@@ -34,47 +34,32 @@ def spoken_text(answer: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _reserve(characters: int) -> None:
-    """Count characters against one daily limit for the whole site, so the monthly bill has a ceiling."""
-    quota = caches["math_tutor_quota"]
-    key = f"assistant-voice:{timezone.now():%Y%m%d}"
-    try:
-        quota.add(key, 0, timeout=2 * 24 * 60 * 60)
-        used = quota.incr(key, characters)
-    except (RedisError, OSError, ValueError) as exc:
-        logger.warning("Assistant voice limit unavailable: %s", type(exc).__name__)
-        raise SpeechUnavailable from exc
-    if used > settings.AMARIS_ASSISTANT_VOICE_DAILY_CHARACTERS:
-        logger.warning("Assistant voice daily limit reached")
-        raise SpeechUnavailable
+def spoken_parts(answer: str) -> list[str]:
+    """Split an answer between sentences into parts that are quick to speak."""
+    parts: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", spoken_text(answer)):
+        if parts and len(parts[-1]) + len(sentence) < PART_CHARACTERS:
+            parts[-1] += f" {sentence}"
+        elif sentence:
+            parts.append(sentence)
+    return parts
 
 
-def speak(answer: str) -> bytes:
-    """Return the answer as MP3 audio."""
-    text = spoken_text(answer)
-    if not settings.AMARIS_ASSISTANT_VOICE_ENABLED or not text or len(text) > MAX_CHARACTERS:
+def speak(text: str) -> bytes:
+    """Return one part as MP3 audio."""
+    if not settings.AMARIS_ASSISTANT_VOICE_URL or len(text) > MAX_PART_CHARACTERS:
         raise SpeechUnavailable
-    _reserve(len(text))
+    request = Request(
+        f"{settings.AMARIS_ASSISTANT_VOICE_URL}/speak",
+        data=json.dumps({"text": text}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
     try:
-        polly = boto3.client(
-            "polly",
-            region_name=settings.AMARIS_ASSISTANT_VOICE_REGION,
-            # The website stops waiting after 20 seconds, and the browser voice is the second attempt.
-            config=Config(connect_timeout=3, read_timeout=12, retries={"total_max_attempts": 1}),
-        )
-        result = polly.synthesize_speech(
-            Engine="generative",
-            LanguageCode="en-ZA",
-            VoiceId=settings.AMARIS_ASSISTANT_VOICE,
-            OutputFormat="mp3",
-            Text=text,
-        )
-        with result["AudioStream"] as stream:
-            audio = stream.read()
-    except (BotoCoreError, ClientError, OSError) as exc:
+        with urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310  # Address set by the operator.
+            audio = response.read()
+    except (OSError, HTTPException) as exc:
         # Never log the answer: it belongs to one visitor.
-        code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
-        logger.warning("Assistant voice failure: %s %s", type(exc).__name__, code)
+        logger.warning("Assistant voice failure: %s %s", type(exc).__name__, getattr(exc, "code", ""))
         raise SpeechUnavailable from exc
     if not audio:
         raise SpeechUnavailable

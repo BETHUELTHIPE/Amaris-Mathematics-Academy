@@ -142,7 +142,7 @@ export function AiGuideTour() {
       </div>
       <p role="status" aria-live="polite" className="mt-4 text-sm text-[#60708a]">{message}</p>
       <p className="mt-3 text-xs leading-5 text-[#60708a]">{hasRecordings
-        ? "The Amaris voice is a computer-generated South African voice. If it cannot play, your device reads the step with its own voice."
+        ? "The Amaris voice is computer-generated. If it cannot play, your device reads the step with its own voice."
         : "Voice quality and accents depend on voices installed in your browser or device."} Select a different voice or pace if you prefer. This step-by-step explanation is prepared information, not a live AI answer.</p>
     </section>
   );
