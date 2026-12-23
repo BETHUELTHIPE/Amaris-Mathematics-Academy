@@ -50,6 +50,11 @@ test("the timetable is never served from a saved copy", () => {
   assert.doesNotMatch(slots, /revalidate/);
 });
 
+test("an unpublished course leaves the website at once", () => {
+  const cms = fs.readFileSync(new URL("../lib/cms.ts", import.meta.url), "utf8");
+  assert.match(cms, /`\/courses\/\$\{encodeURIComponent\(slug\)\}\/`, \{ cache: "no-store" \}/);
+});
+
 test("checkout, confirmation and invoice require a verified student identity", () => {
   const invoice = fs.readFileSync(
     new URL("../app/book-online-live-class/invoice/route.ts", import.meta.url), "utf8",
