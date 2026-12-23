@@ -789,7 +789,7 @@ AMARIS_MATH_TOPIC_LESSONS_ENABLED = env_bool("AMARIS_MATH_TOPIC_LESSONS_ENABLED"
 AMARIS_MATH_VERIFIED_CORRECTION_ENABLED = env_bool("AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)
 AMARIS_MATH_TUTOR_VOICE = os.getenv("AMARIS_MATH_TUTOR_VOICE", "marin")
 
-# Amaris Assistant answers with the fastest Claude model. OpenAI is the backup.
+# The fastest Claude model answers Amaris Assistant, student support and contact enquiries. OpenAI is the backup.
 AMARIS_ASSISTANT_ANTHROPIC_API_KEY = (
     os.getenv("AMARIS_ASSISTANT_ANTHROPIC_API_KEY") or AMARIS_MATH_TUTOR_ANTHROPIC_API_KEY
 )

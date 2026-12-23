@@ -4,11 +4,13 @@ from django.test import TestCase, override_settings
 
 from content.models import ContactEnquiry, Course, CourseCategory, Page, PageSection, SiteSettings
 from content.serializers import ContactEnquirySerializer
-from content.services.enquiry_autoreply import _support_instructions, build_website_context
+from content.services.claude import ClaudeDeclined
+from content.services.enquiry_autoreply import _support_instructions, auto_reply_to_enquiry, build_website_context
 
 
 @override_settings(
     AI_ENQUIRY_AUTOREPLY_ENABLED=True,
+    AMARIS_ASSISTANT_ANTHROPIC_API_KEY="",
     OPENAI_API_KEY="test-openai-key",
     OPENAI_ENQUIRY_MODEL="gpt-5.6-luna",
     EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend",
@@ -52,6 +54,38 @@ class EnquiryAutoReplyTests(TestCase):
         self.assertIn("AI AUTO-REPLY SENT", enquiry.admin_notes)
         self.assertIn("resp_test_123", enquiry.admin_notes)
         send.assert_called_once_with(fail_silently=False)
+
+    @patch("django.core.mail.EmailMultiAlternatives.send", return_value=1)
+    @patch("content.services.enquiry_autoreply._call_openai", return_value=("Backup reply", "resp_backup"))
+    @patch("content.services.enquiry_autoreply.ask_claude")
+    def test_claude_writes_the_reply_and_openai_is_only_the_backup(self, claude, openai, send):
+        def enquire():
+            enquiry = ContactEnquiry.objects.create(
+                name="Synthetic Student", email="s@example.com", subject="course guidance", message="Which course?"
+            )
+            result = auto_reply_to_enquiry(enquiry)
+            enquiry.refresh_from_db()
+            return result, enquiry.admin_notes
+
+        claude.return_value = ("Claude reply", "msg_test")
+        result, notes = enquire()
+        self.assertEqual((result.sent, result.response_id), (True, "msg_test"))
+        self.assertIn("Claude reply", notes)
+        self.assertIn("Which course?", claude.call_args.kwargs["input_text"])
+        self.assertNotIn("Synthetic Student", claude.call_args.kwargs["shared_text"])
+        openai.assert_not_called()
+
+        claude.return_value = None
+        self.assertEqual(enquire()[0].response_id, "resp_backup")
+        self.assertIn("WEBSITE CONTENT", openai.call_args.kwargs["input_text"])
+        self.assertIn("Which course?", openai.call_args.kwargs["input_text"])
+
+        openai.reset_mock()
+        send.reset_mock()
+        claude.side_effect = ClaudeDeclined("Claude declined the request.")
+        self.assertFalse(enquire()[0].sent)
+        openai.assert_not_called()
+        send.assert_not_called()
 
     @override_settings(PUBLIC_SITE_URL="https://academy.example.test")
     def test_website_context_includes_registration_verification_and_purchase_workflow(self):
@@ -147,7 +181,7 @@ class EnquiryAutoReplyTests(TestCase):
 
     @override_settings(OPENAI_API_KEY="")
     @patch("django.core.mail.EmailMultiAlternatives.send")
-    def test_contact_enquiry_is_preserved_when_openai_is_not_configured(self, send):
+    def test_contact_enquiry_is_preserved_when_no_ai_is_configured(self, send):
         serializer = ContactEnquirySerializer(
             data={
                 "name": "Synthetic Student",
@@ -162,5 +196,5 @@ class EnquiryAutoReplyTests(TestCase):
 
         enquiry.refresh_from_db()
         self.assertEqual(enquiry.status, ContactEnquiry.Status.NEW)
-        self.assertIn("OPENAI_API_KEY is not configured", enquiry.admin_notes)
+        self.assertIn("no Claude or OpenAI key is configured", enquiry.admin_notes)
         send.assert_not_called()

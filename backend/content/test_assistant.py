@@ -17,11 +17,12 @@ from assistant_history.models import AssistantProfile, AssistantTurn
 from content.assistant_views import CONSENT_VERSION
 from content.models import StudentRecord
 from content.services.assistant import (
-    ClaudeDeclined,
     _assistant_instructions,
     answer_published_website_question,
     answer_website_question,
+    request_assistant_response,
 )
+from content.services.claude import ClaudeDeclined
 
 
 class AssistantStorageBoundaryTests(SimpleTestCase):
@@ -59,7 +60,7 @@ ANSWER = SimpleNamespace(type="text", text="Reset your password at /forgot-passw
 class AssistantClaudeTests(SimpleTestCase):
     def setUp(self):
         for name, target in (
-            ("client", "content.services.assistant.anthropic.Anthropic"),
+            ("client", "content.services.claude.anthropic.Anthropic"),
             ("openai", "content.services.assistant._request_assistant_response"),
             ("context", "content.services.assistant.build_website_context"),
         ):
@@ -95,7 +96,7 @@ class AssistantClaudeTests(SimpleTestCase):
         for failure in failures:
             with self.subTest(failure=type(failure).__name__):
                 self.create.side_effect = failure
-                with self.assertLogs("content.services.assistant", level="WARNING") as recorded:
+                with self.assertLogs("content.services.claude", level="WARNING") as recorded:
                     answer = answer_website_question("How do I reset my password?")
                 self.assertEqual(answer, ("Backup answer", "resp_backup"))
                 self.assertNotIn("credit balance", str(recorded.output))
@@ -105,12 +106,12 @@ class AssistantClaudeTests(SimpleTestCase):
     def test_incomplete_claude_answer_uses_the_backup(self):
         for message in (claude_message(THINKING), claude_message(ANSWER, stop_reason="max_tokens")):
             self.create.return_value = message
-            with self.assertLogs("content.services.assistant", level="WARNING"):
+            with self.assertLogs("content.services.claude", level="WARNING"):
                 self.assertEqual(answer_website_question("Where are courses?")[0], "Backup answer")
 
     def test_question_claude_declines_is_not_sent_to_another_model(self):
         self.create.return_value = claude_message(stop_reason="refusal")
-        with self.assertLogs("content.services.assistant", level="WARNING"), self.assertRaises(ClaudeDeclined):
+        with self.assertLogs("content.services.claude", level="WARNING"), self.assertRaises(ClaudeDeclined):
             answer_website_question("Where are courses?")
         self.openai.assert_not_called()
 
@@ -118,6 +119,15 @@ class AssistantClaudeTests(SimpleTestCase):
     def test_without_a_claude_key_openai_answers(self):
         self.assertEqual(answer_website_question("Where are courses?")[0], "Backup answer")
         self.client.assert_not_called()
+
+    def test_student_support_uses_the_same_claude_model_without_website_text(self):
+        self.create.return_value = claude_message(ANSWER)
+        reply = request_assistant_response(instructions="Support rules", input_text="My class is missing")
+        self.assertEqual(reply[1], "msg_test")
+        request = self.create.call_args.kwargs
+        self.assertEqual((request["model"], request["system"]), ("claude-haiku-5-5", "Support rules"))
+        self.assertEqual(request["messages"][0]["content"], [{"type": "text", "text": "My class is missing"}])
+        self.context.assert_not_called()
 
 
 @skipUnless(RUNTIME_ALIAS in settings.DATABASES, "Assistant alias acceptance requires isolated PostgreSQL.")

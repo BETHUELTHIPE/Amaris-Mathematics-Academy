@@ -20,7 +20,8 @@ from assistant_history.database import RUNTIME_ALIAS
 from assistant_history.models import AssistantProfile
 
 from .authentication import SupabaseStudentAuthentication
-from .services.assistant import answer_published_website_question, answer_website_question, assistant_ai_configured
+from .services.assistant import answer_published_website_question, answer_website_question
+from .services.claude import ai_configured
 
 CONSENT_VERSION = "2026-12-10.1"
 PAGE_SIZE = 30
@@ -195,7 +196,7 @@ class AmarisAssistantView(PrivateAssistantView):
 
         fallback = answer_published_website_question(message)
         answer = None
-        if assistant_ai_configured():
+        if ai_configured():
             history = list(profile.turns.order_by("-id").values_list("question", "answer")[:5])
             try:
                 answer, _ = answer_website_question(message, history=list(reversed(history)))
