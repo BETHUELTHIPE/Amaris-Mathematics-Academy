@@ -1,0 +1,30 @@
+# Temporary and look-only: list the files of the running staging backend. Remove afterwards.
+name: List the staging backend files
+on:
+  push:
+    branches: [claude/project-thread-b4tszq]
+    paths: [.github/workflows/tmp-staging-look.yml]
+permissions: {contents: read}
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - run: |
+          set -euo pipefail
+          reg="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.eu-north-1.amazonaws.com"
+          aws ecr get-login-password | docker login -u AWS --password-stdin "$reg" >/dev/null 2>&1
+          for part in web:sha256:35eb08b1a683305696bf3d46fbf54aeac32144ab25c9df135aa39e2eb6973ac4 jobs:sha256:e999d14b1ec4e73da18ce5b0a3153bed223d6af6756ded23e647c157ba9f3d8a; do
+            name=${part%%:*}; img="$reg/amaris-staging-frontend@${part#*:}"
+            docker pull -q --platform linux/arm64 "$img" >/dev/null
+            c=$(docker create --platform linux/arm64 "$img" true); mkdir $name; docker cp -q "$c:/app/." $name
+            (cd $name && find . -type f ! -name '*.pyc' ! -path './staticfiles/*' ! -path './.venv/*' -print0 | sort -z | while IFS= read -r -d '' f; do echo "FILE $name $(git hash-object "$f") $f"; done)
+          done
