@@ -64,6 +64,8 @@ test("footer retains payment policies and a validated Django Admin destination",
   assert.match(footerSource, /getDjangoAdminUrl/);
   assert.match(footerSource, /new URL\("\/admin\/", origin\)/);
   assert.match(footerSource, /href=\{djangoAdminUrl\}/);
+  assert.match(footerSource, />AMARIS ADMIN<\/a>/);
+  assert.doesNotMatch(footerSource, />Django Admin</);
   assert.match(footerSource, /href="\/payment-policy"/);
   assert.match(footerSource, /href="\/working-policy"/);
 });
