@@ -413,6 +413,27 @@ STORAGES["tutor_personnel_secondary"] = (
     else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
 )
 
+# Copies of the super admin's booking emails hold student details, so they go only to
+# a private AWS bucket: their own, or a separate folder in the tutor personnel bucket.
+BOOKING_EMAIL_S3_BUCKET = os.getenv("AMARIS_BOOKING_EMAIL_S3_BUCKET", "").strip() or _tutor_primary
+STORAGES["booking_emails"] = (
+    {
+        "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+        "OPTIONS": {
+            "bucket_name": BOOKING_EMAIL_S3_BUCKET,
+            "region_name": HOMEWORK_S3_REGION,
+            "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            "file_overwrite": True,
+            "object_parameters": {"ServerSideEncryption": "AES256"},
+        },
+    }
+    if BOOKING_EMAIL_S3_BUCKET
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 STORAGES["student_data"] = STORAGES["student_private"]
@@ -603,6 +624,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30.0,
         "options": {"queue": "notifications"},
     },
+    "deliver-booking-admin-emails": {
+        "task": "content.tasks.deliver_booking_admin_emails",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
     "deliver-live-class-reminder": {
         "task": "content.tasks.deliver_live_class_reminder",
         "schedule": 60.0,
@@ -690,6 +716,7 @@ JAZZMIN_SETTINGS = {
         "content.studentrecord",
         "content.enrollment",
         "content.liveclassbooking",
+        "content.bookingadminemail",
         "content.videorequest",
         "content.payment",
         "content.paymentwebhookevent",
@@ -716,6 +743,7 @@ JAZZMIN_SETTINGS = {
         "content.StudentRecord": "fas fa-user-graduate",
         "content.Enrollment": "fas fa-user-check",
         "content.LiveClassBooking": "fas fa-calendar-check",
+        "content.BookingAdminEmail": "fas fa-envelope-open-text",
         "content.VideoRequest": "fas fa-video",
         "content.Payment": "fas fa-credit-card",
         "content.PaymentWebhookEvent": "fas fa-exchange-alt",

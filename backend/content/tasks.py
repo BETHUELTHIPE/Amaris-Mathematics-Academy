@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from datetime import timedelta
 from uuid import UUID
 
@@ -12,8 +13,9 @@ from django.db.models import Q, QuerySet
 from django.db.utils import InterfaceError, OperationalError
 from django.utils import timezone
 
-from content.models import LiveClassBooking, SiteSettings, VideoRequest
+from content.models import BookingAdminEmail, LiveClassBooking, SiteSettings, VideoRequest
 from content.payment_models import Invoice, NotificationOutbox
+from content.services.booking_admin_emails import record_booking_event, save_email_copy, send_booking_email
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
 from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
@@ -394,10 +396,22 @@ def _deliver_one_live_class_reminder() -> bool:
     retry_kwargs={"max_retries": 6},
 )
 def expire_live_class_holds(_self) -> int:
-    return LiveClassBooking.objects.filter(
-        status__in=(LiveClassBooking.Status.REQUESTED, LiveClassBooking.Status.PENDING_PAYMENT),
-        hold_expires_at__lte=timezone.now(),
+    now = timezone.now()
+    with transaction.atomic():
+        unanswered = list(
+            LiveClassBooking.objects.select_for_update(of=("self",), skip_locked=True)
+            .select_related("student", "slot", "slot__tutor")
+            .filter(status=LiveClassBooking.Status.REQUESTED, hold_expires_at__lte=now)
+        )
+        LiveClassBooking.objects.filter(pk__in=[booking.pk for booking in unanswered]).update(
+            status=LiveClassBooking.Status.EXPIRED
+        )
+        for booking in unanswered:
+            record_booking_event(booking, BookingAdminEmail.Event.UNANSWERED)
+    unpaid = LiveClassBooking.objects.filter(
+        status=LiveClassBooking.Status.PENDING_PAYMENT, hold_expires_at__lte=now
     ).update(status=LiveClassBooking.Status.EXPIRED)
+    return len(unanswered) + unpaid
 
 
 def _pending_live_class_request_emails(marker: str) -> QuerySet[LiveClassBooking]:
@@ -508,6 +522,50 @@ def deliver_live_class_requests(_self) -> int:
                 delivered += 1
     if failed_delivery is not None:
         raise failed_delivery
+    return delivered
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OperationalError, InterfaceError),
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    retry_kwargs={"max_retries": 6},
+)
+def deliver_booking_admin_emails(_self) -> int:
+    """Email the super admin about each booking, then keep a private copy in S3.
+
+    The two steps have separate markers, so a storage failure never sends an email twice.
+    """
+    delivered = 0
+    failure: Exception | None = None
+    steps: list[tuple[str, QuerySet[BookingAdminEmail], Callable[[BookingAdminEmail, Callable[[], str]], None]]] = [
+        ("sent_at", BookingAdminEmail.objects.filter(sent_at__isnull=True), send_booking_email)
+    ]
+    if settings.BOOKING_EMAIL_S3_BUCKET:
+        unsaved = BookingAdminEmail.objects.filter(sent_at__isnull=False, s3_saved_at__isnull=True)
+        steps.append(("s3_saved_at", unsaved, save_email_copy))
+    for marker, waiting, deliver in steps:
+        for email_id in list(waiting.order_by("pk").values_list("pk", flat=True)[:100]):
+            with transaction.atomic():
+                email = waiting.select_for_update(of=("self",), skip_locked=True).filter(pk=email_id).first()
+                if email is None:
+                    continue
+                try:
+                    deliver(email, _booking_admin_email)
+                except (OSError, BotoCoreError, ClientError) as exc:
+                    # Kept for the next run; the admin page shows what went wrong.
+                    failure = failure or exc
+                    email.last_error = type(exc).__name__
+                else:
+                    setattr(email, marker, timezone.now())
+                    email.last_error = ""
+                    delivered += 1
+                email.save()
+    if failure is not None:
+        raise failure
     return delivered
 
 

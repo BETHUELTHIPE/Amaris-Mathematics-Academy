@@ -18,12 +18,14 @@ from django.utils import timezone
 
 from content.models import (
     LIVE_CLASS_MAX_HOURS,
+    BookingAdminEmail,
     LiveClassBooking,
     StudentRecord,
     TutorAvailabilitySlot,
     holding_booking_q,
 )
 
+from .booking_admin_emails import record_booking_event
 from .live_classes import LIVE_CLASS_PRICE
 
 TUTOR_GROUP = "Tutors"
@@ -130,7 +132,7 @@ def _reserve(tutor_id, *, student, details, starts_at, hours, topic, key, now) -
         slot = TutorAvailabilitySlot.objects.create(
             tutor_id=tutor_id, starts_at=starts_at, ends_at=ends_at, is_active=False, requested=True, **details
         )
-        return LiveClassBooking.objects.create(
+        booking = LiveClassBooking.objects.create(
             reference=f"LCB-{key}",
             idempotency_key=key,
             student=student,
@@ -141,6 +143,8 @@ def _reserve(tutor_id, *, student, details, starts_at, hours, topic, key, now) -
             hold_expires_at=min(now + ANSWER_WINDOW, starts_at - ANSWER_BEFORE_START),
             **details,
         )
+        record_booking_event(booking, BookingAdminEmail.Event.BOOKED)
+        return booking
 
 
 def _existing_request(key, *, student, tutor_id, starts_at, hours, topic) -> LiveClassBooking | None:
@@ -268,4 +272,5 @@ def answer_request(*, tutor, reference: str, accept: bool, zoom_join_url: str = 
             booking.status = LiveClassBooking.Status.DECLINED
             booking.decline_reason = reason[:500]
         booking.save(update_fields=("status", "tutor_answered_at", "decline_reason", "hold_expires_at", "updated_at"))
+        record_booking_event(booking, BookingAdminEmail.Event.ACCEPTED if accept else BookingAdminEmail.Event.DECLINED)
         return booking
