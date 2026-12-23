@@ -32,6 +32,14 @@ test("verified students have a direct booking action above dashboard loading", a
   assert.match(booking, /await requireVerifiedStudent\(`\/book-online-live-class/);
 });
 
+test("the workspace header offers a topic video request beside the booking action", async () => {
+  const page = await source("../app/dashboard/page.tsx");
+  const request = await source("../app/request-a-video/page.tsx");
+  const header = page.match(/headerAside=\{[\s\S]*?<StudentCurriculumContext/)?.[0] ?? "";
+  assert.match(header, /Book an online class[\s\S]*?href="\/request-a-video"[\s\S]*?prefetch=\{false\}[\s\S]*?min-h-12[\s\S]*?Request a topic video/);
+  assert.match(request, /await requireVerifiedStudent\("\/request-a-video"\)/);
+});
+
 test("the workspace header uses only the verified student's contact details", async () => {
   const page = await source("../app/dashboard/page.tsx");
   const shell = await source("../components/site/student-dashboard-shell.tsx");

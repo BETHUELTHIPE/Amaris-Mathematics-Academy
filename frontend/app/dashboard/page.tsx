@@ -257,6 +257,14 @@ export default async function DashboardPage({ searchParams }: {
           <CalendarDays aria-hidden="true" className="size-5 shrink-0" />
           Book an online class
         </Link>
+        <Link
+          href="/request-a-video"
+          prefetch={false}
+          className={`${styles.action} inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#d9e7fc] bg-white px-4 py-2.5 text-center text-sm font-bold text-[#0b2347] hover:bg-[#edf4ff] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white sm:w-fit`}
+        >
+          <Video aria-hidden="true" className="size-5 shrink-0" />
+          Request a topic video
+        </Link>
         <div className={`inline-flex max-w-full self-start items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold leading-5 md:self-end ${profileSaved ? "bg-[#daf5ec] text-[#13715f]" : "bg-[#fff3d6] text-[#7b5710]"}`}>
           {profileSaved ? <CheckCircle2 className="size-4" /> : <ShieldCheck className="size-4" />}
           {profileSaved ? "Email verified · profile active" : "Email verified"}
