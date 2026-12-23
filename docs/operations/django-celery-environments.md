@@ -15,7 +15,13 @@ Turn staging on and off with the `AWS staging servers` workflow on `main`, not b
 - `stop-all` turns staging off. The staging site goes down. Disks, the load balancer and the database are still billed.
 - `start` turns on only the servers staging needs.
 
-`amaris-ecs-staging-second-host` shows no ECS tasks but runs the shared Valkey, which holds the cache and the job queue. Do not remove it as unused. When a server is added or replaced, update the two lists in `deploy/aws/staging_servers.py`.
+The live cache and job queue run on `amaris-ecs-staging-private-16gib` as the ECS service `amaris-staging-valkey-recovery`. `amaris-staging-singleton-jobs` runs the worker and the scheduler. Keep both services at one task, so ECS starts them again after the servers are stopped and started. After a `start`, check that both are running.
+
+`amaris-ecs-staging-second-host` shows no ECS tasks but was set up with an older Valkey outside ECS. Check that nothing uses it before removing it.
+
+Do not replace or terminate the two 16 GiB servers yet. The registry has already deleted the Airflow and monitoring images, so those services depend on the copies stored on these servers.
+
+When a server is added or replaced, update the two lists in `deploy/aws/staging_servers.py`.
 
 ### Website copies
 
