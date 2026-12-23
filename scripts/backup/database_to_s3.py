@@ -83,7 +83,9 @@ def compare(before, restored, after):
     """Every table must be restored with a row count the live table had during the backup."""
     if not restored or set(before) != set(restored):
         raise Blocked(f"table lists differ: {len(before)} in the database, {len(restored)} restored")
-    wrong = [t for t, n in restored.items() if not min(before[t], after.get(t, n)) <= n <= max(before[t], after.get(t, n))]
+    wrong = [
+        t for t, n in restored.items() if not min(before[t], after.get(t, n)) <= n <= max(before[t], after.get(t, n))
+    ]
     if wrong:
         raise Blocked(f"row counts differ in {len(wrong)} table(s): {', '.join(sorted(wrong)[:10])}")
     return len(restored), sum(restored.values())
@@ -105,7 +107,9 @@ def source(work, *command):
 
 
 def query_source(work, sql):
-    return run(source(work, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql), "reading the database").decode().strip()
+    return (
+        run(source(work, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql), "reading the database").decode().strip()
+    )
 
 
 def query_restored(sql):
@@ -222,7 +226,9 @@ def backup(environment):
                 s3.put_object_tagging(Bucket=bucket, Key=key, Tagging=tags, **owner)
         finally:
             subprocess.run(["docker", "rm", "-f", RESTORE], capture_output=True)
-    print(f"PASS: {environment} saved to S3 and restored from it: {tables} tables, {rows} rows, {dump_size(s3, bucket, keys[0])} MB")
+    print(
+        f"PASS: {environment} saved to S3 and restored from it: {tables} tables, {rows} rows, {dump_size(s3, bucket, keys[0])} MB"
+    )
     print("Sign-in accounts:", "included" if "auth" in schemas else "NOT included, this login may not read them")
     print("Saved as:", ", ".join(keys))
 
@@ -263,7 +269,9 @@ def setup():
         s3.put_bucket_lifecycle_configuration(
             Bucket=bucket, LifecycleConfiguration={"Rules": lifecycle_rules(existing)}, **owner
         )
-        print(f"PASS: {environment} bucket is private, keeps versions and has {len(existing)} earlier + {len(RULES)} backup rules")
+        print(
+            f"PASS: {environment} bucket is private, keeps versions and has {len(existing)} earlier + {len(RULES)} backup rules"
+        )
 
 
 if __name__ == "__main__":

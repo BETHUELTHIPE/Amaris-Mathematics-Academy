@@ -48,7 +48,14 @@ class DatabaseBackupTest(unittest.TestCase):
 
     def test_database_errors_never_reach_the_public_log(self):
         with self.assertRaises(backup.Blocked) as caught:
-            backup.run(["sh", "-c", "echo 'to host secret.example: permission denied for table users Key (email)=(x@y)' >&2; exit 1"], "it")
+            backup.run(
+                [
+                    "sh",
+                    "-c",
+                    "echo 'to host secret.example: permission denied for table users Key (email)=(x@y)' >&2; exit 1",
+                ],
+                "it",
+            )
         self.assertEqual(str(caught.exception), "it failed: permission denied for table users")
 
 
