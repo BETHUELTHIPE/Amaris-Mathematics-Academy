@@ -46,12 +46,15 @@ type CmsBootstrap = {
 
 const cmsBaseUrl = process.env.CMS_API_URL?.replace(/\/$/, "");
 
-async function cmsFetch<T>(path: string): Promise<T | null> {
+async function cmsFetch<T>(
+  path: string,
+  freshness: RequestInit = { next: { revalidate: 60 } } as RequestInit,
+): Promise<T | null> {
   if (!cmsBaseUrl) return null;
   try {
     const response = await fetch(`${cmsBaseUrl}${path}`, {
       headers: { Accept: "application/json" },
-      next: { revalidate: 60 },
+      ...freshness,
       signal: AbortSignal.timeout(4_000),
     });
     if (!response.ok) return null;
@@ -202,7 +205,10 @@ export async function getManagedAnnouncements() {
   }
 }
 
-export async function getManagedCourse(slug: string): Promise<Course | undefined> {
-  const course = await cmsFetch<CmsCourse>(`/courses/${encodeURIComponent(slug)}/`);
+// The fetch cache keeps the last successful answer and never stores a 404, so a
+// cached course would stay on the website after it is unpublished. Ask the CMS
+// each time (it has its own cache), once per page request.
+export const getManagedCourse = cache(async (slug: string): Promise<Course | undefined> => {
+  const course = await cmsFetch<CmsCourse>(`/courses/${encodeURIComponent(slug)}/`, { cache: "no-store" });
   return course ? mapCourse(course) : courses.find((item) => item.slug === slug);
-}
+});
