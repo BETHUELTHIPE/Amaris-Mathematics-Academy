@@ -42,7 +42,7 @@ check([c["name"] for c in new["containerDefinitions"]] == ["celery-worker", "cel
 for box in new["containerDefinitions"]:
     check(box["image"].endswith("@" + OLD_DIGEST), "unexpected old image")
     box["image"] = box["image"].split("@")[0] + "@" + NEW
-image, = ecr.batch_get_image(repositoryName=REPO, imageIds=[{"imageDigest": NEW}])["images"]
+image = ecr.batch_get_image(repositoryName=REPO, imageIds=[{"imageDigest": NEW}])["images"][0]
 ecr.put_image(repositoryName=REPO, imageManifest=image["imageManifest"], imageManifestMediaType=image["imageManifestMediaType"],
               imageTag=f"inuse-jobs-backend-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}")
 candidate = ecs.register_task_definition(**new)["taskDefinition"]["taskDefinitionArn"]

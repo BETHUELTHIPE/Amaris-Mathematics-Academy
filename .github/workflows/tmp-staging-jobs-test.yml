@@ -1,0 +1,31 @@
+name: Temporary staging jobs release and booking test
+on:
+  push:
+    branches: [claude/project-thread-4sqppr]
+    paths: [.github/workflows/tmp-staging-jobs-test.yml]
+permissions: {contents: read}
+concurrency: {group: amaris-staging-single-web-release, cancel-in-progress: false}
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: {name: staging, deployment: false}
+    env:
+      NEW_BACKEND: sha256:6182ed78e3af3aeb4ce939f2e3e7a3d8d128eb5957d362868250aed040f49fee
+      WEB_VERSION: '33'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - run: python -m pip install -q 'boto3>=1.42,<2' playwright && python -m playwright install --with-deps chromium >/dev/null
+      - name: Run the background jobs on the released backend
+        run: python -u deploy/tmp-staging-release/jobs.py
+      - name: Book, accept, decline and pay with test accounts
+        run: python -u deploy/tmp-staging-release/accept.py
