@@ -10,6 +10,7 @@ process.env.PASSWORD_RECOVERY_SIGNING_SECRET = "test-only-recovery-signing-secre
 const mockModule = `
 export const state = {};
 export function getSiteUrl() { return "https://academy.example.test"; }
+export async function isGoogleSignInAvailable() { return state.googleOn === true; }
 export function safeRelativePath(path) { if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) return "/dashboard"; return path; }
 export async function getPasswordRecoveryCookieStore() {
   return {
@@ -24,6 +25,7 @@ export async function createSupabaseServerClient() {
     resend: async (input) => { state.resend = input; return { error: state.resendError }; },
     signInWithOtp: async (input) => { state.loginOtp = input; return { error: state.loginOtpError }; },
     signInWithPassword: async (input) => { state.passwordLogin = input; return { error: state.passwordError ?? null }; },
+    signInWithOAuth: async (input) => { state.oauth = input; return state.oauthError ? { data: { url: null }, error: state.oauthError } : { data: { url: "https://accounts.example.test/start" }, error: null }; },
     resetPasswordForEmail: async (email, options) => { state.recoveryRequest = { email, options }; if (state.recoveryNetworkError) throw Error("Private network details"); return { error: state.recoveryError ?? null }; },
     updateUser: async (input) => { state.updatedPassword = input; return { error: state.passwordUpdateError ?? null }; },
     getUser: async () => ({ data: { user: { id: "synthetic-user", email_confirmed_at: state.unverified ? null : "2026-10-25" } }, error: state.userError }),
@@ -47,13 +49,13 @@ const vite = await createServer({
   appType: "custom", configFile: false, root,
   plugins: [{
     name: "isolated-auth-dependencies", enforce: "pre",
-    resolveId(id) { if (id === "@/lib/student-curriculum" || id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/password-recovery" || id === "@/lib/password-recovery-proof") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubbed.has(id) || id === "test:auth-state") return "\0test:auth-state"; },
+    resolveId(id) { if (id === "@/lib/google-sign-in" || id === "@/lib/student-curriculum" || id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/password-recovery" || id === "@/lib/password-recovery-proof") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubbed.has(id) || id === "test:auth-state") return "\0test:auth-state"; },
     load(id) { if (id === "\0test:auth-state") return mockModule; },
   }],
   server: { middlewareMode: true, hmr: false, ws: false },
 });
 const { state } = await vite.ssrLoadModule("test:auth-state");
-const { registerAction, resendVerificationAction, verifyEmailAction, loginAction, sendLoginCodeAction, verifyLoginCodeAction, forgotPasswordAction, verifyRecoveryCodeAction, resetPasswordAction } = await vite.ssrLoadModule("/app/auth/actions.ts");
+const { registerAction, resendVerificationAction, verifyEmailAction, loginAction, sendLoginCodeAction, verifyLoginCodeAction, forgotPasswordAction, verifyRecoveryCodeAction, resetPasswordAction, googleAuthAction } = await vite.ssrLoadModule("/app/auth/actions.ts");
 after(() => vite.close());
 beforeEach(() => {
   for (const key of Object.keys(state)) delete state[key];
@@ -430,4 +432,25 @@ test("both branded Supabase email templates show the generated six-digit OTP", (
   assert.ok(confirmation.includes("{{ .ConfirmationURL }}"));
   assert.ok(loginEmail.includes("{{ .ConfirmationURL }}"));
   assert.doesNotMatch(loginEmail, /localhost:3000/);
+});
+
+test("Google sign-in starts only when the provider is on, and failures return to the right page", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const from = (next) => { const form = new FormData(); form.set("next", next); return form; };
+
+  const off = await redirectUrl(googleAuthAction, from("/tutor/dashboard"));
+  assert.equal(off.pathname, "/tutor/login");
+  assert.match(off.searchParams.get("error"), /use your email/);
+  assert.equal(state.oauth, undefined);
+
+  state.googleOn = true;
+  const started = await redirectUrl(googleAuthAction, from("/tutor/apply"));
+  assert.equal(started.href, "https://accounts.example.test/start");
+  assert.equal(state.oauth.provider, "google");
+  assert.equal(state.oauth.options.redirectTo, "https://academy.example.test/auth/callback?next=%2Ftutor%2Fapply");
+
+  state.oauthError = { code: "unexpected_failure", status: 500 };
+  const failed = await redirectUrl(googleAuthAction, from("/dashboard/orders"));
+  assert.equal(failed.pathname, "/login");
+  assert.equal(failed.searchParams.get("next"), "/dashboard/orders");
 });

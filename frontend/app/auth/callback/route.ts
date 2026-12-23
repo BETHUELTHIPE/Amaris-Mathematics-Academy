@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { safeRelativePath } from "@/lib/auth";
+import { googleSignInErrorPath } from "@/lib/google-sign-in";
 import { getSiteUrl } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -8,7 +9,7 @@ export async function GET(request: NextRequest) {
   const next = safeRelativePath(request.nextUrl.searchParams.get("next"));
 
   if (!code) {
-    return redirectToLogin("Google registration could not be completed. Please try again.");
+    return redirectToSignIn(next, "failed");
   }
 
   const supabase = await createSupabaseServerClient();
@@ -19,7 +20,7 @@ export async function GET(request: NextRequest) {
       code: typeof error.code === "string" ? error.code : "oauth_exchange_failed",
       status: error.status,
     });
-    return redirectToLogin("Google registration could not be completed. Please try again.");
+    return redirectToSignIn(next, "failed");
   }
 
   const {
@@ -30,14 +31,12 @@ export async function GET(request: NextRequest) {
   if (userError || !user?.email_confirmed_at) {
     // Do not retain a session created by an unverified OAuth identity.
     await supabase.auth.signOut({ scope: "local" });
-    return redirectToLogin("Google registration could not be verified. Please verify your email first.");
+    return redirectToSignIn(next, "unverified");
   }
 
   return NextResponse.redirect(new URL(next, getSiteUrl()));
 }
 
-function redirectToLogin(message: string) {
-  const url = new URL("/login", getSiteUrl());
-  url.searchParams.set("error", message);
-  return NextResponse.redirect(url);
+function redirectToSignIn(next: string, reason: "failed" | "unverified") {
+  return NextResponse.redirect(new URL(googleSignInErrorPath(next, reason), getSiteUrl()));
 }
