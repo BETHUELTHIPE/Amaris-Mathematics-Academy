@@ -9,13 +9,13 @@ import sys
 REGION = "eu-north-1"
 CLUSTER = "amaris-ecs-staging"
 
-# Servers staging needs. A server can look empty in ECS and still matter: the second host runs
-# the shared Valkey (cache and job queue) as a plain container that ECS does not know about.
+# Servers staging needs. A server can look empty in ECS and still matter: the second host was
+# set up with an older Valkey as a plain container that ECS does not know about.
 NEEDED = {
     "amaris-aws-staging": "website address and background jobs",
-    "amaris-ecs-staging-second-host": "shared cache and job queue, outside ECS",
+    "amaris-ecs-staging-second-host": "older Valkey, outside ECS; check it is unused before removing",
     "amaris-ecs-staging-public-16gib": "website, Airflow relay and monitoring",
-    "amaris-ecs-staging-private-16gib": "website, Airflow and upload worker",
+    "amaris-ecs-staging-private-16gib": "website, live job queue, Airflow and upload worker",
 }
 # Replaced servers that may be stopped. Anything not listed in either group is left alone.
 REPLACED = {
