@@ -1,0 +1,63 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Amaris production PostgreSQL on Amazon RDS: private, encrypted, one small server.",
+  "Parameters": {
+    "VpcId": {"Type": "AWS::EC2::VPC::Id"},
+    "PrivateSubnetA": {"Type": "AWS::EC2::Subnet::Id"},
+    "PrivateSubnetB": {"Type": "AWS::EC2::Subnet::Id"},
+    "ApplicationSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup::Id",
+      "Description": "ApplicationSecurityGroup output of the amaris-production-runtime stack"
+    }
+  },
+  "Resources": {
+    "DatabaseAccess": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "PostgreSQL from production ECS tasks only",
+        "VpcId": {"Ref": "VpcId"},
+        "SecurityGroupIngress": [
+          {"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "SourceSecurityGroupId": {"Ref": "ApplicationSecurityGroup"}}
+        ]
+      }
+    },
+    "DatabaseSubnets": {
+      "Type": "AWS::RDS::DBSubnetGroup",
+      "Properties": {
+        "DBSubnetGroupDescription": "Amaris production private subnets",
+        "SubnetIds": [{"Ref": "PrivateSubnetA"}, {"Ref": "PrivateSubnetB"}]
+      }
+    },
+    "Database": {
+      "Type": "AWS::RDS::DBInstance",
+      "DeletionPolicy": "Snapshot",
+      "UpdateReplacePolicy": "Snapshot",
+      "Properties": {
+        "DBInstanceIdentifier": "amaris-production-postgres",
+        "Engine": "postgres",
+        "EngineVersion": "17",
+        "DBInstanceClass": "db.t4g.micro",
+        "AllocatedStorage": "20",
+        "StorageType": "gp3",
+        "StorageEncrypted": true,
+        "MultiAZ": false,
+        "PubliclyAccessible": false,
+        "DBSubnetGroupName": {"Ref": "DatabaseSubnets"},
+        "VPCSecurityGroups": [{"Ref": "DatabaseAccess"}],
+        "MasterUsername": "amarisadmin",
+        "ManageMasterUserPassword": true,
+        "BackupRetentionPeriod": 7,
+        "CopyTagsToSnapshot": true,
+        "AutoMinorVersionUpgrade": true,
+        "DeletionProtection": true,
+        "Tags": [
+          {"Key": "Project", "Value": "Amaris"},
+          {"Key": "Environment", "Value": "production"}
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "DatabaseSecurityGroup": {"Value": {"Ref": "DatabaseAccess"}}
+  }
+}

@@ -36,3 +36,11 @@ A release pauses at `POST_TEST_TRAFFIC_SHIFT`. Check the new copies on the test 
 ## Production cache and NAT gateway
 
 The production Valkey and NAT gateway were deleted on 23 December 2026 because production runs nothing on ECS yet and both were empty. The rest of the `amaris-production-runtime` stack is unchanged, including the reserved outgoing address. Before a production launch, update that stack from `deploy/aws/production/runtime-dependencies.json` with `EnablePaidRuntime=true`. The cache gets the same name and password but starts empty.
+
+## Databases on Amazon RDS
+
+- **Staging** has used RDS since 23 December 2026: database `amaris_web_staging` on `amaris-staging-postgres-secondary`. The website and background jobs take the login from Parameter Store `/amaris/staging/app-postgres/rds/runtime` and replace the database name in their start scripts. The `DATABASE_URL` line in `/amaris/aws-staging/backend` still names Supabase.
+- **Production** has a private server, `amaris-production-postgres`, from `deploy/aws/production/database.json` (stack `amaris-production-database`). Its database `amaris_production` is a copy of the Supabase data from the backup of 23 December 2026. No site uses it yet. The login is in `/amaris/production/app-postgres/rds/runtime`, and only production ECS tasks can reach the server.
+- Sign-in accounts, stored files and the staging assistant history stay in Supabase. The production copy leaves out the link from `student_profiles` to the Supabase sign-in table, and the Supabase access rules.
+
+At a production launch, stop writes to Supabase, reload the database from a fresh backup, run the migrations, and set `AWS_RDS_DATABASE_HOST` and `DATABASE_SSL_REQUIRED=true` without `SUPABASE_PROJECT_REF`. The production execution role can read only `/amaris/production/database-url`, which still names Supabase, so update that value or the role in `deploy/aws/production/application-identity.json`.
