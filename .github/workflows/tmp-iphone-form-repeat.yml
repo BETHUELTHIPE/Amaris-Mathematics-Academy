@@ -51,9 +51,9 @@ jobs:
           from playwright.sync_api import sync_playwright
           with sync_playwright() as p:
               d = dict(p.devices["iPhone 13"]); d.pop("default_browser_type")
-              b = p.webkit.launch(); end = time.time() + 480; n = bad = 0
+              end = time.time() + 480; n = bad = 0
               while time.time() < end:
-                  c = b.new_context(**d, locale="en-ZA", timezone_id="Africa/Johannesburg", reduced_motion="reduce")
+                  b = p.webkit.launch(); c = b.new_context(**d, locale="en-ZA", timezone_id="Africa/Johannesburg", reduced_motion="reduce")
                   page = c.new_page(); page.set_default_timeout(15000); events = []
                   page.on("console", lambda m: events.append(f"{m.type}: {m.text[:200]}") if m.type in ("error", "warning") else None)
                   page.on("pageerror", lambda e: events.append(f"pageerror: {str(e)[:200]}"))
@@ -62,11 +62,13 @@ jobs:
                   page.on("framenavigated", lambda f: events.append(f"nav {f.url[-50:]}"))
                   n += 1
                   try:
-                      r.check_contact_required_fields(page); r.check_offline_recovery(page); events.append("--slow"); r.check_slow_submission(page)
+                      r.check_navigation(page, "mobile"); r.check_form(page); r.check_contact_required_fields(page); r.check_offline_recovery(page); events.append("--slow"); r.check_slow_submission(page)
                   except Exception as e:
                       bad += 1; print("BAD", n, str(e)[:1500], "EVENTS", events[-14:], flush=True)
-                  c.close()
+                  c.close(); b.close()
               print("TOTAL", n, "BAD", bad, flush=True)
           PY
+          # Shards 2 and 3 also run on a busy machine, as the full suite can.
+          for i in $(seq 1 $(( (${{ matrix.shard }} - 1) * 3 ))); do timeout 500 python -c 'while True: pass' & done
           python /tmp/repeat.py
           tail -20 /tmp/server.log | cut -c1-300
