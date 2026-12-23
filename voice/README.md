@@ -22,7 +22,7 @@ in `Dockerfile`. Spoken answers use the smaller `int8` model, which is about thr
 
 ## Switch on spoken answers
 1. Build `voice/Dockerfile` for ARM64 and store the image in our private registry in eu-north-1.
-2. Add it as a container in the website's ECS task. It needs about 1 GB of memory. Containers in one
+2. Add it as a container in the website's ECS task. It needs about 500 MB of memory. Containers in one
    task share `127.0.0.1`, so no port is opened to anyone else. If its files are made read-only, `/tmp`
    must still be writable and allow programs to run, because the speech library is loaded from there.
 3. Set `AMARIS_ASSISTANT_VOICE_URL=http://127.0.0.1:8090` on the Django container.
