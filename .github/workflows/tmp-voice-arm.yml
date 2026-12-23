@@ -13,10 +13,19 @@ jobs:
         with: {persist-credentials: false}
       - run: docker build -q -t voice voice
       - run: |
-          docker run -d --name voice --network host --cpus 2 --memory 1500m --read-only --tmpfs /tmp:exec voice
-          for i in $(seq 30); do curl -fs http://127.0.0.1:8090/health && break; sleep 1; done; docker logs voice; docker ps -a
-          for t in "A Grade 10 lesson costs 250 rand." "To book, open the book online live class page, choose your subject and pick a time that suits you."; do
-            curl -fsS -o /tmp/a.mp3 -w "TIME %{time_total}s size %{size_download}\n" -d "{\"text\": \"$t\"}" http://127.0.0.1:8090/speak
-            python3 -c "import os; print('AUDIO about', os.path.getsize('/tmp/a.mp3')*8/60000, 's')"
-          done
-          docker stats --no-stream voice; docker logs voice; docker image ls voice
+          lscpu | grep -E "Model name|Flags" | cut -c1-400
+          curl -fsSL -o int8.onnx https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx; chmod a+r int8.onnx
+          cat > b.py <<'P'
+          import time,sys,onnxruntime as o
+          from kokoro_onnx import Kokoro
+          for m in ("/models/kokoro-v1.0.onnx","/w/int8.onnx"):
+            for n in (2,3,4):
+              for fast in (0,1):
+                s=o.SessionOptions(); s.intra_op_num_threads=n
+                if fast: s.add_session_config_entry("mlas.enable_gemm_fastmath_arm64_bfloat16","1")
+                k=Kokoro.from_session(o.InferenceSession(m,s,providers=["CPUExecutionProvider"]),"/models/voices-v1.0.bin")
+                k.create("Hello.",voice="bm_george",lang="en-gb")
+                a=time.time(); x,r=k.create("To book, open the book online live class page, choose your subject and pick a time that suits you.",voice="bm_george",speed=.95,lang="en-gb"); e=time.time()-a
+                print(f"TIME {m} threads={n} fast={fast} {e:.2f}s for {len(x)/r:.1f}s ratio {e*r/len(x):.2f}",flush=True)
+          P
+          docker run --rm -v $PWD:/w --entrypoint python voice /w/b.py
