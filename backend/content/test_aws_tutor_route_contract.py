@@ -25,7 +25,7 @@ class AWSTutorRouteContractTests(TestCase):
         self.client = APIClient()
         self.email = "route-qa@example.test"
         self.user = get_user_model().objects.create_user("route-qa", email=self.email)
-        self.user.groups.add(Group.objects.create(name="Tutors"))
+        self.user.groups.add(Group.objects.get_or_create(name="Tutors")[0])
         self.payload = {
             "id": str(uuid4()),
             "email": self.email,

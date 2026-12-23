@@ -20,7 +20,7 @@ from content.tutor_personnel_models import TutorPersonnelRecord as Record
 
 class PersonnelTests(TestCase):
     def setUp(self):
-        group = Group.objects.create(name="Tutors")
+        group = Group.objects.get_or_create(name="Tutors")[0]
         self.tutor = get_user_model().objects.create_user(username="hr-tutor", email="hr-tutor@example.test")
         self.other = get_user_model().objects.create_user(
             username="other-hr-tutor", email="other-hr-tutor@example.test"

@@ -16,9 +16,16 @@ from content.authentication import SupabaseStudentAuthentication
 from content.models import LiveClassBooking, StudentRecord, TutorApplication, TutorAvailabilitySlot
 
 
+class TutorsGroupTests(TestCase):
+    def test_new_database_has_an_empty_tutors_group_without_admin_permissions(self):
+        group = Group.objects.get(name="Tutors")
+        self.assertFalse(group.permissions.exists())
+        self.assertFalse(group.user_set.exists())
+
+
 class TutorSelfServiceTests(TestCase):
     def setUp(self):
-        self.group = Group.objects.create(name="Tutors")
+        self.group = Group.objects.get_or_create(name="Tutors")[0]
         model = get_user_model()
         self.tutor = model.objects.create_user(username="tutor-a", email="tutor.a@example.test")
         self.tutor.groups.add(self.group)
