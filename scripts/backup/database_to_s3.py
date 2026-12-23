@@ -128,10 +128,9 @@ def run(command, what, **kwargs):
 
 
 def source(work, *command):
-    return [
-        "docker", "run", "--rm", "-i", "--network", "host", "--env-file", str(work / "db.env"),
-        "-e", "PGSSLMODE=require", "-e", f"PGOPTIONS={READ_ONLY}", IMAGE, "sh", "-ec", 'exec "$@" --dbname="$SOURCE_DATABASE_URL"', "sh", *command,
-    ]  # fmt: skip
+    docker = ["docker", "run", "--rm", "-i", "--network", "host", "--env-file", str(work / "db.env")]
+    settings = ["-e", "PGSSLMODE=require", "-e", f"PGOPTIONS={READ_ONLY}"]
+    return [*docker, *settings, IMAGE, "sh", "-ec", 'exec "$@" --dbname="$SOURCE_DATABASE_URL"', "sh", *command]
 
 
 def query_source(work, sql):
