@@ -1,0 +1,113 @@
+[
+  {
+    "id": "welcome",
+    "title": "Welcome to Amaris!",
+    "lead": "We help people learn mathematics online, one clear step at a time.",
+    "points": [
+      "Learn from home or another suitable place.",
+      "Find courses for school, college and university.",
+      "Ask for help when you need it."
+    ],
+    "spoken": "Hello, and welcome to Amaris Mathematics Academy. We want to make learning clearer and easier to follow. You do not need to know anything about technology to get started."
+  },
+  {
+    "id": "who-can-study",
+    "title": "Who can study with us?",
+    "lead": "We welcome different types of students, including busy adults.",
+    "points": [
+      "CAPS and IEB school learners.",
+      "People preparing for Matric upgrades.",
+      "TVET and university students.",
+      "People balancing studies with work."
+    ],
+    "spoken": "Amaris supports school learners, people improving their Matric results, TVET college students, and university students. Working adults can also ask about suitable lesson times. Available classes depend on the tutor timetable."
+  },
+  {
+    "id": "how-to-join",
+    "title": "How do I join?",
+    "lead": "Start by opening a student account.",
+    "points": [
+      "Select Register on the website.",
+      "Enter your details and confirm your email.",
+      "Sign in and choose the learning option you need."
+    ],
+    "spoken": "To join Amaris, open the Register page and create your account. Follow the email verification steps. Then sign in and look at the courses or classes you want to attend."
+  },
+  {
+    "id": "book-a-lesson",
+    "title": "How do I book a lesson?",
+    "lead": "Choose a subject, check an available tutor time, then book.",
+    "points": [
+      "Select your programme, grade or level, and topic.",
+      "Check the tutor's available date and time.",
+      "Read the price before you pay."
+    ],
+    "spoken": "To book a live lesson, select your programme and subject. Choose the level and topic you need help with. Check the available tutor times carefully. Live lessons are subject to actual tutor availability."
+  },
+  {
+    "id": "payments",
+    "title": "How do payments work?",
+    "lead": "The website must confirm your payment before giving paid access.",
+    "points": [
+      "Review the amount before you pay.",
+      "Follow the secure PayFast payment steps.",
+      "Wait for the confirmed booking or course access."
+    ],
+    "spoken": "Before paying, please check the full price. Amaris uses PayFast to process payments. Paid lessons or course access should be given only after the payment is verified. If a payment looks stuck, ask for help before paying again."
+  },
+  {
+    "id": "online-lessons",
+    "title": "How do online lessons work?",
+    "lead": "Study online and follow the learning steps on your dashboard.",
+    "points": [
+      "Open the courses you have access to.",
+      "Continue your lessons and track progress.",
+      "Join a confirmed Zoom class using its approved details."
+    ],
+    "spoken": "Your student dashboard is designed to show your learning. You can open authorised course materials and continue your lessons. For a booked live class, use the Zoom details given after your booking is confirmed."
+  },
+  {
+    "id": "working-students",
+    "title": "What if I work during the day?",
+    "lead": "You can ask about learning options that fit your schedule.",
+    "points": [
+      "Ask about available early or late tutor slots.",
+      "Look at suitable learning materials.",
+      "Plan study time around your work and family."
+    ],
+    "spoken": "Many students also work. You can ask Amaris about lessons before or after work, or use suitable learning materials at your own pace. Live tutor availability is not guaranteed at every hour."
+  },
+  {
+    "id": "our-website",
+    "title": "How does our website work?",
+    "lead": "The website has different parts that work together to help you study.",
+    "points": [
+      "The website shows courses and lets you register.",
+      "Our secure systems manage lessons and bookings.",
+      "Your information and study records belong behind protected access."
+    ],
+    "spoken": "Think of our website like a school office on the internet. The public pages show you what you can study. Behind the scenes, our computer systems manage accounts, lessons and bookings. We work to keep private student details protected."
+  },
+  {
+    "id": "aws",
+    "title": "What is AWS?",
+    "lead": "AWS is a possible future home for parts of the website.",
+    "points": [
+      "AWS offers computers and storage over the internet.",
+      "It can help a growing website serve more learners.",
+      "An AWS deployment is planned, not confirmed as live."
+    ],
+    "spoken": "You may hear us talk about AWS. This stands for Amazon Web Services. It provides cloud computers and other services. Amaris has an AWS architecture plan, but that does not mean our website has moved to AWS yet."
+  },
+  {
+    "id": "get-help",
+    "title": "How can I get help?",
+    "lead": "Our website has an assistant, and you can contact our team.",
+    "points": [
+      "Tap the Amaris Assistant button to type or speak a question.",
+      "Visit Contact if you need personal support.",
+      "Do not share passwords, bank card details, or verification codes."
+    ],
+    "spoken": "If you are unsure, choose the Amaris Assistant button at the bottom of the page. You can use chat or voice where your browser supports it. Answers depend on the assistant service being available. You can also use our Contact page for help."
+  }
+]

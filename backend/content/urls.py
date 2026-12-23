@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from student_support.views import StudentSupportView
 
-from .assistant_views import AmarisAssistantOnboardingView, AmarisAssistantView
+from .assistant_views import AmarisAssistantOnboardingView, AmarisAssistantSpeechView, AmarisAssistantView
 from .exam_preparation import ExamPreparationView
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .library_views import (
@@ -135,6 +135,7 @@ urlpatterns = [
         name="tutor-application-document",
     ),
     path("assistant/onboarding/", AmarisAssistantOnboardingView.as_view(), name="amaris-assistant-onboarding"),
+    path("assistant/speech/", AmarisAssistantSpeechView.as_view(), name="amaris-assistant-speech"),
     path("assistant/", AmarisAssistantView.as_view(), name="amaris-assistant"),
     path("live-classes/slots/", LiveClassSlotView.as_view(), name="live-class-slots"),
     path("tutor/dashboard/", TutorDashboardView.as_view(), name="tutor-dashboard"),

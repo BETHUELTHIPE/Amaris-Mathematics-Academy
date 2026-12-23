@@ -23,6 +23,7 @@ from content.services.assistant import (
     request_assistant_response,
 )
 from content.services.claude import ClaudeDeclined
+from content.services.speech import SpeechUnavailable
 
 
 class AssistantStorageBoundaryTests(SimpleTestCase):
@@ -241,6 +242,30 @@ class AmarisAssistantApiTests(TestCase):
             self.assertIn(term, result.json()["turn"]["answer"])
         self.assertEqual(self.ask("Is my payment confirmed?").status_code, 503)
         self.assertEqual(AssistantTurn.objects.count(), 1)
+
+    @override_settings(AMARIS_ASSISTANT_VOICE_ENABLED=True)
+    @patch("content.assistant_views.speak", return_value=b"mp3")
+    def test_only_the_owner_can_hear_a_saved_answer(self, speak):
+        def listen(key):
+            return self.client.post(self.path + "speech/", {"request_id": str(key)}, format="json", secure=True)
+
+        key = uuid.uuid4()
+        self.assertEqual(listen(key).status_code, 403)
+        self.assertEqual(self.onboard().status_code, 200)
+        self.assertTrue(self.history().json()["voice"])
+        AssistantProfile.objects.get().turns.create(request_id=key, question="Where?", answer="See /courses.")
+        spoken = listen(key)
+        self.assertEqual((spoken.status_code, spoken.content, spoken["Content-Type"]), (200, b"mp3", "audio/mpeg"))
+        self.assertEqual(spoken["Cache-Control"], "private, no-store")
+        speak.assert_called_once_with("See /courses.")
+        speak.side_effect = SpeechUnavailable
+        self.assertEqual(listen(key).status_code, 503)
+        self.use("other")
+        self.assertEqual(self.onboard(email="other@example.test", south_african=False, province="").status_code, 200)
+        self.assertEqual(listen(key).status_code, 404)
+        self.use(None)
+        self.assertEqual(listen(key).status_code, 401)
+        self.assertEqual(speak.call_count, 2)
 
     def test_updated_consent_is_required_before_reading_existing_history(self):
         self.assertEqual(self.onboard().status_code, 200)
