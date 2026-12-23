@@ -44,6 +44,12 @@ test("main booking route is private and requires the authoritative verified emai
   assert.match(bookingPage, /robots: \{ index: false, follow: false \}/);
 });
 
+test("the timetable is never served from a saved copy", () => {
+  const slots = fs.readFileSync(new URL("../lib/live-classes.ts", import.meta.url), "utf8");
+  assert.match(slots, /cache: "no-store"/);
+  assert.doesNotMatch(slots, /revalidate/);
+});
+
 test("checkout, confirmation and invoice require a verified student identity", () => {
   const invoice = fs.readFileSync(
     new URL("../app/book-online-live-class/invoice/route.ts", import.meta.url), "utf8",
