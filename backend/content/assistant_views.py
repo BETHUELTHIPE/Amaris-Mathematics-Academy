@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from django.conf import settings
 from django.db import OperationalError, ProgrammingError
+from django.http import HttpResponse
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
@@ -22,6 +23,7 @@ from assistant_history.models import AssistantProfile
 from .authentication import SupabaseStudentAuthentication
 from .services.assistant import answer_published_website_question, answer_website_question
 from .services.claude import ai_configured
+from .services.speech import SpeechUnavailable, speak
 
 CONSENT_VERSION = "2026-12-10.1"
 PAGE_SIZE = 30
@@ -107,8 +109,16 @@ class AssistantQuestionSerializer(serializers.Serializer):
     request_id = serializers.UUIDField()
 
 
+class AssistantSpeechSerializer(serializers.Serializer):
+    request_id = serializers.UUIDField()
+
+
 class AssistantQuestionThrottle(UserRateThrottle):
     scope = "assistant"
+
+
+class AssistantVoiceThrottle(UserRateThrottle):
+    scope = "assistant_voice"
 
 
 def turn_data(turn):
@@ -160,6 +170,7 @@ class AmarisAssistantView(PrivateAssistantView):
             "south_african": profile.south_african if profile else None,
             "province": profile.province if profile else "",
             "consent_version": CONSENT_VERSION,
+            "voice": settings.AMARIS_ASSISTANT_VOICE_ENABLED,
             "turns": [],
             "older": None,
         }
@@ -214,6 +225,29 @@ class AmarisAssistantView(PrivateAssistantView):
         if turn.question != message:
             return Response({"detail": "This request was already used for another question."}, status=409)
         return Response({"turn": turn_data(turn)})
+
+
+class AmarisAssistantSpeechView(PrivateAssistantView):
+    """Speak one saved answer. It takes a turn, not text, so it cannot be used to voice anything else."""
+
+    throttle_classes = (AssistantVoiceThrottle,)
+
+    @extend_schema(request=AssistantSpeechSerializer, responses={(200, "audio/mpeg"): bytes})
+    def post(self, request):
+        form = AssistantSpeechSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        profile = AssistantProfile.objects.filter(
+            owner_id=request.user.pk, email=request.user.email, consent_version=CONSENT_VERSION
+        ).first()
+        if profile is None:
+            return Response({"detail": "Complete your assistant profile and accept the terms first."}, status=403)
+        turn = profile.turns.filter(request_id=form.validated_data["request_id"]).first()
+        if turn is None:
+            return Response({"detail": "This answer was not found."}, status=404)
+        try:
+            return HttpResponse(speak(turn.answer), content_type="audio/mpeg")
+        except SpeechUnavailable:
+            return Response({"detail": "The spoken answer is unavailable."}, status=503)
 
 
 class AmarisAssistantOnboardingView(PrivateAssistantView):

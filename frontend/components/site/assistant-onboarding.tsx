@@ -11,6 +11,8 @@ export type AssistantState = {
   south_african: boolean | null;
   province: string;
   consent_version: string;
+  /** True when the server can speak answers in the Amaris voice. */
+  voice?: boolean;
   turns: AssistantTurn[];
   older: string | null;
 };

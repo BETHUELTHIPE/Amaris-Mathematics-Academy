@@ -10,6 +10,7 @@ import {
 } from "react";
 import { ArrowLeft, Bot, MessageCircle, Mic, Send, Sparkles, Volume2, X } from "lucide-react";
 import { rankedEnglishVoices, selectEnglishVoice } from "@/lib/speech-voices";
+import { createVoicePlayer } from "@/lib/voice-player";
 
 import { AssistantOnboarding, type AssistantState, type AssistantTurn } from "./assistant-onboarding";
 
@@ -91,9 +92,25 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
   const [voiceSupported, setVoiceSupported] = useState(true);
   const [voiceError, setVoiceError] = useState("");
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [voiceURI, setVoiceURI] = useState("automatic");
+  const [voiceURI, setVoiceURI] = useState("amaris");
+  const [player] = useState(createVoicePlayer);
+  const [speaking, setSpeaking] = useState(false);
+  const speech = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  const stopSpeaking = useCallback(() => {
+    speech.current?.abort();
+    speech.current = null;
+    player.stop();
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
+  }, [player]);
+
+  useEffect(() => () => {
+    speech.current?.abort();
+    player.stop();
+  }, [player]);
 
   useEffect(() => {
     const synthesis = window.speechSynthesis;
@@ -155,7 +172,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
 
   const close = useCallback(() => {
     life.current?.abort();
-    window.speechSynthesis?.cancel();
+    stopSpeaking();
     const recognition = recognitionRef.current;
     if (recognition) {
       recognition.onresult = null;
@@ -174,7 +191,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
     setDraft("");
     setChatError("");
     setOpen(false);
-  }, []);
+  }, [stopSpeaking]);
 
   useEffect(() => {
     // Clear private content before browser history can restore this page.
@@ -211,8 +228,36 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
     }
   }
 
-  function speak(text: string) {
-    if (mode !== "voice" || typeof window === "undefined" || !("speechSynthesis" in window)) {
+  async function speak(turn: AssistantTurn) {
+    if (mode !== "voice") return;
+    stopSpeaking();
+    if (!profile?.voice || voiceURI !== "amaris") {
+      readWithDevice(turn.answer);
+      return;
+    }
+    const controller = new AbortController();
+    speech.current = controller;
+    setSpeaking(true);
+    try {
+      const response = await fetch("/api/assistant?action=speech", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "audio/mpeg" },
+        body: JSON.stringify({ request_id: turn.id }),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error();
+      const answer = await response.blob();
+      if (controller.signal.aborted) return;
+      if (await player.play(answer)) setSpeaking(false);
+    } catch {
+      if (!controller.signal.aborted) readWithDevice(turn.answer);
+    }
+  }
+
+  function readWithDevice(text: string) {
+    setSpeaking(false);
+    if (!("speechSynthesis" in window)) {
+      setVoiceError("Voice playback is unavailable on this device. The written answer is still visible.");
       return;
     }
 
@@ -220,14 +265,17 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
     const utterance = new SpeechSynthesisUtterance(text);
     const selected = selectEnglishVoice(
       window.speechSynthesis.getVoices(),
-      voiceURI === "automatic" ? null : voiceURI,
+      ["amaris", "automatic"].includes(voiceURI) ? null : voiceURI,
     );
     if (selected) utterance.voice = selected;
     utterance.lang = selected?.lang ?? "en-ZA";
     utterance.rate = 0.95;
     utterance.pitch = 1;
     utterance.volume = 1;
+    utterance.onstart = () => setSpeaking(true);
+    utterance.onend = () => setSpeaking(false);
     utterance.onerror = (event) => {
+      setSpeaking(false);
       if (event.error !== "canceled" && event.error !== "interrupted") {
         setVoiceError("Voice playback is unavailable on this device. The written answer is still visible.");
       }
@@ -270,7 +318,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
       setMessages((current) => current.some((item) => item.id === `${turn.id}-q`) ? current : [...current, ...chatMessages([turn])]);
       setDraft("");
       request.current = null;
-      speak(turn.answer);
+      void speak(turn);
     } catch {
       if (!signal.aborted) setChatError("Could not confirm your message was saved. Try sending it again.");
     } finally {
@@ -291,6 +339,8 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
       return;
     }
 
+    stopSpeaking();
+    if (profile.voice && voiceURI === "amaris") player.allow();
     setVoiceError("");
     const recognition = new SpeechRecognition();
     recognition.lang = "en-ZA";
@@ -335,7 +385,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
   }
 
   function chooseMode(nextMode: AssistantMode) {
-    window.speechSynthesis?.cancel();
+    stopSpeaking();
     recognitionRef.current?.stop();
     setListening(false);
     setVoiceError("");
@@ -343,7 +393,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
   }
 
   function resetMode() {
-    window.speechSynthesis?.cancel();
+    stopSpeaking();
     recognitionRef.current?.stop();
     setListening(false);
     setVoiceError("");
@@ -542,13 +592,14 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                   <label htmlFor="amaris-assistant-speaking-voice" className="mb-2 block text-xs font-semibold text-[#0b2a5b]">Speaking voice</label>
                   <select
                     id="amaris-assistant-speaking-voice"
-                    value={availableVoices.some((voice) => voice.voiceURI === voiceURI) ? voiceURI : "automatic"}
+                    value={(voiceURI === "amaris" && profile?.voice) || availableVoices.some((voice) => voice.voiceURI === voiceURI) ? voiceURI : "automatic"}
                     onChange={(event) => {
-                      window.speechSynthesis?.cancel();
+                      stopSpeaking();
                       setVoiceURI(event.target.value);
                     }}
                     className="mb-3 min-h-11 w-full rounded-xl border border-[#cdd8e7] bg-white px-3 text-sm text-[#0a1b36] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd]"
                   >
+                    {profile?.voice && <option value="amaris">Amaris voice (recommended)</option>}
                     <option value="automatic">Best available English voice</option>
                     {availableVoices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}
                   </select>
@@ -573,8 +624,13 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                           ? "Listening…"
                           : "Tap the microphone and ask your question"}
                     </p>
+                    {speaking && (
+                      <button type="button" onClick={stopSpeaking} className="mt-1 min-h-11 px-3 text-sm font-semibold text-[#1f5bbd] underline">
+                        Stop voice
+                      </button>
+                    )}
                     <p className="mt-1 text-xs leading-5 text-[#60708a]">
-                      Your spoken question is transcribed in the browser, sent to Amaris Assistant, and the answer is read aloud.
+                      Your spoken question is transcribed in the browser, sent to Amaris Assistant, and the answer is read aloud by a computer-generated voice.
                     </p>
                     {voiceError ? (
                       <p role="alert" className="mt-2 text-xs leading-5 text-[#9a3412]">

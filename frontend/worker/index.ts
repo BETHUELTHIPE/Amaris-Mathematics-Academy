@@ -83,7 +83,7 @@ function secureResponse(response: Response, pathname: string, env: Env): Respons
   secured.headers.set("X-Content-Type-Options", "nosniff");
   secured.headers.set("X-Frame-Options", "DENY");
   secured.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  secured.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(self)");
+  secured.headers.set("Permissions-Policy", "camera=(), microphone=(self), geolocation=(), payment=(self)");
   secured.headers.set("Cross-Origin-Opener-Policy", "same-origin");
   secured.headers.set("Cross-Origin-Resource-Policy", "same-site");
 

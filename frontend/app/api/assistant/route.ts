@@ -14,7 +14,7 @@ function json(payload: unknown, status = 200) {
   return NextResponse.json(payload, { status, headers });
 }
 
-async function proxy(request: Request, onboarding = false) {
+async function proxy(request: Request, action: "" | "onboarding/" | "speech/" = "") {
   const url = new URL(request.url);
   const write = request.method === "POST";
   if (write && request.headers.get("origin") !== assistantRequestOrigin(request)) {
@@ -41,7 +41,7 @@ async function proxy(request: Request, onboarding = false) {
         return json({ detail: "Enter valid assistant details (up to 12 KB)." }, 400);
       }
     }
-    const destination = new URL(`${normalizeCmsApiBaseUrl(base)}/assistant/${onboarding ? "onboarding/" : ""}`);
+    const destination = new URL(`${normalizeCmsApiBaseUrl(base)}/assistant/${action}`);
     const before = !write && url.searchParams.get("before");
     if (before) destination.searchParams.set("before", before);
 
@@ -53,7 +53,11 @@ async function proxy(request: Request, onboarding = false) {
       redirect: "manual",
       signal: AbortSignal.timeout(20_000),
     });
-    if (![200, 400, 401, 403, 409, 429].includes(response.status)) return json({ detail: unavailable }, 503);
+    if (action === "speech/" && response.ok) {
+      if (response.headers.get("content-type") !== "audio/mpeg") return json({ detail: unavailable }, 503);
+      return new Response(response.body, { headers: { ...headers, "Content-Type": "audio/mpeg" } });
+    }
+    if (![200, 400, 401, 403, 404, 409, 429].includes(response.status)) return json({ detail: unavailable }, 503);
     return json(await response.json(), response.status);
   } catch {
     return json({ detail: unavailable }, 503);
@@ -65,5 +69,6 @@ export function GET(request: Request) {
 }
 
 export function POST(request: Request) {
-  return proxy(request, new URL(request.url).searchParams.get("action") === "onboarding");
+  const action = new URL(request.url).searchParams.get("action");
+  return proxy(request, action === "onboarding" || action === "speech" ? `${action}/` : "");
 }
