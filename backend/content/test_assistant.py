@@ -243,11 +243,12 @@ class AmarisAssistantApiTests(TestCase):
         self.assertEqual(self.ask("Is my payment confirmed?").status_code, 503)
         self.assertEqual(AssistantTurn.objects.count(), 1)
 
-    @override_settings(AMARIS_ASSISTANT_VOICE_ENABLED=True)
+    @override_settings(AMARIS_ASSISTANT_VOICE_URL="http://voice.test")
     @patch("content.assistant_views.speak", return_value=b"mp3")
     def test_only_the_owner_can_hear_a_saved_answer(self, speak):
-        def listen(key):
-            return self.client.post(self.path + "speech/", {"request_id": str(key)}, format="json", secure=True)
+        def listen(key, part=0):
+            body = {"request_id": str(key), "part": part}
+            return self.client.post(self.path + "speech/", body, format="json", secure=True)
 
         key = uuid.uuid4()
         self.assertEqual(listen(key).status_code, 403)
@@ -257,7 +258,10 @@ class AmarisAssistantApiTests(TestCase):
         spoken = listen(key)
         self.assertEqual((spoken.status_code, spoken.content, spoken["Content-Type"]), (200, b"mp3", "audio/mpeg"))
         self.assertEqual(spoken["Cache-Control"], "private, no-store")
-        speak.assert_called_once_with("See /courses.")
+        self.assertEqual(spoken["X-Speech-Parts"], "1")
+        speak.assert_called_once_with("See the courses page.")
+        self.assertEqual(listen(key, 1).status_code, 404)
+        self.assertEqual(listen(key, -1).status_code, 400)
         speak.side_effect = SpeechUnavailable
         self.assertEqual(listen(key).status_code, 503)
         self.use("other")

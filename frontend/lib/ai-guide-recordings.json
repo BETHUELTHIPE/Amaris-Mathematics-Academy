@@ -1,1 +1,15 @@
-{ "voice": "Ayanda", "recordings": {} }
+{
+  "voice": "bm_george",
+  "recordings": {
+    "welcome": "8a7460e1cbfeda90376c7d3031683bc8f7214f1d27a65a3558a4c0871581fb64",
+    "who-can-study": "c596e3549517dc431cf691451cf8ea1ec8a852e91d2770d4a274621eececb1f9",
+    "how-to-join": "047790cd9bcd61518bac5a8208102be923c9cb93a39a33a917d131a9abb7a560",
+    "book-a-lesson": "42288cab4d6834a33effe5216c45353c6b5eab2c44b473d71461a8cdeae7d49a",
+    "payments": "93b7df35c64d849193b986967c5562b6d6e9e7cd118505db5277c6d2a71acf7e",
+    "online-lessons": "6ee63b3184f1fd72f8c6b5d98b32ebb1401b13b1b5af53cf9497e61884d0f176",
+    "working-students": "7c7312a3fe04df0f79e63e7d0129de85bd0d528a126fe52c9a96d2897f67c004",
+    "our-website": "f7706d8413a777a7279ee7c149657814f081a22c10ae7ce6f0713ec9907ae490",
+    "aws": "828340d502e7a3adc67737efac3851ba7262de61ec5fb660bf447c56a5fd47bf",
+    "get-help": "7c4ec1ab712dad6d13487dd4515a76b200e6f5bdfe618562436d23e53c723499"
+  }
+}

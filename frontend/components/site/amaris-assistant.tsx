@@ -237,20 +237,40 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
     }
     const controller = new AbortController();
     speech.current = controller;
-    setSpeaking(true);
-    try {
+    const load = async (part: number) => {
       const response = await fetch("/api/assistant?action=speech", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "audio/mpeg" },
-        body: JSON.stringify({ request_id: turn.id }),
+        body: JSON.stringify({ request_id: turn.id, part }),
         signal: controller.signal,
       });
       if (!response.ok) throw new Error();
-      const answer = await response.blob();
-      if (controller.signal.aborted) return;
-      if (await player.play(answer)) setSpeaking(false);
+      return { audio: await response.blob(), parts: Number(response.headers.get("x-speech-parts")) || 1 };
+    };
+    setSpeaking(true);
+    let part = 0;
+    let heard = false;
+    try {
+      let current = await load(0);
+      while (!controller.signal.aborted) {
+        // Fetch the next part while this one plays, so the voice does not pause.
+        const next = part + 1 < current.parts ? load(part + 1) : null;
+        next?.catch(() => { /* Reported when it is needed, below. */ });
+        if (!await player.play(current.audio)) return;
+        heard = true;
+        if (!next) break;
+        current = await next;
+        part += 1;
+      }
+      if (!controller.signal.aborted) setSpeaking(false);
     } catch {
-      if (!controller.signal.aborted) readWithDevice(turn.answer);
+      if (controller.signal.aborted) return;
+      if (!heard) {
+        readWithDevice(turn.answer);
+        return;
+      }
+      setSpeaking(false);
+      setVoiceError("The voice stopped early. The full written answer is still visible.");
     }
   }
 

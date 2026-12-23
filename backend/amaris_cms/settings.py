@@ -437,7 +437,7 @@ REST_FRAMEWORK = {
         "user": "1000/hour",
         "enquiries": "5/hour",
         "assistant": "30/hour",
-        "assistant_voice": "30/hour",
+        "assistant_voice": "300/hour",
         "student_support": "30/hour",
         "video_requests": "20/hour",
     },
@@ -797,12 +797,8 @@ AMARIS_ASSISTANT_ANTHROPIC_API_KEY = (
 AMARIS_ASSISTANT_CLAUDE_MODEL = os.getenv("AMARIS_ASSISTANT_CLAUDE_MODEL", "claude-haiku-5-5")
 # The website stops waiting after 20 seconds, so this and the backup's 10 seconds must fit inside that.
 AMARIS_ASSISTANT_CLAUDE_TIMEOUT_SECONDS = float(os.getenv("AMARIS_ASSISTANT_CLAUDE_TIMEOUT_SECONDS", "8"))
-# Amazon Polly speaks the answers. Ayanda, the South African voice, is not offered in the Stockholm region.
-AMARIS_ASSISTANT_VOICE_ENABLED = env_bool("AMARIS_ASSISTANT_VOICE_ENABLED", False)
-AMARIS_ASSISTANT_VOICE = os.getenv("AMARIS_ASSISTANT_VOICE", "Ayanda")
-AMARIS_ASSISTANT_VOICE_REGION = os.getenv("AMARIS_ASSISTANT_VOICE_REGION", "eu-central-1")
-# For the whole site. 50,000 characters cost about $1.50 at $30 per million.
-AMARIS_ASSISTANT_VOICE_DAILY_CHARACTERS = int(os.getenv("AMARIS_ASSISTANT_VOICE_DAILY_CHARACTERS", "50000"))
+# The Amaris voice speaks the answers. Empty means the browser's own voice. See voice/README.md.
+AMARIS_ASSISTANT_VOICE_URL = os.getenv("AMARIS_ASSISTANT_VOICE_URL", "").strip().rstrip("/")
 
 CACHES["math_tutor_quota"] = {
     "BACKEND": "django.core.cache.backends.redis.RedisCache",

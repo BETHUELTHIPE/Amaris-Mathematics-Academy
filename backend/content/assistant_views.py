@@ -23,7 +23,7 @@ from assistant_history.models import AssistantProfile
 from .authentication import SupabaseStudentAuthentication
 from .services.assistant import answer_published_website_question, answer_website_question
 from .services.claude import ai_configured
-from .services.speech import SpeechUnavailable, speak
+from .services.speech import SpeechUnavailable, speak, spoken_parts
 
 CONSENT_VERSION = "2026-12-10.1"
 PAGE_SIZE = 30
@@ -111,6 +111,7 @@ class AssistantQuestionSerializer(serializers.Serializer):
 
 class AssistantSpeechSerializer(serializers.Serializer):
     request_id = serializers.UUIDField()
+    part = serializers.IntegerField(min_value=0, default=0)
 
 
 class AssistantQuestionThrottle(UserRateThrottle):
@@ -170,7 +171,7 @@ class AmarisAssistantView(PrivateAssistantView):
             "south_african": profile.south_african if profile else None,
             "province": profile.province if profile else "",
             "consent_version": CONSENT_VERSION,
-            "voice": settings.AMARIS_ASSISTANT_VOICE_ENABLED,
+            "voice": bool(settings.AMARIS_ASSISTANT_VOICE_URL),
             "turns": [],
             "older": None,
         }
@@ -228,7 +229,7 @@ class AmarisAssistantView(PrivateAssistantView):
 
 
 class AmarisAssistantSpeechView(PrivateAssistantView):
-    """Speak one saved answer. It takes a turn, not text, so it cannot be used to voice anything else."""
+    """Speak one part of a saved answer. It takes a turn, not text, so it cannot be used to voice anything else."""
 
     throttle_classes = (AssistantVoiceThrottle,)
 
@@ -244,8 +245,13 @@ class AmarisAssistantSpeechView(PrivateAssistantView):
         turn = profile.turns.filter(request_id=form.validated_data["request_id"]).first()
         if turn is None:
             return Response({"detail": "This answer was not found."}, status=404)
+        parts, part = spoken_parts(turn.answer), form.validated_data["part"]
+        if part >= len(parts):
+            return Response({"detail": "This answer has no such part."}, status=404)
         try:
-            return HttpResponse(speak(turn.answer), content_type="audio/mpeg")
+            return HttpResponse(
+                speak(parts[part]), content_type="audio/mpeg", headers={"X-Speech-Parts": str(len(parts))}
+            )
         except SpeechUnavailable:
             return Response({"detail": "The spoken answer is unavailable."}, status=503)
 
