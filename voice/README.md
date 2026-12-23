@@ -16,7 +16,9 @@ pip install -r voice/requirements.txt
 KOKORO_MODEL_DIR=/path/to/models python voice/record_guide.py
 ```
 
-The two model files, with their checksums, are listed in `Dockerfile`.
+The recordings use the full model, `kokoro-v1.0.onnx` (SHA-256
+`7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5`), from the same place as the two files
+in `Dockerfile`. Spoken answers use the smaller `int8` model, which is about three times faster on ARM.
 
 ## Switch on spoken answers
 1. Build `voice/Dockerfile` for ARM64 and store the image in our private registry in eu-north-1.

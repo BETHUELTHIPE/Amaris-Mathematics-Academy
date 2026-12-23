@@ -7,6 +7,9 @@ from functools import cache
 
 VOICE = "bm_george"
 SPEED = 0.95
+# On ARM servers this smaller version of the model speaks about three times faster than the full one.
+FAST_MODEL = "kokoro-v1.0.int8.onnx"
+FULL_MODEL = "kokoro-v1.0.onnx"
 # The model reads these as words ("eeb", "awz") unless the letters are written apart.
 LETTERS = ("AWS", "EFT", "FAQ", "IEB", "OTP", "USSD")
 
@@ -23,7 +26,7 @@ def pronounce(text: str) -> str:
 
 
 @cache
-def _model():
+def _model(name: str):
     import onnxruntime
     from kokoro_onnx import Kokoro
 
@@ -33,15 +36,15 @@ def _model():
     options = onnxruntime.SessionOptions()
     # The website shares this server, so leave it some processor time.
     options.intra_op_num_threads = int(os.environ.get("VOICE_THREADS", "2"))
-    session = onnxruntime.InferenceSession(f"{folder}/kokoro-v1.0.onnx", options, providers=["CPUExecutionProvider"])
+    session = onnxruntime.InferenceSession(f"{folder}/{name}", options, providers=["CPUExecutionProvider"])
     return Kokoro.from_session(session, f"{folder}/voices-v1.0.bin")
 
 
-def speak(text: str) -> bytes:
+def speak(text: str, model: str = FAST_MODEL) -> bytes:
     """Return the text spoken as MP3."""
     import soundfile
 
-    samples, rate = _model().create(pronounce(text), voice=VOICE, speed=SPEED, lang="en-gb")
+    samples, rate = _model(model).create(pronounce(text), voice=VOICE, speed=SPEED, lang="en-gb")
     # The model can go slightly over full volume, which would crackle.
     samples = samples * (0.8 / max(abs(samples).max(), 1e-6))
     audio = io.BytesIO()

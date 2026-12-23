@@ -27,7 +27,7 @@ def main():
         recordings[name] = hashlib.sha256(text.encode()).hexdigest()
         if known.get(name) == recordings[name] and path.exists():
             continue
-        path.write_bytes(speaker.speak(text))
+        path.write_bytes(speaker.speak(text, speaker.FULL_MODEL))
         print(f"Recorded {name}: {path.stat().st_size} bytes")
     for path in AUDIO.glob("*.mp3"):
         if path.stem not in recordings:

@@ -46,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503)
         try:
             audio = speaker.speak(text)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # One failed answer must not stop the voice.
             # Never log the text: it belongs to one visitor.
             print(f"Voice failure: {type(exc).__name__}", flush=True)
             return self.reply(500)
