@@ -18,7 +18,7 @@ CLUSTER = "amaris-ecs-staging"
 SERVICE = "amaris-web-staging-stateless"
 ECR = "amaris-staging-frontend"
 REGISTRY = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
-OLD_REVISION = "amaris-staging-admin-native-monitoring-full-candidate:20"
+OLD_REVISION = "amaris-staging-admin-native-monitoring-full-candidate:21"
 DIGESTS = {
     "backend": "sha256:35eb08b1a683305696bf3d46fbf54aeac32144ab25c9df135aa39e2eb6973ac4",
     "frontend": "sha256:281188068a09a66ad51d05cc589c4f7faf2512dd559adab34d8a58c420442dbe",
@@ -113,7 +113,7 @@ def main():
     check(any(h["targetType"] == "PAUSE" and "POST_TEST_TRAFFIC_SHIFT" in h["lifecycleStages"]
               and h.get("timeoutConfiguration", {}).get("action") == "ROLLBACK" for h in cfg["lifecycleHooks"]),
           "Required pre-traffic rollback pause is missing")
-    check([c["type"] for c in s["placementConstraints"]] == ["distinctInstance"], "Unexpected placement rule")
+    check([c["type"] for c in s["placementConstraints"]] == [], "Unexpected placement rule")
     lb, = s["loadBalancers"]
     check(lb["containerName"] == "cms" and lb["containerPort"] == 8080, "Unexpected load balancer settings")
     rules = lb["advancedConfiguration"]
@@ -139,7 +139,11 @@ def main():
     need_cpu = sum(x.get("cpu", 0) for x in spec["containerDefinitions"])
     host_arns = ecs.list_container_instances(cluster=CLUSTER, status="ACTIVE")["containerInstanceArns"]
     host_rows = ecs.describe_container_instances(cluster=CLUSTER, containerInstances=host_arns)["containerInstances"]
-    eligible = {}
+    eligible, slots, used = {}, 0, {}
+    everything = [a for page in ecs.get_paginator("list_tasks").paginate(cluster=CLUSTER) for a in page["taskArns"]]
+    for task in ecs.describe_tasks(cluster=CLUSTER, tasks=everything)["tasks"]:
+        if any(a["type"] == "ElasticNetworkInterface" for a in task["attachments"]):
+            used[task["containerInstanceArn"]] = used.get(task["containerInstanceArn"], 0) + 1
     for host in host_rows:
         attrs = {a["name"]: a.get("value") for a in host.get("attributes", [])}
         free = {r["name"]: r.get("integerValue", 0) for r in host["remainingResources"]}
@@ -148,7 +152,11 @@ def main():
             and not host["pendingTasksCount"] and attrs.get("ecs.cpu-architecture") == "arm64"
             and free.get("MEMORY", 0) >= need_mem and free.get("CPU", 0) >= need_cpu):
             eligible[arn] = host["ec2InstanceId"]
-    check(len(eligible) >= 2, "Two existing hosts with room for rollback-safe replacement were not available")
+            # Each awsvpc task needs its own network interface: three on t4g.xlarge, two on *.large.
+            limit = 3 if attrs.get("ecs.instance-type", "").endswith("xlarge") else 2
+            slots += max(0, min(limit - used.get(arn, 0), free["MEMORY"] // need_mem))
+            print("ROOM", attrs.get("ecs.instance-type"), "interfaces used", used.get(arn, 0), "free MB", free["MEMORY"], flush=True)
+    check(slots >= 2, "No room for two more website copies on the running servers")
     origin = next((x for x in ORIGINS if status(x) == 200 and status(x, "/login") == 200), None)
     check(origin, "No trusted staging HTTPS origin was available")
     check(stable(old), "Staging changed during preflight")
@@ -271,8 +279,7 @@ def main():
     try:
         check(stable(old) and route(public) == old_group and len(history()) > 0
               and history()[0]["serviceDeploymentArn"] in before, "Staging changed before update")
-        ecs.update_service(cluster=CLUSTER, service=SERVICE, taskDefinition=candidate, placementConstraints=[],
-                           placementStrategy=[{"type": "spread", "field": "instanceId"}])
+        ecs.update_service(cluster=CLUSTER, service=SERVICE, taskDefinition=candidate)
         wait("Native candidate gate timed out", 720, test_gate)
         wait("Native staging bake timed out", cfg["bakeTimeInMinutes"] * 60 + 300, baked)
         print("STAGING_STUDENT_TUTOR_DEPLOYED", candidate.rsplit("/", 1)[-1], "replicas=2", flush=True)

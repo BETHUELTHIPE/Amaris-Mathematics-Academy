@@ -14,7 +14,7 @@ REGION = "eu-north-1"
 BUCKET = f"amaris-staging-db-recovery-{ACCOUNT}-{REGION}"
 CLUSTER = "amaris-ecs-staging"
 SERVICE = "amaris-web-staging-stateless"
-REVISION = "amaris-staging-admin-native-monitoring-full-candidate:20"
+REVISION = "amaris-staging-admin-native-monitoring-full-candidate:21"
 BACKEND = "sha256:35eb08b1a683305696bf3d46fbf54aeac32144ab25c9df135aa39e2eb6973ac4"
 session = boto3.Session(region_name=REGION)
 assert session.client("sts").get_caller_identity()["Account"] == ACCOUNT
