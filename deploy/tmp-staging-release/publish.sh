@@ -1,4 +1,4 @@
-# TEMPORARY: build PR 630 for the ARM64 staging servers, check it against the running image's database, scan, publish. Deploys nothing.
+# TEMPORARY: build main after PR 635 for the ARM64 staging servers, check it against the running image's database, scan, publish. Deploys nothing.
 set -euo pipefail
 account=110156539003; registry=$account.dkr.ecr.eu-north-1.amazonaws.com; repo=$registry/amaris-staging-frontend
 old=$repo@sha256:08866f9549c2923749ebc05fc4f84ceb435ec2e78f114ca82b2c8baa09ee80d7
@@ -35,11 +35,12 @@ check)
   ;;
 push)
   for c in backend frontend; do
-    tag="pr630-$c-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+    tag="pr635-$c-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
     docker tag "rel:$c" "$repo:$tag"; docker push -q "$repo:$tag" >/dev/null
     digest="$(aws ecr describe-images --repository-name amaris-staging-frontend --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
     [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
     echo "PUBLISHED $c $digest $tag"
+    echo "$c=$digest" >> "$GITHUB_OUTPUT"
   done
   ;;
 esac
