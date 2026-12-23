@@ -4,7 +4,7 @@ import { ArrowLeft, CreditCard, ShieldCheck } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { requireVerifiedStudent } from "@/lib/auth";
-import { createStudentCheckout } from "@/lib/student-api";
+import { createStudentCheckout, getStudentCourses } from "@/lib/student-api";
 import { PayFastHostedCheckout } from "@/components/site/payfast-hosted-checkout";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +13,8 @@ export const metadata = { title: "Secure Checkout", robots: { index: false, foll
 export default async function CheckoutPage({ params }: { params: Promise<{ slug: string }> }) {
   await requireVerifiedStudent("/dashboard");
   const { slug } = await params;
+  const owned = await getStudentCourses().catch(() => []);
+  if (owned.some(({ course }) => course.slug === slug)) redirect("/dashboard#my-courses");
 
   let checkout: Awaited<ReturnType<typeof createStudentCheckout>>;
   try {

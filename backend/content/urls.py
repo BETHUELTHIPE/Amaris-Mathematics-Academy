@@ -15,6 +15,7 @@ from .library_views import (
 )
 from .live_class_views import (
     LiveClassBookingStatusView,
+    LiveClassCheckoutResumeView,
     LiveClassCheckoutView,
     LiveClassInvoiceDownloadView,
     LiveClassSlotView,
@@ -242,6 +243,11 @@ urlpatterns = [
         "student/live-classes/bookings/<str:reference>/",
         LiveClassBookingStatusView.as_view(),
         name="live-class-booking-status",
+    ),
+    path(
+        "student/live-classes/bookings/<str:reference>/checkout/",
+        LiveClassCheckoutResumeView.as_view(),
+        name="live-class-checkout-resume",
     ),
     path(
         "student/live-classes/bookings/<str:reference>/invoice/",

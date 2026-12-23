@@ -54,6 +54,14 @@ export type StudentNotification = {
   href: string;
 };
 
+export type StudentPaymentStatus = {
+  payment_reference: string;
+  status: string;
+  course_slug: string;
+  paid_at: string | null;
+  enrollment_status: string | null;
+};
+
 export type CheckoutSession = {
   payment_reference: string;
   status: string;
@@ -102,6 +110,7 @@ export type LiveClassBookingStatus = {
   invoice_number: string | null;
   invoice_ready: boolean;
   zoom_join_url: string;
+  payment_resumable_until?: string | null;
 };
 
 export type VideoRequestCheckoutSession = {
@@ -231,6 +240,10 @@ async function checkoutKey(courseSlug: string): Promise<string> {
   return `checkout-${Array.from(new Uint8Array(digest)).slice(0, 20).map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
+export async function getStudentPaymentStatus(reference: string): Promise<StudentPaymentStatus> {
+  return studentFetch<StudentPaymentStatus>(`/student/payments/${encodeURIComponent(reference)}/`);
+}
+
 export async function createStudentCheckout(courseSlug: string): Promise<CheckoutSession> {
   return studentFetch<CheckoutSession>("/student/checkout/", {
     method: "POST",
@@ -280,6 +293,14 @@ export async function createStudentLiveClassCheckout(
   });
 }
 
+/** Reopen the student's own unpaid booking while its tutor slot is still held. */
+export async function resumeStudentLiveClassCheckout(reference: string): Promise<LiveClassCheckoutSession> {
+  return studentFetch<LiveClassCheckoutSession>(
+    `/student/live-classes/bookings/${encodeURIComponent(reference)}/checkout/`,
+    { method: "POST" },
+  );
+}
+
 export async function getStudentLiveClassBooking(
   reference: string,
 ): Promise<LiveClassBookingStatus> {
@@ -320,12 +341,16 @@ export async function getStudentVideoRequest(reference: string): Promise<Student
   );
 }
 
+// Django REST Framework answers 406 before running the view unless one of its own
+// renderers (JSON) is acceptable, even though these views stream a file.
+const PDF_ACCEPT = "application/pdf, application/json";
+
 export async function downloadStudentVideoRequestInvoice(reference: string): Promise<Response> {
   const token = await accessToken();
   return fetch(
     `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: PDF_ACCEPT, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },
@@ -334,14 +359,21 @@ export async function downloadStudentVideoRequestInvoice(reference: string): Pro
 
 export async function streamStudentRequestedVideo(reference: string): Promise<Response> {
   const token = await accessToken();
-  return fetch(
-    `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
-    {
-      headers: { Accept: "video/mp4", Authorization: `Bearer ${token}` },
-      cache: "no-store",
-      signal: AbortSignal.timeout(30_000),
-    },
-  );
+  // Limit only the wait for headers. The body streams for as long as the video plays.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    return await fetch(
+      `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
+      {
+        headers: { Accept: "video/mp4, application/json", Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function downloadStudentLiveClassInvoice(reference: string): Promise<Response> {
@@ -349,7 +381,7 @@ export async function downloadStudentLiveClassInvoice(reference: string): Promis
   return fetch(
     `${cmsBaseUrl()}/student/live-classes/bookings/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: PDF_ACCEPT, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },
@@ -361,7 +393,7 @@ export async function downloadStudentCourseInvoice(reference: string): Promise<R
   return fetch(
     `${cmsBaseUrl()}/student/orders/${encodeURIComponent(reference)}/invoice/`,
     {
-      headers: { Accept: "application/pdf", Authorization: `Bearer ${token}` },
+      headers: { Accept: PDF_ACCEPT, Authorization: `Bearer ${token}` },
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     },
@@ -406,7 +438,14 @@ export async function saveStudentProgress(input: {
   });
 }
 
-export function getStudentHomework(reference: string): Promise<{assigned: boolean; submitted: boolean; filename: string}> {
+export function getStudentHomework(reference: string): Promise<{
+  assigned: boolean;
+  submitted: boolean;
+  filename: string;
+  attendance?: string;
+  score?: number | null;
+  homework?: string;
+}> {
   return studentFetch(`/student/live-classes/bookings/${encodeURIComponent(reference)}/homework/`);
 }
 

@@ -158,6 +158,18 @@ export const experienceRecoveryDefinitions = {
     secondaryAction: { label: "Return to courses", href: "/courses" },
     showSupport: true,
   },
+  "checkout-unavailable": {
+    eyebrow: "Checkout not started",
+    title: "This course cannot be bought right now.",
+    message:
+      "This attempt did not reach PayFast, so it took no payment. The course may not match the curriculum and grade on your learning profile, or checkout may be briefly unavailable.",
+    reassurance:
+      "If you already paid for this course, look under My courses on your dashboard before trying again. If it was refunded, contact us to buy it again.",
+    kind: "payment",
+    primaryAction: { label: "Return to courses", href: "/courses" },
+    secondaryAction: { label: "Check my learning profile", href: "/dashboard/learning-profile" },
+    showSupport: true,
+  },
   "session-expired": {
     eyebrow: "Session ended",
     title: "Please log in again.",

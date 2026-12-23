@@ -15,7 +15,7 @@ from .authentication import SupabaseStudentAuthentication
 from .models import LiveClassBooking, TutorAvailabilitySlot
 from .services import paystack
 from .services.invoices import student_invoice_key
-from .services.live_classes import create_live_class_checkout, price_for_live_class_slot
+from .services.live_classes import create_live_class_checkout, payment_resumable_until, price_for_live_class_slot
 from .services.payments import PaymentSecurityError
 
 
@@ -148,6 +148,7 @@ class LiveClassBookingStatusSerializer(serializers.Serializer):
     invoice_number = serializers.CharField(allow_blank=True, allow_null=True)
     invoice_ready = serializers.BooleanField()
     zoom_join_url = serializers.URLField(allow_blank=True)
+    payment_resumable_until = serializers.DateTimeField(allow_null=True)
 
 
 class LiveClassStudentAPIView(APIView):
@@ -158,44 +159,14 @@ class LiveClassStudentAPIView(APIView):
     def student(self):
         return self.request.user.student
 
-
-class LiveClassCheckoutView(LiveClassStudentAPIView):
-    @extend_schema(responses={200: OpenApiTypes.OBJECT})
-    def get(self, request):
-        return Response(
-            {"paystack_enabled": paystack.checkout_enabled()}, headers={"Cache-Control": "private, no-store"}
-        )
-
-    @extend_schema(
-        request=LiveClassCheckoutRequestSerializer,
-        responses={201: LiveClassCheckoutResponseSerializer},
-    )
-    def post(self, request):
-        if not request.user.has_registered_booking_name:
-            raise serializers.ValidationError(
-                {"detail": "Complete your registered first and last name before booking."}
-            )
-        serializer = LiveClassCheckoutRequestSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        values = serializer.validated_data
-        try:
-            slot = TutorAvailabilitySlot.objects.select_related("tutor").get(
-                pk=values["slot_id"],
-                is_active=True,
-            )
-        except TutorAvailabilitySlot.DoesNotExist:
-            return Response(
-                {"detail": "This tutor slot is not available."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
+    def checkout_response(self, *, slot, topic: str, idempotency_key: str, payment_provider: str) -> Response:
         try:
             checkout = create_live_class_checkout(
-                student=request.user.student,
+                student=self.student,
                 slot=slot,
-                topic=values["topic"],
-                idempotency_key=values["idempotency_key"],
-                payment_provider=values["payment_provider"],
+                topic=topic,
+                idempotency_key=idempotency_key,
+                payment_provider=payment_provider,
             )
         except paystack.PaystackUnavailable:
             return Response(
@@ -229,6 +200,66 @@ class LiveClassCheckoutView(LiveClassStudentAPIView):
                 },
             },
             status=status.HTTP_201_CREATED,
+        )
+
+
+class LiveClassCheckoutView(LiveClassStudentAPIView):
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
+    def get(self, request):
+        return Response(
+            {"paystack_enabled": paystack.checkout_enabled()}, headers={"Cache-Control": "private, no-store"}
+        )
+
+    @extend_schema(
+        request=LiveClassCheckoutRequestSerializer,
+        responses={201: LiveClassCheckoutResponseSerializer},
+    )
+    def post(self, request):
+        if not request.user.has_registered_booking_name:
+            raise serializers.ValidationError(
+                {"detail": "Complete your registered first and last name before booking."}
+            )
+        serializer = LiveClassCheckoutRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        try:
+            slot = TutorAvailabilitySlot.objects.select_related("tutor").get(
+                pk=values["slot_id"],
+                is_active=True,
+            )
+        except TutorAvailabilitySlot.DoesNotExist:
+            return Response(
+                {"detail": "This tutor slot is not available."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return self.checkout_response(
+            slot=slot,
+            topic=values["topic"],
+            idempotency_key=values["idempotency_key"],
+            payment_provider=values["payment_provider"],
+        )
+
+
+class LiveClassCheckoutResumeView(LiveClassStudentAPIView):
+    """Reopen the student's own unpaid checkout while its slot is still held."""
+
+    @extend_schema(request=None, responses={201: LiveClassCheckoutResponseSerializer})
+    def post(self, request, reference: str):
+        booking = (
+            LiveClassBooking.objects.select_related("slot", "slot__tutor")
+            .filter(reference=reference, student=self.student)
+            .first()
+        )
+        if booking is None:
+            return Response({"detail": "Live-class booking not found."}, status=status.HTTP_404_NOT_FOUND)
+        if payment_resumable_until(booking) is None:
+            raise serializers.ValidationError({"detail": "This checkout can no longer be continued."})
+        return self.checkout_response(
+            slot=booking.slot,
+            topic=booking.topic,
+            idempotency_key=booking.idempotency_key,
+            payment_provider=booking.payment_provider,
         )
 
 
@@ -268,6 +299,7 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                 "zoom_join_url": (
                     booking.slot.zoom_join_url if booking.status == LiveClassBooking.Status.CONFIRMED else ""
                 ),
+                "payment_resumable_until": payment_resumable_until(booking),
             }
         )
 

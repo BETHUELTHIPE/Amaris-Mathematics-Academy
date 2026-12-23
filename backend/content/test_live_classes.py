@@ -24,6 +24,7 @@ from content.models import (
 from content.services.live_classes import (
     PaymentSecurityError,
     create_live_class_checkout,
+    payment_resumable_until,
     process_live_class_notification,
 )
 from content.tasks import (
@@ -31,6 +32,7 @@ from content.tasks import (
     deliver_live_class_reminder,
     expire_live_class_holds,
 )
+from content.tutor_academic_models import TutorAcademicRecord
 
 
 class TutorAvailabilitySlotAdminFormTests(TestCase):
@@ -481,6 +483,90 @@ class LiveClassBookingTests(TestCase):
             self.checkout()
         replacement = self.checkout(key="liveclass-new-attempt-001")
         self.assertNotEqual(replacement.booking_reference, booking.reference)
+
+    def test_student_can_resume_an_unpaid_checkout_only_while_the_slot_is_held(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        url = reverse("live-class-checkout-resume", args=[booking.reference])
+        status_url = reverse("live-class-booking-status", args=[booking.reference])
+        client = APIClient()
+        client.force_authenticate(
+            SupabaseStudentPrincipal(self.student, str(self.student.supabase_user_id), self.student.email)
+        )
+        response = client.post(url, secure=True)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["booking_reference"], booking.reference)
+        self.assertEqual(response.data["fields"]["m_payment_id"], booking.reference)
+        self.assertEqual(client.get(status_url, secure=True).data["payment_resumable_until"], booking.hold_expires_at)
+        self.assertEqual(LiveClassBooking.objects.count(), 1)
+
+        LiveClassBooking.objects.update(hold_expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(client.post(url, secure=True).status_code, 400)
+        self.assertIsNone(client.get(status_url, secure=True).data["payment_resumable_until"])
+
+    def test_other_students_cannot_resume_a_checkout(self):
+        booking = self.checkout()
+        client = APIClient()
+        client.force_authenticate(
+            SupabaseStudentPrincipal(
+                self.other_student, str(self.other_student.supabase_user_id), self.other_student.email
+            )
+        )
+        url = reverse("live-class-checkout-resume", args=[booking.booking_reference])
+        self.assertEqual(client.post(url, secure=True).status_code, 404)
+
+    def test_student_sees_the_class_record_their_tutor_saved(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        process_live_class_notification(self.callback(booking), gateway=MockPayFastGateway(True))
+        client = APIClient()
+        client.force_authenticate(
+            SupabaseStudentPrincipal(self.student, str(self.student.supabase_user_id), self.student.email)
+        )
+        url = reverse("student-homework", args=[booking.reference])
+        empty = client.get(url, secure=True).data
+        self.assertEqual((empty["attendance"], empty["score"], empty["homework"]), ("", None, ""))
+        TutorAcademicRecord.objects.create(
+            booking=booking, recorded_by=self.tutor, attendance="attended", homework="assigned", score=0
+        )
+        saved = client.get(url, secure=True).data
+        self.assertEqual(
+            (saved["attendance"], saved["score"], saved["homework"]), ("Attended", 0, "Assigned, not submitted")
+        )
+
+    def test_second_payfast_attempt_confirms_a_booking_left_pending(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        for number, payment_status, expected in (
+            (1, "PENDING", LiveClassBooking.Status.PENDING_PAYMENT),
+            (2, "COMPLETE", LiveClassBooking.Status.CONFIRMED),
+        ):
+            payload = self.callback(booking, pf_payment_id=f"PF-ATTEMPT-{number}", payment_status=payment_status)
+            self.assertTrue(process_live_class_notification(payload, gateway=MockPayFastGateway(True)).accepted)
+            booking.refresh_from_db()
+            self.assertEqual(booking.status, expected)
+
+    def test_late_failure_of_an_earlier_attempt_does_not_cancel_the_current_one(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        for number, payment_status in ((2, "PENDING"), (1, "CANCELLED"), (2, "COMPLETE")):
+            payload = self.callback(booking, pf_payment_id=f"PF-ATTEMPT-{number}", payment_status=payment_status)
+            process_live_class_notification(payload, gateway=MockPayFastGateway(True))
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)
+
+    def test_checkout_cannot_be_resumed_while_payfast_processes_or_the_slot_is_paused(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        self.assertIsNotNone(payment_resumable_until(booking))
+        booking.slot.is_active = False
+        self.assertIsNone(payment_resumable_until(booking))
+        booking.slot.is_active = True
+        booking.gateway_verified_at = timezone.now()
+        self.assertIsNone(payment_resumable_until(booking))
+
+    def test_charge_after_a_cancelled_attempt_goes_to_payment_review(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        for number, payment_status in ((1, "CANCELLED"), (2, "COMPLETE")):
+            payload = self.callback(booking, pf_payment_id=f"PF-ATTEMPT-{number}", payment_status=payment_status)
+            process_live_class_notification(payload, gateway=MockPayFastGateway(True))
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, LiveClassBooking.Status.PAYMENT_REVIEW)
 
     def test_tampered_amount_never_confirms_booking(self):
         checkout = self.checkout()

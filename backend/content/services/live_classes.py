@@ -31,6 +31,31 @@ from .payments import (
 
 LIVE_CLASS_PRICE = Decimal("250.00")  # Per booked hour, not per session.
 
+# An unpaid booking may be paid under a new PayFast transaction. A charge that arrives
+# after the booking has ended goes to payment review and never claims the slot.
+RETRYABLE_BOOKING_STATUSES = (
+    LiveClassBooking.Status.PENDING_PAYMENT,
+    LiveClassBooking.Status.CANCELLED,
+    LiveClassBooking.Status.EXPIRED,
+)
+
+
+def _may_replace_attempt(booking: LiveClassBooking, gateway_status: str) -> bool:
+    """A late failure of an earlier attempt must not cancel the attempt that replaced it."""
+    return booking.status in RETRYABLE_BOOKING_STATUSES and gateway_status in {"PENDING", "COMPLETE"}
+
+
+def payment_resumable_until(booking: LiveClassBooking):
+    """When the student may reopen this unpaid checkout until, or None."""
+    if (
+        booking.status != LiveClassBooking.Status.PENDING_PAYMENT
+        or booking.gateway_verified_at is not None  # PayFast is already processing a payment.
+        or not booking.slot.is_active
+    ):
+        return None
+    until = min(booking.hold_expires_at, booking.slot.starts_at)
+    return until if until > timezone.now() else None
+
 
 def price_for_live_class_slot(slot: TutorAvailabilitySlot) -> Decimal:
     hours = slot.duration_hours
@@ -361,7 +386,11 @@ def process_live_class_notification(
     if not verified:
         return NotificationResult(False, booking.status, reason="invalid_callback")
 
-    if booking.provider_reference and booking.provider_reference != provider_reference:
+    if (
+        booking.provider_reference
+        and booking.provider_reference != provider_reference
+        and not _may_replace_attempt(booking, gateway_status)
+    ):
         return NotificationResult(
             False,
             booking.status,
@@ -394,7 +423,11 @@ def process_live_class_notification(
             if booking.provider_reference == provider_reference:
                 return NotificationResult(True, booking.status, reason="duplicate_callback", duplicate=True)
             return NotificationResult(False, booking.status, reason="provider_reference_replay")
-        if booking.provider_reference and booking.provider_reference != provider_reference:
+        if (
+            booking.provider_reference
+            and booking.provider_reference != provider_reference
+            and not _may_replace_attempt(booking, gateway_status)
+        ):
             return NotificationResult(False, booking.status, reason="provider_reference_replay")
         if booking.status == LiveClassBooking.Status.PAYMENT_REVIEW:
             return NotificationResult(True, booking.status, reason="payment_requires_manual_resolution", duplicate=True)

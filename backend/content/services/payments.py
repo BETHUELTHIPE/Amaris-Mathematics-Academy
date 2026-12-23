@@ -8,6 +8,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import partial
 from typing import Protocol
@@ -15,6 +16,7 @@ from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from content.metrics import observe_payment_webhook
@@ -32,6 +34,8 @@ PAYFAST_SANDBOX_PASSPHRASE = "jt7NOE43FZPn"
 DEFAULT_PUBLIC_SITE_URL = "http://localhost:3000"
 PAYMENT_CANCELLED = "cancelled"
 PAYMENT_WEBHOOK_MAX_AGE_HOURS = int(os.getenv("PAYMENT_WEBHOOK_MAX_AGE_HOURS", "168"))
+# Restart an unpaid checkout well before its callback window closes.
+CHECKOUT_REUSE_WINDOW = timedelta(hours=PAYMENT_WEBHOOK_MAX_AGE_HOURS / 2)
 
 
 logger = logging.getLogger(__name__)
@@ -131,6 +135,20 @@ def _notification_parameter_string(payload: Mapping[str, str]) -> str:
     )
 
 
+def _lock_checkout_attempts(reference: str) -> list[Payment]:
+    """Lock every attempt at one purchase, first attempt first.
+
+    Later attempts are "<reference>.2" and so on. "." cannot occur in a checkout
+    key, so an attempt never belongs to another purchase.
+    """
+    root = reference.split(".", 1)[0]
+    return list(
+        Payment.objects.select_for_update()
+        .filter(Q(reference=root) | Q(reference__startswith=f"{root}."))
+        .order_by("created_at", "pk")
+    )
+
+
 def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: str) -> CheckoutSession:
     """Create a server-priced, signed PayFast checkout without granting access."""
 
@@ -160,11 +178,43 @@ def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: 
                 payment.student_id == student.pk
                 and payment.course_id == course.pk
                 and payment.provider == Payment.Provider.PAYFAST
-                and payment.amount == course.price
                 and payment.currency == "ZAR"
             )
             if not expected:
                 raise PaymentSecurityError("Checkout idempotency key is already bound to a different purchase.")
+            # The key is stable per student and course, so never send a settled purchase back to PayFast.
+            attempts = _lock_checkout_attempts(reference)
+            statuses = {attempt.status for attempt in attempts}
+            if Payment.Status.PAID in statuses:
+                raise PaymentSecurityError("This course is already paid for.")
+            if Payment.Status.REFUNDED in statuses:
+                raise PaymentSecurityError("This purchase was refunded. Contact the academy to buy the course again.")
+            now = timezone.now()
+            # Never offer another reference while PayFast is still processing one of them.
+            processing = [
+                attempt
+                for attempt in attempts
+                if attempt.status == Payment.Status.PENDING
+                and attempt.gateway_verified_at is not None
+                and attempt.created_at >= now - timedelta(hours=PAYMENT_WEBHOOK_MAX_AGE_HOURS)
+            ]
+            payment = processing[-1] if processing else attempts[-1]
+            stale = payment.amount != course.price or payment.created_at < now - CHECKOUT_REUSE_WINDOW
+            if stale and not processing:
+                # An earlier attempt keeps its own price and remains payable, so a payment
+                # already under way at PayFast is still honoured when it is confirmed.
+                if payment.status == Payment.Status.PENDING:
+                    payment.status = Payment.Status.CANCELLED
+                    payment.save(update_fields=["status", "updated_at"])
+                payment = Payment.objects.create(
+                    reference=f"{reference}.{len(attempts) + 1}",
+                    student=student,
+                    course=course,
+                    provider=Payment.Provider.PAYFAST,
+                    amount=course.price,
+                    currency="ZAR",
+                    status=Payment.Status.PENDING,
+                )
 
     merchant_id, merchant_key, passphrase = _payfast_credentials()
     mode = _payfast_mode()
@@ -424,6 +474,7 @@ def process_payfast_notification(
         return _reject_event(event, "unsupported_payment_status", verified=True)
 
     with transaction.atomic():
+        attempts = _lock_checkout_attempts(payment.reference)
         locked_payment = Payment.objects.select_for_update().select_related("student", "course").get(pk=payment.pk)
         locked_event = PaymentWebhookEvent.objects.select_for_update().get(pk=event.pk)
 
@@ -432,7 +483,20 @@ def process_payfast_notification(
 
         if locked_event.payment_id not in (None, locked_payment.pk):
             return _reject_event(locked_event, "provider_reference_replay", verified=True)
-        if locked_payment.provider_reference and locked_payment.provider_reference != provider_reference:
+        paid_elsewhere = any(item.pk != locked_payment.pk and item.status == Payment.Status.PAID for item in attempts)
+        if paid_elsewhere and target_status == Payment.Status.PAID:
+            # The course is already paid for. Keep the event for a refund, without a second invoice or earning.
+            return _reject_event(locked_event, "course_already_paid", verified=True)
+        # An unpaid attempt may be retried under a new PayFast transaction, but a late
+        # failure of the earlier transaction must not undo the one now being processed.
+        another_transaction = locked_payment.provider_reference not in ("", provider_reference)
+        if another_transaction and (
+            locked_payment.status == Payment.Status.PAID
+            or (
+                locked_payment.status == Payment.Status.PENDING
+                and target_status in {Payment.Status.FAILED, PAYMENT_CANCELLED}
+            )
+        ):
             return _reject_event(locked_event, "provider_reference_mismatch", verified=True)
         if locked_payment.status == Payment.Status.REFUNDED:
             return _reject_event(locked_event, "refunded_payment_is_immutable", verified=True)
