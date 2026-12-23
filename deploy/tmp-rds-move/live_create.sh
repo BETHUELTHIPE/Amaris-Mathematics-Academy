@@ -13,7 +13,7 @@ aws iam create-instance-profile --instance-profile-name $N >/dev/null; aws iam a
 SG=$(aws ec2 create-security-group --group-name $N --description "Temporary: load the live database" --vpc-id $VPC --query GroupId --output text)
 AMI=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64 --query Parameter.Value --output text)
 sleep 12
-for n in 1 2 3 4 5; do ID=$(aws ec2 run-instances --image-id $AMI --instance-type t4g.nano --iam-instance-profile Name=$N --metadata-options HttpTokens=required \
+for TYPE in t4g.nano t4g.micro t4g.small t4g.nano t4g.micro; do ID=$(aws ec2 run-instances --image-id $AMI --instance-type $TYPE --iam-instance-profile Name=$N --metadata-options HttpTokens=required \
   --network-interfaces "DeviceIndex=0,SubnetId=$PUB,Groups=$SG,AssociatePublicIpAddress=true" --tag-specifications "ResourceType=instance,Tags=[{$T}]" --query 'Instances[0].InstanceId' --output text 2>/tmp/run.err) && break; sleep 8; done
 test -n "${ID:-}" || { grep -oE 'An error occurred \(\w+\)' /tmp/run.err; exit 1; }
 echo "MOVE helper started"

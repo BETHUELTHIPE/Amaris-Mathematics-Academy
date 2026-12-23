@@ -29,7 +29,7 @@ def pg(url, *cmd, ok=True, local=False):
         raise SystemExit("MOVE failed at " + cmd[0])
     return r.stdout
 sql = lambda url, q, **k: pg(url, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", q, **k).strip()
-COUNT = "select json_object_agg(tablename,(xpath('/row/c/text()',query_to_xml(format('select count(*)||md5(coalesce(string_agg(t::text,''|'' order by t::text collate "C"),'''')) c from public.%I t',tablename),false,true,'')))[1]::text) from pg_tables where schemaname='public'"
+COUNT = "select json_object_agg(tablename,(xpath('/row/c/text()',query_to_xml(format('select count(*)||md5(coalesce(string_agg(t::text,''|'' order by t::text collate \"C\"),'''')) c from public.%I t',tablename),false,true,'')))[1]::text) from pg_tables where schemaname='public'"
 SHAPE = "select json_object_agg(k,n) from (select 'indexes' k,count(*) n from pg_indexes where schemaname='public' union all select 'constraints '||contype::text,count(*) from pg_constraint where connamespace='public'::regnamespace and contype in ('p','f','u','c') group by contype union all select 'columns',count(*) from information_schema.columns where table_schema='public') x"
 SEQ = "select json_object_agg(sequencename, coalesce(last_value,0)) from pg_sequences where schemaname='public'"
 subprocess.run(["docker", "run", "-d", "--name", "ref", "-p", "127.0.0.1:7000:5432", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", IMG], check=True, capture_output=True)
