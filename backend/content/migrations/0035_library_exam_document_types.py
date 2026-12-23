@@ -2,7 +2,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [("content", "0031_tutor_application_admin_notice")]
+    dependencies = [("content", "0034_tutor_zoom_presence")]
 
     operations = [
         migrations.AlterField(

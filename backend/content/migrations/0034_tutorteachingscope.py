@@ -7,7 +7,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("content", "0033_student_curriculum_scope"),
+        ("content", "0036_student_curriculum_scope"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("content", "0032_library_exam_document_types"),
+        ("content", "0035_library_exam_document_types"),
     ]
 
     operations = [
@@ -22,6 +22,7 @@ class Migration(migrations.Migration):
                     ("adult", "Adult learner"),
                 ],
                 default="",
+                db_default="",
                 max_length=16,
             ),
         ),
@@ -38,6 +39,7 @@ class Migration(migrations.Migration):
                     ("adult", "Adult learner"),
                 ],
                 default="",
+                db_default="",
                 max_length=16,
             ),
         ),

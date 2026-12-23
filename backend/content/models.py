@@ -518,7 +518,7 @@ class StudentRecord(TimeStampedModel):
     last_name = models.CharField(max_length=80)
     mobile = models.CharField(max_length=30, blank=True)
     institution = models.CharField(max_length=160, blank=True)
-    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="", db_default="")
     academic_level = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
 

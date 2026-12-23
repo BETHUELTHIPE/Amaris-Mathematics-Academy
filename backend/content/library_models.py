@@ -81,7 +81,7 @@ class LibraryResource(models.Model):
     description = models.TextField(blank=True, max_length=2000)
     resource_type = models.CharField(max_length=20, choices=Kind.choices)
     subject = models.CharField(max_length=100)
-    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="")
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="", db_default="")
     level = models.CharField(max_length=100, help_text="For example Grade 12 or NCV Level 3")
     file = models.FileField(upload_to=library_upload_path, validators=[validate_library_file])
     original_name = models.CharField(max_length=255, editable=False)
