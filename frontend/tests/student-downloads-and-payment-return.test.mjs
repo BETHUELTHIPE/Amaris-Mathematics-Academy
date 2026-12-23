@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+
+test("file downloads also accept JSON, otherwise Django answers 406 instead of the file", async () => {
+  const api = await read("../lib/student-api.ts");
+  assert.match(api, /const PDF_ACCEPT = "application\/pdf, application\/json"/);
+  assert.equal(api.match(/Accept: PDF_ACCEPT/g)?.length, 3);
+  assert.match(api, /Accept: "video\/mp4, application\/json"/);
+  assert.doesNotMatch(api, /Accept: "application\/pdf"/);
+});
+
+test("invoice downloads are plain links, never prefetched pages", async () => {
+  const orders = await read("../app/dashboard/orders/page.tsx");
+  assert.match(orders, /<a href=\{invoiceHref\}/);
+  assert.doesNotMatch(orders, /<Link href=\{invoiceHref\}/);
+});
+
+test("returning from PayFast shows success only for a server-verified payment", async () => {
+  const page = await read("../app/payments/pending/page.tsx");
+  assert.match(page, /getStudentPaymentStatus\(reference\)\)\.status === "paid"/);
+  assert.match(page, /experienceRecoveryDefinitions\["payment-pending"\]/);
+});
+
+test("a course the student already has cannot be bought again", async () => {
+  const checkout = await read("../app/checkout/[slug]/page.tsx");
+  assert.ok(checkout.indexOf("getStudentCourses()") < checkout.indexOf("await createStudentCheckout(slug)"));
+  assert.match(await read("../app/courses/[slug]/page.tsx"), /owned \? "Open my course"/);
+});
+
+test("a checkout that never started is not reported as a failed PayFast payment", async () => {
+  assert.match(await read("../app/payments/failed/page.tsx"), /reason === "checkout-unavailable"/);
+  assert.match(await read("../lib/recovery.ts"), /No payment was started and nothing was charged/);
+});

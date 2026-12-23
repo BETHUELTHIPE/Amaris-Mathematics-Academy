@@ -231,6 +231,39 @@ class PayFastPaymentAuthorityTests(TestCase):
         self.assertEqual(payment.status, PAYMENT_CANCELLED)
         self.assert_no_fulfilment()
 
+    def test_paying_again_after_an_unsuccessful_attempt_activates_the_course(self):
+        for number, status in enumerate(("FAILED", "CANCELLED", "PENDING")):
+            with self.subTest(status=status):
+                checkout = create_checkout(
+                    student=self.student, course=self.course, idempotency_key=f"checkout-retry-{number}"
+                )
+                first = self.callback(
+                    m_payment_id=checkout.payment_reference, pf_payment_id=f"PF-FIRST-{number}", payment_status=status
+                )
+                self.assertTrue(process_payfast_notification(first, gateway=MockPayFastGateway(True)).accepted)
+                create_checkout(student=self.student, course=self.course, idempotency_key=f"checkout-retry-{number}")
+                second = self.callback(m_payment_id=checkout.payment_reference, pf_payment_id=f"PF-SECOND-{number}")
+                self.assertTrue(process_payfast_notification(second, gateway=MockPayFastGateway(True)).accepted)
+                payment = Payment.objects.get(reference=checkout.payment_reference)
+                self.assertEqual(payment.status, Payment.Status.PAID)
+                self.assertEqual(payment.provider_reference, f"PF-SECOND-{number}")
+
+    def test_settled_purchase_cannot_be_sent_to_payfast_again(self):
+        process_payfast_notification(self.callback(), gateway=MockPayFastGateway(True))
+        for status in (Payment.Status.PAID, Payment.Status.REFUNDED):
+            with self.subTest(status=status):
+                Payment.objects.filter(reference=self.checkout.payment_reference).update(status=status)
+                with self.assertRaises(PaymentSecurityError):
+                    create_checkout(student=self.student, course=self.course, idempotency_key="checkout-payment-001")
+
+    def test_second_transaction_for_a_paid_purchase_is_rejected(self):
+        process_payfast_notification(self.callback(), gateway=MockPayFastGateway(True))
+        result = process_payfast_notification(
+            self.callback(pf_payment_id="PF-SANDBOX-TRANSACTION-002"), gateway=MockPayFastGateway(True)
+        )
+        self.assertFalse(result.accepted)
+        self.assertEqual(result.reason, "provider_reference_mismatch")
+
     def test_delayed_callback_within_replay_window_is_accepted(self):
         payment = Payment.objects.get(reference=self.checkout.payment_reference)
         Payment.objects.filter(pk=payment.pk).update(created_at=timezone.now() - timedelta(hours=6))

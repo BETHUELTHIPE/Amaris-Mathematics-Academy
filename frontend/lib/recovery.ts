@@ -158,6 +158,18 @@ export const experienceRecoveryDefinitions = {
     secondaryAction: { label: "Return to courses", href: "/courses" },
     showSupport: true,
   },
+  "checkout-unavailable": {
+    eyebrow: "Checkout not started",
+    title: "This course cannot be bought right now.",
+    message:
+      "No payment was started and nothing was charged. The course may not match the curriculum and grade on your learning profile.",
+    reassurance:
+      "Choose a course for your grade, or contact us if your learning profile needs to be corrected.",
+    kind: "payment",
+    primaryAction: { label: "Return to courses", href: "/courses" },
+    secondaryAction: { label: "Check my learning profile", href: "/dashboard/learning-profile" },
+    showSupport: true,
+  },
   "session-expired": {
     eyebrow: "Session ended",
     title: "Please log in again.",

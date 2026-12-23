@@ -165,6 +165,11 @@ def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: 
             )
             if not expected:
                 raise PaymentSecurityError("Checkout idempotency key is already bound to a different purchase.")
+            # The key is stable per student and course, so never send a settled purchase back to PayFast.
+            if payment.status == Payment.Status.PAID:
+                raise PaymentSecurityError("This course is already paid for.")
+            if payment.status == Payment.Status.REFUNDED:
+                raise PaymentSecurityError("This purchase was refunded. Contact the academy to buy the course again.")
 
     merchant_id, merchant_key, passphrase = _payfast_credentials()
     mode = _payfast_mode()
@@ -432,7 +437,12 @@ def process_payfast_notification(
 
         if locked_event.payment_id not in (None, locked_payment.pk):
             return _reject_event(locked_event, "provider_reference_replay", verified=True)
-        if locked_payment.provider_reference and locked_payment.provider_reference != provider_reference:
+        # A failed, cancelled or pending attempt may be retried under a new PayFast transaction.
+        if (
+            locked_payment.status == Payment.Status.PAID
+            and locked_payment.provider_reference
+            and locked_payment.provider_reference != provider_reference
+        ):
             return _reject_event(locked_event, "provider_reference_mismatch", verified=True)
         if locked_payment.status == Payment.Status.REFUNDED:
             return _reject_event(locked_event, "refunded_payment_is_immutable", verified=True)
