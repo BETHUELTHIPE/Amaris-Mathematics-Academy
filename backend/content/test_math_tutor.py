@@ -4,6 +4,7 @@ import json
 import uuid
 from unittest.mock import Mock, patch
 
+from botocore.exceptions import EndpointConnectionError
 from botocore.response import StreamingBody
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
@@ -84,7 +85,7 @@ class MathTutorTests(APITestCase):
         self.curriculum = curriculum_patch.start()
         self.addCleanup(curriculum_patch.stop)
         s3_patch = patch("content.math_tutor_vault.s3")
-        s3_patch.start()
+        self.s3 = s3_patch.start()
         self.addCleanup(s3_patch.stop)
 
     @patch("content.math_tutor_views.reserve_usage")
@@ -115,6 +116,39 @@ class MathTutorTests(APITestCase):
             503,
         )
         provider.assert_not_called()
+
+    @patch("content.math_tutor_views.reserve_usage")
+    @patch("content.math_tutor_views.provider", return_value=provider_answer())
+    def test_question_and_answer_are_kept_in_the_students_private_folder(self, _provider, _quota):
+        self.pay(self.student)
+        self.sign_in(self.student)
+        body = {
+            "question": "2x+3=11",
+            "grade": "grade-12",
+            "topic": "Algebra",
+            "reference_subject": "mathematics",
+        }
+        store = self.s3.return_value
+        response = self.client.post(self.solve, body, format="json", secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["saved"])
+        self.assertNotIn("model", response.data)
+        saved = store.put_object.call_args.kwargs
+        self.assertEqual(saved["Bucket"], "fixture-bucket")
+        self.assertEqual(saved["ServerSideEncryption"], "AES256")
+        folder = f"students/math-tutor/v1/{self.student.supabase_user_id}/grade-12/"
+        self.assertTrue(saved["Key"].startswith(folder))
+        self.assertTrue(saved["Key"].endswith(".answer.json"))
+        record = json.loads(saved["Body"])
+        self.assertEqual((record["question"], record["result"]["answer"]), ("2x+3=11", "x is 4."))
+
+        store.put_object.side_effect = EndpointConnectionError(endpoint_url="https://private.example")
+        with self.assertLogs("content", "ERROR") as logs:
+            response = self.client.post(self.solve, body, format="json", secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["answer"], "x is 4.")
+        self.assertFalse(response.data["saved"])
+        self.assertNotIn("2x+3", str(logs.output))
 
     @patch("content.math_tutor_views.reserve_usage")
     @patch("content.math_tutor_views.provider", return_value=provider_answer())
@@ -344,7 +378,7 @@ class MathTutorTests(APITestCase):
             format="json",
             secure=True,
         )
-        self.assertEqual(result.data, {"status": "clarify", "clarification": "Is the coefficient two?"})
+        self.assertEqual(result.data, {"status": "clarify", "clarification": "Is the coefficient two?", "saved": True})
 
     def test_large_pdf_is_sent_to_provider_only_as_selected_pages(self):
         w = PdfWriter()

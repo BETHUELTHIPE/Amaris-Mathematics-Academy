@@ -76,6 +76,11 @@ launch if those sales can be refunded outside the app.
   Keep S3 Block Public Access enabled, enforce TLS and principal/prefix scoping,
   and configure an incomplete-multipart lifecycle rule restricted to the
   tutor prefix. No browser S3 CORS exception or signed read URLs are required.
+- Every written answer is saved with its question in the same bucket, under the
+  student's own folder, as `<id>.answer.json`. It records the grade, topic,
+  uploaded file and pages, the answer and the model that wrote it. If the save
+  fails, the student still gets the answer, the response says `saved: false`
+  and the failure is logged without student work.
 - Each asset is associated to its verified owner. The folder view shows the
   owner's account details privately and groups materials by grade and topic.
   S3 keys use an opaque student ID, grade, hashed topic and opaque asset ID.

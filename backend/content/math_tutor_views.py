@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import time
+import uuid
 import warnings
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -16,6 +17,7 @@ from django.core import signing
 from django.core.cache import caches
 from django.db import transaction
 from django.http import HttpResponse
+from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pypdf import PdfReader, PdfWriter
@@ -341,6 +343,7 @@ def solve_problem(items, curriculum, *, expert=False):
         if data["status"] == "clarify":
             return {
                 "status": "clarify",
+                "model": str(result.get("model", "")),
                 "clarification": data["clarification"] or str(ClarificationRequired.default_detail),
             }
         if not 1 <= len(data["steps"]) <= MAX_STEPS:
@@ -361,9 +364,42 @@ def solve_problem(items, curriculum, *, expert=False):
                     raise ValueError
         if not all(data[key].strip() for key in ("question", "answer", "check")):
             raise ValueError
-        return {key: data[key] for key in ("status", *ANSWER_TEXT, "steps")}
+        answer = {key: data[key] for key in ("status", *ANSWER_TEXT, "steps")}
+        return {**answer, "model": str(result.get("model", ""))}
     except (ValueError, KeyError, TypeError, AttributeError):
         raise ClarificationRequired() from None
+
+
+def save_answer(student, *, grade, topic, question, asset_id, pages, result):
+    """Keep the question and written answer in the private bucket, under the student's own folder."""
+    from .math_tutor_vault import assets_bucket, aws_storage, build_key, s3
+
+    answer_id = uuid.uuid4()
+    record = {
+        "id": str(answer_id),
+        "created_at": timezone.now().isoformat(),
+        "grade": grade,
+        "topic": topic,
+        "question": question,
+        "source": str(asset_id) if asset_id else None,
+        "pages": pages,
+        "result": result,
+    }
+    try:
+        with aws_storage():
+            s3().put_object(
+                Bucket=assets_bucket(),
+                Key=build_key(student, grade, topic, answer_id) + ".answer.json",
+                Body=json.dumps(record, ensure_ascii=False).encode(),
+                ContentType="application/json",
+                CacheControl="private, no-store",
+                ServerSideEncryption="AES256",
+            )
+    except Unavailable:
+        # The answer is already paid for, so the student still gets it.
+        logger.error("Math tutor answer could not be saved to private storage")
+        return False
+    return True
 
 
 class MathTutorBase(StudentAPIView):
@@ -446,6 +482,11 @@ class MathTutorView(MathTutorBase):
             result["related_references"] = [
                 {key: value for key, value in row.items() if key != "excerpt"} for row in curriculum["references"]
             ]
+        saved = save_answer(
+            self.student, grade=grade, topic=topic, question=question, asset_id=asset_id, pages=pages, result=result
+        )
+        del result["model"]
+        result["saved"] = saved
         if result["status"] == "solved":
             narration = [step["narration"] for step in result["steps"]]
             if settings.AMARIS_MATH_TUTOR_SPEECH_MODEL:

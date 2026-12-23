@@ -91,6 +91,7 @@ def claude_answer(payload, *, expert, maximum, timeout):
     body = json.dumps(
         {
             "status": "completed",
+            "model": message.model,
             "output": [{"type": "message", "content": [{"type": "output_text", "text": texts[-1]}]}],
         }
     ).encode()
