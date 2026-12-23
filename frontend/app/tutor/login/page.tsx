@@ -7,6 +7,7 @@ import { GoogleAuthButton } from "@/components/site/google-auth-button";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { getStudentIdentity } from "@/lib/auth";
+import { isGoogleSignInMessage } from "@/lib/google-sign-in";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Tutor Portal Login — Amaris Mathematics Academy" };
@@ -41,10 +42,9 @@ export default async function TutorLoginPage({ searchParams }: { searchParams: P
           <p className="mt-3 text-sm leading-7 text-[#60708a]">
             <Link href="/tutor/apply" className="font-semibold text-[#1f5bbd] underline">Apply to become a tutor</Link> if you have not yet been approved. Use your verified Amaris account. Your academy administrator must first assign you to the Tutors permission group.
           </p>
-          <div className="mt-6"><GoogleAuthButton label="Continue with Google" next="/tutor/dashboard" /></div>
-          <div className="my-6 flex items-center gap-3 text-xs font-bold uppercase tracking-wider text-[#60708a]"><span className="h-px flex-1 bg-[#dce4ef]" />or use email<span className="h-px flex-1 bg-[#dce4ef]" /></div>
-          {params.error && <div role="alert" className="mb-5 rounded-xl border border-[#f5c2bf] bg-[#fff3f3] p-3 text-sm text-[#9b2525]">{params.error === "credentials" ? "The email or password is incorrect. Please try again." : "Authentication is unavailable. Please try again."}</div>}
-          <form action={tutorLoginAction} className="grid gap-4">
+          <GoogleAuthButton label="Continue with Google" next="/tutor/dashboard" divider="or use email" />
+          {params.error && <div role="alert" className="mt-6 rounded-xl border border-[#f5c2bf] bg-[#fff3f3] p-3 text-sm text-[#9b2525]">{params.error === "credentials" ? "The email or password is incorrect. Please try again." : isGoogleSignInMessage(params.error) ? params.error : "Authentication is unavailable. Please try again."}</div>}
+          <form action={tutorLoginAction} className="mt-6 grid gap-4">
             <input type="hidden" name="next" value="/tutor/dashboard" />
             <label className="grid gap-2 text-sm font-semibold text-[#263852]">
               Email address

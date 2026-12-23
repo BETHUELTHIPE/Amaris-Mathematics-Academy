@@ -20,8 +20,8 @@ export default async function RegisterApplicantPage({ searchParams }: { searchPa
   const location = await initialLocation(params);
   return <main className="min-h-screen bg-[#f5f7fb]"><Header /><section className="mx-auto max-w-xl px-5 py-14"><div className="rounded-3xl border border-[#dce4ef] bg-white p-7 sm:p-10"><p className="eyebrow">Tutor recruitment · Step 1</p><h1 className="mt-4 text-4xl font-semibold tracking-tight">Create your applicant account.</h1><p className="mt-5 text-sm leading-7 text-[#60708a]">Already have an Amaris account? <Link href="/tutor/apply/login" className="font-bold text-[#1f5bbd] underline">Sign in</Link> with the same email. Your account lets you submit and track an application; teaching access requires academy approval.</p>
     {error && <p role="alert" className="my-5 rounded-xl bg-red-50 p-4 text-red-900">{error}</p>}
-    <div className="my-7"><GoogleAuthButton label="Register with Google" next="/tutor/apply" /></div><p className="mb-5 text-center text-sm text-[#60708a]">Or register with email</p>
-    <form action={registerApplicant} className="grid gap-5">
+    <GoogleAuthButton label="Register with Google" next="/tutor/apply" divider="or register with email" />
+    <form action={registerApplicant} className="mt-7 grid gap-5">
       <Field name="firstName" label="First name" autoComplete="given-name" minLength={2} maxLength={80} />
       <Field name="lastName" label="Last name" autoComplete="family-name" minLength={2} maxLength={80} />
       <Field name="email" label="Email address" type="email" autoComplete="email" />

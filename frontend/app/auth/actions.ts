@@ -4,7 +4,8 @@ import { studentCurriculum } from "@/lib/student-curriculum";
 import { parseLocation } from "@/lib/location-server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { getSiteUrl } from "@/lib/supabase/config";
+import { googleSignInErrorPath } from "@/lib/google-sign-in";
+import { getSiteUrl, isGoogleSignInAvailable } from "@/lib/supabase/config";
 import { getPasswordRecoveryCookieStore } from "@/lib/password-recovery-cookies";
 import { PASSWORD_RECOVERY_COOKIE, PASSWORD_RECOVERY_COOKIE_MAX_AGE_SECONDS } from "@/lib/password-recovery";
 import { getVerifiedRecoveryIdentity, issuePasswordRecoveryProof, isValidPasswordRecoveryProof } from "@/lib/password-recovery-proof";
@@ -334,6 +335,8 @@ export async function verifyLoginCodeAction(formData: FormData) {
 
 export async function googleAuthAction(formData: FormData) {
   const next = safeRelativePath(String(formData.get("next") ?? "/dashboard"));
+  if (!await isGoogleSignInAvailable()) redirect(googleSignInErrorPath(next, "unavailable"));
+
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: "google",
@@ -347,11 +350,7 @@ export async function googleAuthAction(formData: FormData) {
       code: safeAuthErrorCode(error?.code),
       status: error?.status,
     });
-    redirectWithMessage(
-      "/login",
-      "error",
-      "Google registration is temporarily unavailable. Please use email registration or try again shortly.",
-    );
+    redirect(googleSignInErrorPath(next, "unavailable"));
   }
 
   redirect(data.url);

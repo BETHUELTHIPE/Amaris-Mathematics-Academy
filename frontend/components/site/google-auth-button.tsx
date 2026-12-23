@@ -1,15 +1,20 @@
 import Link from "next/link";
 import { googleAuthAction } from "@/app/auth/actions";
+import { isGoogleSignInAvailable } from "@/lib/supabase/config";
 
-export function GoogleAuthButton({
+export async function GoogleAuthButton({
   label,
   next = "/dashboard",
+  divider,
 }: {
   label: string;
   next?: string;
+  divider: string;
 }) {
+  if (!await isGoogleSignInAvailable()) return null;
+
   return (
-    <div className="grid gap-3">
+    <div className="mt-7 grid gap-3">
       <form action={googleAuthAction}>
         <input type="hidden" name="next" value={next} />
         <button
@@ -26,6 +31,7 @@ export function GoogleAuthButton({
         {" "}and{" "}
         <Link href="/privacy" className="font-semibold text-[#1f5bbd] underline">Privacy Policy</Link>.
       </p>
+      <div className="mt-4 flex items-center gap-4 text-xs font-bold uppercase tracking-[.12em] text-[#60708a]"><span className="h-px flex-1 bg-[#dce4ef]" /><span>{divider}</span><span className="h-px flex-1 bg-[#dce4ef]" /></div>
     </div>
   );
 }
