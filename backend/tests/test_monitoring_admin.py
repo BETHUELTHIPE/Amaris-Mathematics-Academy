@@ -35,7 +35,7 @@ class MonitoringAdminTests(SimpleTestCase):
         request = self.factory.get("/admin/")
         request.user = self.superuser
         links = self.site.get_app_list(request)[0]["models"]
-        self.assertEqual([link["name"] for link in links], ["Operations dashboard"])
+        self.assertEqual([link["name"] for link in links], ["Operations dashboard", "Automated tasks"])
         self.assertEqual(links[0]["admin_url"], "/admin/monitoring/")
         self.assertEqual(self.site.get_app_list(request, "content"), [])
         request.user = self.staff

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from botocore.exceptions import BotoCoreError, ClientError
 from django.core.files.storage import storages
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
@@ -176,7 +177,7 @@ class VideoRequestCheckoutView(VideoRequestStudentAPIView):
             )
         except PaymentSecurityError as exc:
             raise serializers.ValidationError({"detail": str(exc)}) from exc
-        except OSError:
+        except (OSError, BotoCoreError, ClientError):
             return Response(
                 {"detail": "Private document storage is temporarily unavailable."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -105,6 +105,25 @@ jobs:
         run: python manage.py test content.tests.PaymentReconciliationTests content.test_payments
       - name: Full Django regression suite
         run: python manage.py test
+      - name: Private Assistant history on its own PostgreSQL schema
+        env:
+          ASSISTANT_QA_DIR: /tmp/assistant-isolated-qa
+          DJANGO_SETTINGS_MODULE: isolated_assistant_settings
+          PYTHONPATH: ${{ github.workspace }}/acceptance/assistant-db:${{ github.workspace }}/backend
+          QA_ASSISTANT_SCHEMA_URL: postgresql://postgres@127.0.0.1:5432/amaris_assistant_isolated
+          QA_ASSISTANT_URL: postgresql://amaris_assistant_app@127.0.0.1:5432/amaris_assistant_isolated
+        run: |
+          mkdir "$ASSISTANT_QA_DIR"
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+              db.execute("CREATE ROLE postgres LOGIN SUPERUSER")
+              db.execute("CREATE DATABASE amaris_assistant_isolated OWNER postgres")
+          PY
+          python ../acceptance/assistant-db/prep_fixture.py
+          python manage.py migrate --noinput --verbosity 0
+          python manage.py test content.test_assistant assistant_history
       - name: Production-acceptance gate contract
         working-directory: ${{ github.workspace }}
         run: python -m unittest discover -s scripts/release -p 'test_*.py'

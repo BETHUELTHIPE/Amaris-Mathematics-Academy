@@ -1,0 +1,20 @@
+[
+  {
+    "model": "marketing.campaignbrief",
+    "pk": 1,
+    "fields": {
+      "title": "Example: Maths tutoring draft",
+      "campaign_date": "2026-12-27",
+      "programme": "One-to-one online Maths tutoring",
+      "lesson_details": "In a one-hour lesson with Amaris Mathematics Academy, your child brings one topic they find difficult, works through an example with a tutor, then tries a similar question on their own.",
+      "lesson_schedule": "24/7, subject to tutor availability",
+      "price_or_offer": "R100 per hour",
+      "registration_url": "https://example.com/register",
+      "audience": "parents",
+      "grade": "Grade 12 CAPS Mathematics",
+      "short_sms_pitch": "Grade 12 CAPS Maths, 1-to-1 online, R100/hour",
+      "video_cycle": "no",
+      "updated_at": "2026-12-13T16:55:00Z"
+    }
+  }
+]

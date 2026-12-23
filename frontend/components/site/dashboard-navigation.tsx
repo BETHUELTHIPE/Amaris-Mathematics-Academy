@@ -9,11 +9,12 @@ import {
   FolderOpen,
   LayoutDashboard,
   LibraryBig,
+  MessageSquareText,
   UserRound,
 } from "lucide-react";
 import styles from "./student-dashboard.module.css";
 
-export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "exam-papers" | "profile" | "math-tutor" | "exam-preparations";
+export type DashboardSection = "overview" | "orders" | "notifications" | "library" | "exam-papers" | "profile" | "math-tutor" | "exam-preparations" | "support";
 
 const items = [
   { key: "overview", label: "Overview", href: "/dashboard", icon: LayoutDashboard },
@@ -25,6 +26,7 @@ const items = [
   { key: "workflows", label: "My workflows", href: "/dashboard#my-workflows", icon: GitBranch },
   { key: "orders", label: "Orders & payments", href: "/dashboard/orders", icon: CreditCard },
   { key: "notifications", label: "Notifications", href: "/dashboard/notifications", icon: Bell },
+  { key: "support", label: "Complaint or Suggestion Box", href: "/dashboard/complaint-or-suggestion", icon: MessageSquareText },
   { key: "profile", label: "Profile & security", href: "/dashboard/account", icon: UserRound },
 ] as const;
 

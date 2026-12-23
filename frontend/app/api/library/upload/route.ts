@@ -1,3 +1,4 @@
+import { assistantRequestOrigin } from "@/lib/assistant-request-origin";
 import { NextResponse } from "next/server";
 import { libraryRequest, libraryToken, LibraryError } from "@/lib/library-api";
 import { boundedBody, libraryFailure, privateLibraryHeaders } from "@/lib/library-http";
@@ -5,7 +6,7 @@ import { boundedBody, libraryFailure, privateLibraryHeaders } from "@/lib/librar
 export const dynamic = "force-dynamic";
 export async function POST(request: Request): Promise<Response> {
   try {
-    if (request.headers.get("origin") !== new URL(request.url).origin) throw new LibraryError(403, "Submit documents from the Amaris website.");
+    if (request.headers.get("origin") !== assistantRequestOrigin(request)) throw new LibraryError(403, "Submit documents from the Amaris website.");
     const token = await libraryToken();
     // Check the Django-approved tutor role before buffering a large request.
     const approved = await libraryRequest("tutor", "", {}, token);

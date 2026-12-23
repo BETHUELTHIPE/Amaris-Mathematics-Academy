@@ -1,0 +1,69 @@
+/* Amaris Admin: local CSS only, no remote assets or chart library. */
+:root { --ama-ink:#17253e; --ama-dim:#43546b; --ama-line:#d9e2ee; --ama-bg:#f4f7fc; --ama-card:#fff; --ama-blue:#224ca3; }
+body.dark-mode { --ama-ink:#edf2fb; --ama-dim:#c4d0e3; --ama-line:#46546a; --ama-bg:#172134; --ama-card:#202d42; --ama-blue:#c2d4ff; }
+body .content-wrapper { background:var(--ama-bg); }
+.content-wrapper .content-header h1 { color:var(--ama-ink); font-weight:700; letter-spacing:-.025em; }
+.content-wrapper .card { border-radius:12px; }
+.content-wrapper .card-header { border-bottom:1px solid var(--ama-line); }
+.content-wrapper .table-responsive { overscroll-behavior-inline:contain; }
+.content-wrapper .btn { border-radius:7px; }
+.main-sidebar .brand-link { font-weight:650; }
+.main-sidebar .nav-sidebar .nav-link { border-radius:7px; margin-block:2px; }
+.content-wrapper :is(a,button,input,select,summary):focus-visible { outline:3px solid #2d78dd; outline-offset:3px; }
+.ama-workspace { color:var(--ama-ink); max-width:1360px; }
+.ama-hero { isolation:isolate; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:1rem; border-radius:16px; padding:clamp(1.1rem,3vw,2.2rem); background:linear-gradient(110deg,#172947,#1e4785); color:#fff; }
+.ama-hero h2,.ama-eyebrow { color:#fff; margin:.25rem 0; }
+.ama-hero h2 { font-size:clamp(1.35rem,4vw,2.35rem); font-weight:720; letter-spacing:-.035em; }
+.ama-hero p:last-child { margin:.5rem 0 0; color:#e2edff; }
+.ama-eyebrow { font-size:.72rem; font-weight:700; letter-spacing:.11em; }
+.ama-hero .ama-hero-action { display:inline-flex; gap:.45rem; border:1px solid #fff; padding:.58rem .8rem; font-weight:650; border-radius:8px; color:#fff; }
+.ama-hero .ama-hero-action:hover { background:#fff; color:#152a50; text-decoration:none; }
+.ama-section-title { margin:1rem 0 .55rem; color:var(--ama-ink); font-size:clamp(1.05rem,2vw,1.38rem); font-weight:700; }
+.ama-section-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; }
+.ama-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr)); gap:.8rem; }
+.ama-card { min-width:0; overflow-wrap:anywhere; border:1px solid var(--ama-line); border-radius:12px; background:var(--ama-card); padding:1rem; }
+.ama-card h3 { margin:0 0 .45rem; color:var(--ama-ink); font-size:1.05rem; font-weight:700; }
+.ama-card p { color:var(--ama-dim); }
+.ama-card p:last-child { margin-bottom:0; }
+.ama-card a,.ama-pill-nav a { color:var(--ama-blue); text-decoration:underline; text-underline-offset:.16em; }
+.ama-shortcuts { margin:0; padding:0; list-style:none; }
+.ama-shortcuts li { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; min-height:34px; padding:.35rem 0; border-top:1px solid var(--ama-line); }
+.ama-pill-nav { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; padding-top:.8rem; }
+.ama-pill-nav a { border:1px solid var(--ama-line); background:var(--ama-card); border-radius:100px; padding:.5rem .7rem; }
+.ama-status { display:inline-block; color:var(--ama-dim); font-size:.83rem; }
+.ama-status.ama-good,.ama-status.ama-caution,.ama-status.ama-bad { border-radius:100px; padding:.12rem .48rem; font-weight:650; }
+.ama-status.ama-good { color:#07523e; background:#daf7e9; }
+.ama-status.ama-caution { color:#713d0b; background:#fff0c9; }
+.ama-status.ama-bad { color:#961f38; background:#ffebee; }
+.ama-tool-link { display:inline-flex; align-items:center; gap:.4rem; min-height:36px; }
+@media (max-width:575px) {
+  .ama-hero,.ama-card { padding:.78rem; }
+  .ama-hero .ama-hero-action,.ama-tool-link { min-height:44px; }
+  .ama-grid { grid-template-columns:minmax(0,1fr); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .ama-workspace *, .ama-workspace *::before, .ama-workspace *::after { animation:none!important; transition:none!important; }
+}
+
+@media (max-width:575px) {
+  .content-wrapper .container-fluid,.content-wrapper .content { min-width:0; max-width:100%; }
+  .content-wrapper .content-header .row > div,.content-wrapper .content .row > div { min-width:0; }
+  .content-wrapper .card-body { min-width:0; max-width:100%; overflow-x:auto; }
+  .content-wrapper .card-body :is(a,td,th,.list-group-item) { white-space:normal; overflow-wrap:anywhere; }
+  .content-wrapper .card-header { min-width:0; flex-wrap:wrap; overflow-wrap:anywhere; }
+  .main-header .navbar-nav { min-width:0; flex-wrap:wrap; }
+}
+
+@media (max-width:575px) {
+  .content-wrapper .content-header .breadcrumb { float:none!important; display:flex; flex-wrap:wrap; min-width:0; max-width:100%; white-space:normal; padding-inline:0; }
+  .content-wrapper .content-header .breadcrumb-item { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+  .content-wrapper .content-header .col-sm-6 { flex:0 0 100%; max-width:100%; }
+}
+
+/* Jazzmin uses .content-header in 3.x and .app-content-header in newer layouts. */
+@media (max-width:767px) {
+  body :is(.content-header,.app-content-header) .row { display:flex; flex-direction:column; align-items:stretch!important; }
+  body :is(.content-header,.app-content-header) .row > div { flex:0 0 100%; width:100%; max-width:100%; min-width:0; }
+  body ol.breadcrumb { width:auto; max-width:100%; float:none!important; justify-content:flex-start; flex-wrap:wrap; padding-inline:0; margin-inline:0; }
+  body ol.breadcrumb li { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+}

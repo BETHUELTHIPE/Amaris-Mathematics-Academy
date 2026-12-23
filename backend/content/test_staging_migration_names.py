@@ -11,6 +11,7 @@ class StagingMigrationNameTests(SimpleTestCase):
         "0034_tutor_zoom_presence",
         "0035_library_exam_document_types",
         "0036_student_curriculum_scope",
+        "0037_library_storage_routing",
     )
 
     def test_applied_names_stay_in_order(self):

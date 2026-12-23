@@ -1,3 +1,4 @@
+import { assistantRequestOrigin } from "@/lib/assistant-request-origin";
 import { parseLocation } from "@/lib/location-server";
 import { countryName } from "@/lib/location-data";
 import { NextResponse } from "next/server";
@@ -12,12 +13,12 @@ export async function POST(request: Request): Promise<Response> {
   const wantsJson = request.headers.get("accept")?.includes("application/json");
   function result(body: unknown, status: number) {
     if (wantsJson) return NextResponse.json(body, { status, headers: privateHeaders });
-    const url = new URL("/tutor/apply", request.url);
+    const url = new URL("/tutor/apply", assistantRequestOrigin(request));
     if (status >= 400) url.searchParams.set("error", "Application not submitted. Check all fields and files, then try again. If you already submitted, sign in to view its status.");
     return NextResponse.redirect(url, { status: 303, headers: privateHeaders });
   }
   // Cookie-based BFF requests must originate from this site; Django receives only a validated bearer token.
-  if (request.headers.get("origin") !== new URL(request.url).origin) {
+  if (request.headers.get("origin") !== assistantRequestOrigin(request)) {
     return result({ detail: "Please submit this form from the Amaris website." }, 403);
   }
   try {

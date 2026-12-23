@@ -1,55 +1,59 @@
 {% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'content/admin-monitoring-panel.js' %}"></script>{% endblock %}
 {% block content %}
-  <h1>Amaris monitoring and operations</h1>
+<div class="ama-workspace">
+  <header class="ama-hero"><div><p class="ama-eyebrow">AMARIS OPERATIONS · PRIVATE ACCESS</p>
+    <h2>Operations monitoring</h2>
+    <p>Open infrastructure, workflow, and worker dashboards without leaving the Admin workspace.</p></div>
+    <a class="ama-hero-action" href="{% url 'admin:index' %}">Admin workspace</a>
+  </header>
+  <section aria-labelledby="ama-workflows"><h2 class="ama-section-title" id="ama-workflows">Workflow dashboards</h2>
+    <div class="ama-grid">
+      <article class="ama-card"><h3>Student and tutor workflows</h3><p>Inspect booking, payments, teaching and delivery milestones.</p>
+        <ul class="ama-shortcuts">
+          <li><a href="{% url 'admin:amaris_student_workflows' %}">Student workflows</a></li>
+          <li><a href="{% url 'admin:amaris_tutor_workflows' %}">Tutor workflows</a></li>
+          <li><a href="{% url 'admin:amaris_video_workflow' %}">Video request tracker</a></li>
+          <li><a href="{% url 'admin:ai_tutor_live' %}">AI Tutor live monitor</a></li>
+        </ul>
+      </article>
+      <article class="ama-card"><h3>Automated tasks</h3><p>View Celery task types, Beat schedules and live worker activity.</p>
+        <a href="{% url 'admin:amaris_automated_tasks' %}">Open Automated tasks</a>
+      </article>
+      <article class="ama-card"><h3>Apache Airflow</h3><p>Separate Airflow run charts and the native operator console.</p>
+        <ul class="ama-shortcuts">
+          <li><a href="{% url 'admin:amaris_airflow_home' %}">Airflow workflow monitor</a></li>
+          <li><a href="{% url 'admin:amaris_airflow_runs' %}">Live Airflow workflow runs</a>
+            <span class="ama-status">{% if airflow_reader_configured %}Read-only connection configured{% else %}Data source not connected{% endif %}</span></li>
+          <li>{% if airflow_ui_url %}
+                <a href="{{ airflow_ui_url }}" target="_blank" rel="noopener noreferrer">Open Airflow UI</a>
+                <span class="ama-status">Sign in to Airflow with your own account.</span>
+              {% else %}
+                <strong>Native Airflow UI</strong><span class="ama-status ama-caution">Airflow UI is not connected</span>
+              {% endif %}</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+  <section aria-labelledby="ama-private-consoles">
+    <div class="ama-section-head"><h2 class="ama-section-title" id="ama-private-consoles">Private monitoring consoles</h2>
+      <button type="button" id="ama-monitor-refresh" class="btn btn-outline-secondary btn-sm" hidden>Refresh tool status</button></div>
+    <p>Service checks run after the page opens. Console access is read-only.</p>
+    <p id="ama-monitor-status" class="ama-status" role="status"></p>
+    <section id="ama-monitor-panel" aria-label="Monitoring tools" data-url="{% url 'admin:amaris_monitoring_status' %}">
+      {% include "admin/amaris_monitoring_console_cards.html" %}
+    </section>
+  </section>
   {% if aws_monitoring_links %}
-    <h2>AWS consoles</h2>
-    <p>These links use your AWS sign-in and IAM permissions.</p>
-    <ul>
+  <section aria-labelledby="ama-aws"><h2 class="ama-section-title" id="ama-aws">AWS consoles</h2>
+    <p>These consoles open in a new tab and use your AWS sign-in and IAM permissions.</p>
+    <div class="ama-grid">
       {% for tool in aws_monitoring_links %}
-        <li><a href="{{ tool.url }}" target="_blank" rel="noopener noreferrer">{{ tool.title }}</a>
-          <span>{{ tool.description }}</span></li>
+      <article class="ama-card"><h3><a href="{{ tool.url }}" target="_blank" rel="noopener noreferrer">{{ tool.title }} <span aria-hidden="true">↗</span></a></h3><p>{{ tool.description }}</p></article>
       {% endfor %}
-    </ul>
+    </div>
+  </section>
   {% endif %}
-  {% if monitoring_services %}
-    <h2>Private monitoring consoles</h2>
-  <div class="monitoring-services" aria-label="Monitoring tools" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:18px 0 28px">
-    {% for service in monitoring_services %}
-      <section style="border:1px solid #d8dee8;border-radius:10px;padding:16px">
-        <h2>{{ service.title }}</h2>
-        <p>{{ service.description }}</p>
-        <p><strong>Status:</strong>
-          {% if service.status == "reachable" %}
-            <span style="color:#197544">Console reachable</span>
-          {% elif service.status == "degraded" %}
-            {% if service.name == "flower" %}
-              <span style="color:#9a6700">Console reachable; no verified active Celery workers</span>
-            {% else %}
-              <span style="color:#9a6700">Metrics partial, stale or refresh failed</span>
-            {% endif %}
-          {% elif service.status == "invalid_config" %}
-            <span style="color:#b42318">Unsafe endpoint configuration</span>
-          {% elif service.status == "unavailable" %}
-            <span style="color:#b42318">Unavailable (connection not verified)</span>
-          {% else %}
-            <span>Unconfigured</span>
-          {% endif %}
-        </p>
-        {% if service.status == "reachable" or service.name == "flower" and service.status == "degraded" %}
-          <p><a href="{% url 'admin:amaris_monitoring_console' tool=service.name %}"
-              class="button">Open {{ service.title }} (read-only)</a></p>
-        {% else %}
-          <p><em>Console unavailable until its private endpoint is verified.</em></p>
-        {% endif %}
-      </section>
-    {% endfor %}
-  </div>
-    <p>Reload this page to recheck private console availability.</p>
-  {% elif not aws_monitoring_links %}
-    <p>Monitoring endpoints have not been configured for this deployment.</p>
-  {% endif %}
-  <h2>Background work</h2>
-  <p><a href="{% url 'admin:amaris_automated_tasks' %}">Automated tasks</a></p>
-  <p><a href="{% url 'admin:amaris_airflow_home' %}">Airflow workflow monitor</a></p>
-  <a href="{% url 'admin:index' %}">Return to Django Admin</a>
+</div>
 {% endblock %}

@@ -1,0 +1,52 @@
+{% load tz %}
+{% if report.state == 'disabled' %}
+<p class="af-empty"><strong>Airflow data source not connected.</strong> The charts will appear once the read-only connection is enabled.</p>
+{% elif report.state == 'unavailable' %}
+<p class="af-empty"><strong>Airflow data temporarily unavailable.</strong> No counts are shown until the connection recovers.</p>
+{% else %}
+<p class="af-stamp"><strong>Connected</strong> <span>Checked {{ report.sampled_at|utc|date:"H:i:s" }} UTC</span></p>
+<div class="af-kpis">
+  <div><span>Running now</span><strong>{{ report.live.running }}</strong></div>
+  <div><span>Queued now</span><strong>{{ report.live.queued }}</strong></div>
+  <div><span>Failed · chart period</span><strong>{{ report.totals.failed }}</strong></div>
+  <div><span>Paused workflows</span><strong>{{ report.live.paused }} / {{ report.total_registered }}</strong></div>
+</div>
+<section class="af-card" aria-labelledby="af-trend">
+  <h3 id="af-trend">Run outcomes by scheduled hour</h3>
+  <p class="af-note">Current UTC hour and previous 23 · <span class="af-dot af-ok"></span> {{ report.totals.success }} succeeded · <span class="af-dot af-bad"></span> {{ report.totals.failed }} failed</p>
+  {% if report.total_terminal %}
+  <div class="af-bars" aria-hidden="true">
+    {% for at, ok, bad, good_pct, bad_pct in report.bars %}
+    <div class="af-column" title="{{ at|utc|date:'H:i' }} UTC: {{ ok }} succeeded, {{ bad }} failed">
+      <div class="af-stack"><svg viewBox="0 0 10 100" preserveAspectRatio="none" focusable="false"><g transform="translate(0 100) scale(1 -1)"><rect class="af-ok" x="0" y="0" width="10" height="{{ good_pct|stringformat:'f' }}"/><rect class="af-bad" x="0" y="{{ good_pct|stringformat:'f' }}" width="10" height="{{ bad_pct|stringformat:'f' }}"/></g></svg></div>
+      <span>{% if forloop.first or forloop.last or forloop.counter|divisibleby:6 %}{{ at|utc|date:"H" }}{% endif %}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <details id="af-trend-values"><summary>View chart data table</summary>
+    <table class="af-table"><caption>Recorded run outcomes by UTC hour</caption>
+      <thead><tr><th scope="col">Hour</th><th scope="col">Succeeded</th><th scope="col">Failed</th></tr></thead>
+      <tbody>{% for at, ok, bad, good_pct, bad_pct in report.bars %}<tr><th scope="row">{{ at|utc|date:"d M, H:i" }}</th><td>{{ ok }}</td><td>{{ bad }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </details>
+  {% else %}<p class="af-empty">No successful or failed runs in this period. Paused workflows do not schedule new runs.</p>{% endif %}
+</section>
+<section aria-labelledby="af-stages">
+  <h3 id="af-stages">Latest run by workflow</h3>
+  <div class="af-grid">
+  {% for flow in report.groups %}
+  <article class="af-card{% if flow.attention %} af-attention{% endif %}" aria-labelledby="af-flow-{{ forloop.counter }}">
+    <div class="af-flow-head"><h4 id="af-flow-{{ forloop.counter }}">{{ flow.label }}</h4>
+      {% if flow.missing %}<span class="af-pill af-muted">Not registered</span>{% elif flow.paused %}<span class="af-pill af-muted">Paused</span>{% else %}<span class="af-pill af-active">Scheduled</span>{% endif %}
+    </div>
+    <p class="af-note"><strong>{{ flow.run_label }}</strong>{% if flow.last_at %} · {{ flow.last_at|utc|date:"d M H:i" }} UTC · Input check: {{ flow.validation }}{% endif %}</p>
+    <ol class="af-steps">
+      {% for no, label, tone, state in flow.steps %}
+      <li><span class="af-step-index">STEP {{ no }}</span><span>{{ label }}</span><strong class="af-pill af-{{ tone }}">{{ state }}</strong></li>
+      {% endfor %}
+    </ol>
+  </article>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}

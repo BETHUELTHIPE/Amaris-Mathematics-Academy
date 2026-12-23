@@ -12,12 +12,13 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
 from .airflow_client import AirflowUnavailable, get_workflow, get_workflow_tasks, is_configured, monitored_dags
 from .celery_admin import task_inventory
 from .celery_history import recent_runs
-from .monitoring_status import is_private_monitoring_url, monitor_statuses
+from .monitoring_status import TOOL_SPECS, is_private_monitoring_url, monitor_statuses
 
 AWS_MONITORING_LINKS = (
     ("ECS services", "ecs", "/v2", "Running tasks, deployment history and service health."),
@@ -59,6 +60,38 @@ def _aws_monitoring_links():
     return links
 
 
+def _airflow_ui_url():
+    """An operator-supplied browser link. Django does not proxy Airflow or its credentials."""
+    if not settings.AIRFLOW_UI_ENABLED:
+        return ""
+    value = settings.AIRFLOW_UI_URL
+    if value == "/airflow/":
+        return value
+    if not value or len(value) > 512 or not re.fullmatch(r"[A-Za-z0-9:/._~-]+", value):
+        return ""
+    try:
+        parsed = urllib_parse.urlsplit(value)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme != "https"
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+        or "//" in parsed.path
+        or any(segment in {".", ".."} for segment in parsed.path.split("/"))
+    ):
+        return ""
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", hostname):
+        return ""
+    return value
+
+
 class AmarisAdminSite(AdminSite):
     index_template = "admin/amaris_index.html"
 
@@ -79,7 +112,14 @@ class AmarisAdminSite(AdminSite):
                             "admin_url": reverse("admin:amaris_monitoring_home"),
                             "perms": {"view": True},
                             "view_only": True,
-                        }
+                        },
+                        {
+                            "name": "Automated tasks",
+                            "object_name": "automated-tasks",
+                            "admin_url": reverse("admin:amaris_automated_tasks"),
+                            "perms": {"view": True},
+                            "view_only": True,
+                        },
                     ],
                 }
             )
@@ -118,9 +158,29 @@ class AmarisAdminSite(AdminSite):
                 name="amaris_monitoring_query",
             ),
             path(
+                "monitoring/status/",
+                self.admin_view(self.monitoring_status_panel),
+                name="amaris_monitoring_status",
+            ),
+            path(
                 "monitoring/",
                 self.admin_view(self.monitoring_home),
                 name="amaris_monitoring_home",
+            ),
+            path(
+                "monitoring/airflow-runs/",
+                self.admin_view(self.airflow_runs),
+                name="amaris_airflow_runs",
+            ),
+            path(
+                "monitoring/airflow-runs/panel/",
+                self.admin_view(self.airflow_runs_panel),
+                name="amaris_airflow_runs_panel",
+            ),
+            path(
+                "monitoring/airflow-access/",
+                never_cache(self.airflow_access),
+                name="amaris_airflow_access",
             ),
             path(
                 "monitoring/<slug:tool>/",
@@ -194,6 +254,69 @@ class AmarisAdminSite(AdminSite):
             },
         )
 
+    def ai_tutor_live(self, request):
+        self._require_superuser(request)
+        from content.math_tutor_presence_admin import render_ai_tutor_live
+
+        return render_ai_tutor_live(self, request)
+
+    def ai_tutor_live_data(self, request):
+        self._require_superuser(request)
+        from content.math_tutor_presence_admin import render_ai_tutor_live
+
+        return render_ai_tutor_live(self, request, data=True)
+
+    def airflow_runs(self, request):
+        return self._airflow_run_response(request, panel=False)
+
+    def airflow_runs_panel(self, request):
+        return self._airflow_run_response(request, panel=True)
+
+    def _airflow_run_response(self, request, *, panel):
+        self._require_superuser(request)
+        if request.method not in {"GET", "HEAD"}:
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        from .airflow_runs import report, snapshot
+
+        audience = "tutor" if request.GET.get("audience") == "tutor" else "student"
+        context = {
+            **({} if panel else self.each_context(request)),
+            "title": "Live Airflow workflow runs",
+            "report": report(snapshot(), audience),
+        }
+        name = "amaris_airflow_runs_panel" if panel else "amaris_airflow_runs"
+        response = TemplateResponse(request, f"admin/{name}.html", context)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def tutor_workflows(self, request):
+        self._require_superuser(request)
+        from content.tutor_workflow_admin import render_tutor_workflows
+
+        return render_tutor_workflows(self, request)
+
+    def student_workflows(self, request, stream=None):
+        self._require_superuser(request)
+        from content.student_workflow_admin import render_student_workflows
+
+        return render_student_workflows(self, request, stream, airflow_ui_url=_airflow_ui_url())
+
+    def video_workflow(self, request):
+        self._require_superuser(request)
+        from content.video_workflow_admin import render_video_workflow
+
+        return render_video_workflow(self, request)
+
+    def airflow_access(self, request):
+        """Status-only gate for a trusted HTTPS reverse proxy, not Airflow SSO."""
+        if request.method not in ("GET", "HEAD"):
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        user = request.user
+        allowed = (
+            user.is_authenticated and user.is_active and user.is_staff and user.is_superuser and bool(_airflow_ui_url())
+        )
+        return HttpResponse(status=204 if allowed else 403)
+
     def automated_tasks(self, request):
         self._require_superuser(request)
         if request.method not in ("GET", "HEAD"):
@@ -210,36 +333,6 @@ class AmarisAdminSite(AdminSite):
             },
         )
 
-    def ai_tutor_live(self, request):
-        self._require_superuser(request)
-        from content.math_tutor_presence_admin import render_ai_tutor_live
-
-        return render_ai_tutor_live(self, request)
-
-    def ai_tutor_live_data(self, request):
-        self._require_superuser(request)
-        from content.math_tutor_presence_admin import render_ai_tutor_live
-
-        return render_ai_tutor_live(self, request, data=True)
-
-    def tutor_workflows(self, request):
-        self._require_superuser(request)
-        from content.tutor_workflow_admin import render_tutor_workflows
-
-        return render_tutor_workflows(self, request)
-
-    def student_workflows(self, request, stream=None):
-        self._require_superuser(request)
-        from content.student_workflow_admin import render_student_workflows
-
-        return render_student_workflows(self, request, stream)
-
-    def video_workflow(self, request):
-        self._require_superuser(request)
-        from content.video_workflow_admin import render_video_workflow
-
-        return render_video_workflow(self, request)
-
     def monitoring_home(self, request):
         self._require_superuser(request)
         return TemplateResponse(
@@ -249,13 +342,35 @@ class AmarisAdminSite(AdminSite):
                 **self.each_context(request),
                 "title": "Monitoring and operations",
                 "aws_monitoring_links": _aws_monitoring_links(),
-                "monitoring_services": (
-                    [row for row in monitor_statuses() if row["configured"]]
+                "airflow_ui_url": _airflow_ui_url(),
+                "monitoring_services": [
+                    {
+                        "name": name,
+                        "title": title,
+                        "configured": bool(settings.MONITORING_CONSOLE_ENABLED and getattr(settings, setting, None)),
+                        "status": (
+                            "checking"
+                            if settings.MONITORING_CONSOLE_ENABLED and getattr(settings, setting, None)
+                            else "unconfigured"
+                        ),
+                    }
+                    for name, title, setting, _ in TOOL_SPECS
                     if settings.MONITORING_CONSOLE_ENABLED
-                    else []
-                ),
+                ],
+                "airflow_reader_configured": bool(settings.AIRFLOW_DASHBOARD_DATABASE_URL),
             },
         )
+
+    def monitoring_status_panel(self, request):
+        self._require_superuser(request)
+        if request.method not in {"GET", "HEAD"}:
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        response = TemplateResponse(
+            request, "admin/amaris_monitoring_console_cards.html", {"monitoring_services": monitor_statuses()}
+        )
+        response["Cache-Control"] = "private, no-store"
+        response["X-Amaris-Monitoring-Panel"] = "1"
+        return response
 
     @csrf_exempt
     def monitoring_query(self, request):

@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import secrets
@@ -7,6 +8,7 @@ import dj_database_url
 from dotenv import load_dotenv
 
 from amaris_cms.database_policy import assert_protected_database
+from assistant_history.database import RUNTIME_ALIAS, build_connection
 
 from .celery_history_config import configure_celery_history
 
@@ -44,6 +46,9 @@ ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1")
 CSRF_TRUSTED_ORIGINS = env_list("DJANGO_CSRF_TRUSTED_ORIGINS")
 
 INSTALLED_APPS = [
+    "student_support",
+    "marketing",
+    "assistant_history",
     "jazzmin",
     "amaris_cms.admin_config.AmarisAdminConfig",
     "django.contrib.auth",
@@ -105,6 +110,17 @@ DATABASES = {
         ssl_require=env_bool("DATABASE_SSL_REQUIRED", False),
     )
 }
+
+# Assistant records never use the default database (including SQLite staging).
+DATABASE_ROUTERS = ["assistant_history.database.AssistantDatabaseRouter"]
+_assistant_url = os.getenv("AMARIS_ASSISTANT_DATABASE_URL", "").strip()
+if _assistant_url:
+    try:
+        DATABASES[RUNTIME_ALIAS] = build_connection(_assistant_url)
+    except ValueError:
+        # Keep the existing site available; Assistant returns 503 without an alias.
+        logging.getLogger(__name__).warning("Assistant PostgreSQL settings were rejected; chat history disabled.")
+del _assistant_url
 
 SUPABASE_DATABASE_REQUIRED = env_bool("SUPABASE_DATABASE_REQUIRED", not DEBUG)
 SUPABASE_PROJECT_REF = os.getenv("SUPABASE_PROJECT_REF", "").strip()
@@ -311,6 +327,29 @@ if ACADEMY_MEDIA_BUCKET:
         },
     }
 
+# Route only new Dashboard Library documents to AWS. Keep the alias configured
+# for existing AWS objects even if the write flag is turned off.
+AMARIS_TUTOR_LIBRARY_AWS_WRITES = env_bool("AMARIS_TUTOR_LIBRARY_AWS_WRITES", False)
+_tutor_library_bucket = os.getenv("AMARIS_TUTOR_LIBRARY_S3_BUCKET", "").strip()
+_tutor_library_region = os.getenv("AMARIS_TUTOR_LIBRARY_S3_REGION", "eu-north-1").strip()
+if AMARIS_TUTOR_LIBRARY_AWS_WRITES and not _tutor_library_bucket:
+    raise RuntimeError("Tutor Library AWS writes require a private AWS S3 bucket.")
+if _tutor_library_bucket:
+    STORAGES["tutor_library_aws"] = {
+        "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+        "OPTIONS": {
+            "bucket_name": _tutor_library_bucket,
+            "region_name": _tutor_library_region,
+            "endpoint_url": f"https://s3.{_tutor_library_region}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            "querystring_expire": 300,
+            "file_overwrite": True,
+        },
+    }
+
 # Homework is an independent private AWS bucket. Never reuse Supabase endpoint
 # or credentials for the AWS primary. The ECS task role supplies AWS credentials.
 HOMEWORK_S3_BUCKET = os.getenv("AMARIS_HOMEWORK_S3_BUCKET", "").strip()
@@ -398,6 +437,7 @@ REST_FRAMEWORK = {
         "user": "1000/hour",
         "enquiries": "5/hour",
         "assistant": "30/hour",
+        "student_support": "30/hour",
         "video_requests": "20/hour",
     },
 }
@@ -622,7 +662,8 @@ JAZZMIN_SETTINGS = {
         {"model": "content.contactenquiry"},
     ],
     "show_sidebar": True,
-    "navigation_expanded": True,
+    "navigation_expanded": False,
+    "custom_css": "content/admin-workspace.css",
     "order_with_respect_to": [
         "content",
         "content.sitesettings",
@@ -709,6 +750,11 @@ AMARIS_ADMIN_AWS_REGION = os.getenv(
     "AMARIS_ADMIN_AWS_REGION", os.getenv("AWS_REGION", "") if os.getenv("ECS_CONTAINER_METADATA_URI_V4") else ""
 ).strip()
 MONITORING_CONSOLE_ENABLED = env_bool("MONITORING_CONSOLE_ENABLED", False)
+# Optional authenticated Airflow UI; no server-side URL fetch or credential forwarding.
+AIRFLOW_DASHBOARD_DATABASE_URL = os.getenv("AIRFLOW_DASHBOARD_DATABASE_URL", "").strip()
+AIRFLOW_UI_ENABLED = env_bool("AIRFLOW_UI_ENABLED")
+AIRFLOW_UI_URL = os.getenv("AIRFLOW_UI_URL", "")
+
 MONITORING_GRAFANA_URL = os.getenv("MONITORING_GRAFANA_URL", "").rstrip("/")
 MONITORING_PROMETHEUS_URL = os.getenv("MONITORING_PROMETHEUS_URL", "").rstrip("/")
 MONITORING_FLOWER_URL = os.getenv("MONITORING_FLOWER_URL", "").rstrip("/")

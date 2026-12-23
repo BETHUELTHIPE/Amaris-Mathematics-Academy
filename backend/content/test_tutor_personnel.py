@@ -109,3 +109,30 @@ class PersonnelTests(TestCase):
                 self.assertEqual(len(mail.outbox), 1)
                 row.refresh_from_db()
                 self.assertTrue(row.primary_at and row.backup_at and row.emailed_at)
+
+    def test_admin_pdf_link_is_private_and_serves_exact_verified_document(self):
+        row = Record.objects.create(
+            tutor=self.tutor, kind="contract", body="Synthetic reviewed employment agreement.", issued_by=self.admin
+        )
+        path = reverse("admin:content_tutorpersonnelrecord_pdf", args=[row.id])
+        change = reverse("admin:content_tutorpersonnelrecord_change", args=[row.id])
+        self.assertEqual(self.client.get(path, secure=True).status_code, 302)
+        self.other.is_staff = True
+        self.other.save(update_fields=["is_staff"])
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(path, secure=True).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertNotContains(self.client.get(change, secure=True), "Download PDF")
+        self.assertEqual(self.client.get(path, secure=True).status_code, 404)
+        data = {"signed_name": "QA Tutor", "consent": True, "version": agreement_version(row)}
+        self.assertEqual(self.req("post", "tutor-personnel-accept", [row.id], data).status_code, 200)
+        row.refresh_from_db()
+        self.assertContains(self.client.get(change, secure=True), f'href="{path}"')
+        result = self.client.get(path, secure=True)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result["Content-Type"], "application/pdf")
+        self.assertIn("no-store", result["Cache-Control"])
+        self.assertIn("attachment", result["Content-Disposition"])
+        self.assertEqual(b"".join(result.streaming_content), bytes(row.pdf))
+        Record.objects.filter(pk=row.pk).update(sha256="0" * 64)
+        self.assertEqual(self.client.get(path, secure=True).status_code, 503)

@@ -11,6 +11,7 @@ from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError
+from django.core.files.storage import storages
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -244,7 +245,7 @@ class LibraryTests(TestCase):
 
     def test_cloud_download_is_signed_instead_of_public(self):
         obj = self.create()
-        storage = LibraryResource._meta.get_field("file").storage
+        storage = storages["default"]
         with (
             patch.object(storage, "querystring_auth", True, create=True),
             patch.object(
@@ -261,7 +262,7 @@ class LibraryTests(TestCase):
 
     def test_cloud_preview_signs_inline_and_no_store_response(self):
         obj = self.create()
-        storage = LibraryResource._meta.get_field("file").storage
+        storage = storages["default"]
         with (
             patch.object(storage, "querystring_auth", True, create=True),
             patch.object(storage, "url", return_value="https://storage.example.test/signed") as sign,
@@ -371,6 +372,7 @@ class LibraryTests(TestCase):
                 sharing_permitted=True,
                 uploaded_by=self.tutor,
             )
+        LibraryResource.objects.filter(curriculum="").update(curriculum="caps")
         url = reverse("student-library")
         self.assertEqual(len(self.request("get", url).data["results"]), 24)
         self.assertEqual(len(self.request("get", url + "?page=2").data["results"]), 2)
@@ -379,7 +381,7 @@ class LibraryTests(TestCase):
         self.assertEqual(self.request("get", url + "?q=Geometry&resource_type=worksheet").data["count"], 25)
 
     def test_storage_failure_is_retryable_and_creates_no_record(self):
-        storage = LibraryResource._meta.get_field("file").storage
+        storage = storages["default"]
         error = ClientError({"Error": {"Code": "ServiceUnavailable", "Message": "synthetic"}}, "PutObject")
         with patch.object(storage, "save", side_effect=error):
             response = self.request("post", reverse("tutor-library"), self.data())

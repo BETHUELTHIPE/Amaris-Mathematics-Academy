@@ -81,6 +81,19 @@ test("upload and publication reject foreign origins before authentication or API
   assert.equal(state.calls.length, 0);
 });
 
+test("uploads pass the origin check behind the HTTPS gateway, and foreign origins still fail", async () => {
+  state.respond = () => Response.json({ detail: "Tutor access denied" }, { status: 401 });
+  const send = (from) => upload.POST(new Request("http://127.0.0.1:3000/api/library/upload", {
+    method: "POST",
+    headers: { Origin: from, Host: "academy.example.test", "X-Forwarded-Proto": "https" },
+    body: form(),
+  }));
+  assert.equal((await send("https://foreign.example.test")).status, 403);
+  assert.equal(state.calls.length, 0);
+  assert.equal((await send("https://academy.example.test")).status, 401);
+  assert.equal(state.calls.length, 1);
+});
+
 test("a student cannot buffer or forward an upload without Django tutor approval", async () => {
   state.respond = () => Response.json({ detail: "Tutor access denied" }, { status: 401 });
   const response = await upload.POST(new Request(`${origin}/api/library/upload`, { method: "POST", headers: { Origin: origin }, body: form() }));

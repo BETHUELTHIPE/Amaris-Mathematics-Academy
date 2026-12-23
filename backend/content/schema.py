@@ -51,3 +51,16 @@ class ApplicantAuthenticationScheme(OpenApiAuthenticationExtension):
             "bearerFormat": "JWT",
             "description": "Verified Supabase applicant account; does not grant approved tutor permissions.",
         }
+
+
+class AssistantAuthenticationScheme(OpenApiAuthenticationExtension):
+    target_class = "content.assistant_views.AssistantAuthentication"
+    name = "SupabaseAssistantBearerAuth"
+
+    def get_security_definition(self, auto_schema):
+        return {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Supabase account with a confirmed email; does not create or require a student record.",
+        }
