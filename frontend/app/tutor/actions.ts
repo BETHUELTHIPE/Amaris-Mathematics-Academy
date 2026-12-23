@@ -2,7 +2,7 @@
 
 import { resolveCurriculumFields } from "@/lib/school-curriculum.mjs";
 import { redirect } from "next/navigation";
-import { createTutorSlot, TutorApiError, updateTutorSlot, saveTutorAcademicRecord, type TutorAcademicRecord, type SlotInput } from "@/lib/tutor-api";
+import { answerTutorBooking, createTutorSlot, TutorApiError, updateTutorSlot, saveTutorAcademicRecord, type TutorAcademicRecord, type SlotInput } from "@/lib/tutor-api";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { hasVerifiedAccountEmail } from "@/lib/verified-account-email";
 
@@ -81,6 +81,29 @@ export async function pauseTutorSlotAction(form: FormData): Promise<void> {
   }
   if (errorMessage) go(errorMessage, "error");
   go("Your availability has been paused.", "success");
+}
+
+export async function answerBookingAction(form: FormData): Promise<void> {
+  const reference = String(form.get("reference") || "");
+  const accept = form.get("answer") === "accept";
+  let errorMessage = "";
+  try {
+    if (!reference || reference.length > 100) throw new Error("Booking not found.");
+    if (accept) {
+      const zoom = String(form.get("zoom_join_url") || "").trim();
+      if (!zoom.startsWith("https://") || zoom.length > 200) throw new Error("Enter a secure Zoom meeting link.");
+      await answerTutorBooking(reference, { accept, zoom_join_url: zoom });
+    } else {
+      const parts = [form.get("reason"), form.get("reason_details")].map((part) => String(part || "").trim());
+      await answerTutorBooking(reference, { accept, reason: parts.filter(Boolean).join(" ").slice(0, 500) });
+    }
+  } catch (error) {
+    errorMessage = failureMessage(error);
+  }
+  if (errorMessage) go(errorMessage, "error");
+  go(accept
+    ? "Booking accepted. The student has been asked to pay, and the time is held for them."
+    : "Booking declined. Your reason will be sent to the student.", "success");
 }
 
 export async function tutorLoginAction(form: FormData): Promise<void> {

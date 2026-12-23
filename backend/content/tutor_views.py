@@ -12,6 +12,7 @@ from uuid import UUID
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Case, F, When
 from django.utils import timezone
 from django.utils.cache import patch_vary_headers
 from drf_spectacular.utils import extend_schema
@@ -28,6 +29,7 @@ from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
 
 TUTOR_GROUP = "Tutors"
 RESERVED_STATUSES = (
+    LiveClassBooking.Status.REQUESTED,
     LiveClassBooking.Status.PENDING_PAYMENT,
     LiveClassBooking.Status.CONFIRMED,
     LiveClassBooking.Status.PAYMENT_REVIEW,
@@ -162,6 +164,9 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     academic_record = TutorAcademicWriteSerializer(allow_null=True)
     homework_uploaded = serializers.BooleanField()
     zoom_joined_at = serializers.DateTimeField(allow_null=True)
+    answer_due = serializers.DateTimeField(allow_null=True)
+    student_first_name = serializers.CharField(allow_blank=True)
+    decline_reason = serializers.CharField(allow_blank=True)
 
 
 def tutor_contact_cell(request):
@@ -306,6 +311,7 @@ class TutorDashboardResponseSerializer(serializers.Serializer):
     tutor = TutorIdentitySerializer()
     rate_per_hour = serializers.CharField()
     max_hours = serializers.IntegerField()
+    last_zoom_join_url = serializers.CharField(allow_blank=True)
     slots = TutorSlotResponseSerializer(many=True)
     bookings = TutorBookingResponseSerializer(many=True)
     summary = TutorSummarySerializer()
@@ -455,14 +461,24 @@ class TutorDashboardView(TutorOnlyAPIView):
 
         now = timezone.now()
         slots = (
-            TutorAvailabilitySlot.objects.filter(tutor=request.user)
+            TutorAvailabilitySlot.objects.filter(tutor=request.user, requested=False)
             .prefetch_related("bookings")
             .order_by("-starts_at")[:120]
         )
         bookings = (
             LiveClassBooking.objects.filter(slot__tutor=request.user)
             .select_related("slot", "student", "academic_record")
-            .order_by("-slot__starts_at")[:120]
+            # Requests that still need an answer always come first, soonest class at the top.
+            .annotate(
+                waiting=Case(
+                    When(
+                        status=LiveClassBooking.Status.REQUESTED,
+                        hold_expires_at__gt=now,
+                        then=F("slot__starts_at"),
+                    )
+                )
+            )
+            .order_by(F("waiting").asc(nulls_last=True), "-slot__starts_at")[:120]
         )
         items = []
         for booking in bookings:
@@ -475,6 +491,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                     LiveClassBooking.Status.COMPLETED,
                 )
             )
+            waiting = booking.status == LiveClassBooking.Status.REQUESTED and booking.hold_expires_at > now
             academic_editable = bool(paid and booking.slot.ends_at <= now)
             academic_record = getattr(booking, "academic_record", None) if academic_editable else None
             items.append(
@@ -498,6 +515,9 @@ class TutorDashboardView(TutorOnlyAPIView):
                     "academic_record": TutorAcademicWriteSerializer(academic_record).data if academic_record else None,
                     "homework_uploaded": bool(academic_record and academic_record.homework_file),
                     "zoom_joined_at": academic_record.zoom_joined_at if academic_record else None,
+                    "answer_due": booking.hold_expires_at if waiting else None,
+                    "student_first_name": booking.student.first_name if waiting else "",
+                    "decline_reason": booking.decline_reason,
                 }
             )
         return Response(
@@ -509,6 +529,14 @@ class TutorDashboardView(TutorOnlyAPIView):
                 },
                 "rate_per_hour": f"{LIVE_CLASS_PRICE:.2f}",
                 "max_hours": LIVE_CLASS_MAX_HOURS,
+                "last_zoom_join_url": (
+                    TutorAvailabilitySlot.objects.filter(tutor=request.user)
+                    .exclude(zoom_join_url="")
+                    .order_by("-updated_at")
+                    .values_list("zoom_join_url", flat=True)
+                    .first()
+                    or ""
+                ),
                 "slots": [_slot_data(s) for s in slots],
                 "bookings": items,
                 "analytics": tutor_history(request.user, now=now),
@@ -516,7 +544,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                 "academic_activity": tutor_academic_activity(request.user, now),
                 "summary": {
                     "upcoming_slots": TutorAvailabilitySlot.objects.filter(
-                        tutor=request.user, starts_at__gt=now, is_active=True
+                        tutor=request.user, starts_at__gt=now, is_active=True, requested=False
                     ).count(),
                     "confirmed_classes": LiveClassBooking.objects.filter(
                         slot__tutor=request.user,
@@ -541,7 +569,7 @@ class TutorSlotUpdateView(TutorOnlyAPIView):
     def patch(self, request, slot_id: int):
         with transaction.atomic():
             try:
-                owned_slot = TutorAvailabilitySlot.objects.get(pk=slot_id, tutor=request.user)
+                owned_slot = TutorAvailabilitySlot.objects.get(pk=slot_id, tutor=request.user, requested=False)
             except TutorAvailabilitySlot.DoesNotExist:
                 return Response(
                     {"detail": "Tutor session not found."},

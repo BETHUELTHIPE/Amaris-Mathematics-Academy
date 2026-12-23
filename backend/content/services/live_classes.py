@@ -9,11 +9,10 @@ from urllib.parse import urlparse
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from amaris_cms.telemetry import trace_operation
-from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot, holding_booking_q
 
 from . import paystack
 from .payments import (
@@ -137,21 +136,12 @@ def create_live_class_checkout(
         # Serialize checkouts for the same tutor to prevent two overlapping
         # published slots from both accepting a payment at the same time.
         get_user_model().objects.select_for_update().get(pk=locked_slot.tutor_id)
-        overlapping_bookings = (
-            LiveClassBooking.objects.filter(
-                slot__tutor_id=locked_slot.tutor_id,
-                slot__starts_at__lt=locked_slot.ends_at,
-                slot__ends_at__gt=locked_slot.starts_at,
-            )
-            .exclude(slot_id=locked_slot.pk)
-            .filter(
-                Q(status=LiveClassBooking.Status.CONFIRMED)
-                | Q(
-                    status=LiveClassBooking.Status.PENDING_PAYMENT,
-                    hold_expires_at__gt=now,
-                )
-            )
-        )
+        overlapping_bookings = LiveClassBooking.objects.filter(
+            holding_booking_q(now),
+            slot__tutor_id=locked_slot.tutor_id,
+            slot__starts_at__lt=locked_slot.ends_at,
+            slot__ends_at__gt=locked_slot.starts_at,
+        ).exclude(slot_id=locked_slot.pk)
         if overlapping_bookings.exists():
             raise PaymentSecurityError("This tutor is already booked for overlapping hours.")
 
@@ -180,6 +170,9 @@ def create_live_class_checkout(
                 raise PaymentSecurityError("This checkout attempt has ended. Choose an available tutor time again.")
             booking = existing
         else:
+            if locked_slot.requested:
+                # The tutor accepted one student's request, not an open slot.
+                raise PaymentSecurityError("This tutor slot is no longer available.")
             if LiveClassBooking.objects.filter(
                 slot=locked_slot,
                 status__in=(

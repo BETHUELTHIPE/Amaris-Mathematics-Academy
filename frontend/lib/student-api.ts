@@ -111,7 +111,30 @@ export type LiveClassBookingStatus = {
   invoice_ready: boolean;
   zoom_join_url: string;
   payment_resumable_until?: string | null;
+  programme_code?: string;
+  subject_code?: string;
+  tutor_accepted?: boolean;
+  tutor_answer_due?: string | null;
+  tutor_unanswered?: boolean;
+  decline_reason?: string;
 };
+
+export type BookableTutor = { id: number; name: string };
+
+export type LiveClassRequestInput = {
+  tutor_id: number | null;
+  programme: string;
+  subject: string;
+  level: string;
+  topic: string;
+  starts_at: string;
+  duration_hours: number;
+  idempotency_key: string;
+};
+
+export type LiveClassRequestResult =
+  | { reference: string }
+  | { error: string; suggestedTimes: string[]; freeTutors: BookableTutor[] };
 
 export type VideoRequestCheckoutSession = {
   request_reference: string;
@@ -299,6 +322,33 @@ export async function resumeStudentLiveClassCheckout(reference: string): Promise
     `/student/live-classes/bookings/${encodeURIComponent(reference)}/checkout/`,
     { method: "POST" },
   );
+}
+
+/** Every active tutor. Students may ask any of them for any time. */
+export async function getBookableTutors(): Promise<BookableTutor[]> {
+  return studentFetch<BookableTutor[]>("/student/live-classes/requests/");
+}
+
+/** Ask a tutor for a time. A clash comes back with free times and free tutors to choose from. */
+export async function requestLiveClass(input: LiveClassRequestInput): Promise<LiveClassRequestResult> {
+  const token = await accessToken();
+  const response = await fetch(`${cmsBaseUrl()}/student/live-classes/requests/`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+    cache: "no-store",
+    signal: AbortSignal.timeout(12_000),
+  });
+  const body = (await response.json().catch(() => ({}))) as {
+    booking_reference?: string; detail?: unknown; suggested_times?: string[]; free_tutors?: BookableTutor[];
+  };
+  if (response.ok && body.booking_reference) return { reference: body.booking_reference };
+  const known = (response.status === 400 || response.status === 409) && typeof body.detail === "string";
+  return {
+    error: known ? String(body.detail) : "Your booking could not be sent. Check the details and try again.",
+    suggestedTimes: body.suggested_times ?? [],
+    freeTutors: body.free_tutors ?? [],
+  };
 }
 
 export async function getStudentLiveClassBooking(

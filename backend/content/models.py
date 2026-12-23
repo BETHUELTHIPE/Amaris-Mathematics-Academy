@@ -573,6 +573,13 @@ def live_class_hold_expiry():
     return timezone.now() + timedelta(minutes=30)
 
 
+def holding_booking_q(now, prefix=""):
+    """Bookings that keep a tutor's time: confirmed classes, plus requests and checkouts still in time."""
+    return models.Q(**{f"{prefix}status": "confirmed"}) | models.Q(
+        **{f"{prefix}status__in": ("requested", "pending_payment"), f"{prefix}hold_expires_at__gt": now}
+    )
+
+
 def video_request_payment_expiry():
     return timezone.now() + timedelta(hours=24)
 
@@ -600,12 +607,21 @@ class TutorAvailabilitySlot(TimeStampedModel):
     ends_at = models.DateTimeField()
     zoom_join_url = models.URLField(blank=True)
     is_active = models.BooleanField(default=True, db_index=True)
+    requested = models.BooleanField(
+        default=False,
+        db_default=False,
+        editable=False,
+        help_text="Created by a student's booking request, never offered to other students.",
+    )
 
     class Meta:
         ordering = ["starts_at", "tutor__first_name", "tutor__last_name"]
         constraints = [
+            # Requests for a time that was declined or lapsed may be made again, so their
+            # rows are guarded by the overlap check under the tutor lock instead.
             models.UniqueConstraint(
                 fields=("tutor", "starts_at"),
+                condition=models.Q(requested=False),
                 name="liveclass_tutor_start_unique",
             )
         ]
@@ -639,8 +655,13 @@ class TutorAvailabilitySlot(TimeStampedModel):
             raise ValidationError("An active live-class slot must have a Zoom join URL.")
         if self.is_active and self.tutor_id:
             overlapping = TutorAvailabilitySlot.objects.filter(
+                models.Q(is_active=True, requested=False)
+                | models.Q(
+                    pk__in=LiveClassBooking.objects.filter(
+                        holding_booking_q(timezone.now()), slot__tutor_id=self.tutor_id, slot__requested=True
+                    ).values("slot_id")
+                ),
                 tutor_id=self.tutor_id,
-                is_active=True,
                 starts_at__lt=self.ends_at,
                 ends_at__gt=self.starts_at,
             )
@@ -664,6 +685,8 @@ class LiveClassBooking(TimeStampedModel):
         PAYSTACK = "paystack", "Paystack"
 
     class Status(models.TextChoices):
+        REQUESTED = "requested", "Waiting for tutor"
+        DECLINED = "declined", "Declined by tutor"
         PENDING_PAYMENT = "pending_payment", "Pending payment"
         CONFIRMED = "confirmed", "Confirmed"
         EXPIRED = "expired", "Expired"
@@ -702,6 +725,11 @@ class LiveClassBooking(TimeStampedModel):
     tutor_confirmation_sent_at = models.DateTimeField(blank=True, null=True)
     admin_confirmation_sent_at = models.DateTimeField(blank=True, null=True)
     reminder_sent_at = models.DateTimeField(blank=True, null=True)
+    # Only used when the student asked for the time instead of choosing a published slot.
+    tutor_answered_at = models.DateTimeField(blank=True, null=True)
+    decline_reason = models.CharField(max_length=500, blank=True, default="", db_default="")
+    request_sent_at = models.DateTimeField(blank=True, null=True)
+    answer_sent_at = models.DateTimeField(blank=True, null=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -709,7 +737,7 @@ class LiveClassBooking(TimeStampedModel):
         constraints = [
             models.UniqueConstraint(
                 fields=("slot",),
-                condition=models.Q(status__in=("pending_payment", "confirmed")),
+                condition=models.Q(status__in=("requested", "pending_payment", "confirmed")),
                 name="liveclass_active_slot_unique",
             ),
             models.UniqueConstraint(
