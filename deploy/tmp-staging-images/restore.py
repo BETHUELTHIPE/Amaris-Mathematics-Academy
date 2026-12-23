@@ -16,7 +16,7 @@ assert re.fullmatch(r"[a-f0-9]{64}", box["runtimeId"])
 host = ecs.describe_container_instances(cluster=C, containerInstances=[task["containerInstanceArn"]])["containerInstances"][0]["ec2InstanceId"]
 key = secrets.token_urlsafe(32)
 packed = base64.b64encode(Path(__file__).with_name("restore_host.py").read_bytes()).decode()
-cid = ssm.send_command(InstanceIds=[host], DocumentName="AWS-RunShellScript", TimeoutSeconds=570, Parameters={"commands": [f"printf '%s' {packed} | base64 -d | python3 - {box['runtimeId']} {port} {key}"], "executionTimeout": ["540"]})["Command"]["CommandId"]
+cid = ssm.send_command(InstanceIds=[host], DocumentName="AWS-RunShellScript", TimeoutSeconds=570, Parameters={"commands": [f"printf '%s' {packed} | base64 -d | python3 - {box['runtimeId']} {port} {key}"], "executionTimeout": ["1500"]})["Command"]["CommandId"]
 tunnel = subprocess.Popen(["aws", "ssm", "start-session", "--region", R, "--target", host, "--document-name", "AWS-StartPortForwardingSession", "--parameters", json.dumps({"portNumber": [str(port)], "localPortNumber": [str(port)]})], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
     url, image = f"http://127.0.0.1:{port}/{key}", None
@@ -27,7 +27,7 @@ try:
     assert image and re.fullmatch(r"sha256:[a-f0-9]{64}", image), "the server did not offer the image"
     with tempfile.TemporaryDirectory() as tmp:
         f = Path(tmp) / "image.tar.gz"
-        subprocess.run(["curl", "-sSf", "--max-time", "480", "-o", str(f), url + "/image"], check=True)
+        subprocess.run(["curl", "-sSf", "--max-time", "1380", "-o", str(f), url + "/image"], check=True)
         say(name, "copied", round(f.stat().st_size / 1e6), "MB")
         subprocess.run(["docker", "load", "--input", str(f)], stdout=subprocess.DEVNULL, check=True)
 finally:

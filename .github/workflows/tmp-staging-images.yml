@@ -26,18 +26,14 @@ jobs:
   restore:
     needs: protect
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 32
     environment: {name: staging, deployment: false}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
         include:
-          - {service: amaris-staging-airflow-private, box: airflow, port: 18471}
-          - {service: amaris-staging-airflow-private-relay, box: relay, port: 18472}
           - {service: amaris-staging-private-native-monitors-v1, box: grafana, port: 18473}
-          - {service: amaris-staging-private-native-monitors-v1, box: prometheus, port: 18474}
-          - {service: amaris-staging-private-native-monitors-v1, box: discovery, port: 18475}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
