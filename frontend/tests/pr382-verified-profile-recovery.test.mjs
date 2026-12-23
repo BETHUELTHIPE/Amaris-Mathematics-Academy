@@ -123,6 +123,7 @@ test("checkout still reads registration identity on the server, never form-provi
   const checkout=readFileSync(new URL("../app/book-online-live-class/checkout/page.tsx",import.meta.url),"utf8");
   const update=readFileSync(new URL("../app/account/complete-profile/actions.ts",import.meta.url),"utf8");
   assert.match(booking,/href="\/account\/complete-profile"/);
+  assert.match(readFileSync(new URL("../app/dashboard/account/page.tsx",import.meta.url),"utf8"),/href="\/account\/complete-profile"/);
   assert.match(checkout,/getVerifiedStudentBookingName\(student\.id\)/);
   assert.match(update,/supabase\.auth\.updateUser/);
   assert.doesNotMatch(update,/form\.get\("userId"\)|form\.get\("email"\)|form\.get\("role"\)/);

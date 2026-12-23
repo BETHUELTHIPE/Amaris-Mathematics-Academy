@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CurriculumFields } from "@/components/site/curriculum-fields";
 import { resolveCurriculumFields } from "@/lib/school-curriculum.mjs";
 import { FileUp, LoaderCircle, ShieldCheck } from "lucide-react";
@@ -12,6 +12,13 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
   const [checkout, setCheckout] = useState<VideoRequestCheckoutSession | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const summaryHeading = useRef<HTMLHeadingElement>(null);
+
+  // The summary is much shorter than the form, so without this the student is
+  // left at the bottom of the page and never sees what they are paying for.
+  useEffect(() => {
+    if (checkout) summaryHeading.current?.focus();
+  }, [checkout]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -50,7 +57,7 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
     return (
       <section className="rounded-[2rem] border border-[#dce4ef] bg-white p-7 shadow-[0_25px_75px_rgba(7,21,45,.08)] sm:p-9" aria-live="polite">
         <p className="eyebrow">Secure checkout</p>
-        <h2 className="mt-3 text-3xl font-semibold tracking-[-.035em]">Confirm your requested video</h2>
+        <h2 ref={summaryHeading} tabIndex={-1} className="mt-3 scroll-mt-40 text-3xl font-semibold tracking-[-.035em] outline-none">Confirm your requested video</h2>
         <dl className="mt-6 grid gap-3 rounded-2xl bg-[#f7f9fc] p-5 text-sm">
           <div><dt className="font-semibold">Package</dt><dd className="mt-1 text-[#60708a]">{checkout.request.request_type}</dd></div>
           <div><dt className="font-semibold">Topic</dt><dd className="mt-1 text-[#60708a]">{checkout.request.topic}</dd></div>

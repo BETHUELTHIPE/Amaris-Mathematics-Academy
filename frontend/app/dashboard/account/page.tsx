@@ -15,7 +15,8 @@ export default async function StudentAccountPage() {
       <section className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-7" aria-labelledby="account-personal">
         <h2 id="account-personal" className="text-xl font-semibold text-[#0b2a5b]">Your details</h2>
         <StudentContactDetails student={student} />
-        <p className="mt-5 inline-flex items-center gap-2 rounded-full bg-[#ecf7f2] px-3 py-2 text-sm font-semibold text-[#166752]"><CircleCheck className="size-4" aria-hidden="true" />Email verified</p>
+        <Link href="/account/complete-profile" prefetch={false} className="mt-3 inline-flex min-h-11 items-center text-sm font-semibold text-[#1f5bbd] underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd]">{student.fullName ? "Change your name" : "Add your name"}</Link>
+        <p className="mt-3 flex w-fit items-center gap-2 rounded-full bg-[#ecf7f2] px-3 py-2 text-sm font-semibold text-[#166752]"><CircleCheck className="size-4" aria-hidden="true" />Email verified</p>
       </section>
       <section className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-7" aria-labelledby="account-password">
         <h2 id="account-password" className="flex items-center gap-2 text-xl font-semibold text-[#0b2a5b]"><LockKeyhole className="size-5 shrink-0" aria-hidden="true" />Password</h2>

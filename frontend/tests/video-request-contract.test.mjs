@@ -86,3 +86,8 @@ test("video checkout security headers permit PayFast and embedded lessons while 
   assert.match(policy, /object-src 'none'/);
 });
 
+
+test("the payment summary takes focus, so it is in view after the long form", () => {
+  assert.match(form, /if \(checkout\) summaryHeading\.current\?\.focus\(\)/);
+  assert.match(form, /<h2 ref=\{summaryHeading\} tabIndex=\{-1\}/);
+});
