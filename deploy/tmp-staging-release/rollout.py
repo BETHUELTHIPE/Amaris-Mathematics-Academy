@@ -170,7 +170,7 @@ def main():
             container["image"] = f"{REGISTRY}/{ECR}@{NEW_DIGESTS[container['name']]}"
             container["memoryReservation"] = RESERVE[container["name"]]
     candidate = ecs.register_task_definition(**payload)["taskDefinition"]["taskDefinitionArn"]
-    probe = base64.b64encode(Path(__file__).with_name("stockholm-rollout-probe.py").read_bytes()).decode("ascii")
+    probe = base64.b64encode(Path(__file__).with_name("probe.py").read_bytes()).decode("ascii")
     print("STAGING_STUDENT_TUTOR_RELEASE_PREFLIGHT_OK", "hosts", len(eligible), "pause minutes",
           [h.get("timeoutConfiguration", {}).get("timeoutInMinutes") for h in cfg["lifecycleHooks"]], "bake", cfg["bakeTimeInMinutes"], flush=True)
 
