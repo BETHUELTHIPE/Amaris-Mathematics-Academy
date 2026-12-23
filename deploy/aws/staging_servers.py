@@ -15,13 +15,13 @@ NEEDED = {
     "amaris-aws-staging": "website address and background jobs",
     "amaris-ecs-staging-second-host": "shared cache and job queue, outside ECS",
     "amaris-ecs-staging-public-16gib": "website, Airflow relay and monitoring",
-    "amaris-ecs-staging-private-16gib": "Airflow and upload worker",
-    "amaris-ecs-staging-my-library-temporary-a": "second website copy",
+    "amaris-ecs-staging-private-16gib": "website, Airflow and upload worker",
 }
 # Replaced servers that may be stopped. Anything not listed in either group is left alone.
 REPLACED = {
     "amaris-ecs-staging-public-8gib",
     "amaris-ecs-staging-private-8gib",
+    "amaris-ecs-staging-my-library-temporary-a",
     "amaris-ecs-staging-my-library-temporary-c",
 }
 # Linux on-demand prices in Stockholm, USD per hour, December 2026.
