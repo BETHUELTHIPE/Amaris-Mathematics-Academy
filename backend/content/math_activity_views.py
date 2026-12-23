@@ -129,6 +129,7 @@ def _read_photo(items, image):
         },
         maximum=80_000,
         accept="application/json",
+        expert=True,
     )
     try:
         result = json.loads(response)

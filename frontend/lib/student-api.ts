@@ -425,7 +425,8 @@ export async function requestStudentMathTutor(action: "access" | "solve" | "narr
     },
     body,
     cache: "no-store",
-    signal: AbortSignal.timeout(action === "access" ? 4_000 : 52_000),
+    // A solve can wait for Claude (45 s) and then for the backup model (38 s).
+    signal: AbortSignal.timeout(action === "access" ? 4_000 : action === "solve" ? 90_000 : 52_000),
   });
 }
 

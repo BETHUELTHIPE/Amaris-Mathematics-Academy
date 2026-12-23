@@ -13,7 +13,7 @@ from .math_activity_models import MathTutorActivity
 from .math_tutor_assets import MathTutorAsset, MathTutorGeneration
 from .math_tutor_presence import TTL_SECONDS
 from .math_tutor_presence_models import MathTutorPresence
-from .math_tutor_views import paid_workspace_sources
+from .math_tutor_views import paid_workspace_sources, tutor_configured
 
 ACTIVITY_HOURS = 24
 ACTIVITY_LIMIT = 250
@@ -104,9 +104,7 @@ def render_ai_tutor_live(admin_site, request, *, data=False):
         )
     now = timezone.now()
     enabled = bool(
-        settings.AMARIS_MATH_TUTOR_PRESENCE_ENABLED
-        and settings.AMARIS_MATH_TUTOR_ENABLED
-        and settings.AMARIS_MATH_TUTOR_API_KEY
+        settings.AMARIS_MATH_TUTOR_PRESENCE_ENABLED and settings.AMARIS_MATH_TUTOR_ENABLED and tutor_configured()
     )
     total, active = _live_roster(now) if enabled else (0, [])
     stages, capped = _milestones(now)

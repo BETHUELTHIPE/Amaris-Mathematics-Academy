@@ -19,11 +19,39 @@ def env_secret(client, name):
         value = client.get_secret_value(SecretId=name).get("SecretString", "")
         if value.startswith("{"):
             obj = json.loads(value)
-            return obj.get("AMARIS_MATH_TUTOR_API_KEY", obj.get("OPENAI_API_KEY", ""))
+            return next((obj[k] for k in ("AMARIS_MATH_TUTOR_API_KEY", "OPENAI_API_KEY",
+                                          "AMARIS_MATH_TUTOR_ANTHROPIC_API_KEY") if obj.get(k)), "")
         return value
     except ClientError as exc:
         print("Dedicated AI secret lookup:", exc.response["Error"]["Code"])
         return ""
+
+
+def claude_ready(key, models):
+    """Ask each Claude model one small question. Never log keys or provider messages."""
+    ready = bool(key)
+    if not key:
+        print("CLAUDE: BLOCKED no dedicated staging key available")
+    for model in models if key else ():
+        payload = json.dumps({"model": model, "max_tokens": 1024, "output_config": {"effort": "low"},
+                              "messages": [{"role": "user",
+                                            "content": "Return only the number that equals 17 plus 25."}]}).encode()
+        req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=payload, headers={
+            "Authorization": "Bearer " + key, "anthropic-version": "2026-10-21", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=45) as response:
+                data = json.load(response)
+            answer = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+            passed = answer.strip().strip(".") == "42"
+            print("CLAUDE:", model, "PASS arithmetic canary" if passed else "BLOCKED unexpected response")
+        except urllib.error.HTTPError as exc:
+            passed = False
+            print("CLAUDE: BLOCKED", model, exc.code)
+        except OSError:
+            passed = False
+            print("CLAUDE: BLOCKED", model, "no connection")
+        ready = ready and passed
+    return ready
 
 
 def main():
@@ -115,8 +143,16 @@ def main():
                        "rate_limit_exceeded"} else "provider_error")
                 if exc.code in (401, 429):
                     break
+    claude_key = os.environ.get("QA_MATH_CLAUDE_KEY", "").strip() or env_secret(
+        boto3.client("secretsmanager", region_name=REGION), "amaris/staging/math-tutor/anthropic-api-key").strip()
+    claude_ok = claude_ready(claude_key, (env.get("AMARIS_MATH_TUTOR_CLAUDE_MODEL", "claude-sonnet-5-6"),
+                                          env.get("AMARIS_MATH_TUTOR_CLAUDE_EXPERT_MODEL", "claude-opus-5-6")))
     # No deployment or flag switch may follow a failed prerequisite.
     blockers = []
+    if not claude_ok:
+        blockers.append("live Claude provider")
+    if "AMARIS_MATH_TUTOR_ANTHROPIC_API_KEY" not in secret_names:
+        blockers.append("Claude ECS secret binding")
     if not provider_ok:
         blockers.append("live AI provider")
     if not manifest_count:
