@@ -118,6 +118,11 @@ def check_form(page: Page) -> None:
 
 def check_contact_required_fields(page: Page) -> None:
     goto(page, "/contact?country=ZA&province=Gauteng&city=Pretoria")
+    # The field prompts come from React. On a slow runner the button can be clicked before React
+    # is attached to the server-rendered form, and the browser then shows only its own message.
+    page.wait_for_function(
+        "() => Object.keys(document.querySelector('#fullName') ?? {}).some((key) => key.startsWith('__reactProps'))"
+    )
     # Isolate validation from a draft saved by the preceding journey, including
     # one whose hydration effect has not restored its values yet on mobile.
     page.evaluate("sessionStorage.removeItem('amaris:safe-draft:contact-enquiry-v1')")
