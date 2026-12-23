@@ -5,7 +5,7 @@ sys.path.insert(0, "scripts")
 from upload_reviewed_curriculum_s3 import inventory
 from defusedxml import ElementTree as ET
 say = lambda *a: print("BOOK", *a, flush=True)
-row = next(r for r in inventory() if (r.get("id") or r.get("entry", {}).get("id")) == "caps-mathematics-10-en-learner-epub")
+row = next(r for r in inventory()[0] if r["id"] == "caps-mathematics-10-en-learner-epub")
 key = row.get("object_key") or row.get("key"); say(json.dumps({k: v for k, v in row.items() if not isinstance(v, (dict, list))})[:700])
 body = boto3.client("s3", region_name="eu-north-1").get_object(Bucket=os.environ["AMARIS_MATH_CURRICULUM_BUCKET"], Key=key)["Body"].read()
 z = zipfile.ZipFile(io.BytesIO(body))
