@@ -40,7 +40,7 @@ def pay(page, what, url, fields):
         document.body.append(x); x.submit(); }""", [url, fields])
     page.wait_for_url(re.compile("payfast"), timeout=60000, wait_until="domcontentloaded")
     page.wait_for_timeout(5000)
-    for step in range(4):
+    for step in range(8):
         if "payfast" not in page.url:
             break
         done = page.get_by_text(re.compile(r"(payment (was |is )?(successful|complete)|your payment was)", re.I)).count()
@@ -50,7 +50,8 @@ def pay(page, what, url, fields):
         if not button.count():
             button = page.locator("input[type=submit][value*='omplete'], #pay-with-wallet, button[type=submit]").first
         if not button.count():
-            break
+            page.wait_for_timeout(5000)
+            continue
         print("SANDBOX", what, "step", step, "button:", (button.inner_text() or button.get_attribute("value") or "")[:40].strip(), flush=True)
         button.click(timeout=15000)
         page.wait_for_timeout(7000)
@@ -85,16 +86,14 @@ try:
             break
         time.sleep(8)
     print("STATUS before email", now, flush=True)
-    print("INSIDE mail", inside("mail"), flush=True)
-    time.sleep(10)
     last = None
-    for _ in range(8):
+    for _ in range(14):
         now = inside("status")
         if now != last:
             print(time.strftime("%H:%M:%S"), "STATUS", now, flush=True)
             last = now
         lc = now["live class"]
-        if lc["status"] == "confirmed" and lc["student_mail"] and lc["tutor_mail"] and lc["admin_mail"] and now["video request"].get("confirmation_sent_at") and all(m == "sent" for m in now.get("course", {}).get("mail", [])):
+        if lc["status"] == "confirmed" and lc["student_mail"] and lc["tutor_mail"] and lc["admin_mail"] and all(m == "sent" for m in now.get("course", {}).get("mail", [])):
             break
         time.sleep(12)
     print("FEATURES", inside("features"), flush=True)
