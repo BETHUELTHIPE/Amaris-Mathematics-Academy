@@ -1,5 +1,5 @@
 """TEMPORARY: sandbox payments, booking and email checks on staging. Prints outcomes only, never addresses or keys."""
-import base64, json, os, re, sys, time
+import base64, json, os, re, time
 import boto3
 from playwright.sync_api import sync_playwright
 

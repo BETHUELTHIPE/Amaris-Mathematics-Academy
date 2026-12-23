@@ -1,5 +1,5 @@
 name: Temporary staging release for PR 625
-# second try: rollout of the images published by run 51316849755; the backup from that run was restored and verified
+# third try: rollout of the images published by run 51316849755; the backup from that run was restored and verified
 on:
   push:
     branches: [claude/project-thread-b4tszq]

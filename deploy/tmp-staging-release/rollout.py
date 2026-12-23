@@ -149,13 +149,13 @@ def main():
         free = {r["name"]: r.get("integerValue", 0) for r in host["remainingResources"]}
         arn = host["containerInstanceArn"]
         if (host["status"] == "ACTIVE" and host["agentConnected"]
-            and not host["pendingTasksCount"] and attrs.get("ecs.cpu-architecture") == "arm64"
+            and attrs.get("ecs.cpu-architecture") == "arm64"
             and free.get("MEMORY", 0) >= need_mem and free.get("CPU", 0) >= need_cpu):
             eligible[arn] = host["ec2InstanceId"]
             # Each awsvpc task needs its own network interface: three on t4g.xlarge, two on *.large.
             limit = 3 if attrs.get("ecs.instance-type", "").endswith("xlarge") else 2
-            slots += max(0, min(limit - used.get(arn, 0), free["MEMORY"] // need_mem))
-            print("ROOM", attrs.get("ecs.instance-type"), "interfaces used", used.get(arn, 0), "free MB", free["MEMORY"], flush=True)
+            slots += max(0, min(limit - used.get(arn, 0) - host["pendingTasksCount"], free["MEMORY"] // need_mem))
+            print("ROOM", attrs.get("ecs.instance-type"), "interfaces used", used.get(arn, 0), "starting", host["pendingTasksCount"], "free MB", free["MEMORY"], flush=True)
     check(slots >= 2, "No room for two more website copies on the running servers")
     origin = next((x for x in ORIGINS if status(x) == 200 and status(x, "/login") == 200), None)
     check(origin, "No trusted staging HTTPS origin was available")
