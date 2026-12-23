@@ -789,6 +789,14 @@ AMARIS_MATH_TOPIC_LESSONS_ENABLED = env_bool("AMARIS_MATH_TOPIC_LESSONS_ENABLED"
 AMARIS_MATH_VERIFIED_CORRECTION_ENABLED = env_bool("AMARIS_MATH_VERIFIED_CORRECTION_ENABLED", False)
 AMARIS_MATH_TUTOR_VOICE = os.getenv("AMARIS_MATH_TUTOR_VOICE", "marin")
 
+# Amaris Assistant answers with the fastest Claude model. OpenAI is the backup.
+AMARIS_ASSISTANT_ANTHROPIC_API_KEY = (
+    os.getenv("AMARIS_ASSISTANT_ANTHROPIC_API_KEY") or AMARIS_MATH_TUTOR_ANTHROPIC_API_KEY
+)
+AMARIS_ASSISTANT_CLAUDE_MODEL = os.getenv("AMARIS_ASSISTANT_CLAUDE_MODEL", "claude-haiku-5-5")
+# The website stops waiting after 20 seconds, so this and the backup's 10 seconds must fit inside that.
+AMARIS_ASSISTANT_CLAUDE_TIMEOUT_SECONDS = float(os.getenv("AMARIS_ASSISTANT_CLAUDE_TIMEOUT_SECONDS", "8"))
+
 CACHES["math_tutor_quota"] = {
     "BACKEND": "django.core.cache.backends.redis.RedisCache",
     "LOCATION": os.getenv("DJANGO_CACHE_URL", "redis://redis_cache:6379/0"),

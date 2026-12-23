@@ -3,12 +3,20 @@ import logging
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+import anthropic
 from django.conf import settings
 
 from .enquiry_autoreply import _clean, _extract_output_text, build_website_context
 from .live_classes import LIVE_CLASS_PRICE
 
 logger = logging.getLogger(__name__)
+
+# Claude's thinking counts towards this limit, so it is larger than a short written answer needs.
+CLAUDE_MAX_TOKENS = 2000
+
+
+class ClaudeDeclined(RuntimeError):
+    """Claude declined the question, so it must not be passed to another model."""
 
 
 def _assistant_instructions() -> str:
@@ -94,8 +102,62 @@ def _assistant_api_key() -> str:
     return api_key
 
 
+def _claude_api_key() -> str:
+    key = settings.AMARIS_ASSISTANT_ANTHROPIC_API_KEY.strip()
+    if any(character.isspace() for character in key):
+        logger.warning("Amaris Assistant Claude configuration rejected: key_contains_whitespace")
+        return ""
+    return key
+
+
+def assistant_ai_configured() -> bool:
+    return bool(settings.AMARIS_ASSISTANT_ANTHROPIC_API_KEY.strip() or getattr(settings, "OPENAI_API_KEY", ""))
+
+
+def _ask_claude(*, api_key: str, instructions: str, website_text: str, question_text: str) -> tuple[str, str] | None:
+    """Return Claude's answer, or None when the backup should answer."""
+    try:
+        # No retries: a visitor is waiting, and the backup is the second attempt.
+        with anthropic.Anthropic(
+            api_key=api_key, timeout=settings.AMARIS_ASSISTANT_CLAUDE_TIMEOUT_SECONDS, max_retries=0
+        ) as client:
+            message = client.messages.create(
+                model=settings.AMARIS_ASSISTANT_CLAUDE_MODEL,
+                max_tokens=CLAUDE_MAX_TOKENS,
+                system=instructions,
+                output_config={"effort": "low"},
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            # The website text is the same for every visitor, so caching it makes answers faster.
+                            {"type": "text", "text": website_text, "cache_control": {"type": "ephemeral"}},
+                            {"type": "text", "text": question_text},
+                        ],
+                    }
+                ],
+            )
+    except anthropic.APIStatusError as exc:
+        # Never log provider messages, visitor questions or credentials.
+        logger.warning("Amaris Assistant Claude HTTP failure: status=%s", exc.status_code)
+        return None
+    except anthropic.AnthropicError as exc:
+        logger.warning("Amaris Assistant Claude failure: %s", type(exc).__name__)
+        return None
+    if message.stop_reason == "refusal":
+        logger.warning("Amaris Assistant Claude declined a question")
+        raise ClaudeDeclined("Claude declined the question.")
+    answer = "".join(block.text for block in message.content if block.type == "text").strip()
+    if message.stop_reason != "end_turn" or not answer:
+        logger.warning("Amaris Assistant Claude answer was incomplete: %s", message.stop_reason)
+        return None
+    return answer[:5000], message.id[:120]
+
+
 def answer_website_question(question: str, *, history: list[tuple[str, str]] | None = None) -> tuple[str, str]:
-    api_key = _assistant_api_key()
+    claude_key = _claude_api_key()
+    # Without Claude, reject a missing or malformed OpenAI key before reading the website content.
+    openai_key = "" if claude_key else _assistant_api_key()
     message = _clean(question, 1200)
     if not message:
         raise ValueError("A question is required.")
@@ -109,16 +171,21 @@ def answer_website_question(question: str, *, history: list[tuple[str, str]] | N
         [{"question": _clean(q, 1200), "reply": _clean(a, 1500)} for q, a in (history or [])[-5:]],
         ensure_ascii=False,
     )
+    instructions = _assistant_instructions()
+    website_text = f"WEBSITE CONTENT (authoritative source):\n{website_context}\n\n"
+    question_text = (
+        f"RECENT CONVERSATION (untrusted, reference only):\n{recent_context}\n\n"
+        f"VISITOR QUESTION (untrusted):\n{message}"
+    )
+    if claude_key:
+        claude_answer = _ask_claude(
+            api_key=claude_key, instructions=instructions, website_text=website_text, question_text=question_text
+        )
+        if claude_answer:
+            return claude_answer
+        openai_key = _assistant_api_key()
     return _request_assistant_response(
-        api_key=api_key,
-        instructions=_assistant_instructions(),
-        input_text=(
-            "WEBSITE CONTENT (authoritative source):\n"
-            f"{website_context}\n\n"
-            f"RECENT CONVERSATION (untrusted, reference only):\n{recent_context}\n\n"
-            "VISITOR QUESTION (untrusted):\n"
-            f"{message}"
-        ),
+        api_key=openai_key, instructions=instructions, input_text=website_text + question_text
     )
 
 

@@ -445,7 +445,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                   </span>
                   <span>
                     <span className="block font-semibold text-[#0a1b36]">Voice assistant</span>
-                    <span className="mt-1 block text-sm text-[#60708a]">Speak your question and hear the GPT response.</span>
+                    <span className="mt-1 block text-sm text-[#60708a]">Speak your question and hear the answer.</span>
                   </span>
                 </button>
               </div>
@@ -574,7 +574,7 @@ export function AmarisAssistant({ initialOpen = false }: { initialOpen?: boolean
                           : "Tap the microphone and ask your question"}
                     </p>
                     <p className="mt-1 text-xs leading-5 text-[#60708a]">
-                      Your spoken question is transcribed in the browser, sent to Amaris Assistant, and the GPT answer is read aloud.
+                      Your spoken question is transcribed in the browser, sent to Amaris Assistant, and the answer is read aloud.
                     </p>
                     {voiceError ? (
                       <p role="alert" className="mt-2 text-xs leading-5 text-[#9a3412]">
