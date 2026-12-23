@@ -1,5 +1,5 @@
 name: Temporary staging release for PR 625
-# look 5; images from the images published by run 51316849755; the backup from that run was restored and verified
+# queue up 2; images from the images published by run 51316849755; the backup from that run was restored and verified
 on:
   push:
     branches: [claude/project-thread-b4tszq]
@@ -8,7 +8,7 @@ permissions: {contents: read}
 concurrency: {group: amaris-staging-single-web-release, cancel-in-progress: false}
 jobs:
   look:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     environment: {name: staging, deployment: false}
     env: 
@@ -28,5 +28,8 @@ jobs:
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
       - run: python -m pip install -q 'boto3>=1.42,<2'
+      - run: bash deploy/tmp-staging-release/queue_image.sh
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with: {image-ref: 'rel:valkey', format: table, exit-code: '1', severity: 'HIGH,CRITICAL', ignore-unfixed: true, vuln-type: 'os,library'}
       - name: Bring the queue back with the worker paused
-        run: python -u deploy/tmp-staging-release/look2.py
+        run: python -u deploy/tmp-staging-release/queue_up.py

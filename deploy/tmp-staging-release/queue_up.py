@@ -1,6 +1,6 @@
 """TEMPORARY: bring staging's job queue back as an ECS service, with the job worker paused until the backlog is counted.
 Bethuel approved this on 2026-12-23 at 11:37 UTC ("Yes, restart the queue and finish")."""
-import time
+import os, time
 exec(open("deploy/tmp-staging-release/look.py").read().split("\nWEB = ")[0])  # clients, say(), run(), ENV
 W, Q, HOST = "amaris-staging-singleton-jobs", "amaris-staging-valkey-recovery", "amaris-ecs-staging-private-16gib"
 def svc(n): return next((s for s in ecs.describe_services(cluster=C, services=[n])["services"] if s["status"] == "ACTIVE"), None)
@@ -18,16 +18,22 @@ def shell(iid, cmd):
         if r["Status"] not in ("Pending", "InProgress", "Delayed"): return r["Status"], r["StandardOutputContent"] + r["StandardErrorContent"]
     raise SystemExit("Timed out: command")
 worker, queue = svc(W), svc(Q)
-assert worker["desiredCount"] == 1 and queue is None and not ecs.list_tasks(cluster=C, family=Q)["taskArns"], "unexpected starting point"
+assert worker["desiredCount"] == 1 and queue["desiredCount"] == 0 and not ecs.list_tasks(cluster=C, family=Q)["taskArns"], "unexpected starting point"
 iid, = [i["InstanceId"] for r in ec2.describe_instances(Filters=[{"Name": "tag:Name", "Values": [HOST]}, {"Name": "instance-state-name", "Values": ["running"]}])["Reservations"] for i in r["Instances"]]
-saved = shell(iid, "set -e; P=/opt/amaris-staging/broker-runtime-v1; test ! -e $P/data-20261223; cp -a $P/data $P/data-20261223; du -sm $P/data-20261223 | cut -f1")
+saved = shell(iid, "set -e; P=/opt/amaris-staging/broker-runtime-v1; test -e $P/data-20261223; du -sm $P/data-20261223 | cut -f1")
 say("SAVED COPY, MB", *saved)
 assert saved[0] == "Success"
 try:
     ecs.update_service(cluster=C, service=W, desiredCount=0)
     wait(W, 36, lambda s: s["runningCount"] == s["pendingCount"] == 0)
     say("job worker paused")
-    ecs.create_service(cluster=C, serviceName=Q, taskDefinition=Q + ":1", desiredCount=1, launchType="EC2", deploymentConfiguration={"minimumHealthyPercent": 0, "maximumPercent": 100})
+    # Same task as version 1, with the image that is in the registry now.
+    old = ecs.describe_task_definition(taskDefinition=Q + ":1")["taskDefinition"]
+    new = {k: v for k, v in old.items() if k in ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members}
+    box = new["containerDefinitions"][0]
+    box["image"] = box["image"].split("@")[0] + "@" + os.environ["VALKEY_DIGEST"]
+    target = ecs.register_task_definition(**new)["taskDefinition"]["taskDefinitionArn"]
+    ecs.update_service(cluster=C, service=Q, taskDefinition=target, desiredCount=1)
     wait(Q, 24, lambda s: s["runningCount"] == 1)
     time.sleep(15)
     assert svc(Q)["runningCount"] == 1, "the queue did not stay up"
