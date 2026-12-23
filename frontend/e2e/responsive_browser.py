@@ -218,6 +218,21 @@ def check_offline_recovery(page: Page) -> None:
         "Connection-restored state did not appear after reconnecting",
     )
 
+def describe_enquiry_form(page: Page) -> str:
+    """Explain a stuck submission in the log. Only synthetic values are ever entered here."""
+    return page.evaluate(
+        """() => JSON.stringify({
+          online: navigator.onLine,
+          ready: document.readyState,
+          button: [...document.querySelectorAll('form button[type=submit]')].map(b => [b.innerText.trim(), b.disabled]),
+          alerts: [...document.querySelectorAll('[role=alert]')].map(e => e.innerText.trim()).filter(Boolean),
+          recovery: document.querySelector('#connection-recovery')?.innerText,
+          fields: [...document.querySelectorAll('form [name]')].filter(e => e.type !== 'hidden').map(e =>
+            [e.name, e.type === 'checkbox' ? e.checked : e.value.slice(0, 24), e.validationMessage]),
+        })"""
+    )
+
+
 def check_slow_submission(page: Page) -> None:
     goto(page, "/contact?country=ZA&province=Gauteng&city=Pretoria")
     page.locator("#fullName").fill("Slow Network Synthetic Student")
@@ -227,8 +242,11 @@ def check_slow_submission(page: Page) -> None:
     page.locator("#message").fill("Synthetic delayed submission used to verify slow-network recovery without data loss.")
     page.locator("#consent").check()
 
+    posts: list[str] = []
+
     def delay_contact_post(route, request) -> None:
         if request.method == "POST":
+            posts.append(f"{time.monotonic() - started:.1f}s sent")
             time.sleep(2.0)
         route.continue_()
 
@@ -237,7 +255,10 @@ def check_slow_submission(page: Page) -> None:
     try:
         page.get_by_role("button", name=re.compile("Send enquiry")).click()
         success = page.get_by_text("Enquiry received", exact=True)
-        success.wait_for(state="visible", timeout=12_000)
+        try:
+            success.wait_for(state="visible", timeout=12_000)
+        except Exception as exc:
+            raise AssertionError(f"Enquiry was not confirmed. posts={posts} form={describe_enquiry_form(page)}") from exc
         elapsed = time.monotonic() - started
         require(elapsed >= 1.8, f"Slow-network delay was not exercised: elapsed={elapsed:.2f}s")
         require(success.is_visible(), "Delayed enquiry did not recover to a success state")
