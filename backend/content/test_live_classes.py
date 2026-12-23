@@ -1,5 +1,5 @@
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -277,6 +277,10 @@ class LiveClassBookingTests(TestCase):
             zoom_join_url="https://zoom.example.test/j/123456789",
             is_active=True,
         )
+
+    def test_slot_label_shows_south_african_time(self):
+        self.slot.starts_at = datetime(2026, 12, 23, 17, 50, tzinfo=UTC)
+        self.assertEqual(str(self.slot), "Priya Naidoo — 2026-12-23 19:50")
 
     def checkout(self, student=None, key="liveclass-checkout-001"):
         return create_live_class_checkout(

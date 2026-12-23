@@ -655,7 +655,7 @@ class TutorAvailabilitySlot(TimeStampedModel):
         return full_name or self.tutor.get_username()
 
     def __str__(self) -> str:
-        return f"{self.tutor_display_name} — {self.starts_at:%Y-%m-%d %H:%M}"
+        return f"{self.tutor_display_name} — {timezone.localtime(self.starts_at):%Y-%m-%d %H:%M}"
 
 
 class LiveClassBooking(TimeStampedModel):
@@ -973,7 +973,7 @@ class PaymentReconciliationRun(TimeStampedModel):
         indexes = [models.Index(fields=["status", "-started_at"], name="reconcile_status_time_idx")]
 
     def __str__(self) -> str:
-        return f"{self.started_at:%Y-%m-%d %H:%M} — {self.status}"
+        return f"{timezone.localtime(self.started_at):%Y-%m-%d %H:%M} — {self.status}"
 
 
 class WebVitalBucket(models.Model):
