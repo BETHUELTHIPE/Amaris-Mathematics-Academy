@@ -16,3 +16,7 @@ Turn staging on and off with the `AWS staging servers` workflow on `main`, not b
 - `start` turns on only the servers staging needs.
 
 `amaris-ecs-staging-second-host` shows no ECS tasks but runs the shared Valkey, which holds the cache and the job queue. Do not remove it as unused. When a server is added or replaced, update the two lists in `deploy/aws/staging_servers.py`.
+
+## Production cache and NAT gateway
+
+The production Valkey and NAT gateway were deleted on 23 December 2026 because production runs nothing on ECS yet and both were empty. The rest of the `amaris-production-runtime` stack is unchanged, including the reserved outgoing address. Before a production launch, update that stack from `deploy/aws/production/runtime-dependencies.json` with `EnablePaidRuntime=true`. The cache gets the same name and password but starts empty.

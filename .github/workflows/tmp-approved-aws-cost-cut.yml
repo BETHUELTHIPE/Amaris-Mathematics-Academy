@@ -1,4 +1,4 @@
-# Temporary. Bethuel approved on 2026-12-23: delete the empty production cache and NAT gateway.
+# Temporary. Confirms the approved deletions finished; read only.
 # Never print addresses, account ids or credentials.
 name: Approved AWS cost cut
 on:
@@ -24,44 +24,16 @@ jobs:
           aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
           aws-region: eu-north-1
           mask-aws-account-id: true
-      - name: Preview, check and delete the empty cache and NAT gateway
+      - name: Wait for the deletions and list what is left (read only)
         run: |
+          for i in $(seq 40); do
+            status=$(aws cloudformation describe-stacks --stack-name amaris-production-runtime --query 'Stacks[0].StackStatus' --output text)
+            echo "OUT stack $status"
+            [[ $status == UPDATE_COMPLETE || $status == *FAILED* || $status == *ROLLBACK* ]] && break
+            sleep 10
+          done
+          echo "OUT caches left: $(aws elasticache describe-replication-groups --query 'length(ReplicationGroups)')"
+          echo "OUT NAT gateways: $(aws ec2 describe-nat-gateways --query 'NatGateways[].State' --output text)"
           python -m pip install -q boto3==1.44.22
-          python -u - <<'PY'
-          import json, sys
-          from datetime import datetime, timedelta, timezone
-          import boto3
-          cf, ec2, cw = (boto3.client(n) for n in ("cloudformation", "ec2", "cloudwatch"))
-          show = lambda *a: print("OUT", *a, flush=True)
-          stack, change = "amaris-production-runtime", "remove-unused-paid-runtime"
-          PAID = {"NatGateway", "PrivateEgressA", "PrivateEgressB", "Cache"}
-          reviewed = json.load(open("deploy/aws/production/runtime-dependencies.json"))
-          # The reviewed file must equal the live one apart from the on/off switch.
-          plain = json.loads(json.dumps(reviewed))
-          del plain["Conditions"], plain["Parameters"]["EnablePaidRuntime"]
-          for part in (*plain["Resources"].values(), *plain["Outputs"].values()):
-              part.pop("Condition", None)
-          live = cf.get_template(StackName=stack, TemplateStage="Original")["TemplateBody"]
-          live = json.loads(live) if isinstance(live, str) else json.loads(json.dumps(live))
-          assert plain == live, "live template differs from the reviewed one"
-          res = {r["LogicalResourceId"]: r["PhysicalResourceId"] for r in cf.list_stack_resources(StackName=stack)["StackResourceSummaries"]}
-          now = datetime.now(timezone.utc)
-          def peak(ns, name, key, value):
-              p = cw.get_metric_statistics(Namespace=ns, MetricName=name, StartTime=now - timedelta(days=14), EndTime=now, Period=3600, Dimensions=[{"Name": key, "Value": value}], Statistics=["Maximum"])["Datapoints"]
-              assert p, "no measurements"
-              return max(x["Maximum"] for x in p)
-          for node in ("001", "002"):
-              assert peak("AWS/ElastiCache", "CurrItems", "CacheClusterId", f"{res['Cache']}-{node}") == 0, "cache holds data"
-          assert peak("AWS/NATGateway", "BytesOutToDestination", "NatGatewayId", res["NatGateway"]) == 0, "NAT gateway was used"
-          show("cache empty and NAT gateway unused for 14 days")
-          params = [{"ParameterKey": p["ParameterKey"], "UsePreviousValue": True} for p in cf.describe_stacks(StackName=stack)["Stacks"][0]["Parameters"]]
-          cf.create_change_set(StackName=stack, ChangeSetName=change, TemplateBody=json.dumps(reviewed), Parameters=params + [{"ParameterKey": "EnablePaidRuntime", "ParameterValue": "false"}])
-          cf.get_waiter("change_set_create_complete").wait(StackName=stack, ChangeSetName=change, WaiterConfig={"Delay": 3, "MaxAttempts": 30})
-          plan = {(c["ResourceChange"]["LogicalResourceId"], c["ResourceChange"]["Action"]) for c in cf.describe_change_set(StackName=stack, ChangeSetName=change)["Changes"]}
-          show("plan", sorted(plan))
-          if plan != {(n, "Remove") for n in PAID}:
-              cf.delete_change_set(StackName=stack, ChangeSetName=change)
-              sys.exit("Unexpected plan; nothing deleted")
-          cf.execute_change_set(StackName=stack, ChangeSetName=change)
-          show("started")
-          PY
+          python deploy/aws/staging_servers.py report | sed 's/^/OUT /'
+          curl -s -o /dev/null -m 15 -w 'OUT staging ready: %{http_code}\n' https://16.171.164.5/health/ready/
