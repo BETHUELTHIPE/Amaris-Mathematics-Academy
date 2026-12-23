@@ -6,7 +6,7 @@ on:
 permissions: {contents: read}
 concurrency: {group: amaris-rds-move, cancel-in-progress: false}
 jobs:
-  look:
+  rehearse:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: {name: staging, deployment: false}
@@ -23,4 +23,14 @@ jobs:
           mask-aws-account-id: true
       - run: python -m pip install -q 'boto3>=1.42,<2' && docker pull -q postgres:17-alpine
       - run: bash deploy/tmp-rds-move/tunnel.sh
-      - run: python -u deploy/tmp-rds-move/look2.py
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: backend/requirements.txt}
+      - run: python -m pip install -q -r backend/requirements.txt 'boto3>=1.42,<2'
+      - run: python -u deploy/tmp-rds-move/rehearse.py
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - run: python -u deploy/tmp-rds-move/live.py
