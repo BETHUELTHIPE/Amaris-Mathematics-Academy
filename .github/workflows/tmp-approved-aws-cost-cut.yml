@@ -1,5 +1,5 @@
-# Temporary. Bethuel approved on 2026-12-23: stop the three replaced staging servers.
-# The check of the production leftovers below only reads. Never print addresses, account ids or credentials.
+# Temporary. Bethuel approved on 2026-12-23: delete the empty production cache and NAT gateway.
+# Never print addresses, account ids or credentials.
 name: Approved AWS cost cut
 on:
   push:
@@ -24,50 +24,44 @@ jobs:
           aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
           aws-region: eu-north-1
           mask-aws-account-id: true
-      - name: Stop the replaced servers and check the staging site before and after
+      - name: Preview, check and delete the empty cache and NAT gateway
         run: |
           python -m pip install -q boto3==1.44.22
-          check() { for ip in 16.171.164.5 51.20.206.175; do curl -s -o /dev/null -m 15 -w "OUT $1 ready: %{http_code} in %{time_total}s\n" "https://$ip/health/ready/" || true; done; }
-          check before
-          python deploy/aws/staging_servers.py stop-idle | sed 's/^/OUT /'
-          sleep 20
-          check after
-          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless amaris-staging-singleton-jobs amaris-staging-airflow-private \
-            --query 'services[].[serviceName,desiredCount,runningCount]' --output text | sed 's/^/OUT /'
-      - name: Check the production cache and NAT gateway are unused (read only)
-        run: |
           python -u - <<'PY'
-          import json
-          from collections import Counter
+          import json, sys
           from datetime import datetime, timedelta, timezone
           import boto3
-          cf, ec2, cw, ec = (boto3.client(n) for n in ("cloudformation", "ec2", "cloudwatch", "elasticache"))
+          cf, ec2, cw = (boto3.client(n) for n in ("cloudformation", "ec2", "cloudwatch"))
           show = lambda *a: print("OUT", *a, flush=True)
-          stack = "amaris-production-runtime"
+          stack, change = "amaris-production-runtime", "remove-unused-paid-runtime"
+          PAID = {"NatGateway", "PrivateEgressA", "PrivateEgressB", "Cache"}
+          reviewed = json.load(open("deploy/aws/production/runtime-dependencies.json"))
+          # The reviewed file must equal the live one apart from the on/off switch.
+          plain = json.loads(json.dumps(reviewed))
+          del plain["Conditions"], plain["Parameters"]["EnablePaidRuntime"]
+          for part in (*plain["Resources"].values(), *plain["Outputs"].values()):
+              part.pop("Condition", None)
+          live = cf.get_template(StackName=stack, TemplateStage="Original")["TemplateBody"]
+          live = json.loads(live) if isinstance(live, str) else json.loads(json.dumps(live))
+          assert plain == live, "live template differs from the reviewed one"
           res = {r["LogicalResourceId"]: r["PhysicalResourceId"] for r in cf.list_stack_resources(StackName=stack)["StackResourceSummaries"]}
-          body = cf.get_template(StackName=stack, TemplateStage="Original")["TemplateBody"]
-          print("OUT TEMPLATE", body.replace("\n", "\nOUT ") if isinstance(body, str) else json.dumps(body))
-          d = cf.describe_stacks(StackName=stack)["Stacks"][0]
-          show("outputs", [(o["OutputKey"], o.get("ExportName")) for o in d.get("Outputs", [])], "params", [p["ParameterKey"] for p in d.get("Parameters", [])], "protected", d.get("EnableTerminationProtection"))
-          for o in d.get("Outputs", []):
-              if o.get("ExportName"):
-                  try:
-                      show("import", o["ExportName"], cf.list_imports(ExportName=o["ExportName"])["Imports"])
-                  except cf.exceptions.ClientError as e:
-                      show("import", o["ExportName"], "none" if "not imported" in str(e) else "error")
           now = datetime.now(timezone.utc)
-          def m(ns, name, dims, stat):
-              p = cw.get_metric_statistics(Namespace=ns, MetricName=name, StartTime=now - timedelta(days=20), EndTime=now, Period=86400, Dimensions=[{"Name": k, "Value": v} for k, v in dims.items()], Statistics=[stat])["Datapoints"]
-              return (len(p), max((x[stat] for x in p), default=None))
-          nat = res["NatGateway"]
-          for name in ("BytesOutToDestination", "BytesInFromSource", "ActiveConnectionCount"):
-              show("nat", name, m("AWS/NATGateway", name, {"NatGatewayId": nat}, "Maximum"))
-          for r in ec2.describe_route_tables(Filters=[{"Name": "route.nat-gateway-id", "Values": [nat]}])["RouteTables"]:
-              subnets = [a["SubnetId"] for a in r["Associations"] if a.get("SubnetId")]
-              enis = ec2.describe_network_interfaces(Filters=[{"Name": "subnet-id", "Values": subnets}])["NetworkInterfaces"] if subnets else []
-              show("routes through nat", next((t["Value"] for t in r["Tags"] if t["Key"] == "Name"), None), "interfaces", Counter((e["InterfaceType"], e["Description"].split(" ")[0]) for e in enis))
-          group = res["Cache"]
-          for c in ec.describe_replication_groups(ReplicationGroupId=group)["ReplicationGroups"][0]["MemberClusters"]:
-              for name in ("CurrItems", "CurrConnections", "SetTypeCmds", "GetTypeCmds", "NewConnections", "BytesUsedForCache"):
-                  show("cache", c, name, m("AWS/ElastiCache", name, {"CacheClusterId": c}, "Maximum"))
+          def peak(ns, name, key, value):
+              p = cw.get_metric_statistics(Namespace=ns, MetricName=name, StartTime=now - timedelta(days=14), EndTime=now, Period=3600, Dimensions=[{"Name": key, "Value": value}], Statistics=["Maximum"])["Datapoints"]
+              assert p, "no measurements"
+              return max(x["Maximum"] for x in p)
+          for node in ("001", "002"):
+              assert peak("AWS/ElastiCache", "CurrItems", "CacheClusterId", f"{res['Cache']}-{node}") == 0, "cache holds data"
+          assert peak("AWS/NATGateway", "BytesOutToDestination", "NatGatewayId", res["NatGateway"]) == 0, "NAT gateway was used"
+          show("cache empty and NAT gateway unused for 14 days")
+          params = [{"ParameterKey": p["ParameterKey"], "UsePreviousValue": True} for p in cf.describe_stacks(StackName=stack)["Stacks"][0]["Parameters"]]
+          cf.create_change_set(StackName=stack, ChangeSetName=change, TemplateBody=json.dumps(reviewed), Parameters=params + [{"ParameterKey": "EnablePaidRuntime", "ParameterValue": "false"}])
+          cf.get_waiter("change_set_create_complete").wait(StackName=stack, ChangeSetName=change, WaiterConfig={"Delay": 3, "MaxAttempts": 30})
+          plan = {(c["ResourceChange"]["LogicalResourceId"], c["ResourceChange"]["Action"]) for c in cf.describe_change_set(StackName=stack, ChangeSetName=change)["Changes"]}
+          show("plan", sorted(plan))
+          if plan != {(n, "Remove") for n in PAID}:
+              cf.delete_change_set(StackName=stack, ChangeSetName=change)
+              sys.exit("Unexpected plan; nothing deleted")
+          cf.execute_change_set(StackName=stack, ChangeSetName=change)
+          show("started")
           PY
