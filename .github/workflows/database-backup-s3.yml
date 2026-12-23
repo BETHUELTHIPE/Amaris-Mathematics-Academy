@@ -5,6 +5,12 @@ on:
     # 03:23 in South Africa, every day.
     - cron: '23 1 * * *'
   workflow_dispatch:
+    inputs:
+      site:
+        description: Which database to back up
+        type: choice
+        default: both
+        options: [both, staging, production]
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        site: [staging, production]
+        site: ${{ fromJSON(contains(fromJSON('["staging", "production"]'), inputs.site) && format('["{0}"]', inputs.site) || '["staging", "production"]') }}
     environment:
       name: ${{ matrix.site }}
       deployment: false
