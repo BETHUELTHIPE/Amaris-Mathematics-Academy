@@ -1,0 +1,52 @@
+name: Temporary staging release for PR 625
+on:
+  push:
+    branches: [claude/project-thread-b4tszq]
+    paths: [.github/workflows/tmp-staging-release.yml]
+permissions: {contents: read}
+concurrency: {group: amaris-staging-single-web-release, cancel-in-progress: false}
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - run: python -m pip install -q 'boto3==1.40.43'
+      - name: Back up the staging database to private encrypted storage
+        run: python3 -u deploy/tmp-staging-release/backup.py
+      - name: Prove the backup restores in a disposable database
+        run: |
+          digest="$(docker buildx imagetools inspect --raw docker.io/library/postgres:17-alpine | jq -er '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="arm64")]|.[0].digest')"
+          AUDIT_POSTGRES_IMAGE="docker.io/library/postgres@$digest" python3 -u deploy/tmp-staging-release/restore.py
+  images:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - run: bash deploy/tmp-staging-release/publish.sh build
+      - run: bash deploy/tmp-staging-release/publish.sh check
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with: {image-ref: 'rel:backend', format: table, exit-code: '1', severity: 'HIGH,CRITICAL', ignore-unfixed: true, vuln-type: 'os,library'}
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with: {image-ref: 'rel:frontend', format: table, exit-code: '1', severity: 'HIGH,CRITICAL', ignore-unfixed: true, vuln-type: 'os,library'}
+      - run: bash deploy/tmp-staging-release/publish.sh push
