@@ -1,7 +1,7 @@
 """Back up the website database to private S3, then prove the S3 copy restores.
 
 python scripts/backup/database_to_s3.py setup              create or check the buckets and their clean-up rules
-python scripts/backup/database_to_s3.py staging|production back up, download the copy, restore it and compare every table
+python scripts/backup/database_to_s3.py staging|production back up, then restore the S3 copy and compare every table
 
 The Actions log is public, so nothing here prints hosts, credentials, rows or raw database errors.
 """
@@ -41,7 +41,8 @@ RULES = [
     for name, days in (("daily", 35), ("monthly", 400))
 ]
 COUNTS = """select coalesce(json_object_agg(schemaname||'.'||tablename,
-  (xpath('/row/c/text()', query_to_xml(format('select count(*) c from %I.%I',schemaname,tablename),false,true,'')))[1]::text::bigint),'{}')
+  (xpath('/row/c/text()', query_to_xml(format('select count(*) c from %I.%I',schemaname,tablename),
+  false,true,'')))[1]::text::bigint),'{}')
   from pg_tables where schemaname in (SCHEMAS)"""
 SAFE_ERROR = re.compile(
     r'permission denied for \w+ \w+|(?:role|schema|relation|function|type|extension|table) "?[\w.]+"?(?:\([\w, ]*\))? '
@@ -83,9 +84,9 @@ def compare(before, restored, after):
     """Every table must be restored with a row count the live table had during the backup."""
     if not restored or set(before) != set(restored):
         raise Blocked(f"table lists differ: {len(before)} in the database, {len(restored)} restored")
-    wrong = [
-        t for t, n in restored.items() if not min(before[t], after.get(t, n)) <= n <= max(before[t], after.get(t, n))
-    ]
+    # A table dropped while the backup ran has no "after" count, so only its first count is used.
+    ranges = {t: sorted((n, after.get(t, n))) for t, n in before.items()}
+    wrong = [t for t, n in restored.items() if not ranges[t][0] <= n <= ranges[t][1]]
     if wrong:
         raise Blocked(f"row counts differ in {len(wrong)} table(s): {', '.join(sorted(wrong)[:10])}")
     return len(restored), sum(restored.values())
@@ -134,15 +135,18 @@ def write_connection(environment, work):
 
 def readable_schemas(work):
     """Include the sign-in accounts when this login may read all of them."""
-    sql = """select has_schema_privilege('auth','usage') and coalesce(bool_and(has_table_privilege(c.oid,'select')),false)
-      from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='auth' and c.relkind in ('r','p','S')"""
+    sql = """select has_schema_privilege('auth','usage')
+      and coalesce(bool_and(has_table_privilege(c.oid,'select')),false)
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='auth' and c.relkind in ('r','p','S')"""
     return ["public", "auth"] if query_source(work, sql) == "t" else ["public"]
 
 
 def restore(work, dump, schemas):
     subprocess.run(["docker", "rm", "-f", RESTORE], capture_output=True)
-    run(["docker", "run", "-d", "--name", RESTORE, "--network", "none", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", IMAGE], "starting the restore check")  # fmt: skip
-    for attempt in range(40):
+    start = ["docker", "run", "-d", "--name", RESTORE, "--network", "none"]
+    run([*start, "-e", "POSTGRES_HOST_AUTH_METHOD=trust", IMAGE], "starting the restore check")
+    for _ in range(40):
         # The image restarts PostgreSQL once while it sets up; TCP only answers after that.
         if not subprocess.run(["docker", "exec", RESTORE, "pg_isready", "-q", "-h", "127.0.0.1"]).returncode:
             break
@@ -198,7 +202,7 @@ def backup(environment):
     account = boto3.client("sts", region_name=REGION).get_caller_identity()["Account"]
     bucket, owner = bucket_name(environment, account), {"ExpectedBucketOwner": account}
     check_bucket(s3, bucket, owner)
-    keys = object_keys(datetime.datetime.now(datetime.timezone.utc), os.getenv("GITHUB_RUN_ID", "manual"))
+    keys = object_keys(datetime.datetime.now(datetime.UTC), os.getenv("GITHUB_RUN_ID", "manual"))
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
@@ -226,15 +230,10 @@ def backup(environment):
                 s3.put_object_tagging(Bucket=bucket, Key=key, Tagging=tags, **owner)
         finally:
             subprocess.run(["docker", "rm", "-f", RESTORE], capture_output=True)
-    print(
-        f"PASS: {environment} saved to S3 and restored from it: {tables} tables, {rows} rows, {dump_size(s3, bucket, keys[0])} MB"
-    )
+    size = round(s3.head_object(Bucket=bucket, Key=keys[0], **owner)["ContentLength"] / 1e6, 2)
+    print(f"PASS: {environment} saved to S3 and restored from it: {tables} tables, {rows} rows, {size} MB")
     print("Sign-in accounts:", "included" if "auth" in schemas else "NOT included, this login may not read them")
     print("Saved as:", ", ".join(keys))
-
-
-def dump_size(s3, bucket, key):
-    return round(s3.head_object(Bucket=bucket, Key=key)["ContentLength"] / 1e6, 2)
 
 
 def lifecycle_rules(existing):
@@ -269,9 +268,7 @@ def setup():
         s3.put_bucket_lifecycle_configuration(
             Bucket=bucket, LifecycleConfiguration={"Rules": lifecycle_rules(existing)}, **owner
         )
-        print(
-            f"PASS: {environment} bucket is private, keeps versions and has {len(existing)} earlier + {len(RULES)} backup rules"
-        )
+        print(f"PASS: {environment} bucket is private, keeps versions and removes old backups")
 
 
 if __name__ == "__main__":
