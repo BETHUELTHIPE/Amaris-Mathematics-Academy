@@ -149,7 +149,11 @@ def student_steps(stream, row):
     elif stream == "bookings":
         paid = bool(row.gateway_verified_at and row.amount > 0)
         review = row.status == LiveClassBooking.Status.PAYMENT_REVIEW
-        closed = row.status in (LiveClassBooking.Status.CANCELLED, LiveClassBooking.Status.EXPIRED)
+        closed = row.status in (
+            LiveClassBooking.Status.CANCELLED,
+            LiveClassBooking.Status.EXPIRED,
+            LiveClassBooking.Status.DECLINED,
+        )
         confirmed = row.status in (LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED) and paid
         signals = [
             e(True),

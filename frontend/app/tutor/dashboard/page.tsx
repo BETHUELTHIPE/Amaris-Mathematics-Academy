@@ -5,6 +5,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { BookOpen, CalendarDays, CheckCircle2, Clock3, LibraryBig, Plus, ShieldCheck, Video } from "lucide-react";
 import { getStudentIdentity } from "@/lib/auth";
+import { TutorBookingRequests } from "@/components/tutor/booking-requests";
 import { createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction, saveTutorAcademicAction } from "@/app/tutor/actions";
 import { getTutorDashboard, getTutorEarnings, TutorApiError, type TutorEarnings } from "@/lib/tutor-api";
 import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
@@ -93,7 +94,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
   }
 
   const slotHistory = paginatePrivateRows(dashboard.slots, notices.slots_page, 8);
-  const bookingHistory = paginatePrivateRows(dashboard.bookings, notices.bookings_page, 8);
+  const bookingHistory = paginatePrivateRows(dashboard.bookings.filter((booking) => !booking.answer_due), notices.bookings_page, 8);
 
   return (
     <>
@@ -120,6 +121,9 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
       </section>
 
       <div className="mx-auto max-w-7xl space-y-8 px-5 py-10 lg:px-8 lg:py-14">
+        {notices.success && <div role="status" className="flex items-center gap-3 rounded-xl border border-[#a7ddcb] bg-[#ebfbf4] p-4 text-sm text-[#136950] [overflow-wrap:anywhere]"><CheckCircle2 className="size-5 shrink-0" />{notices.success.slice(0, 180)}</div>}
+        {notices.error && <div role="alert" className="rounded-xl border border-[#f5c2bf] bg-[#fff3f3] p-4 text-sm text-[#9b2525] [overflow-wrap:anywhere]">{notices.error.slice(0, 180)}</div>}
+        <TutorBookingRequests bookings={dashboard.bookings.filter((booking) => booking.answer_due)} zoomLink={dashboard.last_zoom_join_url ?? ""} />
         <Link href="/tutor/dashboard/library" prefetch={false} className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
         <Link href="/tutor/dashboard/personnel" prefetch={false} className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
         <Link id="lesson-videos" href="/tutor/dashboard/videos" prefetch={false} className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Lesson videos</h2><p className="mt-2 text-sm text-[#60708a]">Upload recordings and check their review status.</p></Link>
@@ -129,9 +133,6 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
           {active === "performance" && <TutorTeachingDashboard activity={dashboard.teaching_activity} academic={dashboard.academic_activity} mode="performance" />}
           {pendingEarnings && <div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense><TutorHistoryPanel history={dashboard.analytics} /></div>}
         </div>
-        {notices.success && <div role="status" className="flex items-center gap-3 rounded-xl border border-[#a7ddcb] bg-[#ebfbf4] p-4 text-sm text-[#136950] [overflow-wrap:anywhere]"><CheckCircle2 className="size-5 shrink-0" />{notices.success.slice(0, 180)}</div>}
-        {notices.error && <div role="alert" className="rounded-xl border border-[#f5c2bf] bg-[#fff3f3] p-4 text-sm text-[#9b2525] [overflow-wrap:anywhere]">{notices.error.slice(0, 180)}</div>}
-
         <section className="rounded-[2rem] border border-[#dce4ef] bg-white p-6 sm:p-9" aria-labelledby="new-tutor-slot">
           <div className="flex items-start gap-4">
             <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-[#edf3ff] text-[#1f5bbd]"><Plus className="size-6" /></span>
@@ -191,7 +192,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
         <section id="bookings-list" className="scroll-mt-28" aria-labelledby="my-bookings">
           <p className="eyebrow">Private teaching schedule</p>
           <h2 id="my-bookings" className="mt-2 text-3xl font-semibold tracking-tight">Student bookings</h2>
-          {dashboard.bookings.length === 0 ? (
+          {bookingHistory.rows.length === 0 ? (
             <div className="mt-5 rounded-2xl border border-[#dce4ef] bg-white p-7 text-sm text-[#60708a]">Your paid and pending class bookings will appear here automatically.</div>
           ) : (
             <div className="mt-5 grid gap-4 lg:grid-cols-2">
@@ -209,7 +210,8 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
                       <Video className="size-4" /> Open Zoom class
                     </a>
                   )}
-                  {!booking.student_email && <p className="mt-3 text-xs text-[#60708a]">Student details and Zoom access are shown after verified payment.</p>}
+                  {booking.decline_reason && <p className="mt-3 text-sm text-[#263852]">Your reason: {booking.decline_reason}</p>}
+                  {!booking.student_email && booking.status !== "declined" && <p className="mt-3 text-xs text-[#60708a]">Student details and Zoom access are shown after verified payment.</p>}
                   {booking.academic_editable && <details className="mt-4 rounded-xl border border-[#dce4ef] p-4">
                     <summary className="cursor-pointer font-semibold text-[#1f5bbd]">Record attendance, assessment and homework</summary>
                     {booking.zoom_joined_at && <p className="mt-3 text-sm text-[#13715f]">Zoom confirmed a student join at {formatSessionTime(booking.zoom_joined_at)}. This does not verify full-session attendance.</p>}

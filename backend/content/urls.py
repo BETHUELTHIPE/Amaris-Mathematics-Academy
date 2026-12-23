@@ -13,6 +13,7 @@ from .library_views import (
     TutorLibraryUpdateView,
     TutorLibraryView,
 )
+from .live_class_request_views import LiveClassRequestView, TutorBookingAnswerView
 from .live_class_views import (
     LiveClassBookingStatusView,
     LiveClassCheckoutResumeView,
@@ -222,6 +223,8 @@ urlpatterns = [
     ),
     path("student/lessons/<slug:course_slug>/<slug:lesson_slug>/", StudentLessonView.as_view(), name="student-lesson"),
     path("student/checkout/", CheckoutView.as_view(), name="student-checkout"),
+    path("student/live-classes/requests/", LiveClassRequestView.as_view(), name="live-class-requests"),
+    path("tutor/bookings/<str:reference>/answer/", TutorBookingAnswerView.as_view(), name="tutor-booking-answer"),
     path("student/live-classes/checkout/", LiveClassCheckoutView.as_view(), name="live-class-checkout"),
     path("student/video-requests/", VideoRequestListView.as_view(), name="video-request-list"),
     path("student/video-requests/checkout/", VideoRequestCheckoutView.as_view(), name="video-request-checkout"),

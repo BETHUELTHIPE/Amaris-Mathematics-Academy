@@ -14,6 +14,7 @@ class BookingWorkerRoutingTests(SimpleTestCase):
             "deliver_transactional_email",
             "deliver_live_class_confirmation",
             "deliver_live_class_reminder",
+            "deliver_live_class_requests",
             "archive_invoice_pdf_task",
             "archive_missing_invoice_pdfs",
         ):

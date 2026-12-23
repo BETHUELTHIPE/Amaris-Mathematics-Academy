@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from django.core.files.storage import storages
-from django.db.models import Q
+from django.db.models import Exists, OuterRef
 from django.http import FileResponse
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -12,9 +12,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
-from .models import LiveClassBooking, TutorAvailabilitySlot
+from .models import LiveClassBooking, TutorAvailabilitySlot, holding_booking_q
 from .services import paystack
 from .services.invoices import student_invoice_key
+from .services.live_class_requests import request_unanswered
 from .services.live_classes import create_live_class_checkout, payment_resumable_until, price_for_live_class_slot
 from .services.payments import PaymentSecurityError
 
@@ -67,19 +68,22 @@ class LiveClassSlotView(APIView):
         queryset = (
             TutorAvailabilitySlot.objects.filter(
                 is_active=True,
+                requested=False,
                 starts_at__gt=now,
             )
             # Checkout cannot reserve a session without a provisioned Zoom link.
-            .exclude(zoom_join_url="")
-            .select_related("tutor")
+            .exclude(zoom_join_url="").select_related("tutor")
+            # Also hides a slot when another booking of this tutor overlaps it.
             .exclude(
-                Q(bookings__status=LiveClassBooking.Status.CONFIRMED)
-                | Q(
-                    bookings__status=LiveClassBooking.Status.PENDING_PAYMENT,
-                    bookings__hold_expires_at__gt=now,
+                Exists(
+                    LiveClassBooking.objects.filter(
+                        holding_booking_q(now),
+                        slot__tutor_id=OuterRef("tutor_id"),
+                        slot__starts_at__lt=OuterRef("ends_at"),
+                        slot__ends_at__gt=OuterRef("starts_at"),
+                    )
                 )
             )
-            .distinct()
         )
         if values.get("programme"):
             queryset = queryset.filter(programme=values["programme"])
@@ -149,6 +153,12 @@ class LiveClassBookingStatusSerializer(serializers.Serializer):
     invoice_ready = serializers.BooleanField()
     zoom_join_url = serializers.URLField(allow_blank=True)
     payment_resumable_until = serializers.DateTimeField(allow_null=True)
+    programme_code = serializers.CharField()
+    subject_code = serializers.CharField()
+    tutor_accepted = serializers.BooleanField()
+    tutor_answer_due = serializers.DateTimeField(allow_null=True)
+    tutor_unanswered = serializers.BooleanField()
+    decline_reason = serializers.CharField(allow_blank=True)
 
 
 class LiveClassStudentAPIView(APIView):
@@ -300,6 +310,16 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                     booking.slot.zoom_join_url if booking.status == LiveClassBooking.Status.CONFIRMED else ""
                 ),
                 "payment_resumable_until": payment_resumable_until(booking),
+                "programme_code": booking.programme,
+                "subject_code": booking.subject,
+                "tutor_accepted": bool(
+                    booking.tutor_answered_at and booking.status == LiveClassBooking.Status.PENDING_PAYMENT
+                ),
+                "tutor_answer_due": (
+                    booking.hold_expires_at if booking.status == LiveClassBooking.Status.REQUESTED else None
+                ),
+                "tutor_unanswered": request_unanswered(booking),
+                "decline_reason": booking.decline_reason,
             }
         )
 

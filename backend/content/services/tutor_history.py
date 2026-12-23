@@ -41,6 +41,7 @@ def tutor_history(tutor, *, now=None):
     end = _month_offset(current, 1)
     slots = TutorAvailabilitySlot.objects.filter(tutor=tutor).order_by()
     bookings = LiveClassBooking.objects.filter(slot__tutor=tutor).order_by()
+    published = slots.filter(requested=False)
     completed = bookings.filter(
         status=LiveClassBooking.Status.COMPLETED,
         gateway_verified_at__isnull=False,
@@ -64,7 +65,7 @@ def tutor_history(tutor, *, now=None):
     )
     teaching = taught_slots.aggregate(sessions=Count("pk"), duration=Sum(duration))
     totals.update(
-        slots=slots.count(),
+        slots=published.count(),
         completed_sessions=teaching["sessions"],
         scheduled_teaching_hours=_hours(teaching["duration"]),
         earnings=_money(earnings.aggregate(total=Sum("tutor_amount"))["total"]),
@@ -84,7 +85,7 @@ def tutor_history(tutor, *, now=None):
         }
 
     for row in (
-        slots.filter(starts_at__gte=first, starts_at__lt=end)
+        published.filter(starts_at__gte=first, starts_at__lt=end)
         .annotate(month=TruncMonth("starts_at", tzinfo=SAST))
         .values("month")
         .annotate(count=Count("pk"))

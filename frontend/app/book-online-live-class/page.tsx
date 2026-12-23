@@ -16,6 +16,8 @@ import { getLiveClassSlots } from "@/lib/live-classes";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { getVerifiedStudentBookingName } from "@/lib/registered-booking-name";
 import { getGradeLevels, programmes, subjects } from "@/lib/booking-grade-levels.mjs";
+import { getBookableTutors, type BookableTutor } from "@/lib/student-api";
+import { LiveClassRequestForm } from "./live-class-request-form";
 import { LiveClassBookingFilters } from "./live-class-booking-filters";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +40,10 @@ function formatClassTime(value: string): string {
   }).format(new Date(value));
 }
 
+function southAfricaDate(value: Date): string {
+  return new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeZone: "Africa/Johannesburg" }).format(value);
+}
+
 export default async function BookOnlineLiveClassPage({
   searchParams,
 }: {
@@ -47,7 +53,7 @@ export default async function BookOnlineLiveClassPage({
   // Preserve only the supported booking choices across the verification/login
   // redirect. Untrusted query data never becomes an external redirect URL.
   const savedChoices = new URLSearchParams();
-  for (const field of ["programme", "subject", "level", "customLevel", "topic", "customTopic"] as const) {
+  for (const field of ["programme", "subject", "level", "customLevel", "topic", "customTopic", "date", "time", "hours"] as const) {
     const choice = queryValue(params[field]).trim();
     if (choice && choice.length <= 180) savedChoices.set(field, choice);
   }
@@ -91,6 +97,13 @@ export default async function BookOnlineLiveClassPage({
     registeredName && validProgramme && validSubject && chosenLevel && topic.length >= 2,
   );
 
+  let tutors: BookableTutor[] | null = null;
+  if (readyForSlot) tutors = await getBookableTutors().catch(() => null);
+  const today = new Date();
+  const lastDay = new Date(today.getTime() + 365 * 86_400_000);
+  const wantedDate = queryValue(params.date);
+  const wantedHours = Number(queryValue(params.hours));
+
   return (
     <main className="min-h-screen bg-[#f5f7fb]">
       <Header />
@@ -101,7 +114,7 @@ export default async function BookOnlineLiveClassPage({
             Choose your programme, topic and tutor time.
           </h1>
           <p className="mt-5 max-w-3xl text-base leading-8 text-[#60708a]">
-            Tutors offer 1 to 24-hour Zoom sessions at <strong>R250 per hour</strong>.
+            Book any tutor, Monday to Sunday, day or night, for 1 to 24 hours on Zoom at <strong>R250 per hour</strong>. Your tutor accepts first, and then you pay.
             CAPS and IEB Mathematics support Grades 7–12, with a syllabus guide and chapter choices for each grade. Your booking is confirmed only after PayFast verifies the payment.
           </p>
         </div>
@@ -112,8 +125,8 @@ export default async function BookOnlineLiveClassPage({
           {[
             ["1", "Choose programme", "CAPS, IEB, TVET or University"],
             ["2", "Choose subject", "Mathematics or Mathematical Literacy"],
-            ["3", "Choose level & topic", "Then select an available tutor time"],
-            ["4", "Pay & receive Zoom details", "Hourly pricing, confirmation, invoice and 30-minute reminder"],
+            ["3", "Choose level & topic", "Then choose any tutor, day and time"],
+            ["4", "Tutor accepts, then you pay", "Zoom details, invoice and 30-minute reminder follow your payment"],
           ].map(([number, title, detail]) => (
             <li key={number} className="rounded-2xl border border-[#dce4ef] bg-white p-5">
               <span className="grid size-9 place-items-center rounded-full bg-[#0b2a5b] text-sm font-bold text-white">
@@ -142,12 +155,12 @@ export default async function BookOnlineLiveClassPage({
           offeredLevels={availableSlots.map((slot) => slot.level)}
         />
 
-        <section className="mt-8" aria-labelledby="available-slots">
+        <section className="mt-8 scroll-mt-28" aria-labelledby="choose-tutor-time">
           <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
             <div>
-              <p className="eyebrow">Tutor timetable</p>
-              <h2 id="available-slots" className="mt-2 text-3xl font-semibold tracking-[-.035em]">
-                Available Zoom slots
+              <p className="eyebrow">Any tutor, day or night</p>
+              <h2 id="choose-tutor-time" className="scroll-mt-28 mt-2 text-3xl font-semibold tracking-[-.035em]">
+                Choose your tutor and time
               </h2>
             </div>
             <span className="text-sm font-semibold text-[#1f5bbd]">R250 per booked hour</span>
@@ -155,17 +168,33 @@ export default async function BookOnlineLiveClassPage({
 
           {!readyForSlot ? (
             <div className="mt-5 rounded-2xl border border-[#dce4ef] bg-white p-6 text-sm leading-7 text-[#60708a]">
-              {registeredName ? "Complete the programme, subject, grade/level and topic fields above to choose a tutor slot." : "Booking is unavailable until both your registered first and last name are confirmed. No payment hold has been created."}
+              {registeredName ? "Complete the programme, subject, grade/level and topic fields above to choose a tutor and time." : "Booking is unavailable until both your registered first and last name are confirmed. No payment hold has been created."}
             </div>
-          ) : availability.unavailable ? (
-            <div className="mt-5 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-6 text-sm leading-7 text-[#765314]">
-              Tutor availability is temporarily unavailable. Please try again later before making a payment.
-            </div>
-          ) : matchingSlots.length === 0 ? (
-            <div className="mt-5 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-6 text-sm leading-7 text-[#765314]">
-              No open tutor slot currently matches this selection. Choose another grade/level or check again later.
+          ) : tutors === null ? (
+            <div role="alert" className="mt-5 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-6 text-sm leading-7 text-[#765314]">
+              We could not load the tutors just now. Please refresh this page in a moment.
             </div>
           ) : (
+            <LiveClassRequestForm
+              tutors={tutors}
+              programme={validProgramme}
+              subject={validSubject}
+              level={chosenLevel}
+              topic={topic}
+              attempt={crypto.randomUUID()}
+              firstDate={southAfricaDate(today)}
+              lastDate={southAfricaDate(lastDay)}
+              initialDate={/^\d{4}-\d{2}-\d{2}$/.test(wantedDate) ? wantedDate : ""}
+              initialTime={queryValue(params.time)}
+              initialHours={Number.isInteger(wantedHours) && wantedHours >= 1 && wantedHours <= 24 ? wantedHours : 1}
+            />
+          )}
+        </section>
+
+        {readyForSlot && matchingSlots.length > 0 && (
+          <section className="mt-10" aria-labelledby="available-slots">
+            <p className="eyebrow">Book and pay now</p>
+            <h2 id="available-slots" className="mt-2 text-2xl font-semibold tracking-[-.035em]">Times tutors have already opened</h2>
             <div className="mt-5 grid gap-4 lg:grid-cols-2">
               {matchingSlots.map((slot) => {
                 const checkoutUrl =
@@ -206,8 +235,8 @@ export default async function BookOnlineLiveClassPage({
                 );
               })}
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
         <section className="mt-10 grid gap-4 md:grid-cols-3">
           {[

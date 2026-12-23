@@ -4,7 +4,7 @@ import { CheckCircle2, Clock3, FileText, RefreshCw, Video } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { requireVerifiedStudent } from "@/lib/auth";
-import { getStudentLiveClassBooking, getStudentHomework } from "@/lib/student-api";
+import { getStudentLiveClassBooking, getStudentHomework, type LiveClassBookingStatus } from "@/lib/student-api";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
@@ -24,8 +24,17 @@ function formatClassTime(input: string): string {
   }).format(new Date(input));
 }
 
-function formatTime(input: string): string {
-  return new Intl.DateTimeFormat("en-ZA", { timeStyle: "short", timeZone: "Africa/Johannesburg" }).format(new Date(input));
+/** The same class again, so the student only has to choose another tutor or time. */
+function bookAgainLink(booking: LiveClassBookingStatus | null): string {
+  if (!booking?.programme_code || !booking.subject_code) return "/book-online-live-class";
+  const [date, time] = new Intl.DateTimeFormat("sv-SE", {
+    dateStyle: "short", timeStyle: "short", timeZone: "Africa/Johannesburg",
+  }).format(new Date(booking.starts_at)).split(" ");
+  const choices = new URLSearchParams({
+    programme: booking.programme_code, subject: booking.subject_code, level: booking.level, topic: booking.topic,
+    date, time, hours: String(booking.duration_minutes / 60),
+  });
+  return `/book-online-live-class?${choices}#choose-tutor-time`;
 }
 
 export default async function LiveClassConfirmationPage({
@@ -67,8 +76,20 @@ export default async function LiveClassConfirmationPage({
   const homework = confirmed ? await getStudentHomework(reference).catch(() => null) : null;
   const homeworkNotice = value(params.homework);
   const needsReview = booking?.status === "payment_review";
-  const ended = booking?.status === "cancelled" || booking?.status === "expired";
+  const waiting = booking?.status === "requested";
+  const declined = booking?.status === "declined";
+  const unanswered = booking?.tutor_unanswered === true;
+  const ended = declined || booking?.status === "cancelled" || booking?.status === "expired";
   const resumableUntil = booking?.payment_resumable_until;
+  const accepted = booking?.tutor_accepted === true && Boolean(resumableUntil);
+  const heading = confirmed ? "Your Zoom class is confirmed."
+    : needsReview ? "Your payment needs booking support."
+    : waiting ? "Your booking has been sent to your tutor."
+    : declined ? "Your tutor cannot take this class."
+    : unanswered ? "Your tutor did not answer in time."
+    : ended ? "This booking is no longer held."
+    : accepted ? "Your tutor accepted. Pay to confirm your class."
+    : "Payment confirmation is being verified.";
   const classRecord = [
     ["Attendance", homework?.attendance],
     ["Score", typeof homework?.score === "number" ? `${homework.score}%` : ""],
@@ -87,7 +108,7 @@ export default async function LiveClassConfirmationPage({
           )}
           <p className="eyebrow mt-7">Live class booking</p>
           <h1 className="mt-3 text-4xl font-semibold tracking-[-.045em]">
-            {confirmed ? "Your Zoom class is confirmed." : needsReview ? "Your payment needs booking support." : ended ? "This booking is no longer held." : "Payment confirmation is being verified."}
+            {heading}
           </h1>
 
           {!booking ? (
@@ -102,7 +123,23 @@ export default async function LiveClassConfirmationPage({
                   Your payment was verified after the tutor slot could no longer be reserved. Keep your booking reference and contact us to arrange a new class or a refund. We have not issued a Zoom link for this slot.
                 </p>
               )}
-              {ended && (
+              {waiting && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  {booking.tutor} has been emailed and can accept or decline.{booking.tutor_answer_due && <> The time is held for you until <strong>{formatClassTime(booking.tutor_answer_due)}</strong>.</>} We will email you the answer. You pay only after your tutor accepts.
+                </p>
+              )}
+              {declined && (
+                <div className="mt-5 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-5 text-sm leading-7 text-[#765314] [overflow-wrap:anywhere]">
+                  <p><strong>{booking.tutor}&apos;s reason:</strong> {booking.decline_reason}</p>
+                  <p className="mt-2">You have not paid anything. You can book another tutor for the same time, or choose another time.</p>
+                </div>
+              )}
+              {unanswered && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  You have not paid anything. You can book another tutor for the same time, or choose another time.
+                </p>
+              )}
+              {ended && !declined && !unanswered && (
                 <p className="mt-5 text-sm leading-7 text-[#60708a]">
                   No payment was confirmed in time, so this tutor slot was released. If money left your account, contact us with your booking reference.
                 </p>
@@ -115,7 +152,7 @@ export default async function LiveClassConfirmationPage({
               {resumableUntil && (
                 <div className="mt-6 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-5 text-sm leading-7 text-[#765314]">
                   <p>
-                    <strong>Left before paying?</strong> Your tutor slot is held until {formatTime(resumableUntil)}.
+                    <strong>{accepted ? "Your time is waiting." : "Left before paying?"}</strong> Your tutor slot is held until {formatClassTime(resumableUntil)}.
                     If you have already paid, do not pay again. Wait a moment and refresh this page.
                   </p>
                   <Link
@@ -129,7 +166,7 @@ export default async function LiveClassConfirmationPage({
               )}
               <dl className="mt-7 grid gap-4 rounded-2xl bg-[#f7f9fc] p-5 text-sm [overflow-wrap:anywhere]">
                 <div><dt className="font-semibold">Booking reference</dt><dd className="mt-1 font-mono text-[#60708a]">{booking.booking_reference}</dd></div>
-                <div><dt className="font-semibold">Status</dt><dd className="mt-1 capitalize text-[#60708a]">{booking.status.replaceAll("_", " ")}</dd></div>
+                <div><dt className="font-semibold">Status</dt><dd className="mt-1 capitalize text-[#60708a]">{waiting ? "Waiting for tutor" : booking.status.replaceAll("_", " ")}</dd></div>
                 <div><dt className="font-semibold">Tutor</dt><dd className="mt-1 text-[#60708a]">{booking.tutor}</dd></div>
                 <div><dt className="font-semibold">Class</dt><dd className="mt-1 text-[#60708a]">{booking.programme} · {booking.subject} · {booking.level}</dd></div>
                 <div><dt className="font-semibold">Topic</dt><dd className="mt-1 text-[#60708a]">{booking.topic}</dd></div>
@@ -193,10 +230,10 @@ export default async function LiveClassConfirmationPage({
 
           {ended && (
             <Link
-              href="/book-online-live-class"
+              href={bookAgainLink(booking)}
               className="mt-6 flex min-h-12 w-full items-center justify-center rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white"
             >
-              Choose another time
+              {declined || unanswered ? "Choose another tutor or time" : "Choose another time"}
             </Link>
           )}
           {!confirmed && !ended && (
@@ -204,7 +241,7 @@ export default async function LiveClassConfirmationPage({
               href={`/book-online-live-class/confirmation?reference=${encodeURIComponent(reference)}`}
               className="mt-6 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-[#b7c5d8] px-6 py-3 font-bold text-[#0b2a5b]"
             >
-              <RefreshCw className="size-4" /> Refresh payment status
+              <RefreshCw className="size-4" /> {waiting ? "Check for an answer" : "Refresh payment status"}
             </Link>
           )}
         </div>

@@ -129,8 +129,8 @@ def build_website_context() -> str:
             (
                 f"- Live Zoom classes: {_public_url('/book-online-live-class')}. "
                 f"Live Zoom sessions can last 1 to 24 whole hours at R{LIVE_CLASS_PRICE:.0f} per hour. "
-                "The available duration is set by the tutor. "
-                "Students choose an available tutor, time, and class topic. "
+                "Students choose any tutor, any day and any time, day or night, and a class topic. "
+                "The tutor accepts or declines with a reason, and the student pays after the tutor accepts. "
                 "Recorded course lesson counts and total hours vary by course."
             ),
         ]

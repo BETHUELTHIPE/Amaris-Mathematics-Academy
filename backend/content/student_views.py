@@ -280,6 +280,23 @@ class StudentNotificationsView(StudentAPIView):
             )
 
         for booking in LiveClassBooking.objects.filter(student=student).select_related("slot", "slot__tutor")[:100]:
+            answer = None
+            if booking.status == LiveClassBooking.Status.PENDING_PAYMENT:
+                answer = ("Your tutor accepted", "accepted. Pay to confirm your class.")
+            elif booking.status == LiveClassBooking.Status.DECLINED:
+                answer = ("Your tutor declined", f"cannot take this class: {booking.decline_reason}")
+            if answer and booking.tutor_answered_at:
+                notifications.append(
+                    {
+                        "id": f"live-answer-{booking.pk}",
+                        "category": "live_class",
+                        "title": answer[0],
+                        "message": f"{booking.topic}: {booking.slot.tutor_display_name} {answer[1]}",
+                        "delivery_status": "Sent" if booking.answer_sent_at else "Queued",
+                        "occurred_at": booking.tutor_answered_at,
+                        "href": f"/book-online-live-class/confirmation?reference={booking.reference}",
+                    }
+                )
             if booking.confirmation_sent_at:
                 notifications.append(
                     {

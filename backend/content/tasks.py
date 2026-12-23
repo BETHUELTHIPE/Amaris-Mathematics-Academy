@@ -395,9 +395,120 @@ def _deliver_one_live_class_reminder() -> bool:
 )
 def expire_live_class_holds(_self) -> int:
     return LiveClassBooking.objects.filter(
-        status=LiveClassBooking.Status.PENDING_PAYMENT,
+        status__in=(LiveClassBooking.Status.REQUESTED, LiveClassBooking.Status.PENDING_PAYMENT),
         hold_expires_at__lte=timezone.now(),
     ).update(status=LiveClassBooking.Status.EXPIRED)
+
+
+def _pending_live_class_request_emails(marker: str) -> QuerySet[LiveClassBooking]:
+    requests = LiveClassBooking.objects.filter(slot__requested=True, **{f"{marker}__isnull": True})
+    if marker == "request_sent_at":
+        return requests.filter(status=LiveClassBooking.Status.REQUESTED, hold_expires_at__gt=timezone.now())
+    return requests.filter(
+        Q(status=LiveClassBooking.Status.PENDING_PAYMENT, hold_expires_at__gt=timezone.now())
+        | Q(status=LiveClassBooking.Status.DECLINED)
+        | Q(status=LiveClassBooking.Status.EXPIRED, tutor_answered_at__isnull=True)
+    )
+
+
+def _live_class_request_email(booking: LiveClassBooking, marker: str) -> tuple[str, str, str, list[str]]:
+    """Recipient, subject, heading and body for the tutor's request or the student's answer."""
+    site = str(getattr(settings, "PUBLIC_SITE_URL", "") or "").rstrip("/")
+    tutor = booking.slot.tutor_display_name
+    when = _booking_when(booking)
+    until = f"{timezone.localtime(booking.hold_expires_at):%A, %d %B %Y at %H:%M} SAST"
+    lines = [
+        f"Date and time: {when} SAST",
+        f"Duration: {booking.slot.duration_hours} hour(s)",
+        f"Class: {booking.get_programme_display()} {booking.get_subject_display()}, {booking.level}",
+        f"Topic: {booking.topic}",
+    ]
+    booking_page = f"{site}/book-online-live-class/confirmation?reference={booking.reference}"
+    if marker == "request_sent_at":
+        return (
+            booking.slot.tutor.email,
+            f"You have been booked: {when}",
+            "A student has booked you",
+            [
+                f"{booking.student.first_name} has booked you for {when}.",
+                *lines,
+                f"Please accept or decline by {until}. The time is held for this student until then.",
+                f"Accept or decline: {site}/tutor/dashboard#requests",
+                "If you decline, please give the student a reason.",
+            ],
+        )
+    if booking.status == LiveClassBooking.Status.PENDING_PAYMENT:
+        return (
+            booking.student.email,
+            f"{tutor} accepted your class: {when}",
+            "Your tutor accepted. Pay to confirm your class",
+            [
+                *lines,
+                f"Amount: R{booking.amount:.2f}",
+                f"Your time is held until {until}. Pay before then to confirm the class.",
+                f"Pay now: {booking_page}",
+            ],
+        )
+    declined = booking.status == LiveClassBooking.Status.DECLINED
+    return (
+        booking.student.email,
+        f"{tutor} cannot take your class: {when}" if declined else f"No answer yet for your class: {when}",
+        "Please choose another tutor or time",
+        [
+            (
+                f"{tutor} declined this booking. Reason: {booking.decline_reason}"
+                if declined
+                else f"{tutor} did not answer in time, so this booking has ended."
+            ),
+            *lines,
+            "You have not paid anything. You can book another tutor for the same time, or choose another time.",
+            f"Book again: {booking_page}",
+        ],
+    )
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OSError, OperationalError, InterfaceError),
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    retry_kwargs={"max_retries": 6},
+)
+def deliver_live_class_requests(_self) -> int:
+    """Tell tutors they have been booked, and students what the tutor answered."""
+    delivered = 0
+    failed_delivery: OSError | None = None
+    for marker in ("request_sent_at", "answer_sent_at"):
+        for booking_id in list(_pending_live_class_request_emails(marker).values_list("pk", flat=True)[:100]):
+            with transaction.atomic():
+                booking = (
+                    _pending_live_class_request_emails(marker)
+                    .select_for_update(of=("self",), skip_locked=True)
+                    .select_related("student", "slot", "slot__tutor")
+                    .filter(pk=booking_id)
+                    .first()
+                )
+                if booking is None:
+                    continue
+                recipient, subject, heading, lines = _live_class_request_email(booking, marker)
+                try:
+                    if not recipient:
+                        raise OSError("Missing email address for a live-class request.")
+                    _send_live_class_message(
+                        booking, subject=subject, heading=heading, body_lines=lines, to_email=recipient
+                    )
+                except OSError as exc:
+                    # One failing inbox must not stop the others; this one is retried.
+                    failed_delivery = failed_delivery or exc
+                    continue
+                setattr(booking, marker, timezone.now())
+                booking.save(update_fields=(marker, "updated_at"))
+                delivered += 1
+    if failed_delivery is not None:
+        raise failed_delivery
+    return delivered
 
 
 def _send_video_request_message(

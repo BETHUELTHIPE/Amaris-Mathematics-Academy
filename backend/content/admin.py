@@ -647,6 +647,7 @@ class TutorAvailabilitySlotAdminForm(forms.ModelForm):
                 # after a student has started paying for the original booking.
                 reserved = old.bookings.filter(
                     status__in=(
+                        LiveClassBooking.Status.REQUESTED,
                         LiveClassBooking.Status.PENDING_PAYMENT,
                         LiveClassBooking.Status.CONFIRMED,
                         LiveClassBooking.Status.PAYMENT_REVIEW,
@@ -693,8 +694,9 @@ class TutorAvailabilitySlotAdmin(TimeStampedAdmin):
         "ends_at",
         "duration_hours",
         "is_active",
+        "requested",
     )
-    list_filter = ("programme", "subject", "level", "is_active", "starts_at")
+    list_filter = ("programme", "subject", "level", "is_active", "requested", "starts_at")
     search_fields = (
         "tutor__username",
         "tutor__first_name",
@@ -781,11 +783,22 @@ class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
         "tutor_confirmation_sent_at",
         "admin_confirmation_sent_at",
         "reminder_sent_at",
+        "tutor_answered_at",
+        "decline_reason",
+        "request_sent_at",
+        "answer_sent_at",
         "created_at",
         "updated_at",
     )
     fieldsets = (
         ("Booking", {"fields": ("reference", "student", "slot", "programme", "subject", "level", "topic", "status")}),
+        (
+            "Tutor's answer",
+            {
+                "description": "Filled in when the student asked for a time that the tutor had not published.",
+                "fields": ("tutor_answered_at", "decline_reason", "request_sent_at", "answer_sent_at"),
+            },
+        ),
         (
             "Payment and invoice",
             {

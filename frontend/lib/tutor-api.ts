@@ -60,6 +60,9 @@ export type TutorBooking = {
   academic_record?: TutorAcademicRecord | null;
   homework_uploaded?: boolean;
   zoom_joined_at?: string | null;
+  answer_due?: string | null;
+  student_first_name?: string;
+  decline_reason?: string;
 };
 
 export type TutorHistoryMonth = {
@@ -95,6 +98,7 @@ export type TutorDashboard = {
   tutor: { name: string; email: string };
   rate_per_hour: string;
   max_hours: number;
+  last_zoom_join_url?: string;
   slots: TutorSlot[];
   bookings: TutorBooking[];
   summary: { upcoming_slots: number; confirmed_classes: number };
@@ -210,6 +214,11 @@ export function updateTutorSlot(id: number, input: SlotInput): Promise<TutorSlot
   return tutorFetch<TutorSlot>(`/tutor/slots/${id}/`, "PATCH", input);
 }
 
+export function answerTutorBooking(
+  reference: string, answer: { accept: true; zoom_join_url: string } | { accept: false; reason: string },
+): Promise<{ status: string }> {
+  return tutorFetch(`/tutor/bookings/${encodeURIComponent(reference)}/answer/`, "POST", answer);
+}
 
 export type TutorVideo = { id: string; title: string; provider: "s3" | "vimeo"; ready: boolean };
 export type TutorVideoLibrary = { providers: Record<TutorVideo["provider"], boolean>; videos: TutorVideo[] };

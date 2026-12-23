@@ -14,7 +14,7 @@ export const metadata: Metadata = {
 };
 
 const successfulStatuses = new Set(["paid", "confirmed", "completed", "ready"]);
-const attentionStatuses = new Set(["failed", "cancelled", "expired", "payment_review"]);
+const attentionStatuses = new Set(["failed", "cancelled", "declined", "expired", "payment_review"]);
 
 function OrdersSkeleton() {
   return <div role="status" aria-label="Loading your private orders" className="space-y-4">
