@@ -1,7 +1,7 @@
 # The Amaris voice
 
-Emma, a British English voice, reads the AI Guide and Amaris Assistant's spoken answers. Bethuel chose
-her on 23 December 2026. She runs on our own server in eu-north-1, so there is no fee per answer and no
+George, a British English voice, reads the AI Guide and Amaris Assistant's spoken answers. Bethuel chose
+him on 23 December 2026. He runs on our own server in eu-north-1, so there is no fee per answer and no
 text leaves AWS for the voice.
 
 - **AI Guide (`/ai-guide`, Listen):** plays recordings kept in `frontend/public/ai-guide`.

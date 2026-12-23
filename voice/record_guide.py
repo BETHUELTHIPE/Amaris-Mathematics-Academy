@@ -1,4 +1,4 @@
-"""Record the Amaris AI Guide's explanations in Emma's voice.
+"""Record the Amaris AI Guide's explanations in George's voice.
 
 Run it after changing the "spoken" text in frontend/lib/ai-guide-lessons.json. See README.md.
 Only new or changed text is recorded.
@@ -8,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 
-import emma
+import speaker
 
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
 AUDIO = FRONTEND / "public" / "ai-guide"
@@ -16,11 +16,9 @@ RECORDINGS = FRONTEND / "lib" / "ai-guide-recordings.json"
 
 
 def main():
-    lessons = json.loads(
-        (FRONTEND / "lib" / "ai-guide-lessons.json").read_text(encoding="utf-8")
-    )
+    lessons = json.loads((FRONTEND / "lib" / "ai-guide-lessons.json").read_text(encoding="utf-8"))
     old = json.loads(RECORDINGS.read_text(encoding="utf-8"))
-    known = old["recordings"] if old["voice"] == emma.VOICE else {}
+    known = old["recordings"] if old["voice"] == speaker.VOICE else {}
     AUDIO.mkdir(parents=True, exist_ok=True)
     recordings = {}
     for lesson in lessons:
@@ -29,13 +27,13 @@ def main():
         recordings[name] = hashlib.sha256(text.encode()).hexdigest()
         if known.get(name) == recordings[name] and path.exists():
             continue
-        path.write_bytes(emma.speak(text))
+        path.write_bytes(speaker.speak(text))
         print(f"Recorded {name}: {path.stat().st_size} bytes")
     for path in AUDIO.glob("*.mp3"):
         if path.stem not in recordings:
             path.unlink()
     RECORDINGS.write_text(
-        json.dumps({"voice": emma.VOICE, "recordings": recordings}, indent=2) + "\n",
+        json.dumps({"voice": speaker.VOICE, "recordings": recordings}, indent=2) + "\n",
         encoding="utf-8",
     )
 

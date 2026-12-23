@@ -8,7 +8,7 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
-import emma
+import speaker
 
 MAX_CHARACTERS = 1000
 MAX_BODY = 8000
@@ -45,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
         if not speaking.acquire(timeout=WAIT_SECONDS):
             return self.reply(503)
         try:
-            audio = emma.speak(text)
+            audio = speaker.speak(text)
         except Exception as exc:
             # Never log the text: it belongs to one visitor.
             print(f"Voice failure: {type(exc).__name__}", flush=True)
@@ -59,11 +59,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    emma.speak("Hello.")
+    speaker.speak("Hello.")
     # Containers in one ECS task share this address, and nothing outside the task can reach it.
-    host, port = os.environ.get("VOICE_HOST", "127.0.0.1"), int(
-        os.environ.get("VOICE_PORT", "8090")
-    )
+    host, port = os.environ.get("VOICE_HOST", "127.0.0.1"), int(os.environ.get("VOICE_PORT", "8090"))
     print("The voice is ready.", flush=True)
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 

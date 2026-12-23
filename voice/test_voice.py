@@ -8,7 +8,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-import emma
+import speaker
 import server
 
 
@@ -22,7 +22,7 @@ class PronounceTests(unittest.TestCase):
             ("It costs 1250 rand in 2026", "It costs 1250 rand in 2026"),
         ):
             with self.subTest(written=written):
-                self.assertEqual(emma.pronounce(written), said)
+                self.assertEqual(speaker.pronounce(written), said)
 
 
 class ServerTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class ServerTests(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        patcher = patch("emma.speak", return_value=b"mp3")
+        patcher = patch("speaker.speak", return_value=b"mp3")
         self.speak = patcher.start()
         self.addCleanup(patcher.stop)
 

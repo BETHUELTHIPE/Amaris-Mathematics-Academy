@@ -30,19 +30,12 @@ class AssistantStorageBoundaryTests(SimpleTestCase):
     def test_healthy_account_gets_private_503_when_separate_db_is_not_configured(self):
         import uuid
 
-        profile = {
-            "id": str(uuid.uuid4()),
-            "email": "owner@example.test",
-            "email_confirmed_at": "confirmed",
-        }
+        profile = {"id": str(uuid.uuid4()), "email": "owner@example.test", "email_confirmed_at": "confirmed"}
         keys = dict(settings.DATABASES)
         keys.pop(RUNTIME_ALIAS, None)
         with (
             patch("content.assistant_views.settings.DATABASES", keys),
-            patch(
-                "content.assistant_views.AssistantAuthentication._validate_token",
-                return_value=profile,
-            ),
+            patch("content.assistant_views.AssistantAuthentication._validate_token", return_value=profile),
         ):
             client = APIClient()
             client.credentials(HTTP_AUTHORIZATION="Bearer qa")
@@ -109,16 +102,10 @@ class AssistantClaudeTests(SimpleTestCase):
                 self.assertEqual(answer, ("Backup answer", "resp_backup"))
                 self.assertNotIn("credit balance", str(recorded.output))
                 self.assertNotIn("reset my password", str(recorded.output))
-        self.assertIn(
-            "Password reset: /forgot-password",
-            self.openai.call_args.kwargs["input_text"],
-        )
+        self.assertIn("Password reset: /forgot-password", self.openai.call_args.kwargs["input_text"])
 
     def test_incomplete_claude_answer_uses_the_backup(self):
-        for message in (
-            claude_message(THINKING),
-            claude_message(ANSWER, stop_reason="max_tokens"),
-        ):
+        for message in (claude_message(THINKING), claude_message(ANSWER, stop_reason="max_tokens")):
             self.create.return_value = message
             with self.assertLogs("content.services.claude", level="WARNING"):
                 self.assertEqual(answer_website_question("Where are courses?")[0], "Backup answer")
@@ -140,17 +127,11 @@ class AssistantClaudeTests(SimpleTestCase):
         self.assertEqual(reply[1], "msg_test")
         request = self.create.call_args.kwargs
         self.assertEqual((request["model"], request["system"]), ("claude-haiku-5-5", "Support rules"))
-        self.assertEqual(
-            request["messages"][0]["content"],
-            [{"type": "text", "text": "My class is missing"}],
-        )
+        self.assertEqual(request["messages"][0]["content"], [{"type": "text", "text": "My class is missing"}])
         self.context.assert_not_called()
 
 
-@skipUnless(
-    RUNTIME_ALIAS in settings.DATABASES,
-    "Assistant alias acceptance requires isolated PostgreSQL.",
-)
+@skipUnless(RUNTIME_ALIAS in settings.DATABASES, "Assistant alias acceptance requires isolated PostgreSQL.")
 @override_settings(
     AMARIS_ASSISTANT_ANTHROPIC_API_KEY="",
     OPENAI_API_KEY="test-openai-key",
@@ -165,22 +146,11 @@ class AmarisAssistantApiTests(TestCase):
         self.client = APIClient()
         self.owner, self.other = uuid.uuid4(), uuid.uuid4()
         self.users = {
-            "owner": {
-                "id": str(self.owner),
-                "email": "owner@example.test",
-                "email_confirmed_at": "confirmed",
-            },
-            "other": {
-                "id": str(self.other),
-                "email": "other@example.test",
-                "email_confirmed_at": "confirmed",
-            },
+            "owner": {"id": str(self.owner), "email": "owner@example.test", "email_confirmed_at": "confirmed"},
+            "other": {"id": str(self.other), "email": "other@example.test", "email_confirmed_at": "confirmed"},
             "unverified": {"id": str(self.owner), "email": "owner@example.test"},
         }
-        patcher = patch(
-            "content.assistant_views.AssistantAuthentication._validate_token",
-            self.users.__getitem__,
-        )
+        patcher = patch("content.assistant_views.AssistantAuthentication._validate_token", self.users.__getitem__)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.profile = {
@@ -199,19 +169,11 @@ class AmarisAssistantApiTests(TestCase):
         self.client.credentials(**({"HTTP_AUTHORIZATION": f"Bearer {token}"} if token else {}))
 
     def onboard(self, **overrides):
-        return self.client.post(
-            self.path + "onboarding/",
-            {**self.profile, **overrides},
-            format="json",
-            secure=True,
-        )
+        return self.client.post(self.path + "onboarding/", {**self.profile, **overrides}, format="json", secure=True)
 
     def ask(self, message, key=None):
         return self.client.post(
-            self.path,
-            {"message": message, "request_id": str(key or uuid.uuid4())},
-            format="json",
-            secure=True,
+            self.path, {"message": message, "request_id": str(key or uuid.uuid4())}, format="json", secure=True
         )
 
     def history(self, **query):
@@ -244,10 +206,7 @@ class AmarisAssistantApiTests(TestCase):
         self.assertFalse(StudentRecord.objects.exists())
         provider.assert_not_called()
 
-    @patch(
-        "content.assistant_views.answer_website_question",
-        return_value=("See /courses.", "test"),
-    )
+    @patch("content.assistant_views.answer_website_question", return_value=("See /courses.", "test"))
     def test_returning_owner_persistence_context_and_retry(self, provider):
         self.assertEqual(self.onboard().status_code, 200)
         record = AssistantProfile.objects.get()
@@ -266,15 +225,9 @@ class AmarisAssistantApiTests(TestCase):
         self.use("owner")
         result = self.history()
         self.assertEqual(result["Cache-Control"], "private, no-store")
-        self.assertEqual(
-            [x["question"] for x in result.json()["turns"]],
-            ["Which courses?", "Where can I see those?"],
-        )
+        self.assertEqual([x["question"] for x in result.json()["turns"]], ["Which courses?", "Where can I see those?"])
         self.use("other")
-        self.assertEqual(
-            self.onboard(email="other@example.test", south_african=False, province="").status_code,
-            200,
-        )
+        self.assertEqual(self.onboard(email="other@example.test", south_african=False, province="").status_code, 200)
         self.assertEqual(self.history().json()["turns"], [])
         self.assertEqual(self.history(before=str(key)).status_code, 400)
 
@@ -303,10 +256,7 @@ class AmarisAssistantApiTests(TestCase):
         self.assertTrue(self.history().json()["voice"])
         AssistantProfile.objects.get().turns.create(request_id=key, question="Where?", answer="See /courses.")
         spoken = listen(key)
-        self.assertEqual(
-            (spoken.status_code, spoken.content, spoken["Content-Type"]),
-            (200, b"mp3", "audio/mpeg"),
-        )
+        self.assertEqual((spoken.status_code, spoken.content, spoken["Content-Type"]), (200, b"mp3", "audio/mpeg"))
         self.assertEqual(spoken["Cache-Control"], "private, no-store")
         self.assertEqual(spoken["X-Speech-Parts"], "1")
         speak.assert_called_once_with("See the courses page.")
@@ -315,10 +265,7 @@ class AmarisAssistantApiTests(TestCase):
         speak.side_effect = SpeechUnavailable
         self.assertEqual(listen(key).status_code, 503)
         self.use("other")
-        self.assertEqual(
-            self.onboard(email="other@example.test", south_african=False, province="").status_code,
-            200,
-        )
+        self.assertEqual(self.onboard(email="other@example.test", south_african=False, province="").status_code, 200)
         self.assertEqual(listen(key).status_code, 404)
         self.use(None)
         self.assertEqual(listen(key).status_code, 401)
@@ -353,10 +300,7 @@ class AmarisAssistantApiTests(TestCase):
             )
             self.assertEqual(
                 cursor.fetchall(),
-                [
-                    ("assistant_history_assistantprofile", True),
-                    ("assistant_history_assistantturn", True),
-                ],
+                [("assistant_history_assistantprofile", True), ("assistant_history_assistantturn", True)],
             )
 
     def test_postgresql_data_api_roles_cannot_read_assistant_tables(self):
@@ -364,13 +308,9 @@ class AmarisAssistantApiTests(TestCase):
             cursor.execute("SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')")
             roles = [row[0] for row in cursor.fetchall()]
             for role in roles:
-                for table in (
-                    "assistant_history_assistantprofile",
-                    "assistant_history_assistantturn",
-                ):
+                for table in ("assistant_history_assistantprofile", "assistant_history_assistantturn"):
                     cursor.execute(
-                        "SELECT has_table_privilege(%s, %s, 'SELECT, INSERT, UPDATE, DELETE')",
-                        [role, table],
+                        "SELECT has_table_privilege(%s, %s, 'SELECT, INSERT, UPDATE, DELETE')", [role, table]
                     )
                     self.assertFalse(cursor.fetchone()[0], (role, table))
 
@@ -389,10 +329,7 @@ class AmarisAssistantApiTests(TestCase):
                 ("public", "unrelated_booking_sentinel", "SELECT"),
                 ("amaris_assistant", "assistant_history_assistantprofile", "DELETE"),
             ):
-                cursor.execute(
-                    "SELECT has_table_privilege(current_user, %s, %s)",
-                    [f"{schema}.{table}", privilege],
-                )
+                cursor.execute("SELECT has_table_privilege(current_user, %s, %s)", [f"{schema}.{table}", privilege])
                 self.assertFalse(cursor.fetchone()[0], (table, privilege))
             cursor.execute("SELECT has_schema_privilege(current_user, 'amaris_assistant', 'CREATE')")
             self.assertFalse(cursor.fetchone()[0])
@@ -413,14 +350,8 @@ class AmarisAssistantApiTests(TestCase):
         self.assertIn("key_contains_whitespace", recorded.output[0])
         self.assertNotIn("sk-demo", str(recorded.output))
 
-    @patch(
-        "content.services.assistant.build_website_context",
-        return_value="Password reset: /forgot-password",
-    )
-    @patch(
-        "content.services.assistant.urlopen",
-        side_effect=ValueError("invalid HTTP header"),
-    )
+    @patch("content.services.assistant.build_website_context", return_value="Password reset: /forgot-password")
+    @patch("content.services.assistant.urlopen", side_effect=ValueError("invalid HTTP header"))
     def test_invalid_local_provider_request_is_classified_safely(self, opener, _context):
         with self.assertLogs("content.services.assistant", level="WARNING") as recorded:
             with self.assertRaisesRegex(RuntimeError, "could not be sent"):
@@ -430,10 +361,7 @@ class AmarisAssistantApiTests(TestCase):
         self.assertNotIn("invalid HTTP header", str(recorded.output))
 
     @override_settings(OPENAI_ASSISTANT_MODEL="gpt-4.1-mini")
-    @patch(
-        "content.services.assistant.build_website_context",
-        return_value="Password reset: /forgot-password",
-    )
+    @patch("content.services.assistant.build_website_context", return_value="Password reset: /forgot-password")
     @patch("content.services.assistant.urlopen")
     def test_supported_model_returns_real_provider_response_contract(self, opener, _context):
         response = MagicMock()
@@ -443,12 +371,7 @@ class AmarisAssistantApiTests(TestCase):
                 "output": [
                     {
                         "type": "message",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": "Reset your password at /forgot-password.",
-                            }
-                        ],
+                        "content": [{"type": "output_text", "text": "Reset your password at /forgot-password."}],
                     }
                 ],
             }

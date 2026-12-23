@@ -14,7 +14,7 @@ jobs:
       - run: docker build -q -t voice voice
       - run: |
           docker run -d --name voice --network host --cpus 2 --memory 1500m --read-only --tmpfs /tmp voice
-          for i in $(seq 30); do curl -fs http://127.0.0.1:8090/health && break; sleep 1; done
+          for i in $(seq 30); do curl -fs http://127.0.0.1:8090/health && break; sleep 1; done; docker logs voice; docker ps -a
           for t in "A Grade 10 lesson costs 250 rand." "To book, open the book online live class page, choose your subject and pick a time that suits you."; do
             curl -fsS -o /tmp/a.mp3 -w "TIME %{time_total}s size %{size_download}\n" -d "{\"text\": \"$t\"}" http://127.0.0.1:8090/speak
             python3 -c "import os; print('AUDIO about', os.path.getsize('/tmp/a.mp3')*8/60000, 's')"
