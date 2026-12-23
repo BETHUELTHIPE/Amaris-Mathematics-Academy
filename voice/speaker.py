@@ -27,6 +27,8 @@ def _model():
     import onnxruntime
     from kokoro_onnx import Kokoro
 
+    # Send no usage reports to the runtime's makers.
+    onnxruntime.disable_telemetry_events()
     folder = os.environ.get("KOKORO_MODEL_DIR", "/models")
     options = onnxruntime.SessionOptions()
     # The website shares this server, so leave it some processor time.
