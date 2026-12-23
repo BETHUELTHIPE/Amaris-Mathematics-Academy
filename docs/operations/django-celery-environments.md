@@ -5,3 +5,26 @@ Stockholm staging runs the website in an ECS service and uses a separate singlet
 Use the protected AWS staging release workflow to publish tested ARM64 image digests to ECR. Verify the ECS deployment, PostgreSQL and Valkey health, the worker and Beat, and CloudWatch alarms before promotion. Keep each environment's connection settings and payment credentials separate.
 
 Production deployments require the protected production release process and its database, rollback and acceptance checks.
+
+## Staging server costs
+
+Turn staging on and off with the `AWS staging servers` workflow on `main`, not by selecting every server in the EC2 console. The console also starts servers that were replaced, and those are billed while they run nothing.
+
+- `report` lists each server, its ECS tasks and its monthly price. It changes nothing.
+- `stop-idle` stops replaced servers. It refuses if one of them has an ECS task or a public address.
+- `stop-all` turns staging off. The staging site goes down. Disks, the load balancer and the database are still billed.
+- `start` turns on only the servers staging needs.
+
+`amaris-ecs-staging-second-host` shows no ECS tasks but runs the shared Valkey, which holds the cache and the job queue. Do not remove it as unused. When a server is added or replaced, update the two lists in `deploy/aws/staging_servers.py`.
+
+### Website copies
+
+Both website copies run on the two 16 GiB servers. Each container keeps its hard memory limit (backend 8192 MiB, frontend 4096 MiB), and ECS places it by a smaller `memoryReservation` (backend 1024, frontend 768, proxy 24). Keep the reservations in new task definitions: without them, a blue-green release does not fit on these servers. The service spreads its copies across zones and servers instead of requiring a separate server for each.
+
+Each server has room for three tasks with their own network address. A release needs two free places, and Airflow, the upload worker and the two live copies use the other four.
+
+A release pauses at `POST_TEST_TRAFFIC_SHIFT`. Check the new copies on the test route, then continue the deployment. If nobody answers, ECS rolls it back.
+
+## Production cache and NAT gateway
+
+The production Valkey and NAT gateway were deleted on 23 December 2026 because production runs nothing on ECS yet and both were empty. The rest of the `amaris-production-runtime` stack is unchanged, including the reserved outgoing address. Before a production launch, update that stack from `deploy/aws/production/runtime-dependencies.json` with `EnablePaidRuntime=true`. The cache gets the same name and password but starts empty.
