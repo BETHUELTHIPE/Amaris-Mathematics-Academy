@@ -29,7 +29,7 @@ def pg(url, *cmd, ok=True, local=False):
         raise SystemExit("MOVE failed at " + cmd[0])
     return r.stdout
 sql = lambda url, q, **k: pg(url, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", q, **k).strip()
-COUNT = "select json_object_agg(tablename,(xpath('/row/c/text()',query_to_xml(format('select count(*)||md5(coalesce(string_agg(t::text,''|'' order by t::text),'''')) c from public.%I t',tablename),false,true,'')))[1]::text) from pg_tables where schemaname='public'"
+COUNT = "select json_object_agg(tablename,(xpath('/row/c/text()',query_to_xml(format('select count(*)||md5(coalesce(string_agg(t::text,''|'' order by t::text collate "C"),'''')) c from public.%I t',tablename),false,true,'')))[1]::text) from pg_tables where schemaname='public'"
 SHAPE = "select json_object_agg(k,n) from (select 'indexes' k,count(*) n from pg_indexes where schemaname='public' union all select 'constraints '||contype::text,count(*) from pg_constraint where connamespace='public'::regnamespace and contype in ('p','f','u','c') group by contype union all select 'columns',count(*) from information_schema.columns where table_schema='public') x"
 SEQ = "select json_object_agg(sequencename, coalesce(last_value,0)) from pg_sequences where schemaname='public'"
 subprocess.run(["docker", "run", "-d", "--name", "ref", "-p", "127.0.0.1:7000:5432", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", IMG], check=True, capture_output=True)
@@ -49,7 +49,10 @@ def load(url, admin, local=False):
     pg(url, "pg_restore", "-j", "4", "--no-owner", "--no-acl", "--exit-on-error", "-L", "/w/toc", "/w/a.dump", local=local)
 load(REF, REF, local=True)
 want = [json.loads(sql(REF, q, local=True)) for q in (COUNT, SHAPE, SEQ)]
-assert sql(ADMIN + "/postgres", f"select (select count(*) from pg_database where datname='{NAME}')+(select count(*) from pg_roles where rolname='{ROLE}')") == "0", "already loaded"
+assert not aws("ssm").describe_parameters(ParameterFilters=[{"Key": "Name", "Values": [PARAM]}])["Parameters"], "already loaded"
+# Clear only this script's own unfinished first load; its login was never saved, so nothing can be using it.
+if sql(ADMIN + "/postgres", f"select count(*) from pg_roles where rolname='{ROLE}'") == "1":
+    sql(ADMIN + "/postgres", f"grant {ROLE} to {m['username']}"); sql(ADMIN + "/postgres", f"drop database if exists {NAME} with (force)"); sql(ADMIN + "/postgres", f"drop role {ROLE}"); say("cleared the unfinished first load")
 sql(ADMIN + "/postgres", f"create role {ROLE} login password '{PW}'"); sql(ADMIN + "/postgres", f"grant {ROLE} to {m['username']}")
 def make(n):
     sql(ADMIN + "/postgres", f"create database {n} owner {ROLE}"); sql(ADMIN + "/postgres", f"revoke connect, temporary on database {n} from public"); sql(f"{ADMIN}/{n}", f"alter schema public owner to {ROLE}")
