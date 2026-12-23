@@ -49,29 +49,41 @@ try:
 except Exception as x: print("OUT queue",type(x).__name__)
 '''
 
-WEB = ENV.split("from amaris_cms import celery_admin")[0] + """
-import socket,ssl
-from urllib.parse import urlsplit
-u=urlsplit(app.conf.broker_url)
-try:
-    ip=socket.gethostbyname(u.hostname); print("OUT broker",u.scheme,"port",u.port,"db",u.path,"private",ip.startswith(("10.","172.","192.168.")))
-    print("IPIS",ip)
-    s=socket.create_connection((ip,u.port),4); print("OUT tcp connected")
-except Exception as x: print("OUT tcp",type(x).__name__,getattr(x,"errno",None))
-try: app.connection_for_read(connect_timeout=3).ensure_connection(max_retries=1); print("OUT broker ok")
-except Exception as x: print("OUT broker error",type(x.__cause__ or x).__name__,str(x.__cause__ or x)[:200].replace(u.password or "~","***"))
+WEB = ENV.split("from amaris_cms.celery import app")[0] + """
+from django.apps import apps
+from django.db import connection
+from django.db.models import Count, F, Q
+from django.utils import timezone
+g=lambda n: apps.get_model("content",n)
+O=g("NotificationOutbox"); print("OUT outbox",list(O.objects.values_list("status").annotate(Count("pk"))))
+B=g("LiveClassBooking"); c=B.objects.filter(status="confirmed",gateway_verified_at__isnull=False,paid_at__isnull=False)
+print("OUT bookings by status",list(B.objects.order_by().values_list("status").annotate(Count("pk"))))
+print("OUT confirmed bookings missing an email",c.filter(Q(confirmation_sent_at=None)|Q(tutor_confirmation_sent_at=None)|Q(admin_confirmation_sent_at=None)).count(),"future confirmed without reminder",c.filter(slot__starts_at__gt=timezone.now(),reminder_sent_at=None).count())
+V=g("VideoRequest"); print("OUT videos",list(V.objects.order_by().values_list("status").annotate(Count("pk"),Count("confirmation_sent_at"),Count("ready_notification_sent_at"),Count("position_one_sent_at"))))
+A=g("TutorApplication"); print("OUT tutor applications",A.objects.count(),"without ack",A.objects.filter(acknowledgement_sent_at=None).count(),"without admin notice",A.objects.filter(admin_notice_sent_at=None).count(), list(A.objects.values_list("status",flat=True)))
+for n in ("TutorPayout","TutorPersonnelRecord","ContactEnquiry"): print("OUT",n,g(n).objects.count())
+P_=g("Payment"); print("OUT payments",list(P_.objects.order_by().values_list("status").annotate(Count("pk"))))
 """
 run("amaris-web-staging-stateless", "backend", WEB)
+td = ecs.describe_task_definition(taskDefinition="amaris-staging-valkey-recovery")["taskDefinition"]
+say("QUEUE TASK", td["revision"], td["networkMode"], [(c["image"].split("/")[-1], c.get("memory"), c.get("memoryReservation"), c["command"] if "command" in c else None) for c in td["containerDefinitions"]], [v["name"] for v in td["volumes"]], [v["host"]["sourcePath"] for v in td["volumes"]])
+for st in ("RUNNING", "STOPPED"): say("QUEUE", st, len(ecs.list_tasks(cluster=C, family="amaris-staging-valkey-recovery", desiredStatus=st)["taskArns"]))
 names = {i["InstanceId"]: (next((t["Value"] for t in i.get("Tags", []) if t["Key"] == "Name"), "?"), i["State"]["Name"], i.get("PrivateIpAddress"), str(i["LaunchTime"])[:19]) for r in ec2.describe_instances()["Reservations"] for i in r["Instances"]}
 for i, (n, st, ip, up) in names.items(): say("EC2", n, st, "since", up)
-sh = """docker ps -a --format '{{.Names}} | {{.Image}} | {{.Status}}' | sed -E 's/[0-9]{12}\\.dkr[^/]*\\///' | grep -iE 'valkey|redis|broker' ; for c in $(docker ps -a --format '{{.Names}}' | grep -iE 'valkey|redis'); do docker inspect -f 'restart={{.HostConfig.RestartPolicy.Name}} exit={{.State.ExitCode}} finished={{.State.FinishedAt}} oom={{.State.OOMKilled}}' $c; docker logs --tail 6 $c 2>&1 | cut -c1-200; done; systemctl list-units --all --no-legend | grep -iE 'valkey|redis' ; ss -ltn | grep -E ':63[0-9]+' | wc -l; uptime"""
+sh = r"""P=/opt/amaris-staging/broker-runtime-v1; ls -la --time-style=long-iso $P $P/data $P/data/appendonlydir | awk '{print $5,$6,$7,$8}'
+IMG=$(docker images --format '{{.Repository}}:{{.Tag}}|{{.Digest}}|{{.ID}}' --digests | grep 344891111a2750f5 | head -1 | cut -d'|' -f3); echo "image present: ${IMG:-no}"
+[ -n "$IMG" ] || exit 0
+T=$(mktemp -d); trap 'docker rm -f qlook >/dev/null 2>&1; rm -rf "$T"' EXIT
+cp -a $P/data "$T/data"; chmod 755 "$T"
+docker run -d --name qlook --network none --memory 300m -v "$T/data:/data" --entrypoint valkey-server $IMG --dir /data --appendonly yes --protected-mode no >/dev/null; sleep 4
+for db in $(seq 0 15); do for q in $(docker exec qlook valkey-cli -n $db --scan --type list); do echo "db $db list $q $(docker exec qlook valkey-cli -n $db llen "$q")"; docker exec qlook valkey-cli -n $db lrange "$q" 0 400 | grep -oE '"task": *"[^"]+"' | sort | uniq -c; done; n=$(docker exec qlook valkey-cli -n $db hlen unacked); [ "$n" = 0 ] || echo "db $db unacked $n"; done"""
 for i, (n, st, ip, up) in names.items():
     if st == "running" and n.startswith("amaris-ecs-staging-private-16"):
         try:
-            cid = ssm.send_command(InstanceIds=[i], DocumentName="AWS-RunShellScript", Parameters={"commands": [sh], "executionTimeout": ["40"]})["Command"]["CommandId"]
+            cid = ssm.send_command(InstanceIds=[i], DocumentName="AWS-RunShellScript", Parameters={"commands": [sh], "executionTimeout": ["60"]})["Command"]["CommandId"]
         except Exception as x:
             say("SSM", n, type(x).__name__); continue
-        for _ in range(12):
+        for _ in range(20):
             time.sleep(3)
             try: r = ssm.get_command_invocation(CommandId=cid, InstanceId=i)
             except ssm.exceptions.InvocationDoesNotExist: continue
