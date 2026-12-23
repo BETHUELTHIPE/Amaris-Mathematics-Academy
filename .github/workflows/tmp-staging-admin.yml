@@ -26,3 +26,4 @@ jobs:
         env:
           ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
           ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+# run 2: log in with the email

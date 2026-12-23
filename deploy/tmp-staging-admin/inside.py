@@ -33,7 +33,7 @@ with transaction.atomic():
         print("ADMIN stopped: more than one account has this email"); raise SystemExit(0)
     user = found[0] if found else User(username=email, email=email)
     was = "none" if not found else f"existing, staff={user.is_staff}, superuser={user.is_superuser}, active={user.is_active}"
-    user.email, user.password = email, hashed
+    user.username, user.email, user.password = email, email, hashed
     user.is_staff = user.is_superuser = user.is_active = True
     user.save()
-print("ADMIN ready; before:", was, "; username is the email:", user.username == email)
+print("ADMIN ready; before:", was, "; username is the email:", user.username == email, "; tutor too:", user.groups.filter(name="Tutors").exists())
