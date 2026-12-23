@@ -15,15 +15,24 @@ OLD_HOST = "amaris-ecs-staging-private-8gib"
 def clients(state="running", busy=(), public=(), names=None):
     names = sorted(names or set(servers.NEEDED) | servers.REPLACED)
     instances = [
-        {"InstanceId": f"i-{n}", "InstanceType": "t4g.large", "State": {"Name": state}, "Tags": [{"Key": "Name", "Value": n}],
-         **({"PublicIpAddress": "192.0.2.1"} if n in public else {})}
+        {
+            "InstanceId": f"i-{n}",
+            "InstanceType": "t4g.large",
+            "State": {"Name": state},
+            "Tags": [{"Key": "Name", "Value": n}],
+            **({"PublicIpAddress": "192.0.2.1"} if n in public else {}),
+        }
         for n in names
     ]
     ec2, ecs = MagicMock(), MagicMock()
     ec2.get_paginator.return_value.paginate.return_value = [{"Reservations": [{"Instances": instances}]}]
-    ecs.get_paginator.return_value.paginate.side_effect = lambda **kw: [{"containerInstanceArns": ["a"] if kw["status"] == "ACTIVE" else []}]
+    ecs.get_paginator.return_value.paginate.side_effect = lambda **kw: [
+        {"containerInstanceArns": ["a"] if kw["status"] == "ACTIVE" else []}
+    ]
     ecs.describe_container_instances.return_value = {
-        "containerInstances": [{"ec2InstanceId": f"i-{n}", "runningTasksCount": int(n in busy), "pendingTasksCount": 0} for n in names]
+        "containerInstances": [
+            {"ec2InstanceId": f"i-{n}", "runningTasksCount": int(n in busy), "pendingTasksCount": 0} for n in names
+        ]
     }
     return ec2, ecs
 
@@ -47,7 +56,9 @@ class StagingServersTest(unittest.TestCase):
     def test_start_leaves_the_replaced_servers_off(self):
         ec2, ecs = clients(state="stopped")
         servers.main(["start"], ec2, ecs)
-        self.assertEqual(sorted(ec2.start_instances.call_args.kwargs["InstanceIds"]), sorted(f"i-{n}" for n in servers.NEEDED))
+        self.assertEqual(
+            sorted(ec2.start_instances.call_args.kwargs["InstanceIds"]), sorted(f"i-{n}" for n in servers.NEEDED)
+        )
 
     def test_start_refuses_when_a_needed_server_is_missing(self):
         ec2, ecs = clients(state="stopped", names=set(servers.NEEDED) - {QUEUE_HOST})

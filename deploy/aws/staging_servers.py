@@ -1,6 +1,6 @@
 """Show, stop and start the AWS staging servers without paying for ones nothing uses.
 
-    python deploy/aws/staging_servers.py report|stop-idle|stop-all|start
+python deploy/aws/staging_servers.py report|stop-idle|stop-all|start
 """
 
 import argparse
@@ -85,7 +85,8 @@ def idle(servers):
 def report(servers):
     for name, server in sorted(servers.items()):
         role = NEEDED.get(name, "replaced, not needed")
-        print(f"{name}: {server['type']}, {server['state']}, {server['tasks']} task(s), ${monthly(server['type']):.0f}/month if left on ({role})")
+        price = f"${monthly(server['type']):.0f}/month if left on"
+        print(f"{name}: {server['type']}, {server['state']}, {server['tasks']} ECS task(s), {price} ({role})")
     running = sum(monthly(s["type"]) for s in servers.values() if s["state"] == "running")
     print(f"Servers running now cost about ${running:.0f} a month before tax.")
 
