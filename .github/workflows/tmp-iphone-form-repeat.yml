@@ -29,7 +29,7 @@ jobs:
         with: {node-version: 24}
       - uses: actions/setup-python@v5
         with: {python-version: '3.13'}
-      - run: NODE_ENV= npm ci && pip install -q -r e2e/requirements.txt
+      - run: NODE_ENV= npm ci && python -m pip install -q -r e2e/requirements.txt
       - run: |
           python - <<'PY' &
           from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
