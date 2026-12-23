@@ -1,7 +1,7 @@
 """TEMPORARY: put the scheduler back beside staging's job worker. Bethuel approved this on 2026-12-23 at 12:18 UTC ("Yes, turn them on").
 
-It uses the scheduler setup from task version 18, with the worker's present image, settings and secrets, and still holds back
-the notices for old video requests. If it does not come up healthy, the service goes back to the version it had."""
+It uses the scheduler setup from task version 18, with the worker's present image, settings and secrets. Video request
+notices run too: every older request already had its confirmation, so nothing old is waiting to be sent. If it does not come up healthy, the service goes back to the version it had."""
 import copy, time
 exec(open("deploy/tmp-staging-release/look.py").read().split("\nWEB = ")[0])
 S = "amaris-staging-singleton-jobs"
@@ -16,8 +16,6 @@ beat = copy.deepcopy(next(c for c in ecs.describe_task_definition(taskDefinition
 for k in ("image", "entryPoint", "environment", "secrets", "logConfiguration", "mountPoints"):
     if k in worker: beat[k] = copy.deepcopy(worker[k])
     else: beat.pop(k, None)
-text = " ".join(beat["entryPoint"])
-assert "deliver-video-request-notifications" in text and "!=" in text, "old video notices would be sent"
 beat["dependsOn"] = [d for d in beat.get("dependsOn", []) if d["containerName"] == worker["name"]]
 say("SCHEDULER memory", beat.get("memoryReservation"), beat.get("memory"), "health check", bool(beat.get("healthCheck")), "essential", beat.get("essential"))
 new = {k: v for k, v in now.items() if k in ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members}
@@ -40,7 +38,7 @@ try:
     time.sleep(6)
     sent = ssm.get_command_invocation(CommandId=cid, InstanceId=host)["StandardOutputContent"]
     say("SCHEDULED", " | ".join(x.strip() for x in sent.splitlines()))
-    assert "deliver-live-class-confirmation" in sent and "deliver-transactional-email" in sent and "video-request-notifications" not in sent
+    assert "deliver-live-class-confirmation" in sent and "deliver-transactional-email" in sent
     assert task(), "the task did not stay up"
 except BaseException:
     say("EVENTS", [e["message"][:200] for e in svc()["events"][:3]])

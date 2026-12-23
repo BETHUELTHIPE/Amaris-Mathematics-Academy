@@ -93,7 +93,7 @@ try:
             print(time.strftime("%H:%M:%S"), "STATUS", now, flush=True)
             last = now
         lc = now["live class"]
-        if lc["status"] == "confirmed" and lc["student_mail"] and lc["tutor_mail"] and lc["admin_mail"] and all(m == "sent" for m in now.get("course", {}).get("mail", [])):
+        if lc["status"] == "confirmed" and lc["student_mail"] and lc["tutor_mail"] and lc["admin_mail"] and now["video request"].get("confirmation_sent_at") and all(m == "sent" for m in now.get("course", {}).get("mail", [])):
             break
         time.sleep(12)
     print("FEATURES", inside("features"), flush=True)
