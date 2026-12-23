@@ -19,7 +19,9 @@ The live cache and job queue run on `amaris-ecs-staging-private-16gib` as the EC
 
 `amaris-ecs-staging-second-host` shows no ECS tasks but was set up with an older Valkey outside ECS. Check that nothing uses it before removing it.
 
-Do not replace or terminate the two 16 GiB servers yet. The registry has already deleted the Airflow and monitoring images, so those services depend on the copies stored on these servers.
+Before replacing either 16 GiB server, move what is stored only on its disk. `amaris-ecs-staging-private-16gib` holds the live queue data and its settings, and `amaris-ecs-staging-public-16gib` holds the Airflow relay and monitoring settings. Several services are also tied to one server by its ID.
+
+Every image a running service uses has an `inuse-` tag in the `amaris-staging-frontend` registry, and the clean-up rules keep those tags. Add an `inuse-` tag to any new image a service starts using, or the rules may delete it.
 
 When a server is added or replaced, update the two lists in `deploy/aws/staging_servers.py`.
 
