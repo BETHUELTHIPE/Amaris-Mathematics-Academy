@@ -37,7 +37,9 @@ export function SafeFormDraft({ draftKey, allowedFields }: { draftKey: string; a
           safeNames.forEach((name) => {
             const control = getControl(name);
             const value = payload.values[name];
-            if (control && typeof value === "string" && !control.value) {
+            // On a slow page the visitor may already be typing in an empty field.
+            // Restoring into it would mix the saved text with the new text.
+            if (control && control !== document.activeElement && typeof value === "string" && !control.value) {
               control.value = value;
               control.dispatchEvent(new Event("input", { bubbles: true }));
               control.dispatchEvent(new Event("change", { bubbles: true }));

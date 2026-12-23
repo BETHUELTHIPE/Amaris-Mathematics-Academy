@@ -218,6 +218,43 @@ def check_offline_recovery(page: Page) -> None:
         "Connection-restored state did not appear after reconnecting",
     )
 
+
+def check_draft_keeps_typing(page: Page) -> None:
+    """A saved draft must not be written into the field a visitor is already using."""
+    goto(page, "/contact")
+    page.evaluate(
+        """() => sessionStorage.setItem('amaris:safe-draft:contact-enquiry-v1', JSON.stringify({
+          version: 1, expiresAt: Date.now() + 600000,
+          values: { fullName: 'Saved Synthetic Student', email: 'saved.student@example.test' },
+        }))"""
+    )
+    held: list = []
+    holding = True
+
+    def hold_scripts(route, request) -> None:
+        if holding and request.resource_type == "script":
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/*", hold_scripts)
+    try:
+        # Scripts are held back, so the draft is restored only after the email field is in use.
+        page.goto(f"{BASE_URL}/contact?country=ZA&province=Gauteng&city=Pretoria", wait_until="commit", timeout=30_000)
+        page.locator("#email").focus()
+        require(page.locator("#fullName").input_value() == "", "Draft was restored before the scripts ran")
+        holding = False
+        for route in held:
+            route.continue_()
+        page.wait_for_function("() => document.querySelector('#fullName').value === 'Saved Synthetic Student'", timeout=15_000)
+        page.keyboard.type("new.student@example.test")
+        entered = page.locator("#email").input_value()
+        require(entered == "new.student@example.test", f"Saved draft was mixed into the email field: {entered}")
+    finally:
+        page.unroute("**/*", hold_scripts)
+        page.evaluate("() => sessionStorage.clear()")
+
+
 def describe_enquiry_form(page: Page) -> str:
     """Explain a stuck submission in the log. Only synthetic values are ever entered here."""
     return page.evaluate(
@@ -353,6 +390,7 @@ CHECKS = (
     ("forms", check_form),
     ("contact-required-fields", check_contact_required_fields),
     ("offline-recovery", check_offline_recovery),
+    ("draft-keeps-typing", check_draft_keeps_typing),
     ("slow-submission", check_slow_submission),
     ("dashboard", check_dashboard),
     ("tables", check_table),
