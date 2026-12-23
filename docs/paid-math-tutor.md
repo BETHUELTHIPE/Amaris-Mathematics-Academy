@@ -51,6 +51,22 @@ launch if those sales can be refunded outside the app.
   browser fixture exercises actual video encoding with synthetic audio; it
   does not prove OCR, provider voice, or maths accuracy.
 
+## Claude first, OpenAI as the backup
+- When `AMARIS_MATH_TUTOR_ANTHROPIC_API_KEY` is set, Claude writes the Tutor's
+  answers. `AMARIS_MATH_TUTOR_CLAUDE_MODEL` (Claude Sonnet 5.6) answers typed
+  questions and topic explanations. `AMARIS_MATH_TUTOR_CLAUDE_EXPERT_MODEL`
+  (Claude Opus 5.6) answers Grade 12 and NC(V) Level 4 questions, reads
+  uploaded photos and PDFs, and writes full topic lessons.
+- If Claude returns an error, runs out of time or gives an incomplete answer,
+  the same request goes to `AMARIS_MATH_TUTOR_MODEL` at OpenAI. Both answers
+  pass the same checks. A request that Claude declines for safety is not passed
+  on; the student is asked for a clearer question.
+- Speech always uses OpenAI, so narration needs `AMARIS_MATH_TUTOR_API_KEY`.
+- Keep the Claude key in AWS Secrets Manager with a monthly spending limit in
+  the Claude Console. Without a Claude key, the Tutor uses OpenAI alone.
+- Claude Opus 5.6 needs 30-day data retention at Anthropic. Include this in the
+  school's review of how student work is processed.
+
 ## Private AWS vault update
 - This section supersedes the earlier browser-only recording/retention notes.
   Originals and successfully generated lessons now use the private AWS bucket
@@ -60,6 +76,11 @@ launch if those sales can be refunded outside the app.
   Keep S3 Block Public Access enabled, enforce TLS and principal/prefix scoping,
   and configure an incomplete-multipart lifecycle rule restricted to the
   tutor prefix. No browser S3 CORS exception or signed read URLs are required.
+- Every written answer is saved with its question in the same bucket, under the
+  student's own folder, as `<id>.answer.json`. It records the grade, topic,
+  uploaded file and pages, the answer and the model that wrote it. If the save
+  fails, the student still gets the answer, the response says `saved: false`
+  and the failure is logged without student work.
 - Each asset is associated to its verified owner. The folder view shows the
   owner's account details privately and groups materials by grade and topic.
   S3 keys use an opaque student ID, grade, hashed topic and opaque asset ID.

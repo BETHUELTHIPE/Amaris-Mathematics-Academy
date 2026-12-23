@@ -286,6 +286,8 @@ def generate_story(curriculum, archive):
         maximum=300000,
         accept="application/json",
         timeout=180,
+        claude_timeout=300,
+        expert=True,
     )
     try:
         result = json.loads(raw)
