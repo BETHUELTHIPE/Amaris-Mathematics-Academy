@@ -41,10 +41,12 @@ class DatabaseBackupTest(unittest.TestCase):
             backup.tunnel_connection("postgresql://app:secret@db.example.com/older")
 
     def test_a_backup_never_silently_loses_a_required_part(self):
-        self.assertEqual(backup.choose_schemas("production", ["public"]), ["public"])
-        self.assertEqual(backup.choose_schemas("production", ["auth", "public"]), ["public", "auth"])
-        with self.assertRaises(backup.Blocked):
-            backup.choose_schemas("staging", ["public", "amaris_assistant"])
+        live = ["public", "auth"]
+        self.assertEqual(backup.choose_schemas("production", ["auth", "public"]), live)
+        self.assertEqual(backup.choose_schemas("production", ["amaris_assistant", *live]), [*live, "amaris_assistant"])
+        for site in ("staging", "production"):
+            with self.assertRaises(backup.Blocked):
+                backup.choose_schemas(site, ["public", "amaris_assistant"])
 
     def test_counts_may_move_only_while_the_backup_ran(self):
         self.assertEqual(backup.compare({"a": 1, "b": 5}, {"a": 2, "b": 5}, {"a": 3, "b": 5}), (2, 7))
