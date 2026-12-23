@@ -16,7 +16,8 @@ under `daily/` and `monthly/`. Both buckets are private, encrypted at rest and v
 
 Each run downloads its own backup from S3, restores it into a throwaway database with no network, and compares the row
 count of every table. Only backups that pass get the tag `restore-tested=yes`. If a run fails, it emails the AWS alarm address.
-The backup includes the `auth` schema (sign-in accounts) only when the database login may read it; the run says which.
+A run fails if the database login can no longer read a required part, such as the sign-in accounts (`auth` schema). On the
+live Supabase project the login `amaris_backup_ro` reads through `pg_read_all_data`, granted `with inherit true`.
 
 The monthly encrypted GitHub backup in [monthly-production-backups.md](monthly-production-backups.md) is separate and still runs.
 

@@ -32,10 +32,10 @@ PROJECTS = {"staging": "atyhhjwwxgzeurnwayay", "production": "epkcuseloinygkakxx
 REQUIRED = {
     "staging": ["public", "auth", "amaris_assistant"],
     "staging-rds": ["public", "amaris_reporting"],
-    "production": ["public"],
+    "production": ["public", "auth"],
 }
 # Added when they exist and the login may read them.
-OPTIONAL = {"production": ["auth", "amaris_assistant"]}
+OPTIONAL = {"production": ["amaris_assistant"]}
 STAGING_PARAMETER = "/amaris/aws-staging/backend"
 RDS_PARAMETER = "/amaris/staging/app-postgres/rds/runtime"
 RDS_TUNNEL = "127.0.0.1:6543"
