@@ -1,5 +1,5 @@
 name: Temporary staging release for PR 625
-# queue up; images from the images published by run 51316849755; the backup from that run was restored and verified
+# look 5; images from the images published by run 51316849755; the backup from that run was restored and verified
 on:
   push:
     branches: [claude/project-thread-b4tszq]
@@ -29,4 +29,4 @@ jobs:
           mask-aws-account-id: true
       - run: python -m pip install -q 'boto3>=1.42,<2'
       - name: Bring the queue back with the worker paused
-        run: python -u deploy/tmp-staging-release/queue_up.py
+        run: python -u deploy/tmp-staging-release/look2.py
