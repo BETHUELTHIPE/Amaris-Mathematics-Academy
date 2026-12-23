@@ -1,5 +1,5 @@
 name: Temporary staging release for PR 625
-# look only; images from the images published by run 51316849755; the backup from that run was restored and verified
+# look only 2; images from the images published by run 51316849755; the backup from that run was restored and verified
 on:
   push:
     branches: [claude/project-thread-b4tszq]
