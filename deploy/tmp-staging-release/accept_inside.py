@@ -60,42 +60,11 @@ def book(who, k, start, tutor, hours=1):
     return call(LiveClassRequestView, who, "post", dict(tutor_id=T(tutor).pk, programme="caps", subject="mathematics", level="Grade 12", topic="Booking test", starts_at=start.isoformat(), duration_hours=hours, idempotency_key=key(k)))
 
 
-# A Sunday at 02:00 South African time, far from any real class.
-day = timezone.localtime() + timedelta(days=200)
-night = (day + timedelta(days=(6 - day.weekday()) % 7)).replace(hour=2, minute=0, second=0, microsecond=0)
-ref = lambda k: LiveClassBooking.objects.get(idempotency_key=key(k)).reference
-sast = lambda m: timezone.localtime(m).strftime("%a %H:%M")
-out = {}
-if mode == "setup":
-    out["real_tutors"] = U.objects.filter(is_active=True, groups__name="Tutors").distinct().count()
-    for who in ("one", "two"):
-        StudentRecord.objects.get_or_create(supabase_user_id=sid(who), defaults=dict(email=alias(who), first_name="Testing", last_name="Student", curriculum="caps", academic_level="Grade 12"))
-    for who, first in names.items():
-        t, _ = U.objects.get_or_create(username=f"booktest-{who}-{run}", defaults=dict(email=alias(who), first_name=first, last_name="Tutor", is_active=True))
-        t.groups.add(Group.objects.get(name="Tutors"))
-    out["listed"] = sum(r["name"].startswith(tuple(names.values())) for r in call(LiveClassRequestView, "one").data)
-    a = book("one", "a", night, "busy"); out["first"] = (a.status_code, a.data.get("status"), sast(night))
-    b = book("two", "b", night, "busy")
-    out["second_same_time"] = (b.status_code, b.data.get("detail"), [sast(m) for m in b.data.get("suggested_times", [])], "other tutor offered" if any(x["id"] == T("free").pk for x in b.data["free_tutors"]) else [x["id"] for x in b.data["free_tutors"]].__len__())
-    c = book("two", "c", b.data["suggested_times"][0], "busy"); out["second_offered_time"] = (c.status_code, c.data.get("status"))
-    d = book("two", "d", night, "free"); out["second_other_tutor"] = (d.status_code, d.data.get("status"))
-    dash = json.dumps(call(TutorDashboardView, "busy", tutor=True).data, default=str)
-    out["tutor_sees_both"] = ref("a") in dash and ref("c") in dash
-elif mode == "answer":
-    out["accept"] = call(TutorBookingAnswerView, "busy", "post", dict(accept=True, zoom_join_url="https://zoom.us/j/0000000000"), tutor=True, reference=ref("a")).data["status"]
-    out["decline"] = call(TutorBookingAnswerView, "busy", "post", dict(accept=False, reason="I am travelling that night."), tutor=True, reference=ref("c")).data["status"]
-    seen = call(LiveClassBookingStatusView, "two", reference=ref("c")).data
-    out["student_sees_reason"] = seen["decline_reason"]
-    p = call(LiveClassCheckoutResumeView, "one", "post", {}, reference=ref("a")).data
-    out["forms"] = {"accepted class": (p["gateway_url"], p["fields"])}
-elif mode == "status":
-    for k in "acd":
-        b = LiveClassBooking.objects.get(idempotency_key=key(k))
-        out[k] = dict(status=b.status, tutor_told=bool(b.request_sent_at), student_told=bool(b.answer_sent_at), confirmed_mails=[bool(b.confirmation_sent_at), bool(b.tutor_confirmation_sent_at), bool(b.admin_confirmation_sent_at)], invoice=bool(b.invoice_number))
-elif mode == "finish":
-    mine = LiveClassBooking.objects.filter(student__supabase_user_id__in=[sid("one"), sid("two")])
-    out["bookings_ended"] = mine.exclude(status="declined").update(status="cancelled")
-    out["slots_closed"] = TutorAvailabilitySlot.objects.filter(tutor__username__in=[f"booktest-{w}-{run}" for w in names]).update(is_active=False)
-    out["students_closed"] = StudentRecord.objects.filter(supabase_user_id__in=[sid("one"), sid("two")]).update(is_active=False)
-    out["tutors_closed"] = U.objects.filter(username__in=[f"booktest-{w}-{run}" for w in names]).update(is_active=False)
+from datetime import datetime, timezone as tz
+from content.models import VideoRequest
+since = datetime(2026, 12, 23, 23, 34, tzinfo=tz.utc)
+out = {"total": VideoRequest.objects.count()}
+for f in [f.name for f in VideoRequest._meta.fields if f.name.endswith("_sent_at")]:
+    q = VideoRequest.objects.filter(**{f"{f}__gte": since}); out[f] = [q.count(), VideoRequest.objects.exclude(**{f: None}).count(), str(VideoRequest.objects.exclude(**{f: None}).order_by("-" + f).values_list(f, flat=True).first())[:16]]
+out["booktest_active"] = U.objects.filter(username__startswith="booktest-", is_active=True).count()
 print("ACCEPT " + json.dumps(out, default=str))

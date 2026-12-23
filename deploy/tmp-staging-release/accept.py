@@ -63,35 +63,4 @@ def pay(page, what, url, fields):
 
 
 os.makedirs("/tmp/shots", exist_ok=True)
-try:
-    print("BOOKING", json.dumps(inside("setup"), indent=1), flush=True)
-
-    def until(label, ok, tries=16):
-        for _ in range(tries):
-            now = inside("status")
-            if ok(now):
-                break
-            time.sleep(12)
-        print(label, time.strftime("%H:%M:%S"), json.dumps(now), flush=True)
-
-    until("TUTOR EMAILS", lambda n: all(n[k]["tutor_told"] for k in "acd"))
-    answer = inside("answer")
-    forms = answer.pop("forms")
-    print("ANSWER", answer, flush=True)
-    until("STUDENT EMAILS", lambda n: n["a"]["student_told"] and n["c"]["student_told"])
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        for what, (url, fields) in forms.items():
-            page = browser.new_context(ignore_https_errors=True).new_page()
-            try:
-                pay(page, what, url, fields)
-            except Exception as exc:
-                print("SANDBOX", what, "stopped:", type(exc).__name__, flush=True)
-        page = browser.new_context(ignore_https_errors=True).new_page()
-        reply = page.goto("https://16.171.164.5/book-online-live-class", timeout=60000)
-        words = page.locator("body").inner_text()
-        print("PUBLIC PAGE", reply.status, "old message gone:", "No open tutor slot currently matches" not in words, flush=True)
-        browser.close()
-    until("AFTER PAYMENT", lambda n: n["a"]["status"] == "confirmed" and all(n["a"]["confirmed_mails"]) and n["a"]["invoice"])
-finally:
-    print("CLOSED", inside("finish"), flush=True)
+print("LOOK", inside("look"), flush=True)
