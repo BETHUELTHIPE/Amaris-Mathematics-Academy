@@ -12,30 +12,22 @@ def tryit(f, **k):
     except ClientError as e: return e.response["Error"]["Code"]
 
 
-import json
-acct = boto3.client("sts").get_caller_identity()["Account"]
-for env in ("staging", "production"):
-    n = f"amaris-{env}-storage-mirror-{acct}-{R}"
-    top = {}
-    for p in s3.get_paginator("list_object_versions").paginate(Bucket=n):
-        for o in p.get("Versions", []):
-            k = "/".join(o["Key"].split("/")[:2]) if o["Key"].startswith("manifests") else o["Key"].split("/")[0]
-            t = top.setdefault(k, [0, 0, None, None]); t[0] += 1; t[1] += o["Size"]
-            t[2] = min(t[2] or o["LastModified"], o["LastModified"]); t[3] = max(t[3] or o["LastModified"], o["LastModified"])
-        for o in p.get("DeleteMarkers", []): top.setdefault("DELETED " + o["Key"].split("/")[0], [0, 0, None, None])[0] += 1
-    for k, t in top.items(): say("MIRROR", env, k, t[0], "bytes", t[1], str(t[2])[:16], str(t[3])[:16])
-    for o in s3.list_objects_v2(Bucket=n, Prefix="manifests/").get("Contents", []):
-        if o["Size"] < 200000:
-            d = json.loads(s3.get_object(Bucket=n, Key=o["Key"])["Body"].read())
-            say("MANIFEST", env, len(o["Key"]), str(o["LastModified"])[:16], {k: (v if isinstance(v, (int, bool)) or (isinstance(v, str) and len(v) < 40) else type(v).__name__ + str(len(v) if hasattr(v, "__len__") else "")) for k, v in d.items()} if isinstance(d, dict) else type(d).__name__)
-for o in s3.list_objects_v2(Bucket=f"amaris-staging-db-recovery-{acct}-{R}").get("Contents", []): say("RECOVERY", o["Key"], o["Size"], str(o["LastModified"])[:16])
-lam, ev, sch, iam = (boto3.client(x, region_name=R) for x in ("lambda", "events", "scheduler", "iam"))
-for p in lam.get_paginator("list_functions").paginate():
-    for f in p["Functions"]: say("LAMBDA", f["FunctionName"], f.get("Runtime"), f["LastModified"][:16], f["MemorySize"], f["Timeout"], "ENV", sorted(f.get("Environment", {}).get("Variables", {})))
-for r_ in ev.list_rules()["Rules"]: say("RULE", r_["Name"], r_["State"], r_.get("ScheduleExpression"))
-for x in sch.list_schedules()["Schedules"]: say("SCHEDULE", x["Name"], x["State"], sch.get_schedule(Name=x["Name"], GroupName=x["GroupName"])["ScheduleExpression"], x["Target"]["Arn"])
-for x in tryit(boto3.client("backup", region_name=R).list_backup_plans)["BackupPlansList"]: say("BACKUP PLAN", x["BackupPlanName"])
-cf = boto3.client("cloudformation", region_name=R)
-for p in cf.get_paginator("describe_stacks").paginate():
-    for x in p["Stacks"]:
-        if "mirror" in x["StackName"] or "backup" in x["StackName"] or "recover" in x["StackName"]: say("STACK", x["StackName"], x["StackStatus"], str(x["CreationTime"])[:10])
+
+import datetime as D
+from urllib.parse import urlsplit
+cw, sns, sm, lam = (boto3.client(x, region_name=R) for x in ("cloudwatch", "sns", "secretsmanager", "lambda"))
+now = D.datetime.now(D.timezone.utc)
+for f in ("amaris-staging-storage-mirror", "amaris-production-storage-mirror", "amaris-file-storage-alerts"):
+    say("RUNS 7d", f, {m: sum(x["Sum"] for x in cw.get_metric_statistics(Namespace="AWS/Lambda", MetricName=m, Dimensions=[{"Name": "FunctionName", "Value": f}], StartTime=now - D.timedelta(days=7), EndTime=now, Period=86400, Statistics=["Sum"])["Datapoints"]) for m in ("Invocations", "Errors")})
+topic = lam.get_function_configuration(FunctionName="amaris-file-storage-alerts")["Environment"]["Variables"]["TOPIC_ARN"]
+say("TOPIC", topic.split(":")[-1], [(x["Protocol"], x["SubscriptionArn"] != "PendingConfirmation") for x in sns.list_subscriptions_by_topic(TopicArn=topic)["Subscriptions"]])
+td = ecs.describe_task_definition(taskDefinition=ecs.describe_services(cluster=C, services=[S])["services"][0]["taskDefinition"])["taskDefinition"]
+be = next(c for c in td["containerDefinitions"] if c["name"] == "backend")
+say("BACKEND SECRETS", [(x["name"], x["valueFrom"].split(":")[2] + ":" + x["valueFrom"].split(":", 5)[5]) for x in be.get("secrets", [])])
+for x in be.get("secrets", []):
+    if x["name"] in ("DATABASE_URL", "AMARIS_RUNTIME_ENV"):
+        a = x["valueFrom"]
+        v = sm.get_secret_value(SecretId=":".join(a.split(":")[:7]))["SecretString"] if ":secretsmanager:" in a else ssm.get_parameter(Name=a.split(":parameter")[-1] if ":parameter" in a else a, WithDecryption=True)["Parameter"]["Value"]
+        m = re.search(r"DATABASE_URL\"?\s*[=:]\s*\"?(postgres[^\s\"]+)", v) or re.search(r"(postgres\S+)", v)
+        u = urlsplit(m.group(1)) if m else None
+        say("DBURL", x["name"], "json" if v.lstrip().startswith("{") else "lines", u and ("pooler" if u.hostname.endswith("pooler.supabase.com") else "direct"), u and u.port, u and (u.username or "").split(".")[0])
