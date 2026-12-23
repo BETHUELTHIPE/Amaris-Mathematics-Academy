@@ -9,8 +9,8 @@ on:
       site:
         description: Which database to back up
         type: choice
-        default: both
-        options: [both, staging, production]
+        default: all
+        options: [all, staging, staging-rds, production]
 
 permissions:
   contents: read
@@ -27,9 +27,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        site: ${{ fromJSON(contains(fromJSON('["staging", "production"]'), inputs.site) && format('["{0}"]', inputs.site) || '["staging", "production"]') }}
+        site: ${{ fromJSON(contains(fromJSON('["staging", "staging-rds", "production"]'), inputs.site) && format('["{0}"]', inputs.site) || '["staging", "staging-rds", "production"]') }}
     environment:
-      name: ${{ matrix.site }}
+      name: ${{ matrix.site == 'production' && 'production' || 'staging' }}
       deployment: false
     env:
       ROLE: ${{ matrix.site == 'production' && (vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME) || '' }}
@@ -53,7 +53,12 @@ jobs:
           aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
           aws-region: eu-north-1
           mask-aws-account-id: true
+      - name: Open the private path to RDS
+        id: tunnel
+        if: matrix.site == 'staging-rds'
+        run: bash scripts/backup/rds_tunnel.sh
       - name: Back up, then restore the S3 copy into a throwaway database
+        if: steps.tunnel.outputs.open != 'false'
         env:
           SITE: ${{ matrix.site }}
           AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}

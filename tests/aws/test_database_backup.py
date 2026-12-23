@@ -15,10 +15,12 @@ POOLER = "aws-0-eu-north-1.pooler.supabase.com"
 
 class DatabaseBackupTest(unittest.TestCase):
     def test_monthly_copy_only_on_the_first(self):
-        self.assertEqual(backup.object_keys(datetime.datetime(2027, 1, 2), "7"), ["daily/2027-01-02-7.dump"])
         self.assertEqual(
-            backup.object_keys(datetime.datetime(2027, 1, 1), "7"),
-            ["daily/2027-01-01-7.dump", "monthly/2027-01-01-7.dump"],
+            backup.object_keys(datetime.datetime(2027, 1, 2), "staging", "7"), ["daily/2027-01-02-staging-7.dump"]
+        )
+        self.assertEqual(
+            backup.object_keys(datetime.datetime(2027, 1, 1), "staging", "7"),
+            ["daily/2027-01-01-staging-7.dump", "monthly/2027-01-01-staging-7.dump"],
         )
 
     def test_connection_must_be_the_named_project(self):
@@ -30,6 +32,19 @@ class DatabaseBackupTest(unittest.TestCase):
             with self.assertRaises(backup.Blocked) as caught:
                 backup.check_connection(URL.format(user=user, host=host), PROJECT)
             self.assertNotIn("secret", str(caught.exception))
+
+    def test_rds_login_goes_through_the_tunnel_to_the_website_database(self):
+        host = "x.abc.eu-north-1.rds.amazonaws.com"
+        url = backup.tunnel_connection(f"postgresql://app:p%40ss@{host}:5432/older?sslmode=require\n")
+        self.assertEqual(url, "postgresql://app:p%40ss@127.0.0.1:6543/amaris_web_staging")
+        with self.assertRaises(backup.Blocked):
+            backup.tunnel_connection("postgresql://app:secret@db.example.com/older")
+
+    def test_a_backup_never_silently_loses_a_required_part(self):
+        self.assertEqual(backup.choose_schemas("production", ["public"]), ["public"])
+        self.assertEqual(backup.choose_schemas("production", ["auth", "public"]), ["public", "auth"])
+        with self.assertRaises(backup.Blocked):
+            backup.choose_schemas("staging", ["public", "amaris_assistant"])
 
     def test_counts_may_move_only_while_the_backup_ran(self):
         self.assertEqual(backup.compare({"a": 1, "b": 5}, {"a": 2, "b": 5}, {"a": 3, "b": 5}), (2, 7))

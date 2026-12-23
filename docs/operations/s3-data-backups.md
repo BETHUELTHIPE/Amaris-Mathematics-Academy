@@ -2,11 +2,14 @@
 
 | Data | How it reaches S3 | How often | Kept for |
 |---|---|---|---|
-| Staging and live databases (Supabase) | Workflow **Database backup to S3** | Every day at 03:23 South African time | 35 days; the copy from the 1st of each month for 400 days |
+| Staging database (AWS RDS), and the staging and live databases (Supabase) | Workflow **Database backup to S3** | Every day at 03:23 South African time | 35 days; the copy from the 1st of each month for 400 days |
 | Files in Supabase storage | Lambdas `amaris-staging-storage-mirror` and `amaris-production-storage-mirror` | Every hour | See the mirror buckets |
 | Course media, announcements, homework, tutor personnel files | Written straight to S3 by the website | At upload | Until removed |
 
-S3 holds copies of the database. The live database stays in Supabase, because S3 cannot run one.
+S3 holds copies of the databases; it cannot run one. Since 23 December 2026 the staging website uses RDS, so its backup is
+the `staging-rds` file. The `staging` file is still needed for sign-in accounts (`auth`) and the assistant's history
+(`amaris_assistant`), which stay in Supabase. The `staging-rds` backup reaches RDS through a staging server, so it is
+skipped while staging is switched off. RDS also keeps its own backups for 7 days.
 
 Backups are in `amaris-staging-db-recovery-<account>-eu-north-1` and `amaris-production-db-recovery-<account>-eu-north-1`,
 under `daily/` and `monthly/`. Both buckets are private, encrypted at rest and versioned. Clean-up rules cover only those two folders.
