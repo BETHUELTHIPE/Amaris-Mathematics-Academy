@@ -24,98 +24,28 @@ jobs:
           aws-region: eu-north-1
           mask-aws-account-id: true
       - run: python -m pip install -q boto3==1.44.22
-      - name: Move the website copy, then stop the empty server
+      - name: Find out why ECS went back (read only)
         run: |
-          python -u - <<'PY' | sed 's/^/OUT /'
-          import sys, time, urllib.request
-          sys.path.insert(0, "deploy/aws")
-          import boto3, staging_servers as t
-          ecs, ec2, elb = (boto3.client(n) for n in ("ecs", "ec2", "elbv2"))
-          C, NAME, OLD = t.CLUSTER, "amaris-web-staging-stateless", "amaris-ecs-staging-my-library-temporary-a"
-          FAMILY, START = "amaris-staging-admin-native-monitoring-full-candidate", 20
-          RESERVE = {"backend": 1024, "frontend": 768, "cms": 24}
-          bad = 0
-
-          def site():
-              global bad
-              try:
-                  with urllib.request.urlopen("https://16.171.164.5/health/ready/", timeout=10) as r:
-                      ok = r.status == 200
-              except Exception:
-                  ok = False
-              bad += not ok
-              return ok
-
-          def service():
-              return ecs.describe_services(cluster=C, services=[NAME])["services"][0]
-
-          def hosts():
-              arns = [a for st in ("ACTIVE", "DRAINING") for a in ecs.list_container_instances(cluster=C, status=st)["containerInstanceArns"]]
-              names = {v["id"]: n for n, v in t.load(ec2, ecs).items()}
-              return {h["containerInstanceArn"]: names.get(h["ec2InstanceId"]) for h in ecs.describe_container_instances(cluster=C, containerInstances=arns)["containerInstances"]}
-
-          def copies():
-              tasks = ecs.list_tasks(cluster=C, serviceName=NAME, desiredStatus="RUNNING")["taskArns"]
-              where = hosts()
-              return [(where.get(x["containerInstanceArn"]), x["healthStatus"], x["taskDefinitionArn"].split(":")[-1]) for x in ecs.describe_tasks(cluster=C, tasks=tasks)["tasks"]] if tasks else []
-
-          def wait(label, minutes, done):
-              end, last = time.time() + minutes * 60, None
-              while time.time() < end:
-                  site()
-                  ok, seen = done()
-                  if seen != last:
-                      print(time.strftime("%H:%M:%S"), label, seen, flush=True)
-                      last = seen
-                  if ok:
-                      return
-                  time.sleep(10)
-              raise SystemExit(f"Timed out: {label}; the old server is still on")
-
-          s = service()
-          assert s["taskDefinition"].endswith(f":task-definition/{FAMILY}:{START}"), "the release changed; stop and look"
-          assert len(s["deployments"]) == 1 and s["runningCount"] == 2 and site(), "staging is not steady"
-          td = ecs.describe_task_definition(taskDefinition=s["taskDefinition"])["taskDefinition"]
-          for c in td["containerDefinitions"]:
-              c["memoryReservation"] = RESERVE[c["name"]]
-          limits = {c["name"]: c["memory"] for c in td["containerDefinitions"]}
-          assert limits == {"backend": 8192, "frontend": 4096, "cms": 64}, "hard limits changed"
-          for key in ("taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities", "registeredAt", "registeredBy"):
-              td.pop(key, None)
-          new = ecs.register_task_definition(**td)["taskDefinition"]
-          rev = str(new["revision"])
-          print("registered", FAMILY, rev, "limits", limits, "reservations", RESERVE, flush=True)
-          ecs.update_service(cluster=C, service=NAME, taskDefinition=new["taskDefinitionArn"], placementConstraints=[],
-              placementStrategy=[{"type": "spread", "field": "attribute:ecs.availability-zone"}, {"type": "spread", "field": "instanceId"}])
-
-          def released():
-              v = service()
-              now = copies()
-              d = next(x for x in v["deployments"] if x["status"] == "PRIMARY")
-              if d.get("rolloutState") == "FAILED" or (not v["taskDefinition"].endswith(f":{rev}")):
-                  raise SystemExit("ECS rolled the release back; the old server is still on")
-              good = len(v["deployments"]) == 1 and d["rolloutState"] == "COMPLETED" and len(now) == 2 and all(h == "HEALTHY" and r == rev for _, h, r in now)
-              return good, (d.get("rolloutState"), sorted(now, key=str))
-          wait("release", 16, released)
-
-          old = [a for a, n in hosts().items() if n == OLD]
-          ecs.update_container_instances_state(cluster=C, containerInstances=old, status="DRAINING")
-
-          def moved():
-              now = copies()
-              left = ecs.describe_container_instances(cluster=C, containerInstances=old)["containerInstances"][0]
-              busy = left["runningTasksCount"] + left["pendingTasksCount"]
-              return busy == 0 and len(now) == 2 and all(h == "HEALTHY" and n != OLD for n, h, _ in now), (busy, sorted(now, key=str))
-          wait("drain", 8, moved)
-
-          group = [g for g in elb.describe_target_groups()["TargetGroups"] if g["LoadBalancerArns"]]
-          def balanced():
-              n = max(sum(x["TargetHealth"]["State"] == "healthy" for x in elb.describe_target_health(TargetGroupArn=g["TargetGroupArn"])["TargetHealthDescriptions"]) for g in group)
-              return n == 2, n
-          wait("healthy behind the load balancer", 4, balanced)
-          t.main(["stop-idle"], ec2, ecs)
-          time.sleep(15)
-          print("site ready after:", site(), "| failed health checks during the move:", bad)
-          v = service()
-          print("final", v["taskDefinition"].split("/")[-1], v["placementConstraints"], v["placementStrategy"], v["runningCount"], sorted(copies(), key=str))
+          curl -s -o /dev/null -m 15 -w 'OUT site ready: %{http_code}\n' https://16.171.164.5/health/ready/ || true
+          python -u - <<'PY' | sed -E 's/arn:aws[^" ,]*[:\/]//g; s/[0-9]{12}/<acct>/g; s/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b/<ip>/g; s/^/OUT /'
+          import json
+          from datetime import datetime, timedelta, timezone
+          import boto3
+          ecs, cw, elb = (boto3.client(n) for n in ("ecs", "cloudwatch", "elbv2"))
+          C, NAME = "amaris-ecs-staging", "amaris-web-staging-stateless"
+          s = ecs.describe_services(cluster=C, services=[NAME])["services"][0]
+          print("now", s["taskDefinition"].split("/")[-1], s["runningCount"], s["placementConstraints"], s["placementStrategy"])
+          print("config", json.dumps(s["deploymentConfiguration"]))
+          for e in s["events"][:25]:
+              print("event", str(e["createdAt"])[11:19], e["message"][:330])
+          brief = ecs.list_service_deployments(cluster=C, service=NAME)["serviceDeployments"][:3]
+          for d in ecs.describe_service_deployments(serviceDeploymentArns=[b["serviceDeploymentArn"] for b in brief])["serviceDeployments"]:
+              print("deployment", json.dumps({k: d.get(k) for k in ("status", "statusReason", "lifecycleStage", "createdAt", "startedAt", "finishedAt", "rollback", "alarms", "deploymentCircuitBreaker")}, default=str))
+          now = datetime.now(timezone.utc)
+          for a in s["deploymentConfiguration"].get("alarms", {}).get("alarmNames", []):
+              for h in cw.describe_alarm_history(AlarmName=a, HistoryItemType="StateUpdate", StartDate=now - timedelta(minutes=60), EndDate=now)["AlarmHistoryItems"]:
+                  print("alarm", a, str(h["Timestamp"])[11:19], h["HistorySummary"], json.loads(h["HistoryData"])["newState"].get("stateReason", "")[:260])
+          stopped = ecs.list_tasks(cluster=C, serviceName=NAME, desiredStatus="STOPPED")["taskArns"]
+          for t in ecs.describe_tasks(cluster=C, tasks=stopped)["tasks"] if stopped else []:
+              print("stopped", t["taskDefinitionArn"].split(":")[-1], t.get("stopCode"), t.get("stoppedReason"), str(t.get("stoppedAt"))[11:19], [(c["name"], c.get("exitCode"), c.get("reason")) for c in t["containers"]])
           PY
