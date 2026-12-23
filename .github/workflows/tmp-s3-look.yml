@@ -1,9 +1,9 @@
 name: Temporary S3 storage look
-# look 3
+# backup test 1
 on:
   push:
     branches: [claude/project-thread-r3x4ij]
-    paths: [.github/workflows/tmp-s3-look.yml, deploy/tmp-s3-look/**]
+    paths: [.github/workflows/tmp-s3-look.yml, scripts/backup/**]
 permissions: {contents: read}
 jobs:
   look:
@@ -21,4 +21,4 @@ jobs:
           aws-region: eu-north-1
           mask-aws-account-id: true
       - run: python -m pip install -q boto3==1.44.22
-      - run: python -u deploy/tmp-s3-look/look.py
+      - run: python -u scripts/backup/database_to_s3.py staging
