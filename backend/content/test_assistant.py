@@ -1,8 +1,11 @@
 import json
 import uuid
+from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
+import anthropic
+import httpx2
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connections
@@ -17,7 +20,9 @@ from content.services.assistant import (
     _assistant_instructions,
     answer_published_website_question,
     answer_website_question,
+    request_assistant_response,
 )
+from content.services.claude import ClaudeDeclined
 
 
 class AssistantStorageBoundaryTests(SimpleTestCase):
@@ -39,8 +44,95 @@ class AssistantStorageBoundaryTests(SimpleTestCase):
         self.assertNotIn("owner@example.test", response.content.decode())
 
 
+def claude_message(*blocks, stop_reason="end_turn"):
+    return SimpleNamespace(id="msg_test", stop_reason=stop_reason, content=list(blocks))
+
+
+THINKING = SimpleNamespace(type="thinking", thinking="")
+ANSWER = SimpleNamespace(type="text", text="Reset your password at /forgot-password.")
+
+
+@override_settings(
+    AMARIS_ASSISTANT_ANTHROPIC_API_KEY="claude-fixture",
+    AMARIS_ASSISTANT_CLAUDE_MODEL="claude-haiku-5-5",
+    OPENAI_API_KEY="test-openai-key",
+)
+class AssistantClaudeTests(SimpleTestCase):
+    def setUp(self):
+        for name, target in (
+            ("client", "content.services.claude.anthropic.Anthropic"),
+            ("openai", "content.services.assistant._request_assistant_response"),
+            ("context", "content.services.assistant.build_website_context"),
+        ):
+            patcher = patch(target)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+        self.context.return_value = "Password reset: /forgot-password"
+        self.openai.return_value = ("Backup answer", "resp_backup")
+        self.create = self.client.return_value.__enter__.return_value.messages.create
+
+    def test_fastest_claude_answers_from_website_content(self):
+        self.create.return_value = claude_message(THINKING, ANSWER)
+        answer = answer_website_question("How do I reset my password?", history=[("Hi", "Hello")])
+        self.assertEqual(answer, ("Reset your password at /forgot-password.", "msg_test"))
+        self.openai.assert_not_called()
+        request = self.create.call_args.kwargs
+        self.assertEqual(request["model"], "claude-haiku-5-5")
+        self.assertEqual(request["output_config"], {"effort": "low"})
+        self.assertIn("ONLY the WEBSITE CONTENT", request["system"])
+        website, question = request["messages"][0]["content"]
+        self.assertIn("Password reset: /forgot-password", website["text"])
+        self.assertIn("cache_control", website)
+        self.assertNotIn("How do I reset", website["text"])
+        self.assertIn("How do I reset my password?", question["text"])
+        self.assertIn("Hello", question["text"])
+
+    def test_openai_answers_when_claude_fails_and_nothing_private_is_logged(self):
+        response = httpx2.Response(400, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+        failures = (
+            anthropic.BadRequestError("credit balance too low", response=response, body=None),
+            anthropic.APITimeoutError(request=response.request),
+        )
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                self.create.side_effect = failure
+                with self.assertLogs("content.services.claude", level="WARNING") as recorded:
+                    answer = answer_website_question("How do I reset my password?")
+                self.assertEqual(answer, ("Backup answer", "resp_backup"))
+                self.assertNotIn("credit balance", str(recorded.output))
+                self.assertNotIn("reset my password", str(recorded.output))
+        self.assertIn("Password reset: /forgot-password", self.openai.call_args.kwargs["input_text"])
+
+    def test_incomplete_claude_answer_uses_the_backup(self):
+        for message in (claude_message(THINKING), claude_message(ANSWER, stop_reason="max_tokens")):
+            self.create.return_value = message
+            with self.assertLogs("content.services.claude", level="WARNING"):
+                self.assertEqual(answer_website_question("Where are courses?")[0], "Backup answer")
+
+    def test_question_claude_declines_is_not_sent_to_another_model(self):
+        self.create.return_value = claude_message(stop_reason="refusal")
+        with self.assertLogs("content.services.claude", level="WARNING"), self.assertRaises(ClaudeDeclined):
+            answer_website_question("Where are courses?")
+        self.openai.assert_not_called()
+
+    @override_settings(AMARIS_ASSISTANT_ANTHROPIC_API_KEY="")
+    def test_without_a_claude_key_openai_answers(self):
+        self.assertEqual(answer_website_question("Where are courses?")[0], "Backup answer")
+        self.client.assert_not_called()
+
+    def test_student_support_uses_the_same_claude_model_without_website_text(self):
+        self.create.return_value = claude_message(ANSWER)
+        reply = request_assistant_response(instructions="Support rules", input_text="My class is missing")
+        self.assertEqual(reply[1], "msg_test")
+        request = self.create.call_args.kwargs
+        self.assertEqual((request["model"], request["system"]), ("claude-haiku-5-5", "Support rules"))
+        self.assertEqual(request["messages"][0]["content"], [{"type": "text", "text": "My class is missing"}])
+        self.context.assert_not_called()
+
+
 @skipUnless(RUNTIME_ALIAS in settings.DATABASES, "Assistant alias acceptance requires isolated PostgreSQL.")
 @override_settings(
+    AMARIS_ASSISTANT_ANTHROPIC_API_KEY="",
     OPENAI_API_KEY="test-openai-key",
     OPENAI_ASSISTANT_MODEL="gpt-4.1-mini",
 )

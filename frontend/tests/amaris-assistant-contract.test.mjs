@@ -30,12 +30,12 @@ test("assistant requires the user to choose chat or voice mode", () => {
   assert.match(component, /Change mode/);
 });
 
-test("voice mode uses browser speech input and reads the GPT answer aloud", () => {
+test("voice mode uses browser speech input and reads the answer aloud", () => {
   assert.match(component, /SpeechRecognition/);
   assert.match(component, /webkitSpeechRecognition/);
   assert.match(component, /speechSynthesis\.speak/);
   assert.match(component, /SpeechSynthesisUtterance/);
-  assert.match(component, /hear the GPT response/);
+  assert.match(component, /hear the answer/);
   assert.match(component, /role="alert"/);
 });
 
@@ -45,11 +45,11 @@ test("assistant UI warns clients not to send secrets", () => {
   assert.match(component, /Answers from website information only/);
 });
 
-test("assistant proxy keeps OpenAI credentials off the browser", () => {
+test("assistant proxy keeps AI provider credentials off the browser", () => {
   assert.match(route, /CMS_API_URL/);
   assert.match(route, /\/assistant\//);
-  assert.doesNotMatch(route, /OPENAI_API_KEY/);
-  assert.doesNotMatch(component, /OPENAI_API_KEY/);
+  assert.doesNotMatch(route, /OPENAI_API_KEY|ANTHROPIC_API_KEY/);
+  assert.doesNotMatch(component, /OPENAI_API_KEY|ANTHROPIC_API_KEY/);
   assert.match(route, /cache:\s*"no-store"/);
 });
 

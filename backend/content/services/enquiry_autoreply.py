@@ -21,6 +21,7 @@ from content.models import (
 )
 from content.services.official_letterhead import official_letterhead_email
 
+from .claude import ai_configured, ask_claude
 from .live_classes import LIVE_CLASS_PRICE
 
 logger = logging.getLogger(__name__)
@@ -261,26 +262,32 @@ def _support_instructions() -> str:
     )
 
 
-def _call_openai(enquiry: ContactEnquiry, website_context: str) -> tuple[str, str]:
+def _write_reply(enquiry: ContactEnquiry, website_context: str) -> tuple[str, str]:
+    """Ask Claude, then OpenAI if Claude does not answer."""
+    website_text = f"WEBSITE CONTENT (authoritative source):\n{website_context}\n\n"
+    enquiry_text = (
+        "CLIENT ENQUIRY:\n"
+        f"Name: {_clean(enquiry.name, 120)}\n"
+        f"Email: {_clean(enquiry.email, 160)}\n"
+        f"Enquiry type: {_clean(enquiry.subject, 180)}\n"
+        f"Message: {_clean(enquiry.message, 2200)}\n\n"
+        f"Public website: {_clean(getattr(settings, 'PUBLIC_SITE_URL', ''), 260)}"
+    )
+    instructions = _support_instructions()
+    claude_reply = ask_claude(instructions=instructions, input_text=enquiry_text, shared_text=website_text)
+    if claude_reply:
+        text, message_id = claude_reply
+        return text[:7000], message_id
+    return _call_openai(enquiry, instructions=instructions, input_text=website_text + enquiry_text)
+
+
+def _call_openai(enquiry: ContactEnquiry, *, instructions: str, input_text: str) -> tuple[str, str]:
     api_key = getattr(settings, "OPENAI_API_KEY", "")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is not configured.")
 
     model = getattr(settings, "OPENAI_ENQUIRY_MODEL", "gpt-6-luna")
     timeout = float(getattr(settings, "OPENAI_ENQUIRY_TIMEOUT_SECONDS", 10))
-    public_site_url = getattr(settings, "PUBLIC_SITE_URL", "")
-
-    instructions = _support_instructions()
-    input_text = (
-        "WEBSITE CONTENT (authoritative source):\n"
-        f"{website_context}\n\n"
-        "CLIENT ENQUIRY:\n"
-        f"Name: {_clean(enquiry.name, 120)}\n"
-        f"Email: {_clean(enquiry.email, 160)}\n"
-        f"Enquiry type: {_clean(enquiry.subject, 180)}\n"
-        f"Message: {_clean(enquiry.message, 2200)}\n\n"
-        f"Public website: {_clean(public_site_url, 260)}"
-    )
 
     payload = json.dumps(
         {
@@ -345,9 +352,9 @@ def auto_reply_to_enquiry(enquiry: ContactEnquiry) -> AutoReplyResult:
     if not getattr(settings, "AI_ENQUIRY_AUTOREPLY_ENABLED", True):
         return AutoReplyResult(False, "disabled")
 
-    if not getattr(settings, "OPENAI_API_KEY", ""):
-        _append_admin_note(enquiry, "AI auto-reply not sent: OPENAI_API_KEY is not configured.")
-        return AutoReplyResult(False, "openai-not-configured")
+    if not ai_configured():
+        _append_admin_note(enquiry, "AI auto-reply not sent: no Claude or OpenAI key is configured.")
+        return AutoReplyResult(False, "ai-not-configured")
 
     if not _smtp_configured():
         _append_admin_note(enquiry, "AI auto-reply not sent: production SMTP is not configured.")
@@ -355,7 +362,7 @@ def auto_reply_to_enquiry(enquiry: ContactEnquiry) -> AutoReplyResult:
 
     try:
         website_context = build_website_context()
-        reply_text, response_id = _call_openai(enquiry, website_context)
+        reply_text, response_id = _write_reply(enquiry, website_context)
 
         site = SiteSettings.objects.first()
         reply_to = [site.email] if site and site.email else None
@@ -376,7 +383,7 @@ def auto_reply_to_enquiry(enquiry: ContactEnquiry) -> AutoReplyResult:
         audit_reply = reply_text.replace("\x00", "")[:6000]
         _append_admin_note(
             enquiry,
-            f"AI AUTO-REPLY SENT. OpenAI response_id={response_id or 'not-returned'}\n\n{audit_reply}",
+            f"AI AUTO-REPLY SENT. AI response_id={response_id or 'not-returned'}\n\n{audit_reply}",
             mark_in_progress=True,
         )
         logger.info(

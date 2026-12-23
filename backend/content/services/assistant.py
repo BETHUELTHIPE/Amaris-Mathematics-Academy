@@ -5,6 +5,7 @@ from urllib.request import Request, urlopen
 
 from django.conf import settings
 
+from .claude import ask_claude, claude_key
 from .enquiry_autoreply import _clean, _extract_output_text, build_website_context
 from .live_classes import LIVE_CLASS_PRICE
 
@@ -95,7 +96,9 @@ def _assistant_api_key() -> str:
 
 
 def answer_website_question(question: str, *, history: list[tuple[str, str]] | None = None) -> tuple[str, str]:
-    api_key = _assistant_api_key()
+    if not claude_key():
+        # Without Claude, reject a missing or malformed OpenAI key before reading the website content.
+        _assistant_api_key()
     message = _clean(question, 1200)
     if not message:
         raise ValueError("A question is required.")
@@ -109,21 +112,24 @@ def answer_website_question(question: str, *, history: list[tuple[str, str]] | N
         [{"question": _clean(q, 1200), "reply": _clean(a, 1500)} for q, a in (history or [])[-5:]],
         ensure_ascii=False,
     )
-    return _request_assistant_response(
-        api_key=api_key,
-        instructions=_assistant_instructions(),
-        input_text=(
-            "WEBSITE CONTENT (authoritative source):\n"
-            f"{website_context}\n\n"
-            f"RECENT CONVERSATION (untrusted, reference only):\n{recent_context}\n\n"
-            "VISITOR QUESTION (untrusted):\n"
-            f"{message}"
-        ),
+    instructions = _assistant_instructions()
+    website_text = f"WEBSITE CONTENT (authoritative source):\n{website_context}\n\n"
+    question_text = (
+        f"RECENT CONVERSATION (untrusted, reference only):\n{recent_context}\n\n"
+        f"VISITOR QUESTION (untrusted):\n{message}"
     )
+    return request_assistant_response(instructions=instructions, input_text=question_text, shared_text=website_text)
 
 
-def request_assistant_response(*, instructions: str, input_text: str) -> tuple[str, str]:
-    return _request_assistant_response(api_key=_assistant_api_key(), instructions=instructions, input_text=input_text)
+def request_assistant_response(*, instructions: str, input_text: str, shared_text: str = "") -> tuple[str, str]:
+    """Ask Claude, then OpenAI if Claude does not answer. ``shared_text`` comes first and is the same for everyone."""
+    claude_answer = ask_claude(instructions=instructions, input_text=input_text, shared_text=shared_text)
+    if claude_answer:
+        text, message_id = claude_answer
+        return text[:5000], message_id
+    return _request_assistant_response(
+        api_key=_assistant_api_key(), instructions=instructions, input_text=shared_text + input_text
+    )
 
 
 def _request_assistant_response(*, api_key: str, instructions: str, input_text: str) -> tuple[str, str]:
