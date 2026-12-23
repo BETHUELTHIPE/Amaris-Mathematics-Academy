@@ -294,6 +294,23 @@ class PayFastPaymentAuthorityTests(TestCase):
         again = create_checkout(student=self.student, course=self.course, idempotency_key="checkout-payment-001")
         self.assertEqual(again.payment_reference, self.checkout.payment_reference)
 
+    def test_replaced_attempt_that_payfast_is_processing_is_the_only_one_offered(self):
+        self.course.price = Decimal("1100.00")
+        self.course.save(update_fields=["price"])
+        key = "checkout-payment-001"
+        create_checkout(student=self.student, course=self.course, idempotency_key=key)
+        process_payfast_notification(self.callback(payment_status="PENDING"), gateway=MockPayFastGateway(True))
+        again = create_checkout(student=self.student, course=self.course, idempotency_key=key)
+        self.assertEqual(again.payment_reference, self.checkout.payment_reference)
+
+    def test_late_failure_of_an_earlier_transaction_does_not_undo_the_current_one(self):
+        gateway = MockPayFastGateway(True)
+        process_payfast_notification(self.callback(pf_payment_id="PF-NEW", payment_status="PENDING"), gateway=gateway)
+        late = self.callback(pf_payment_id="PF-OLD", payment_status="CANCELLED")
+        self.assertFalse(process_payfast_notification(late, gateway=gateway).accepted)
+        payment = Payment.objects.get(reference=self.checkout.payment_reference)
+        self.assertEqual((payment.status, payment.provider_reference), (Payment.Status.PENDING, "PF-NEW"))
+
     def test_old_unpaid_checkout_is_renewed_before_its_callback_window_closes(self):
         Payment.objects.filter(reference=self.checkout.payment_reference).update(
             created_at=timezone.now() - timedelta(days=8)

@@ -189,15 +189,17 @@ def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: 
                 raise PaymentSecurityError("This course is already paid for.")
             if Payment.Status.REFUNDED in statuses:
                 raise PaymentSecurityError("This purchase was refunded. Contact the academy to buy the course again.")
-            payment = attempts[-1]
             now = timezone.now()
+            # Never offer another reference while PayFast is still processing one of them.
+            processing = [
+                attempt
+                for attempt in attempts
+                if attempt.status == Payment.Status.PENDING
+                and attempt.gateway_verified_at is not None
+                and attempt.created_at >= now - timedelta(hours=PAYMENT_WEBHOOK_MAX_AGE_HOURS)
+            ]
+            payment = processing[-1] if processing else attempts[-1]
             stale = payment.amount != course.price or payment.created_at < now - CHECKOUT_REUSE_WINDOW
-            # Never offer a second reference while PayFast is still processing the first one.
-            processing = (
-                payment.status == Payment.Status.PENDING
-                and payment.gateway_verified_at is not None
-                and payment.created_at >= now - timedelta(hours=PAYMENT_WEBHOOK_MAX_AGE_HOURS)
-            )
             if stale and not processing:
                 # An earlier attempt keeps its own price and remains payable, so a payment
                 # already under way at PayFast is still honoured when it is confirmed.
@@ -485,11 +487,15 @@ def process_payfast_notification(
         if paid_elsewhere and target_status == Payment.Status.PAID:
             # The course is already paid for. Keep the event for a refund, without a second invoice or earning.
             return _reject_event(locked_event, "course_already_paid", verified=True)
-        # A failed, cancelled or pending attempt may be retried under a new PayFast transaction.
-        if (
+        # An unpaid attempt may be retried under a new PayFast transaction, but a late
+        # failure of the earlier transaction must not undo the one now being processed.
+        another_transaction = locked_payment.provider_reference not in ("", provider_reference)
+        if another_transaction and (
             locked_payment.status == Payment.Status.PAID
-            and locked_payment.provider_reference
-            and locked_payment.provider_reference != provider_reference
+            or (
+                locked_payment.status == Payment.Status.PENDING
+                and target_status in {Payment.Status.FAILED, PAYMENT_CANCELLED}
+            )
         ):
             return _reject_event(locked_event, "provider_reference_mismatch", verified=True)
         if locked_payment.status == Payment.Status.REFUNDED:
