@@ -1,4 +1,4 @@
-name: Temporary look at the staging job worker
+name: Temporary second look at the staging job worker
 on:
   push:
     branches: [claude/project-thread-4sqppr]
