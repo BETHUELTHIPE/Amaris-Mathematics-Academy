@@ -26,7 +26,7 @@ class TutorWorkflowsTests(TestCase):
             "workflow-tutor", email="tutor@example.test", first_name="Maya", last_name="Ndlovu"
         )
         cls.idle = users.create_user("idle-tutor", first_name="No Current Session")
-        group = Group.objects.create(name="Tutors")
+        group = Group.objects.get_or_create(name="Tutors")[0]
         group.user_set.add(cls.tutor, cls.idle)
         now = timezone.now()
         cls.slot = TutorAvailabilitySlot.objects.create(

@@ -20,7 +20,7 @@ class TutorTextbookArchiveTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         tutor = get_user_model().objects.create_user(username="fixture-tutor", email="tutor@example.test")
-        tutor.groups.add(Group.objects.create(name="Tutors"))
+        tutor.groups.add(Group.objects.get_or_create(name="Tutors")[0])
         for grade in range(7, 13):
             TutorTeachingScope.objects.create(tutor=tutor, curriculum="caps", level=f"Grade {grade}")
 

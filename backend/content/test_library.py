@@ -43,7 +43,7 @@ class LibraryTests(TestCase):
         self.addCleanup(self.storage_override.disable)
         self.client = APIClient()
         self.tutor = get_user_model().objects.create_user("tutor", email="tutor@example.test")
-        self.tutor.groups.add(Group.objects.create(name="Tutors"))
+        self.tutor.groups.add(Group.objects.get_or_create(name="Tutors")[0])
         self.other = get_user_model().objects.create_user("other", email="other@example.test")
         self.other.groups.add(Group.objects.get(name="Tutors"))
         self.root = get_user_model().objects.create_superuser("root", "root@example.test", "unit-test-password")

@@ -5,12 +5,11 @@ It uses the existing Supabase login and the Django PostgreSQL `auth_user` / `aut
 
 ## Approving a tutor (Super Admin only)
 
-1. In Django Admin open **Authentication and Authorization → Groups**.
-2. Create a group with the exact name **Tutors**, if it does not yet exist.
-3. Open **Users** and create or locate the tutor's Django user. The email must match their **verified Supabase Auth account email** exactly (case-insensitive).
-4. Do **not** mark the user as a Django superuser. Normal tutors need neither `is_staff` nor `is_superuser`. Do not reuse the academy's superadmin account.
-5. Add the user to the **Tutors** group, ensure `is_active=True`, save. Avoid duplicate Tutor group members with the same email.
-6. Have the tutor sign in to the student site at `/tutor/login` with their existing verified Supabase account (email/password or Google). They will reach `/tutor/dashboard`.
+1. The **Tutors** group is created with the database. It holds no admin permissions.
+2. In Django Admin open **Authentication and Authorization → Users** and create or locate the tutor's Django user. The email must match their **verified Supabase Auth account email** exactly (case-insensitive).
+3. Do **not** mark the user as a Django superuser. Normal tutors need neither `is_staff` nor `is_superuser`. Do not reuse the academy's superadmin account.
+4. Add the user to the **Tutors** group, ensure `is_active=True`, save. Avoid duplicate Tutor group members with the same email.
+5. Have the tutor sign in to the student site at `/tutor/login` with their existing verified Supabase account (email/password or Google). They will reach `/tutor/dashboard`.
 
 For new tutor-only Django records, set an unusable Django password with `set_unusable_password()` when provisioning through approved admin tooling; tutor authentication is via Supabase only.
 
