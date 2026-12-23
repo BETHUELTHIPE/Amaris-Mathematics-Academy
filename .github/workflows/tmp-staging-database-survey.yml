@@ -42,7 +42,7 @@ jobs:
 
           FLAGS = {"DJANGO_DEBUG", "DATABASE_SCHEMA", "DATABASE_SSL_REQUIRED", "SUPABASE_DATABASE_REQUIRED"}
 
-          def show(kind, **fields):
+          def show(kind, /, **fields):
               print(kind, json.dumps(fields, default=str, sort_keys=True), flush=True)
 
           def attempt(label, region, call):
@@ -60,7 +60,8 @@ jobs:
                   for db in page["DBInstances"]:
                       show("DATABASE", region=region, name=db["DBInstanceIdentifier"], engine=db["Engine"],
                            version=db["EngineVersion"], size=db["DBInstanceClass"], status=db["DBInstanceStatus"],
-                           storage_gb=db["AllocatedStorage"], storage=db.get("StorageType"),
+                           replica=bool(db.get("ReadReplicaSourceDBInstanceIdentifier")), has_replicas=len(db.get("ReadReplicaDBInstanceIdentifiers", [])),
+                           encrypted=db["StorageEncrypted"], storage_gb=db["AllocatedStorage"], storage=db.get("StorageType"),
                            backup_days=db["BackupRetentionPeriod"], created=db.get("InstanceCreateTime"),
                            environment=[t["Value"] for t in db.get("TagList", []) if t["Key"].lower() in {"environment", "env", "stage"}])
               for page in rds.get_paginator("describe_db_clusters").paginate():
