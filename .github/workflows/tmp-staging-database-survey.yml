@@ -1,0 +1,99 @@
+# Temporary, read-only. Finds the staging database before the upgrade rehearsal; remove afterwards.
+# The repository is public: never print hosts, account ids, ARNs, settings values or credentials.
+name: Find the staging database (read-only)
+on:
+  push:
+    branches: [claude/project-thread-b4tszq]
+    paths: [.github/workflows/tmp-staging-database-survey.yml]
+permissions: {}
+concurrency:
+  group: amaris-staging-database-survey
+jobs:
+  survey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: staging
+      deployment: false
+    env:
+      AWS_DEFAULT_REGION: eu-north-1
+      HAS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+      HAS_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY != '' }}
+      HAS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN != '' }}
+      TEMPORARY_KEY: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') }}
+    steps:
+      - name: Report which credentials are saved
+        run: echo "key_id=$HAS_KEY_ID secret=$HAS_SECRET session_token=$HAS_SESSION_TOKEN temporary_key=$TEMPORARY_KEY"
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # A leftover session token breaks permanent keys, so send it only with temporary ones.
+          aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - name: List databases and services
+        run: |
+          python -m pip install -q boto3==1.44.22
+          python -u - <<'PY'
+          import json
+          import boto3
+          from botocore.exceptions import BotoCoreError, ClientError
+
+          FLAGS = {"DJANGO_DEBUG", "DATABASE_SCHEMA", "DATABASE_SSL_REQUIRED", "SUPABASE_DATABASE_REQUIRED"}
+
+          def show(kind, **fields):
+              print(kind, json.dumps(fields, default=str, sort_keys=True), flush=True)
+
+          def attempt(label, region, call):
+              try:
+                  return call()
+              except ClientError as error:
+                  show("REFUSED", what=label, region=region, code=error.response["Error"]["Code"])
+              except BotoCoreError as error:
+                  show("UNREACHABLE", what=label, region=region, error=type(error).__name__)
+              return None
+
+          def databases(region):
+              rds = boto3.client("rds", region_name=region)
+              for page in rds.get_paginator("describe_db_instances").paginate():
+                  for db in page["DBInstances"]:
+                      show("DATABASE", region=region, name=db["DBInstanceIdentifier"], engine=db["Engine"],
+                           version=db["EngineVersion"], size=db["DBInstanceClass"], status=db["DBInstanceStatus"],
+                           storage_gb=db["AllocatedStorage"], storage=db.get("StorageType"),
+                           backup_days=db["BackupRetentionPeriod"], created=db.get("InstanceCreateTime"),
+                           environment=[t["Value"] for t in db.get("TagList", []) if t["Key"].lower() in {"environment", "env", "stage"}])
+              for page in rds.get_paginator("describe_db_clusters").paginate():
+                  for db in page["DBClusters"]:
+                      show("CLUSTER", region=region, name=db["DBClusterIdentifier"], engine=db["Engine"], status=db["Status"])
+              for page in rds.get_paginator("describe_db_snapshots").paginate():
+                  for snap in page["DBSnapshots"]:
+                      show("SNAPSHOT", region=region, database=snap["DBInstanceIdentifier"], kind=snap["SnapshotType"],
+                           created=snap.get("SnapshotCreateTime"), storage_gb=snap["AllocatedStorage"])
+
+          def services(region):
+              ecs = boto3.client("ecs", region_name=region)
+              for page in ecs.get_paginator("list_clusters").paginate():
+                  for cluster in page["clusterArns"]:
+                      for names in ecs.get_paginator("list_services").paginate(cluster=cluster):
+                          for arn in names["serviceArns"]:
+                              service = ecs.describe_services(cluster=cluster, services=[arn])["services"][0]
+                              task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])["taskDefinition"]
+                              for item in task["containerDefinitions"]:
+                                  plain = {v["name"]: v["value"] for v in item.get("environment", [])}
+                                  private = {v["name"] for v in item.get("secrets", [])}
+                                  show("SERVICE", region=region, cluster=cluster.split("/")[-1], service=service["serviceName"],
+                                       running=service["runningCount"], container=item["name"],
+                                       flags={k: v for k, v in plain.items() if k in FLAGS},
+                                       database_url="secret" if "DATABASE_URL" in private else "setting" if "DATABASE_URL" in plain else "absent",
+                                       names_rds=any(".rds.amazonaws.com" in v for v in plain.values()),
+                                       names_supabase_database=any(".pooler.supabase.com" in v or "@db." in v for v in plain.values()))
+
+          found = attempt("list regions", "eu-north-1", lambda: boto3.client("ec2").describe_regions()["Regions"])
+          regions = [r["RegionName"] for r in found] if found else ["eu-north-1", "af-south-1", "eu-west-1", "eu-central-1", "us-east-1"]
+          for region in regions:
+              attempt("databases", region, lambda: databases(region))
+          for region in regions:
+              attempt("services", region, lambda: services(region))
+          print("Finished. Nothing was changed.")
+          PY
