@@ -110,6 +110,7 @@ export type LiveClassBookingStatus = {
   invoice_number: string | null;
   invoice_ready: boolean;
   zoom_join_url: string;
+  payment_resumable_until?: string | null;
 };
 
 export type VideoRequestCheckoutSession = {
@@ -292,6 +293,14 @@ export async function createStudentLiveClassCheckout(
   });
 }
 
+/** Reopen the student's own unpaid booking while its tutor slot is still held. */
+export async function resumeStudentLiveClassCheckout(reference: string): Promise<LiveClassCheckoutSession> {
+  return studentFetch<LiveClassCheckoutSession>(
+    `/student/live-classes/bookings/${encodeURIComponent(reference)}/checkout/`,
+    { method: "POST" },
+  );
+}
+
 export async function getStudentLiveClassBooking(
   reference: string,
 ): Promise<LiveClassBookingStatus> {
@@ -422,7 +431,14 @@ export async function saveStudentProgress(input: {
   });
 }
 
-export function getStudentHomework(reference: string): Promise<{assigned: boolean; submitted: boolean; filename: string}> {
+export function getStudentHomework(reference: string): Promise<{
+  assigned: boolean;
+  submitted: boolean;
+  filename: string;
+  attendance?: string;
+  score?: number | null;
+  homework?: string;
+}> {
   return studentFetch(`/student/live-classes/bookings/${encodeURIComponent(reference)}/homework/`);
 }
 

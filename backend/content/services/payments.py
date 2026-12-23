@@ -8,6 +8,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import partial
 from typing import Protocol
@@ -32,6 +33,8 @@ PAYFAST_SANDBOX_PASSPHRASE = "jt7NOE43FZPn"
 DEFAULT_PUBLIC_SITE_URL = "http://localhost:3000"
 PAYMENT_CANCELLED = "cancelled"
 PAYMENT_WEBHOOK_MAX_AGE_HOURS = int(os.getenv("PAYMENT_WEBHOOK_MAX_AGE_HOURS", "168"))
+# Restart an unpaid checkout well before its callback window closes.
+CHECKOUT_REUSE_WINDOW = timedelta(hours=PAYMENT_WEBHOOK_MAX_AGE_HOURS / 2)
 
 
 logger = logging.getLogger(__name__)
@@ -156,20 +159,41 @@ def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: 
             },
         )
         if not created:
+            # Lock the first attempt so parallel requests cannot both start a new one.
+            payment = Payment.objects.select_for_update().get(pk=payment.pk)
             expected = (
                 payment.student_id == student.pk
                 and payment.course_id == course.pk
                 and payment.provider == Payment.Provider.PAYFAST
-                and payment.amount == course.price
                 and payment.currency == "ZAR"
             )
             if not expected:
                 raise PaymentSecurityError("Checkout idempotency key is already bound to a different purchase.")
             # The key is stable per student and course, so never send a settled purchase back to PayFast.
-            if payment.status == Payment.Status.PAID:
+            # "." cannot occur in a key, so a later attempt never collides with another purchase.
+            later_attempts = Payment.objects.filter(reference__startswith=f"{reference}.").order_by("created_at", "pk")
+            attempts = [payment, *later_attempts]
+            statuses = {attempt.status for attempt in attempts}
+            if Payment.Status.PAID in statuses:
                 raise PaymentSecurityError("This course is already paid for.")
-            if payment.status == Payment.Status.REFUNDED:
+            if Payment.Status.REFUNDED in statuses:
                 raise PaymentSecurityError("This purchase was refunded. Contact the academy to buy the course again.")
+            payment = attempts[-1]
+            if payment.amount != course.price or payment.created_at < timezone.now() - CHECKOUT_REUSE_WINDOW:
+                # An earlier attempt keeps its own price and remains payable, so a payment
+                # already under way at PayFast is still honoured when it is confirmed.
+                if payment.status == Payment.Status.PENDING:
+                    payment.status = Payment.Status.CANCELLED
+                    payment.save(update_fields=["status", "updated_at"])
+                payment = Payment.objects.create(
+                    reference=f"{reference}.{len(attempts) + 1}",
+                    student=student,
+                    course=course,
+                    provider=Payment.Provider.PAYFAST,
+                    amount=course.price,
+                    currency="ZAR",
+                    status=Payment.Status.PENDING,
+                )
 
     merchant_id, merchant_key, passphrase = _payfast_credentials()
     mode = _payfast_mode()

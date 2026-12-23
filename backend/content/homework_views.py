@@ -40,6 +40,9 @@ class HomeworkStateSerializer(serializers.Serializer):
     assigned = serializers.BooleanField()
     submitted = serializers.BooleanField()
     filename = serializers.CharField(allow_blank=True)
+    attendance = serializers.CharField(allow_blank=True)
+    score = serializers.IntegerField(allow_null=True)
+    homework = serializers.CharField(allow_blank=True)
 
 
 class HomeworkUnavailable(APIException):
@@ -77,6 +80,9 @@ class PrivateHomeworkView(APIView):
             "assigned": bool(record and record.homework in ("assigned", "submitted")),
             "submitted": bool(record and record.homework_file),
             "filename": record.homework_original_name if record and record.homework_file else "",
+            "attendance": record.get_attendance_display() if record else "",
+            "score": record.score if record else None,
+            "homework": record.get_homework_display() if record else "",
         }
 
 

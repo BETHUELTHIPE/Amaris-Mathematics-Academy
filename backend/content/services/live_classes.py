@@ -31,6 +31,14 @@ from .payments import (
 
 LIVE_CLASS_PRICE = Decimal("250.00")  # Per booked hour, not per session.
 
+# An unpaid booking may be paid under a new PayFast transaction. A charge that arrives
+# after the booking has ended goes to payment review and never claims the slot.
+RETRYABLE_BOOKING_STATUSES = (
+    LiveClassBooking.Status.PENDING_PAYMENT,
+    LiveClassBooking.Status.CANCELLED,
+    LiveClassBooking.Status.EXPIRED,
+)
+
 
 def price_for_live_class_slot(slot: TutorAvailabilitySlot) -> Decimal:
     hours = slot.duration_hours
@@ -361,7 +369,11 @@ def process_live_class_notification(
     if not verified:
         return NotificationResult(False, booking.status, reason="invalid_callback")
 
-    if booking.provider_reference and booking.provider_reference != provider_reference:
+    if (
+        booking.provider_reference
+        and booking.provider_reference != provider_reference
+        and booking.status not in RETRYABLE_BOOKING_STATUSES
+    ):
         return NotificationResult(
             False,
             booking.status,
@@ -394,7 +406,11 @@ def process_live_class_notification(
             if booking.provider_reference == provider_reference:
                 return NotificationResult(True, booking.status, reason="duplicate_callback", duplicate=True)
             return NotificationResult(False, booking.status, reason="provider_reference_replay")
-        if booking.provider_reference and booking.provider_reference != provider_reference:
+        if (
+            booking.provider_reference
+            and booking.provider_reference != provider_reference
+            and booking.status not in RETRYABLE_BOOKING_STATUSES
+        ):
             return NotificationResult(False, booking.status, reason="provider_reference_replay")
         if booking.status == LiveClassBooking.Status.PAYMENT_REVIEW:
             return NotificationResult(True, booking.status, reason="payment_requires_manual_resolution", duplicate=True)

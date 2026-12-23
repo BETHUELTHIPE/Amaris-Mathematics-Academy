@@ -34,3 +34,17 @@ test("a checkout that never started is not reported as a failed PayFast payment"
   assert.match(await read("../app/payments/failed/page.tsx"), /reason === "checkout-unavailable"/);
   assert.match(await read("../lib/recovery.ts"), /No payment was started and nothing was charged/);
 });
+
+test("an unpaid live class can be paid while its slot is held", async () => {
+  const confirmation = await read("../app/book-online-live-class/confirmation/page.tsx");
+  assert.match(confirmation, /payment_resumable_until/);
+  assert.match(confirmation, /checkout\?resume=/);
+  assert.match(await read("../app/book-online-live-class/checkout/page.tsx"), /await resumeStudentLiveClassCheckout\(resume\)/);
+  assert.match(await read("../app/payments/cancelled/page.tsx"), /Return to my booking/);
+});
+
+test("students see the attendance, score and homework status their tutor recorded", async () => {
+  const confirmation = await read("../app/book-online-live-class/confirmation/page.tsx");
+  assert.match(confirmation, /Your class record/);
+  for (const field of ["attendance", "score", "homework"]) assert.match(confirmation, new RegExp(`homework\\?*\\.${field}`));
+});

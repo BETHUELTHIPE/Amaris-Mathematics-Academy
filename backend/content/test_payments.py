@@ -256,6 +256,32 @@ class PayFastPaymentAuthorityTests(TestCase):
                 with self.assertRaises(PaymentSecurityError):
                     create_checkout(student=self.student, course=self.course, idempotency_key="checkout-payment-001")
 
+    def test_changed_price_starts_a_new_attempt_and_keeps_the_old_one_payable(self):
+        key = "checkout-payment-001"
+        old_price = self.course.price
+        self.course.price = Decimal("1100.00")
+        self.course.save(update_fields=["price"])
+        renewed = create_checkout(student=self.student, course=self.course, idempotency_key=key)
+        self.assertNotEqual(renewed.payment_reference, self.checkout.payment_reference)
+        self.assertEqual(renewed.fields["amount"], "1100.00")
+        again = create_checkout(student=self.student, course=self.course, idempotency_key=key)
+        self.assertEqual(again.payment_reference, renewed.payment_reference)
+        original = Payment.objects.get(reference=self.checkout.payment_reference)
+        self.assertEqual((original.status, original.amount), (Payment.Status.CANCELLED, old_price))
+        # A payment already under way at the old price still opens the course.
+        self.assertTrue(process_payfast_notification(self.callback(), gateway=MockPayFastGateway(True)).accepted)
+        self.assertTrue(Enrollment.objects.filter(student=self.student, course=self.course).exists())
+        with self.assertRaisesMessage(PaymentSecurityError, "already paid"):
+            create_checkout(student=self.student, course=self.course, idempotency_key=key)
+
+    def test_old_unpaid_checkout_is_renewed_before_its_callback_window_closes(self):
+        Payment.objects.filter(reference=self.checkout.payment_reference).update(
+            created_at=timezone.now() - timedelta(days=8)
+        )
+        renewed = create_checkout(student=self.student, course=self.course, idempotency_key="checkout-payment-001")
+        callback = self.callback(m_payment_id=renewed.payment_reference)
+        self.assertTrue(process_payfast_notification(callback, gateway=MockPayFastGateway(True)).accepted)
+
     def test_second_transaction_for_a_paid_purchase_is_rejected(self):
         process_payfast_notification(self.callback(), gateway=MockPayFastGateway(True))
         result = process_payfast_notification(

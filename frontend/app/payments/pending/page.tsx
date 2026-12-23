@@ -14,7 +14,7 @@ export const metadata: Metadata = { title: "Payment Status", robots: { index: fa
 // PayFast returns every student here, often after its verified notification has
 // already arrived. Only the server's own payment record decides what is shown.
 async function isPaid(reference: string | string[] | undefined): Promise<boolean> {
-  if (typeof reference !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(reference)) return false;
+  if (typeof reference !== "string" || !/^[A-Za-z0-9_-]{1,90}(?:\.\d{1,5})?$/.test(reference)) return false;
   const student = await getStudentIdentity();
   if (!student?.emailVerified) return false;
   try {

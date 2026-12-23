@@ -24,6 +24,10 @@ function formatClassTime(input: string): string {
   }).format(new Date(input));
 }
 
+function formatTime(input: string): string {
+  return new Intl.DateTimeFormat("en-ZA", { timeStyle: "short", timeZone: "Africa/Johannesburg" }).format(new Date(input));
+}
+
 export default async function LiveClassConfirmationPage({
   searchParams,
 }: {
@@ -63,6 +67,13 @@ export default async function LiveClassConfirmationPage({
   const homework = confirmed ? await getStudentHomework(reference).catch(() => null) : null;
   const homeworkNotice = value(params.homework);
   const needsReview = booking?.status === "payment_review";
+  const ended = booking?.status === "cancelled" || booking?.status === "expired";
+  const resumableUntil = booking?.payment_resumable_until;
+  const classRecord = [
+    ["Attendance", homework?.attendance],
+    ["Score", typeof homework?.score === "number" ? `${homework.score}%` : ""],
+    ["Homework", homework?.homework],
+  ].filter(([, detail]) => detail);
 
   return (
     <main className="min-h-screen bg-[#f5f7fb]">
@@ -76,7 +87,7 @@ export default async function LiveClassConfirmationPage({
           )}
           <p className="eyebrow mt-7">Live class booking</p>
           <h1 className="mt-3 text-4xl font-semibold tracking-[-.045em]">
-            {confirmed ? "Your Zoom class is confirmed." : needsReview ? "Your payment needs booking support." : "Payment confirmation is being verified."}
+            {confirmed ? "Your Zoom class is confirmed." : needsReview ? "Your payment needs booking support." : ended ? "This booking is no longer held." : "Payment confirmation is being verified."}
           </h1>
 
           {!booking ? (
@@ -90,6 +101,26 @@ export default async function LiveClassConfirmationPage({
                 <p className="mt-5 text-sm leading-7 text-[#60708a]">
                   Your payment was verified after the tutor slot could no longer be reserved. Keep your booking reference and contact us to arrange a new class or a refund. We have not issued a Zoom link for this slot.
                 </p>
+              )}
+              {ended && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  No payment was confirmed in time, so this tutor slot was released. If money left your account, contact us with your booking reference.
+                </p>
+              )}
+              {resumableUntil && (
+                <div className="mt-6 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-5 text-sm leading-7 text-[#765314]">
+                  <p>
+                    <strong>Left before paying?</strong> Your tutor slot is held until {formatTime(resumableUntil)}.
+                    If you have already paid, do not pay again. Wait a moment and refresh this page.
+                  </p>
+                  <Link
+                    href={`/book-online-live-class/checkout?resume=${encodeURIComponent(reference)}`}
+                    prefetch={false}
+                    className="mt-4 flex min-h-12 w-full items-center justify-center rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white"
+                  >
+                    Continue to payment
+                  </Link>
+                </div>
               )}
               <dl className="mt-7 grid gap-4 rounded-2xl bg-[#f7f9fc] p-5 text-sm [overflow-wrap:anywhere]">
                 <div><dt className="font-semibold">Booking reference</dt><dd className="mt-1 font-mono text-[#60708a]">{booking.booking_reference}</dd></div>
@@ -112,6 +143,17 @@ export default async function LiveClassConfirmationPage({
                 >
                   <Video className="size-4" /> Open Zoom class
                 </a>
+              )}
+
+              {classRecord.length > 0 && (
+                <section className="mt-6 rounded-2xl border border-[#dce4ef] p-5" aria-labelledby="class-record-title">
+                  <h2 id="class-record-title" className="text-xl font-semibold">Your class record</h2>
+                  <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
+                    {classRecord.map(([label, detail]) => (
+                      <div key={label}><dt className="font-semibold">{label}</dt><dd className="mt-1 text-[#60708a]">{detail}</dd></div>
+                    ))}
+                  </dl>
+                </section>
               )}
 
               {homework?.assigned && <section className="mt-6 rounded-2xl border border-[#dce4ef] p-5" aria-labelledby="homework-title">
@@ -144,7 +186,15 @@ export default async function LiveClassConfirmationPage({
             </>
           )}
 
-          {!confirmed && (
+          {ended && (
+            <Link
+              href="/book-online-live-class"
+              className="mt-6 flex min-h-12 w-full items-center justify-center rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white"
+            >
+              Choose another time
+            </Link>
+          )}
+          {!confirmed && !ended && (
             <Link
               href={`/book-online-live-class/confirmation?reference=${encodeURIComponent(reference)}`}
               className="mt-6 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-[#b7c5d8] px-6 py-3 font-bold text-[#0b2a5b]"

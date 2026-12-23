@@ -6,7 +6,7 @@ import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { getVerifiedStudentBookingName } from "@/lib/registered-booking-name";
-import { createStudentLiveClassCheckout, supportsPaystackLiveClassCheckout } from "@/lib/student-api";
+import { createStudentLiveClassCheckout, resumeStudentLiveClassCheckout, supportsPaystackLiveClassCheckout } from "@/lib/student-api";
 import { PayFastHostedCheckout } from "@/components/site/payfast-hosted-checkout";
 
 export const dynamic = "force-dynamic";
@@ -49,16 +49,19 @@ export default async function LiveClassCheckoutPage({
   const topic = value(params.topic).trim().slice(0, 180);
   const attempt = value(params.attempt).trim();
   const provider = value(params.provider);
-  if (!slotId || topic.length < 2 || !/^[0-9a-f-]{36}$/i.test(attempt)) redirect("/book-online-live-class");
+  const resume = value(params.resume).trim();
+  if (resume && !/^[A-Za-z0-9_-]{1,100}$/.test(resume)) redirect("/book-online-live-class");
+  if (!resume && (!slotId || topic.length < 2 || !/^[0-9a-f-]{36}$/i.test(attempt))) redirect("/book-online-live-class");
 
-  const returnTo =
-    `/book-online-live-class/checkout?slot=${encodeURIComponent(slotId)}&topic=${encodeURIComponent(topic)}&attempt=${encodeURIComponent(attempt)}`;
+  const returnTo = resume
+    ? `/book-online-live-class/checkout?resume=${encodeURIComponent(resume)}`
+    : `/book-online-live-class/checkout?slot=${encodeURIComponent(slotId)}&topic=${encodeURIComponent(topic)}&attempt=${encodeURIComponent(attempt)}`;
   if (provider && provider !== "payfast" && provider !== "paystack") redirect("/book-online-live-class");
   const student = await requireVerifiedStudent(provider ? `${returnTo}&provider=${provider}` : returnTo);
   const registeredName = await getVerifiedStudentBookingName(student.id);
   if (!registeredName) redirect("/account/complete-profile");
 
-  if (!provider && await supportsPaystackLiveClassCheckout()) {
+  if (!resume && !provider && await supportsPaystackLiveClassCheckout()) {
     return (
       <main className="min-h-screen bg-[#f5f7fb]">
         <Header />
@@ -81,15 +84,20 @@ export default async function LiveClassCheckoutPage({
     );
   }
 
-  const paymentProvider = provider === "paystack" ? "paystack" : "payfast";
   let checkout: Awaited<ReturnType<typeof createStudentLiveClassCheckout>>;
   try {
-    checkout = await createStudentLiveClassCheckout(slotId, topic, attempt, paymentProvider);
+    checkout = resume
+      ? await resumeStudentLiveClassCheckout(resume)
+      : await createStudentLiveClassCheckout(slotId, topic, attempt, provider === "paystack" ? "paystack" : "payfast");
   } catch {
-    redirect("/book-online-live-class?booking=unavailable");
+    // The booking page explains whether the hold ended or the payment is already in.
+    redirect(resume
+      ? `/book-online-live-class/confirmation?reference=${encodeURIComponent(resume)}`
+      : "/book-online-live-class?booking=unavailable");
   }
 
-  if ((checkout.payment_provider ?? "payfast") !== paymentProvider) {
+  const paymentProvider = checkout.payment_provider ?? "payfast";
+  if (!resume && paymentProvider !== (provider === "paystack" ? "paystack" : "payfast")) {
     redirect("/book-online-live-class?booking=unavailable");
   }
   const paystackUrl = paymentProvider === "paystack" ? safePaystackCheckoutUrl(checkout.gateway_url) : null;
