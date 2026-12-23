@@ -7,7 +7,7 @@ const privateHeaders = { "Cache-Control": "private, no-store" };
 
 export async function GET(request: NextRequest) {
   const reference = request.nextUrl.searchParams.get("reference")?.trim();
-  if (!reference || !/^[A-Za-z0-9_-]{1,100}$/.test(reference)) {
+  if (!reference || !/^[A-Za-z0-9_-]{1,90}(?:\.\d{1,5})?$/.test(reference)) {
     return NextResponse.json({ detail: "A valid payment reference is required." }, { status: 400, headers: privateHeaders });
   }
   const student = await getStudentIdentity();
