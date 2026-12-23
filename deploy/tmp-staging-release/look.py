@@ -66,7 +66,7 @@ names = {i["InstanceId"]: (next((t["Value"] for t in i.get("Tags", []) if t["Key
 for i, (n, st, ip, up) in names.items(): say("EC2", n, st, "since", up)
 sh = """docker ps -a --format '{{.Names}} | {{.Image}} | {{.Status}}' | sed -E 's/[0-9]{12}\\.dkr[^/]*\\///' | grep -iE 'valkey|redis|broker' ; for c in $(docker ps -a --format '{{.Names}}' | grep -iE 'valkey|redis'); do docker inspect -f 'restart={{.HostConfig.RestartPolicy.Name}} exit={{.State.ExitCode}} finished={{.State.FinishedAt}} oom={{.State.OOMKilled}}' $c; docker logs --tail 6 $c 2>&1 | cut -c1-200; done; systemctl list-units --all --no-legend | grep -iE 'valkey|redis' ; ss -ltn | grep -E ':63[0-9]+' | wc -l; uptime"""
 for i, (n, st, ip, up) in names.items():
-    if st == "running" and n.startswith("amaris-ecs-staging-second"):
+    if st == "running" and n.startswith("amaris-ecs-staging-private-16"):
         try:
             cid = ssm.send_command(InstanceIds=[i], DocumentName="AWS-RunShellScript", Parameters={"commands": [sh], "executionTimeout": ["40"]})["Command"]["CommandId"]
         except Exception as x:
