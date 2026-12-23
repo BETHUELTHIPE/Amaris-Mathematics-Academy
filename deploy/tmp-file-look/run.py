@@ -19,6 +19,7 @@ for p in Path("/proc").iterdir():
     except OSError: continue
 _, proc, env = min(rows, key=lambda r: r[0])
 os.environb.clear(); os.environb.update(env); os.chdir(os.readlink(proc / "cwd")); sys.path.insert(0, os.getcwd())
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
 import django; django.setup()
 from django.conf import settings
 from content.library_models import LibraryResource
@@ -28,7 +29,7 @@ opt = settings.STORAGES.get("tutor_library_aws", {}).get("OPTIONS", {})
 print("LOOK " + json.dumps({"key": r.file.name, "aws_writes": settings.AMARIS_TUTOR_LIBRARY_AWS_WRITES, "bucket": opt.get("bucket_name"), "size": len(data), "sha": hashlib.sha256(data).hexdigest()}))
 ''' % PK
 code = base64.b64encode(inside.encode()).decode()
-cmd = f"printf '%s' {code} | base64 -d | timeout 60 docker exec -i {box['runtimeId']} python - 2>&1 | grep -E '^(LOOK|[A-Za-z.]*Error)'"
+cmd = f"printf '%s' {code} | base64 -d | timeout 60 docker exec -i {box['runtimeId']} python - 2>&1 | grep -E '^(LOOK|[A-Za-z_.]*(Error|Exception|NotFound|DoesNotExist|Configured))' | tail -1"
 cid = ssm.send_command(InstanceIds=[host], DocumentName="AWS-RunShellScript", Parameters={"commands": [cmd], "executionTimeout": ["80"]})["Command"]["CommandId"]
 r = {}
 for _ in range(25):
