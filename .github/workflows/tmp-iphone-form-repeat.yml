@@ -1,0 +1,72 @@
+# Temporary: repeats one intermittent WebKit check to find its cause. Remove afterwards.
+name: Repeat the iPhone enquiry check
+on:
+  push:
+    branches: [claude/project-thread-b4tszq]
+    paths: [.github/workflows/tmp-iphone-form-repeat.yml]
+permissions: {contents: read}
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: {shard: [1, 2, 3]}
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.62.0-noble
+      options: --init --ipc=host --user 1001
+    defaults: {run: {working-directory: frontend, shell: bash}}
+    env:
+      NODE_ENV: development
+      E2E_SYNTHETIC_STUDENT: "true"
+      E2E_BASE_URL: http://127.0.0.1:3000
+      E2E_ARTIFACT_DIR: artifacts/e2e
+      CMS_API_URL: http://127.0.0.1:3001/api/v1
+      CSP_REPORT_ONLY: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: NODE_ENV= npm ci && pip install -q -r e2e/requirements.txt
+      - run: |
+          python - <<'PY' &
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          class H(BaseHTTPRequestHandler):
+              def log_message(self, *a): pass
+              def do_GET(self): self.send_response(404); self.end_headers()
+              def do_POST(self):
+                  self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                  self.send_response(201); self.send_header("Content-Type", "application/json"); self.end_headers()
+                  self.wfile.write(b'{"status":"accepted"}')
+          ThreadingHTTPServer(("127.0.0.1", 3001), H).serve_forever()
+          PY
+          npm run dev:ci > /tmp/server.log 2>&1 &
+          for i in {1..45}; do curl -sf http://127.0.0.1:3000/ >/dev/null && break; sleep 2; done
+          cat > /tmp/repeat.py <<'PY'
+          import sys, time
+          sys.path.insert(0, "e2e")
+          import responsive_browser as r
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              d = dict(p.devices["iPhone 13"]); d.pop("default_browser_type")
+              b = p.webkit.launch(); end = time.time() + 480; n = bad = 0
+              while time.time() < end:
+                  c = b.new_context(**d, locale="en-ZA", timezone_id="Africa/Johannesburg", reduced_motion="reduce")
+                  page = c.new_page(); page.set_default_timeout(15000); events = []
+                  page.on("console", lambda m: events.append(f"{m.type}: {m.text[:200]}") if m.type in ("error", "warning") else None)
+                  page.on("pageerror", lambda e: events.append(f"pageerror: {str(e)[:200]}"))
+                  page.on("requestfailed", lambda q: events.append(f"failed: {q.method} {q.url[-60:]} {q.failure}"))
+                  page.on("response", lambda s: events.append(f"POST {s.status}") if s.request.method == "POST" and "/contact" in s.url else None)
+                  page.on("framenavigated", lambda f: events.append(f"nav {f.url[-50:]}"))
+                  n += 1
+                  try:
+                      r.check_contact_required_fields(page); r.check_offline_recovery(page); events.append("--slow"); r.check_slow_submission(page)
+                  except Exception as e:
+                      bad += 1; print("BAD", n, str(e)[:1500], "EVENTS", events[-14:], flush=True)
+                  c.close()
+              print("TOTAL", n, "BAD", bad, flush=True)
+          PY
+          python /tmp/repeat.py
+          tail -20 /tmp/server.log | cut -c1-300
