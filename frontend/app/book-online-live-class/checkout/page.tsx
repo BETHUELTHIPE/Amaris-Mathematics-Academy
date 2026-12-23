@@ -92,7 +92,7 @@ export default async function LiveClassCheckoutPage({
   } catch {
     // The booking page explains whether the hold ended or the payment is already in.
     redirect(resume
-      ? `/book-online-live-class/confirmation?reference=${encodeURIComponent(resume)}`
+      ? `/book-online-live-class/confirmation?reference=${encodeURIComponent(resume)}&checkout=unavailable`
       : "/book-online-live-class?booking=unavailable");
   }
 

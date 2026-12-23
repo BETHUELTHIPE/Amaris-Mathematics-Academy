@@ -16,6 +16,7 @@ from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from content.metrics import observe_payment_webhook
@@ -134,6 +135,20 @@ def _notification_parameter_string(payload: Mapping[str, str]) -> str:
     )
 
 
+def _lock_checkout_attempts(reference: str) -> list[Payment]:
+    """Lock every attempt at one purchase, first attempt first.
+
+    Later attempts are "<reference>.2" and so on. "." cannot occur in a checkout
+    key, so an attempt never belongs to another purchase.
+    """
+    root = reference.split(".", 1)[0]
+    return list(
+        Payment.objects.select_for_update()
+        .filter(Q(reference=root) | Q(reference__startswith=f"{root}."))
+        .order_by("created_at", "pk")
+    )
+
+
 def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: str) -> CheckoutSession:
     """Create a server-priced, signed PayFast checkout without granting access."""
 
@@ -159,8 +174,6 @@ def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: 
             },
         )
         if not created:
-            # Lock the first attempt so parallel requests cannot both start a new one.
-            payment = Payment.objects.select_for_update().get(pk=payment.pk)
             expected = (
                 payment.student_id == student.pk
                 and payment.course_id == course.pk
@@ -170,16 +183,22 @@ def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: 
             if not expected:
                 raise PaymentSecurityError("Checkout idempotency key is already bound to a different purchase.")
             # The key is stable per student and course, so never send a settled purchase back to PayFast.
-            # "." cannot occur in a key, so a later attempt never collides with another purchase.
-            later_attempts = Payment.objects.filter(reference__startswith=f"{reference}.").order_by("created_at", "pk")
-            attempts = [payment, *later_attempts]
+            attempts = _lock_checkout_attempts(reference)
             statuses = {attempt.status for attempt in attempts}
             if Payment.Status.PAID in statuses:
                 raise PaymentSecurityError("This course is already paid for.")
             if Payment.Status.REFUNDED in statuses:
                 raise PaymentSecurityError("This purchase was refunded. Contact the academy to buy the course again.")
             payment = attempts[-1]
-            if payment.amount != course.price or payment.created_at < timezone.now() - CHECKOUT_REUSE_WINDOW:
+            now = timezone.now()
+            stale = payment.amount != course.price or payment.created_at < now - CHECKOUT_REUSE_WINDOW
+            # Never offer a second reference while PayFast is still processing the first one.
+            processing = (
+                payment.status == Payment.Status.PENDING
+                and payment.gateway_verified_at is not None
+                and payment.created_at >= now - timedelta(hours=PAYMENT_WEBHOOK_MAX_AGE_HOURS)
+            )
+            if stale and not processing:
                 # An earlier attempt keeps its own price and remains payable, so a payment
                 # already under way at PayFast is still honoured when it is confirmed.
                 if payment.status == Payment.Status.PENDING:
@@ -453,6 +472,7 @@ def process_payfast_notification(
         return _reject_event(event, "unsupported_payment_status", verified=True)
 
     with transaction.atomic():
+        attempts = _lock_checkout_attempts(payment.reference)
         locked_payment = Payment.objects.select_for_update().select_related("student", "course").get(pk=payment.pk)
         locked_event = PaymentWebhookEvent.objects.select_for_update().get(pk=event.pk)
 
@@ -461,6 +481,10 @@ def process_payfast_notification(
 
         if locked_event.payment_id not in (None, locked_payment.pk):
             return _reject_event(locked_event, "provider_reference_replay", verified=True)
+        paid_elsewhere = any(item.pk != locked_payment.pk and item.status == Payment.Status.PAID for item in attempts)
+        if paid_elsewhere and target_status == Payment.Status.PAID:
+            # The course is already paid for. Keep the event for a refund, without a second invoice or earning.
+            return _reject_event(locked_event, "course_already_paid", verified=True)
         # A failed, cancelled or pending attempt may be retried under a new PayFast transaction.
         if (
             locked_payment.status == Payment.Status.PAID

@@ -359,14 +359,21 @@ export async function downloadStudentVideoRequestInvoice(reference: string): Pro
 
 export async function streamStudentRequestedVideo(reference: string): Promise<Response> {
   const token = await accessToken();
-  return fetch(
-    `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
-    {
-      headers: { Accept: "video/mp4, application/json", Authorization: `Bearer ${token}` },
-      cache: "no-store",
-      signal: AbortSignal.timeout(30_000),
-    },
-  );
+  // Limit only the wait for headers. The body streams for as long as the video plays.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    return await fetch(
+      `${cmsBaseUrl()}/student/video-requests/${encodeURIComponent(reference)}/video/`,
+      {
+        headers: { Accept: "video/mp4, application/json", Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function downloadStudentLiveClassInvoice(reference: string): Promise<Response> {

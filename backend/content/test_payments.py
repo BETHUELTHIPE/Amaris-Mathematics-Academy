@@ -274,6 +274,26 @@ class PayFastPaymentAuthorityTests(TestCase):
         with self.assertRaisesMessage(PaymentSecurityError, "already paid"):
             create_checkout(student=self.student, course=self.course, idempotency_key=key)
 
+    def test_second_attempt_never_fulfils_a_course_that_is_already_paid(self):
+        self.course.price = Decimal("1100.00")
+        self.course.save(update_fields=["price"])
+        renewed = create_checkout(student=self.student, course=self.course, idempotency_key="checkout-payment-001")
+        gateway = MockPayFastGateway(True)
+        self.assertTrue(process_payfast_notification(self.callback(), gateway=gateway).accepted)
+        second = self.callback(
+            m_payment_id=renewed.payment_reference, pf_payment_id="PF-SANDBOX-TRANSACTION-002", amount_gross="1100.00"
+        )
+        result = process_payfast_notification(second, gateway=gateway)
+        self.assertEqual((result.accepted, result.reason), (False, "course_already_paid"))
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.PAID).count(), 1)
+
+    def test_price_change_never_replaces_a_payment_payfast_is_processing(self):
+        process_payfast_notification(self.callback(payment_status="PENDING"), gateway=MockPayFastGateway(True))
+        self.course.price = Decimal("1100.00")
+        self.course.save(update_fields=["price"])
+        again = create_checkout(student=self.student, course=self.course, idempotency_key="checkout-payment-001")
+        self.assertEqual(again.payment_reference, self.checkout.payment_reference)
+
     def test_old_unpaid_checkout_is_renewed_before_its_callback_window_closes(self):
         Payment.objects.filter(reference=self.checkout.payment_reference).update(
             created_at=timezone.now() - timedelta(days=8)

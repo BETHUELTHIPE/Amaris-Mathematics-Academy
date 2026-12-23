@@ -107,6 +107,11 @@ export default async function LiveClassConfirmationPage({
                   No payment was confirmed in time, so this tutor slot was released. If money left your account, contact us with your booking reference.
                 </p>
               )}
+              {resumableUntil && value(params.checkout) === "unavailable" && (
+                <p role="alert" className="mt-6 rounded-2xl bg-red-50 p-4 text-sm leading-7 text-red-800">
+                  The payment page could not be opened just now and nothing was charged. Try again in a moment, or contact us with your booking reference.
+                </p>
+              )}
               {resumableUntil && (
                 <div className="mt-6 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-5 text-sm leading-7 text-[#765314]">
                   <p>

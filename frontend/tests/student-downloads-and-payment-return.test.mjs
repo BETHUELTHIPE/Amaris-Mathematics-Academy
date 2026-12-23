@@ -32,7 +32,7 @@ test("a course the student already has cannot be bought again", async () => {
 
 test("a checkout that never started is not reported as a failed PayFast payment", async () => {
   assert.match(await read("../app/payments/failed/page.tsx"), /reason === "checkout-unavailable"/);
-  assert.match(await read("../lib/recovery.ts"), /No payment was started and nothing was charged/);
+  assert.match(await read("../lib/recovery.ts"), /This attempt did not reach PayFast, so it took no payment/);
 });
 
 test("an unpaid live class can be paid while its slot is held", async () => {

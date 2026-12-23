@@ -15,7 +15,7 @@ from .authentication import SupabaseStudentAuthentication
 from .models import LiveClassBooking, TutorAvailabilitySlot
 from .services import paystack
 from .services.invoices import student_invoice_key
-from .services.live_classes import create_live_class_checkout, price_for_live_class_slot
+from .services.live_classes import create_live_class_checkout, payment_resumable_until, price_for_live_class_slot
 from .services.payments import PaymentSecurityError
 
 
@@ -253,6 +253,8 @@ class LiveClassCheckoutResumeView(LiveClassStudentAPIView):
         )
         if booking is None:
             return Response({"detail": "Live-class booking not found."}, status=status.HTTP_404_NOT_FOUND)
+        if payment_resumable_until(booking) is None:
+            raise serializers.ValidationError({"detail": "This checkout can no longer be continued."})
         return self.checkout_response(
             slot=booking.slot,
             topic=booking.topic,
@@ -278,8 +280,6 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        awaiting_payment = booking.status == LiveClassBooking.Status.PENDING_PAYMENT
-        resumable_until = min(booking.hold_expires_at, booking.slot.starts_at)
         return Response(
             {
                 "booking_reference": booking.reference,
@@ -299,9 +299,7 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                 "zoom_join_url": (
                     booking.slot.zoom_join_url if booking.status == LiveClassBooking.Status.CONFIRMED else ""
                 ),
-                "payment_resumable_until": (
-                    resumable_until if awaiting_payment and resumable_until > timezone.now() else None
-                ),
+                "payment_resumable_until": payment_resumable_until(booking),
             }
         )
 

@@ -40,6 +40,23 @@ RETRYABLE_BOOKING_STATUSES = (
 )
 
 
+def _may_replace_attempt(booking: LiveClassBooking, gateway_status: str) -> bool:
+    """A late failure of an earlier attempt must not cancel the attempt that replaced it."""
+    return booking.status in RETRYABLE_BOOKING_STATUSES and gateway_status in {"PENDING", "COMPLETE"}
+
+
+def payment_resumable_until(booking: LiveClassBooking):
+    """When the student may reopen this unpaid checkout until, or None."""
+    if (
+        booking.status != LiveClassBooking.Status.PENDING_PAYMENT
+        or booking.gateway_verified_at is not None  # PayFast is already processing a payment.
+        or not booking.slot.is_active
+    ):
+        return None
+    until = min(booking.hold_expires_at, booking.slot.starts_at)
+    return until if until > timezone.now() else None
+
+
 def price_for_live_class_slot(slot: TutorAvailabilitySlot) -> Decimal:
     hours = slot.duration_hours
     if not hours:
@@ -372,7 +389,7 @@ def process_live_class_notification(
     if (
         booking.provider_reference
         and booking.provider_reference != provider_reference
-        and booking.status not in RETRYABLE_BOOKING_STATUSES
+        and not _may_replace_attempt(booking, gateway_status)
     ):
         return NotificationResult(
             False,
@@ -409,7 +426,7 @@ def process_live_class_notification(
         if (
             booking.provider_reference
             and booking.provider_reference != provider_reference
-            and booking.status not in RETRYABLE_BOOKING_STATUSES
+            and not _may_replace_attempt(booking, gateway_status)
         ):
             return NotificationResult(False, booking.status, reason="provider_reference_replay")
         if booking.status == LiveClassBooking.Status.PAYMENT_REVIEW:

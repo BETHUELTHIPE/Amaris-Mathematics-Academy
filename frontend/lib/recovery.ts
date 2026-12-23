@@ -162,9 +162,9 @@ export const experienceRecoveryDefinitions = {
     eyebrow: "Checkout not started",
     title: "This course cannot be bought right now.",
     message:
-      "No payment was started and nothing was charged. The course may not match the curriculum and grade on your learning profile.",
+      "This attempt did not reach PayFast, so it took no payment. The course may not match the curriculum and grade on your learning profile, or checkout may be briefly unavailable.",
     reassurance:
-      "Choose a course for your grade, or contact us if your learning profile needs to be corrected.",
+      "If you already paid for this course, look under My courses on your dashboard before trying again. If it was refunded, contact us to buy it again.",
     kind: "payment",
     primaryAction: { label: "Return to courses", href: "/courses" },
     secondaryAction: { label: "Check my learning profile", href: "/dashboard/learning-profile" },

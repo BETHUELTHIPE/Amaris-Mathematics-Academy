@@ -24,6 +24,7 @@ from content.models import (
 from content.services.live_classes import (
     PaymentSecurityError,
     create_live_class_checkout,
+    payment_resumable_until,
     process_live_class_notification,
 )
 from content.tasks import (
@@ -541,6 +542,23 @@ class LiveClassBookingTests(TestCase):
             self.assertTrue(process_live_class_notification(payload, gateway=MockPayFastGateway(True)).accepted)
             booking.refresh_from_db()
             self.assertEqual(booking.status, expected)
+
+    def test_late_failure_of_an_earlier_attempt_does_not_cancel_the_current_one(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        for number, payment_status in ((2, "PENDING"), (1, "CANCELLED"), (2, "COMPLETE")):
+            payload = self.callback(booking, pf_payment_id=f"PF-ATTEMPT-{number}", payment_status=payment_status)
+            process_live_class_notification(payload, gateway=MockPayFastGateway(True))
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)
+
+    def test_checkout_cannot_be_resumed_while_payfast_processes_or_the_slot_is_paused(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        self.assertIsNotNone(payment_resumable_until(booking))
+        booking.slot.is_active = False
+        self.assertIsNone(payment_resumable_until(booking))
+        booking.slot.is_active = True
+        booking.gateway_verified_at = timezone.now()
+        self.assertIsNone(payment_resumable_until(booking))
 
     def test_charge_after_a_cancelled_attempt_goes_to_payment_review(self):
         booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
