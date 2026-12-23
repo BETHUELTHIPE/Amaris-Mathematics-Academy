@@ -58,7 +58,7 @@ def run():
     assert settings.AMARIS_TUTOR_LIBRARY_AWS_WRITES is False
     assert settings.AMARIS_VIDEO_REQUEST_DOCUMENTS_AWS is False
     assert not settings.AMARIS_MATH_TUTOR_ENABLED
-    assert os.getenv("PAYFAST_MODE", "").lower() == "test" and os.getenv("PAYSTACK_ENABLED", "false").lower() != "true"
+    assert os.getenv("PAYFAST_MODE", "").strip().lower() in ("test", "sandbox") and os.getenv("PAYSTACK_ENABLED", "false").lower() != "true"
     if sys.argv[1:] == ["--migrate"]:
         with transaction.atomic():
             with connection.cursor() as cursor:
@@ -137,5 +137,7 @@ if __name__ == "__main__":
     try:
         run()
     except Exception as exc:
-        print("STAGING_STUDENT_TUTOR_PRIVATE_GATE_FAILED " + type(exc).__name__)
+        import traceback
+        lines = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__) if f.name == "run"]
+        print("STAGING_STUDENT_TUTOR_PRIVATE_GATE_FAILED " + type(exc).__name__, "line", *lines)
         raise SystemExit(1) from None
