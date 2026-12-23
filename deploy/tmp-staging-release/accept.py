@@ -38,7 +38,7 @@ def pay(page, what, url, fields):
     page.evaluate("""([u, f]) => { const x = document.createElement('form'); x.method = 'post'; x.action = u;
         for (const [k, v] of Object.entries(f)) { const i = document.createElement('input'); i.type = 'hidden'; i.name = k; i.value = v; x.append(i); }
         document.body.append(x); x.submit(); }""", [url, fields])
-    page.wait_for_load_state("domcontentloaded")
+    page.wait_for_url(re.compile("payfast"), timeout=60000, wait_until="domcontentloaded")
     page.wait_for_timeout(5000)
     for step in range(4):
         if "payfast" not in page.url:
@@ -51,11 +51,14 @@ def pay(page, what, url, fields):
             button = page.locator("input[type=submit][value*='omplete'], #pay-with-wallet, button[type=submit]").first
         if not button.count():
             break
+        print("SANDBOX", what, "step", step, "button:", (button.inner_text() or button.get_attribute("value") or "")[:40].strip(), flush=True)
         button.click(timeout=15000)
         page.wait_for_timeout(7000)
+    words = re.sub(r"[\w.+-]+@[\w.-]+", "EMAIL", page.locator("body").inner_text(timeout=10000))
+    print("SANDBOX", what, "page says:", " | ".join(words.split("\n"))[:300], flush=True)
     host_ = re.sub(r"^https?://([^/]+).*", r"\1", page.url)
     print("SANDBOX", what, "ended on", "the PayFast page" if "payfast" in host_ else "our website", flush=True)
-    page.screenshot(path=f"/tmp/shots/{what.replace(' ', '-')}.png", full_page=True)
+    page.screenshot(path=f"/tmp/shots/{what.replace(' ', '-')}.png", full_page=True, timeout=15000)
 
 
 os.makedirs("/tmp/shots", exist_ok=True)
@@ -71,10 +74,13 @@ try:
                 pay(page, what, url, fields)
             except Exception as exc:
                 print("SANDBOX", what, "stopped:", type(exc).__name__, flush=True)
-                page.screenshot(path=f"/tmp/shots/{what.replace(' ', '-')}.png")
+                try:
+                    page.screenshot(path=f"/tmp/shots/{what.replace(' ', '-')}.png", timeout=15000)
+                except Exception:
+                    print("SANDBOX", what, "no picture", flush=True)
         browser.close()
     last = None
-    for _ in range(16):
+    for _ in range(8):
         now = inside("status")
         if now != last:
             print(time.strftime("%H:%M:%S"), "STATUS", now, flush=True)
