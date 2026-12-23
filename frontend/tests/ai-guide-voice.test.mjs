@@ -9,10 +9,11 @@ const read = (path) => readFileSync(url(path), "utf8");
 const lessons = JSON.parse(read("lib/ai-guide-lessons.json"));
 const { recordings } = JSON.parse(read("lib/ai-guide-recordings.json"));
 
-test("every guide step has a recording of its current words", () => {
-  assert.equal(lessons.length, 10);
-  assert.deepEqual(Object.keys(recordings).sort(), lessons.map((lesson) => lesson.id).sort());
-  for (const { id, spoken } of lessons) {
+test("every recording in use says the current words of its step", () => {
+  assert.equal(new Set(lessons.map((lesson) => lesson.id)).size, lessons.length);
+  // The device voice reads a step that has no recording.
+  for (const id of Object.keys(recordings)) {
+    const { spoken } = lessons.find((lesson) => lesson.id === id);
     const words = createHash("sha256").update(spoken).digest("hex");
     assert.equal(recordings[id], words, `${id}: run scripts/record_ai_guide_voice.py again`);
     assert.ok(existsSync(url(`public/ai-guide/${id}.mp3`)), id);

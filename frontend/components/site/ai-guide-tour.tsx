@@ -8,12 +8,13 @@ import { rankedEnglishVoices, selectEnglishVoice } from "@/lib/speech-voices";
 import { createVoicePlayer } from "@/lib/voice-player";
 
 const recordings: Record<string, string | undefined> = recorded.recordings;
+const hasRecordings = Object.keys(recordings).length > 0;
 
 export function AiGuideTour() {
   const [index, setIndex] = useState(0);
   const [speaking, setSpeaking] = useState(false);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [selectedVoiceURI, setSelectedVoiceURI] = useState("amaris");
+  const [selectedVoiceURI, setSelectedVoiceURI] = useState(hasRecordings ? "amaris" : "automatic");
   const [player] = useState(createVoicePlayer);
   const [speed, setSpeed] = useState(1);
   const [message, setMessage] = useState("Select Listen to hear this explanation.");
@@ -114,7 +115,7 @@ export function AiGuideTour() {
             onChange={(event) => { stop(); setSelectedVoiceURI(event.target.value); }}
             className="min-h-11 w-full rounded-xl border border-[#c9d5e5] bg-white px-3 text-sm text-[#07152d] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd]"
           >
-            <option value="amaris">Amaris voice (recommended)</option>
+            {hasRecordings && <option value="amaris">Amaris voice (recommended)</option>}
             <option value="automatic">Best available English voice</option>
             {voices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}
           </select>
@@ -140,7 +141,9 @@ export function AiGuideTour() {
         <button type="button" onClick={() => { stop(); setMessage("Voice stopped."); }} disabled={!speaking} className="inline-flex min-h-12 items-center gap-2 rounded-full border border-[#c9d5e5] px-5 py-2 text-sm font-semibold text-[#0b2a5b] hover:bg-[#edf3ff] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd]"><Square className="size-3" aria-hidden="true" /> Stop voice</button>
       </div>
       <p role="status" aria-live="polite" className="mt-4 text-sm text-[#60708a]">{message}</p>
-      <p className="mt-3 text-xs leading-5 text-[#60708a]">The Amaris voice is a computer-generated South African voice. If it cannot play, your device reads the step with its own voice. Select a different voice or pace if you prefer. This step-by-step explanation is prepared information, not a live AI answer.</p>
+      <p className="mt-3 text-xs leading-5 text-[#60708a]">{hasRecordings
+        ? "The Amaris voice is a computer-generated South African voice. If it cannot play, your device reads the step with its own voice."
+        : "Voice quality and accents depend on voices installed in your browser or device."} Select a different voice or pace if you prefer. This step-by-step explanation is prepared information, not a live AI answer.</p>
     </section>
   );
 }

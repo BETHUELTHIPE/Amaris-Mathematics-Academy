@@ -29,7 +29,7 @@ def spoken_text(answer: str) -> str:
     text = re.sub(r"https?://\S+", "the link on your screen", answer)
     text = re.sub(r"(?<![\w/])/([a-z][a-z-]*)(?:/[\w-]+)*/?", lambda m: f"the {m[1].replace('-', ' ')} page", text)
     # An amount in rand is written before the number but said after it.
-    text = re.sub(r"\bR ?(\d+(?:[ ,]\d{3})*)(?:\.00)?(?![\d.]\d)", lambda m: re.sub("[ ,]", "", m[1]) + " rand", text)
+    text = re.sub(r"\bR ?(\d+(?:[ ,]\d{3})*)(?:\.00)?(?![\d.]*\d)", lambda m: re.sub("[ ,]", "", m[1]) + " rand", text)
     text = re.sub(r"[*_`#]+", "", text)
     return re.sub(r"\s+", " ", text).strip()
 

@@ -18,7 +18,7 @@ LOCAL = {
 class SpokenTextTests(SimpleTestCase):
     def test_answers_are_said_the_way_a_person_says_them(self):
         for written, said in (
-            ("Register at /register, then open /courses.", "Register at the register page, then open the courses page."),
+            ("Use /register, then /courses.", "Use the register page, then the courses page."),
             ("Use /book-online-live-class/", "Use the book online live class page"),
             ("A lesson costs R250.", "A lesson costs 250 rand."),
             ("From R1 250.00 a month", "From 1250 rand a month"),
@@ -29,7 +29,7 @@ class SpokenTextTests(SimpleTestCase):
                 self.assertEqual(spoken_text(written), said)
 
 
-@override_settings(AMARIS_ASSISTANT_VOICE_ENABLED=True, AMARIS_ASSISTANT_VOICE_DAILY_CHARACTERS=20, CACHES=LOCAL)
+@override_settings(AMARIS_ASSISTANT_VOICE_ENABLED=True, AMARIS_ASSISTANT_VOICE_DAILY_CHARACTERS=23, CACHES=LOCAL)
 class SpeakTests(SimpleTestCase):
     def setUp(self):
         caches["math_tutor_quota"].clear()
