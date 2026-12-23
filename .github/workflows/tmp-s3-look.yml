@@ -1,5 +1,5 @@
 name: Temporary S3 storage look
-# backup test 1
+# setup
 on:
   push:
     branches: [claude/project-thread-r3x4ij]
@@ -21,4 +21,4 @@ jobs:
           aws-region: eu-north-1
           mask-aws-account-id: true
       - run: python -m pip install -q boto3==1.44.22
-      - run: python -u scripts/backup/database_to_s3.py staging
+      - run: python -u scripts/backup/database_to_s3.py setup
