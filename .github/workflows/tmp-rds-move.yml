@@ -4,11 +4,11 @@ on:
     branches: [claude/project-thread-1p0tvq]
     paths: [.github/workflows/tmp-rds-move.yml]
 permissions: {contents: read}
-concurrency: {group: amaris-rds-move, cancel-in-progress: false}
+concurrency: {group: amaris-staging-single-web-release, cancel-in-progress: false}
 jobs:
   rehearse:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 50
     environment: {name: staging, deployment: false}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -23,4 +23,7 @@ jobs:
           mask-aws-account-id: true
       - run: python -m pip install -q 'boto3>=1.42,<2' && docker pull -q postgres:17-alpine
       - run: bash deploy/tmp-rds-move/tunnel.sh
-      - run: python -u deploy/tmp-rds-move/look4.py
+      - run: python -u deploy/tmp-rds-move/switch.py
+      - run: python -m pip install -q playwright==1.66.1 && python -m playwright install --with-deps chromium >/dev/null
+      - run: python -u deploy/tmp-rds-move/accept.py
+        env: {NEW_BACKEND: 'sha256:08866f9549c2923749ebc05fc4f84ceb435ec2e78f114ca82b2c8baa09ee80d7'}
