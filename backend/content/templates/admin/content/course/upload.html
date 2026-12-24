@@ -1,0 +1,25 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div class="col-12"><div class="card"><div class="card-body">
+  <h1 class="h3 mb-3">{{ title }}</h1>
+  <ol>
+    <li><a href="{% url 'admin:content_course_upload_template' %}">Download the template</a> and fill in one row for each course.</li>
+    <li>Save it as Excel (.xlsx) or CSV, then upload it here. One file can hold up to {{ max_rows }} courses.</li>
+    <li>The courses are added as drafts. Check them in the course list, tick them (the top box, then “Select all”, takes every page), and choose “Publish selected courses now”.</li>
+  </ol>
+  <p>Courses that are already on the website are never changed by an upload.</p>
+  {% if problems %}
+    <div class="alert alert-danger" role="alert">
+      <p><strong>No courses were added.</strong> Fix {{ problems|length|pluralize:"this problem,these problems" }} and upload the file again:</p>
+      <ul class="mb-0">{% for problem in problems|slice:":100" %}<li>{{ problem }}</li>{% endfor %}</ul>
+      {% if problems|length > 100 %}<p class="mb-0">These are the first 100 of {{ problems|length }} problems.</p>{% endif %}
+    </div>
+  {% endif %}
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="btn btn-success">Add these courses</button>
+    <a href="{% url 'admin:content_course_changelist' %}" class="btn btn-secondary">Back to courses</a>
+  </form>
+</div></div></div>
+{% endblock %}

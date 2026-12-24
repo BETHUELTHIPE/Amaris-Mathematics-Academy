@@ -493,6 +493,7 @@ REST_FRAMEWORK = {
         "anon": "120/hour",
         "user": "1000/hour",
         "enquiries": "5/hour",
+        "public_courses": "6000/hour",
         "assistant": "30/hour",
         "assistant_voice": "300/hour",
         "student_support": "30/hour",

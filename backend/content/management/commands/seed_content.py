@@ -62,16 +62,16 @@ COURSES: list[CourseSeed] = [
         "featured": True,
     },
     {
-        "title": "Engineering Mathematics N4",
-        "slug": "tvet-engineering-mathematics-n4",
-        "level": "TVET N4",
-        "curriculum": "NATED",
+        "title": "NC(V) Mathematics Level 4",
+        "slug": "ncv-mathematics-level-4",
+        "level": "NCV Level 4",
+        "curriculum": "NC(V)",
         "price": "850.00",
         "hours": 25,
         "description": (
-            "A structured N4 pathway from algebra and trigonometry to complex numbers and introductory calculus."
+            "A structured Level 4 pathway through algebra, functions, complex numbers and introductory calculus."
         ),
-        "outcomes": ["Manipulate engineering formulae", "Apply trigonometric methods", "Prepare for NATED assessments"],
+        "outcomes": ["Manipulate formulae accurately", "Apply trigonometric methods", "Prepare for NC(V) assessments"],
         "modules": ["Algebra", "Trigonometry", "Complex numbers", "Functions", "Differentiation", "Integration"],
         "featured": True,
     },
@@ -178,7 +178,7 @@ class Command(BaseCommand):
         for course_order, item in enumerate(COURSES, start=1):
             category_key = (
                 "tvet"
-                if item["curriculum"] == "NATED"
+                if item["curriculum"] == "NC(V)"
                 else ("university" if item["level"] == "University" else "school")
             )
             course, _ = Course.objects.update_or_create(
