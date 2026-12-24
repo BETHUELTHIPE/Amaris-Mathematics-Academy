@@ -21,6 +21,5 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - run: python -m pip install -q 'boto3>=1.42,<2' playwright && python -m playwright install --with-deps chromium >/dev/null
-      - run: python -u deploy/tmp-staging-release/rollout.py
-      - run: python -u deploy/tmp-enquiry-test/run.py
+      - run: python -m pip install -q 'boto3>=1.42,<2'
+      - run: python -u deploy/tmp-enquiry-test/look.py
