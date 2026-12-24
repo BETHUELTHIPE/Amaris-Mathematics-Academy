@@ -2,10 +2,10 @@
 import os, re, time
 import boto3
 
-R, C, S, OLD = "eu-north-1", "amaris-ecs-staging", "amaris-staging-singleton-jobs", "amaris-ecs-staging-singleton-jobs:29"
+R, C, S, OLD = "eu-north-1", "amaris-ecs-staging", "amaris-staging-singleton-jobs", "amaris-ecs-staging-singleton-jobs:30"
 REPO = "amaris-staging-frontend"
 NEW = os.environ["NEW_BACKEND"]
-OLD_DIGEST = "sha256:ea22ddf2e823099817c40c1d247380b419ccba7cc2dd182f5cb3f2608ead332a"
+OLD_DIGEST = "sha256:f53abb47c4991a5b87f6541a60ebd82fc9de6ce5aa18ee462a893057148a5e14"
 ecs, ecr, ssm = (boto3.client(n, region_name=R) for n in ("ecs", "ecr", "ssm"))
 say = lambda *a: print("JOBS", *a, flush=True)
 service = lambda: ecs.describe_services(cluster=C, services=[S])["services"][0]
@@ -73,6 +73,7 @@ try:
             say(line)
     check("content.tasks.remind_tutors_to_upload_recordings" in r["StandardOutputContent"], "the upload reminder job has not run")
     check("content.tasks.deliver_enquiry_replies" in r["StandardOutputContent"], "the enquiry reply job has not run")
+    check("content.tasks.deliver_changed_zoom_links" in r["StandardOutputContent"], "the new Zoom link job has not run")
     check("SETTING reports scheduled True" in r["StandardOutputContent"], "the tutor report job is not scheduled")
     check("FAULTS 0" in r["StandardOutputContent"], "a job failed")
     say("RELEASED")

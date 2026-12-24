@@ -24,6 +24,7 @@ def run():
     assert db["HOST"].endswith(".rds.amazonaws.com") and db["NAME"] == "amaris_web_staging", "database"
     assert not settings.SUPABASE_PROJECT_REF and settings.AWS_RDS_DATABASE_HOST == db["HOST"] and settings.SUPABASE_URL
     assert not settings.AMARIS_MATH_TUTOR_ENABLED, "tutor"
+    assert settings.AI_ENQUIRY_AUTOREPLY_ENABLED, "enquiries"
     assert settings.AMARIS_ASSISTANT_VOICE_URL == "http://127.0.0.1:8090", "voice"
     assert os.getenv("PAYSTACK_ENABLED", "false").strip().lower() != "true", "paystack"
     from django.urls import reverse
@@ -45,10 +46,10 @@ def run():
             plan = MigrationExecutor(connection)
             plan.loader.check_consistent_history(connection)
             todo = [(m.app_label, m.name, back) for m, back in plan.migration_plan(plan.loader.graph.leaf_nodes()) if m.app_label != "assistant_history"]
-            assert todo in ([], [("content", "0059_tutor_monthly_reports", False)]), "plan"
+            assert todo in ([], [("content", "0060_live_class_zoom_link_sent", False)]), "plan"
             if todo:
                 from django.core.management import call_command
-                call_command("migrate", "content", "0059_tutor_monthly_reports", interactive=False, verbosity=0)
+                call_command("migrate", "content", "0060_live_class_zoom_link_sent", interactive=False, verbosity=0)
         print("STAGING_STUDENT_TUTOR_COMPATIBLE_SCHEMA_OK")
         return
     # The admin's own home page, as a super admin sees it, must link to this website.
