@@ -20,6 +20,7 @@ from .models import (
     LIVE_CLASS_MAX_HOURS,
     Announcement,
     AnnouncementMedia,
+    BookingAdminEmail,
     ContactEnquiry,
     Course,
     CourseCategory,
@@ -731,6 +732,52 @@ class BookingConfirmationFilter(admin.SimpleListFilter):
                 gateway_verified_at__isnull=False,
             )
         return queryset
+
+
+@admin.register(BookingAdminEmail)
+class BookingAdminEmailAdmin(admin.ModelAdmin):
+    """The super admin's booking emails, exactly as they were sent."""
+
+    list_display = ("created_at", "event", "student", "tutor", "class_time", "sent_at", "s3_saved_at")
+    list_filter = ("event", "created_at")
+    date_hierarchy = "created_at"
+    list_select_related = ("booking__student", "booking__slot__tutor")
+    search_fields = (
+        "subject",
+        "body",
+        "booking__reference",
+        "booking__student__email",
+        "booking__slot__tutor__email",
+    )
+    fields = ("event", "booking", "recipients", "subject", "body", "created_at", "sent_at", "s3_saved_at", "s3_key")
+    fields += ("last_error",)
+
+    @admin.display(description="Student")
+    def student(self, obj):
+        return f"{obj.booking.student.first_name} {obj.booking.student.last_name}"
+
+    @admin.display(description="Tutor")
+    def tutor(self, obj):
+        return obj.booking.slot.tutor_display_name
+
+    @admin.display(description="Class time", ordering="booking__slot__starts_at")
+    def class_time(self, obj):
+        return obj.booking.slot.starts_at
+
+    def has_module_permission(self, request):
+        return bool(request.user.is_active and request.user.is_superuser)
+
+    def has_view_permission(self, request, obj=None):
+        return self.has_module_permission(request)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(LiveClassBooking)

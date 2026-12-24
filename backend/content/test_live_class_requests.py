@@ -3,11 +3,13 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from email import message_from_bytes
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.core import mail
+from django.core.files.storage import storages
 from django.db import connection, connections
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.urls import reverse
@@ -15,7 +17,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from content.authentication import SupabaseStudentAuthentication, SupabaseStudentPrincipal
-from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+from content.models import BookingAdminEmail, LiveClassBooking, StudentRecord, TutorAvailabilitySlot
 from content.services.live_class_requests import (
     MAX_WAITING_REQUESTS,
     RequestError,
@@ -28,7 +30,7 @@ from content.services.live_classes import (
     create_live_class_checkout,
     process_live_class_notification,
 )
-from content.tasks import deliver_live_class_requests, expire_live_class_holds
+from content.tasks import deliver_booking_admin_emails, deliver_live_class_requests, expire_live_class_holds
 
 Status = LiveClassBooking.Status
 ZOOM = "https://zoom.example.test/j/123456789"
@@ -349,6 +351,95 @@ class LiveClassRequestTests(TestCase):
         with self.assertRaises(OSError):
             deliver_live_class_requests.run()
         self.assertEqual([item.to for item in mail.outbox], [[self.thabo.email]])
+
+
+class BookingAdminEmailTests(TestCase):
+    def setUp(self):
+        self.tutor = make_tutor("thabo")
+        self.student = make_student("ayanda")
+        self.boss = get_user_model().objects.create_superuser("boss", "boss@example.test", "synthetic")
+        # Neither ordinary staff nor a disabled super admin may receive student details.
+        get_user_model().objects.create_user("clerk", "clerk@example.test", is_staff=True)
+        get_user_model().objects.create_superuser("former", "former@example.test", "synthetic", is_active=False)
+
+    def answer(self, booking, **values):
+        return answer_request(tutor=self.tutor, reference=booking.reference, **values)
+
+    def test_super_admin_hears_about_every_step_once(self):
+        accepted = ask(self.student, at(2, 19), tutor=self.tutor)
+        declined = ask(self.student, at(3, 19), tutor=self.tutor)
+        silent = ask(self.student, at(4, 19), tutor=self.tutor)
+        self.answer(accepted, accept=True, zoom_join_url=ZOOM)
+        self.answer(declined, accept=False, reason="I am on leave.")
+        LiveClassBooking.objects.filter(pk=silent.pk).update(hold_expires_at=timezone.now())
+        self.assertEqual(expire_live_class_holds.run(), 1)
+        self.assertEqual(expire_live_class_holds.run(), 0)
+
+        self.assertEqual(deliver_booking_admin_emails.run(), 6)
+        self.assertEqual(deliver_booking_admin_emails.run(), 0)
+        self.assertEqual({tuple(item.to) for item in mail.outbox}, {("boss@example.test",)})
+        bodies = {(row.booking_id, row.event): row.body for row in BookingAdminEmail.objects.all()}
+        self.assertEqual(
+            set(bodies),
+            {
+                (accepted.pk, "booked"),
+                (declined.pk, "booked"),
+                (silent.pk, "booked"),
+                (accepted.pk, "accepted"),
+                (declined.pk, "declined"),
+                (silent.pk, "unanswered"),
+            },
+        )
+        body = bodies[declined.pk, "declined"]
+        for detail in ("I am on leave.", "Ayanda Learner", self.student.email, "Thabo Tutor", self.tutor.email):
+            self.assertIn(detail, body)
+        self.assertIn("ACCEPTED", bodies[accepted.pk, "accepted"])
+
+    def test_refused_booking_or_answer_writes_no_email(self):
+        booking = ask(self.student, at(2, 19), tutor=self.tutor)
+        with self.assertRaises(TutorBusy):
+            ask(make_student("sipho"), at(2, 19), tutor=self.tutor)
+        with self.assertRaises(RequestError):
+            self.answer(booking, accept=False, reason="")
+        self.assertEqual(BookingAdminEmail.objects.count(), 1)
+
+    def test_copy_is_saved_after_sending_and_a_storage_failure_never_resends(self):
+        booking = ask(self.student, at(2, 19), tutor=self.tutor)
+        memory = {"booking_emails": {"BACKEND": "django.core.files.storage.InMemoryStorage"}}
+        with override_settings(BOOKING_EMAIL_S3_BUCKET="private"):
+            with self.assertRaises(OSError):
+                deliver_booking_admin_emails.run()
+            row = BookingAdminEmail.objects.get()
+            self.assertIsNotNone(row.sent_at)
+            self.assertIsNone(row.s3_saved_at)
+            self.assertEqual(row.last_error, "OSError")
+            with override_settings(STORAGES=memory):
+                self.assertEqual(deliver_booking_admin_emails.run(), 1)
+                row.refresh_from_db()
+                saved = message_from_bytes(storages["booking_emails"].open(row.s3_key).read())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(row.last_error, "")
+        self.assertTrue(row.s3_key.startswith("booking-emails/") and row.s3_key.endswith("-booked.eml"))
+        self.assertEqual(saved["To"], "boss@example.test")
+        self.assertIn(booking.reference, saved.get_payload(0).get_payload(decode=True).decode())
+
+    def test_only_super_admins_can_open_the_saved_emails_and_nobody_can_change_them(self):
+        ask(self.student, at(2, 19), tutor=self.tutor)
+        row = BookingAdminEmail.objects.get()
+        pages = [
+            reverse("admin:content_bookingadminemail_changelist"),
+            reverse("admin:content_bookingadminemail_change", args=[row.pk]),
+        ]
+        clerk = get_user_model().objects.get(username="clerk")
+        clerk.user_permissions.set(Permission.objects.filter(content_type__model="bookingadminemail"))
+        for user, expected in ((clerk, 403), (self.boss, 200)):
+            self.client.force_login(user)
+            for page in pages:
+                self.assertEqual(self.client.get(page, secure=True).status_code, expected)
+        self.assertContains(self.client.get(pages[1], secure=True), "Ayanda Learner")
+        self.assertEqual(self.client.post(pages[1], {"body": "changed"}, secure=True).status_code, 403)
+        delete = reverse("admin:content_bookingadminemail_delete", args=[row.pk])
+        self.assertEqual(self.client.post(delete, {"post": "yes"}, secure=True).status_code, 403)
 
 
 @skipUnlessDBFeature("has_select_for_update")

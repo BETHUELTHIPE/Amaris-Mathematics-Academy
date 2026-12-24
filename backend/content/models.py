@@ -755,6 +755,34 @@ class LiveClassBooking(TimeStampedModel):
         return self.reference
 
 
+class BookingAdminEmail(TimeStampedModel):
+    """One email to the super admin about a tutor booking, kept as it was written at the time."""
+
+    class Event(models.TextChoices):
+        BOOKED = "booked", "Tutor booked"
+        ACCEPTED = "accepted", "Accepted by tutor"
+        DECLINED = "declined", "Declined by tutor"
+        UNANSWERED = "unanswered", "Tutor did not answer"
+
+    booking = models.ForeignKey(LiveClassBooking, related_name="admin_emails", on_delete=models.PROTECT)
+    event = models.CharField(max_length=12, choices=Event.choices, db_index=True)
+    subject = models.CharField(max_length=255)
+    body = models.TextField()
+    recipients = models.TextField(blank=True)
+    sent_at = models.DateTimeField(blank=True, null=True, db_index=True)
+    s3_key = models.CharField("S3 file", max_length=255, blank=True)
+    s3_saved_at = models.DateTimeField("saved to S3 at", blank=True, null=True)
+    last_error = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        verbose_name = "booking email"
+        constraints = [models.UniqueConstraint(fields=("booking", "event"), name="booking_admin_email_event_unique")]
+
+    def __str__(self) -> str:
+        return self.subject
+
+
 class VideoRequest(TimeStampedModel):
     class RequestType(models.TextChoices):
         CHAPTER_TOPIC = "chapter_topic", "Chapter or topic video"
