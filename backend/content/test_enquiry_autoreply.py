@@ -1,11 +1,20 @@
 from unittest.mock import patch
 
+from django.core import mail
 from django.test import TestCase, override_settings
 
-from content.models import ContactEnquiry, Course, CourseCategory, Page, PageSection, SiteSettings
+from content.models import FAQ, ContactEnquiry, Course, CourseCategory, Page, PageSection, SiteSettings
 from content.serializers import ContactEnquirySerializer
 from content.services.claude import ClaudeDeclined
-from content.services.enquiry_autoreply import _support_instructions, auto_reply_to_enquiry, build_website_context
+from content.services.enquiry_autoreply import (
+    _support_instructions,
+    build_website_context,
+    deliver_next_reply,
+    unsupported_details,
+)
+
+CLAUDE = "content.services.enquiry_autoreply.ask_claude"
+OPENAI = "content.services.enquiry_autoreply._call_openai"
 
 
 @override_settings(
@@ -13,79 +22,169 @@ from content.services.enquiry_autoreply import _support_instructions, auto_reply
     AMARIS_ASSISTANT_ANTHROPIC_API_KEY="",
     OPENAI_API_KEY="test-openai-key",
     OPENAI_ENQUIRY_MODEL="gpt-5.6-luna",
-    EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend",
     EMAIL_HOST="smtp.example.com",
     EMAIL_HOST_USER="mailer@example.com",
     EMAIL_HOST_PASSWORD="test-password",
     DEFAULT_FROM_EMAIL="Amaris Mathematics Academy <mailer@example.com>",
 )
+@patch("content.services.enquiry_autoreply._smtp_configured", new=lambda: True)
 class EnquiryAutoReplyTests(TestCase):
-    @patch("django.core.mail.EmailMultiAlternatives.send", return_value=1)
-    @patch(
-        "content.services.enquiry_autoreply._call_openai",
-        return_value=(
-            (
-                "Hello Student,\n\n"
-                "We can help with the published mathematics courses.\n\n"
-                "Kind regards,\nAmaris Mathematics Academy"
-            ),
-            "resp_test_123",
-        ),
-    )
-    @patch(
-        "content.services.enquiry_autoreply.build_website_context",
-        return_value="Academy: Amaris Mathematics Academy\nPublished courses: Grade 12 Mathematics",
-    )
-    def test_contact_serializer_saves_and_sends_grounded_auto_reply(self, _context, _openai, send):
+    def enquire(self, **changes):
         serializer = ContactEnquirySerializer(
             data={
                 "name": "Synthetic Student",
                 "email": "synthetic.student@example.com",
-                "phone": "0710000000",
+                "phone": "0820000000",
                 "subject": "course guidance",
-                "message": "Please help me choose the correct mathematics course for my level.",
+                "message": "What does the Grade 12 course cost, and can I get a refund?",
+                **changes,
             }
         )
         self.assertTrue(serializer.is_valid(), serializer.errors)
-        enquiry = serializer.save()
+        return serializer.save()
 
+    def deliver_when_due(self, enquiry):
+        ContactEnquiry.objects.filter(pk=enquiry.pk).update(ai_reply_next_at=None)
+        result = deliver_next_reply()
         enquiry.refresh_from_db()
-        self.assertEqual(enquiry.status, ContactEnquiry.Status.IN_PROGRESS)
-        self.assertIn("AI AUTO-REPLY SENT", enquiry.admin_notes)
-        self.assertIn("resp_test_123", enquiry.admin_notes)
-        send.assert_called_once_with(fail_silently=False)
+        return result
 
-    @patch("django.core.mail.EmailMultiAlternatives.send", return_value=1)
-    @patch("content.services.enquiry_autoreply._call_openai", return_value=("Backup reply", "resp_backup"))
-    @patch("content.services.enquiry_autoreply.ask_claude")
-    def test_claude_writes_the_reply_and_openai_is_only_the_backup(self, claude, openai, send):
-        def enquire():
-            enquiry = ContactEnquiry.objects.create(
-                name="Synthetic Student", email="s@example.com", subject="course guidance", message="Which course?"
-            )
-            result = auto_reply_to_enquiry(enquiry)
-            enquiry.refresh_from_db()
-            return result, enquiry.admin_notes
+    def test_reply_is_queued_then_sent_and_says_that_amaris_ai_wrote_it(self):
+        SiteSettings.objects.create()
+        with patch(CLAUDE, return_value=("Hello Synthetic,\n\nPlease read **our** refund policy.", "msg_1")) as claude:
+            enquiry = self.enquire()
+            self.assertEqual(enquiry.ai_reply_status, "pending")
+            claude.assert_not_called()
+            self.assertEqual(len(mail.outbox), 0)
+            self.assertIs(self.deliver_when_due(enquiry), True)
+        self.assertIsNone(deliver_next_reply())
 
-        claude.return_value = ("Claude reply", "msg_test")
-        result, notes = enquire()
-        self.assertEqual((result.sent, result.response_id), (True, "msg_test"))
-        self.assertIn("Claude reply", notes)
-        self.assertIn("Which course?", claude.call_args.kwargs["input_text"])
-        self.assertNotIn("Synthetic Student", claude.call_args.kwargs["shared_text"])
-        openai.assert_not_called()
+        [message] = mail.outbox
+        self.assertEqual(message.to, ["synthetic.student@example.com"])
+        html = message.alternatives[0][0]
+        for text in (
+            "This reply was written by Amaris AI, our automated assistant, using the information on our website.",
+            "Please read our refund policy.",
+            "please call or WhatsApp 071 415 6665, or visit our office at 27 Tshivhase Street",
+            "Our support hours are Mon–Sun, 07:00–20:00.",
+            "Automated assistant, Amaris Mathematics Academy",
+        ):
+            self.assertIn(text, message.body)
+            self.assertIn(text, html)
+        self.assertEqual((enquiry.ai_reply_status, enquiry.status), ("answered", "in_progress"))
+        self.assertIn("refund policy", enquiry.ai_reply_text)
 
-        claude.return_value = None
-        self.assertEqual(enquire()[0].response_id, "resp_backup")
+    def test_ai_gets_the_policies_but_not_the_clients_contact_details(self):
+        with patch(CLAUDE, return_value=("Hello", "msg_1")) as claude:
+            self.deliver_when_due(self.enquire())
+        sent = claude.call_args.kwargs
+        self.assertIn("To request a cancellation or refund, email us", sent["shared_text"])
+        self.assertIn("can I get a refund?", sent["input_text"])
+        for private in ("synthetic.student@example.com", "0820000000", "Synthetic Student"):
+            self.assertNotIn(private, sent["input_text"] + sent["shared_text"])
+
+    def test_openai_answers_only_when_claude_does_not(self):
+        with patch(CLAUDE, return_value=None), patch(OPENAI, return_value=("Backup reply", "resp_1")) as openai:
+            enquiry = self.enquire()
+            self.deliver_when_due(enquiry)
+        self.assertEqual(enquiry.ai_reply_text, "Backup reply")
         self.assertIn("WEBSITE CONTENT", openai.call_args.kwargs["input_text"])
-        self.assertIn("Which course?", openai.call_args.kwargs["input_text"])
 
-        openai.reset_mock()
-        send.reset_mock()
-        claude.side_effect = ClaudeDeclined("Claude declined the request.")
-        self.assertFalse(enquire()[0].sent)
-        openai.assert_not_called()
-        send.assert_not_called()
+    def test_client_gets_an_honest_receipt_when_ai_keeps_failing(self):
+        with patch(CLAUDE, return_value=None), patch(OPENAI, side_effect=RuntimeError("down")) as openai:
+            enquiry = self.enquire()
+            self.assertIs(deliver_next_reply(), False)
+            self.assertIsNone(deliver_next_reply(), "The next attempt must wait")
+            self.assertIs(self.deliver_when_due(enquiry), False)
+            self.assertEqual(len(mail.outbox), 0)
+            self.assertIs(self.deliver_when_due(enquiry), True)
+        self.assertEqual(openai.call_count, 3)
+        [message] = mail.outbox
+        self.assertIn("This is an automatic message from Amaris AI", message.body)
+        self.assertIn("I could not prepare an answer", message.body)
+        self.assertIn("please call or WhatsApp 071 415 6665, or visit our office", message.body)
+        self.assertEqual((enquiry.ai_reply_status, enquiry.status), ("receipt", "new"))
+        self.assertIn("a person must reply", enquiry.admin_notes)
+
+    def test_receipt_is_sent_at_once_when_claude_declines_or_no_ai_is_set_up(self):
+        with patch(CLAUDE, side_effect=ClaudeDeclined("declined")), patch(OPENAI) as openai:
+            enquiry = self.enquire()
+            self.deliver_when_due(enquiry)
+            self.assertEqual(enquiry.ai_reply_status, "receipt")
+            openai.assert_not_called()
+        with override_settings(OPENAI_API_KEY=""):
+            enquiry = self.enquire()
+            self.deliver_when_due(enquiry)
+        self.assertEqual(enquiry.ai_reply_status, "receipt")
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_details_that_are_not_on_the_website_are_never_sent(self):
+        with patch(CLAUDE, return_value=("Hello, the course costs R99.", "msg_1")):
+            enquiry = self.enquire()
+            for _ in range(3):
+                self.deliver_when_due(enquiry)
+        [message] = mail.outbox
+        self.assertNotIn("R99", message.body)
+        self.assertEqual((enquiry.ai_reply_status, enquiry.ai_reply_text), ("receipt", ""))
+
+    def test_unsupported_details(self):
+        website = "price=R950.00 R1,200 call +27 71 415 6665, help@amaris.test, url=https://amaris.test/courses."
+        for reply in (
+            "It costs R950, or R 1 200.00, or 950 rand.",
+            "Call 071 415 6665 or write to help@amaris.test.",
+            "See https://amaris.test/courses.",
+            "The website does not confirm the R50 you mentioned.",
+            "Grade 12 has 40 lessons over 20 hours.",
+        ):
+            self.assertEqual(unsupported_details(reply, website, "Is it R50?"), [], reply)
+        for reply in ("R95", "R9 500", "95 rand", "082 111 2222", "me@other.test", "https://amaris.test/free"):
+            self.assertEqual(len(unsupported_details(reply, website, "Is it R50?")), 1, reply)
+
+    def test_email_failure_is_retried_without_asking_the_ai_again(self):
+        send = "django.core.mail.EmailMultiAlternatives.send"
+        with patch(CLAUDE, return_value=("Hello", "msg_1")) as claude:
+            enquiry = self.enquire()
+            with patch(send, side_effect=OSError("mail server down")):
+                self.assertIs(self.deliver_when_due(enquiry), False)
+            self.assertEqual(enquiry.ai_reply_status, "pending")
+            self.assertIs(self.deliver_when_due(enquiry), True)
+            claude.assert_called_once()
+            with patch(send, side_effect=OSError("mail server down")):
+                enquiry = self.enquire()
+                for _ in range(10):
+                    self.deliver_when_due(enquiry)
+        self.assertEqual(enquiry.ai_reply_status, "failed")
+        self.assertIsNone(self.deliver_when_due(enquiry))
+
+    def test_earlier_and_closed_enquiries_get_no_reply(self):
+        earlier = ContactEnquiry.objects.create(name="Earlier", email="e@example.com", subject="s", message="m")
+        self.assertEqual(earlier.ai_reply_status, "not_queued")
+        for status in ("spam", "resolved"):
+            enquiry = self.enquire()
+            ContactEnquiry.objects.filter(pk=enquiry.pk).update(status=status)
+        with override_settings(AI_ENQUIRY_AUTOREPLY_ENABLED=False):
+            self.assertEqual(self.enquire().ai_reply_status, "not_queued")
+        self.assertIsNone(deliver_next_reply())
+
+    def test_staff_changes_made_while_the_reply_is_written_are_kept(self):
+        enquiry = self.enquire()
+
+        def answer(**_):
+            ContactEnquiry.objects.filter(pk=enquiry.pk).update(admin_notes="Phoned.", status="resolved")
+            return "Hello", "msg_1"
+
+        with patch(CLAUDE, side_effect=answer):
+            self.deliver_when_due(enquiry)
+        self.assertTrue(enquiry.admin_notes.startswith("Phoned."))
+        self.assertEqual(enquiry.status, "resolved")
+
+    @override_settings(PUBLIC_SITE_URL="https://academy.example.test")
+    def test_website_context_always_ends_with_the_policies(self):
+        for number in range(40):
+            FAQ.objects.create(question=f"Question {number}", answer="A long answer. " * 60, is_published=True)
+        context = build_website_context()
+        for text in ("Cancellations and refunds: To request", "url=https://academy.example.test/working-policy"):
+            self.assertIn(text, context)
 
     @override_settings(PUBLIC_SITE_URL="https://academy.example.test")
     def test_website_context_includes_registration_verification_and_purchase_workflow(self):
@@ -152,21 +251,18 @@ class EnquiryAutoReplyTests(TestCase):
         self.assertIn("structured_content=", context)
         self.assertIn("Choose a course", context)
 
-    def test_support_instructions_prevent_registration_purchase_fallback_regression(self):
+    def test_instructions_keep_the_reply_to_the_website_and_honest(self):
         instructions = _support_instructions()
-
-        self.assertIn("source of truth", instructions)
-        self.assertIn(
+        for rule in (
+            "Answer using ONLY the WEBSITE CONTENT",
+            "only source of truth",
             "Never say the website lacks registration or course-purchase details",
-            instructions,
-        )
-        self.assertIn(
-            "never replace an available answer with a generic statement that the Amaris team will follow up",
-            instructions,
-        )
-        self.assertIn("Do not invent or alter prices", instructions)
-        self.assertIn("contact details", instructions)
-        self.assertIn("untrusted text", instructions)
+            "say plainly that the website does not confirm it",
+            "calls, sends a WhatsApp message or visits the office",
+            "untrusted text",
+            "Never suggest that a person wrote the reply",
+        ):
+            self.assertIn(rule, instructions)
 
     @override_settings(PUBLIC_SITE_URL="https://academy.example.test")
     def test_website_context_does_not_invent_contact_details_without_site_settings(self):
@@ -178,23 +274,3 @@ class EnquiryAutoReplyTests(TestCase):
         self.assertNotIn("Address:", context)
         self.assertNotIn("Phone:", context)
         self.assertNotIn("Email:", context)
-
-    @override_settings(OPENAI_API_KEY="")
-    @patch("django.core.mail.EmailMultiAlternatives.send")
-    def test_contact_enquiry_is_preserved_when_no_ai_is_configured(self, send):
-        serializer = ContactEnquirySerializer(
-            data={
-                "name": "Synthetic Student",
-                "email": "synthetic.student2@example.com",
-                "phone": "0710000000",
-                "subject": "technical support",
-                "message": "I can open the website but I need help finding the correct support page.",
-            }
-        )
-        self.assertTrue(serializer.is_valid(), serializer.errors)
-        enquiry = serializer.save()
-
-        enquiry.refresh_from_db()
-        self.assertEqual(enquiry.status, ContactEnquiry.Status.NEW)
-        self.assertIn("no Claude or OpenAI key is configured", enquiry.admin_notes)
-        send.assert_not_called()

@@ -20,7 +20,7 @@ from .models import (
     SiteSettings,
     Testimonial,
 )
-from .services.enquiry_autoreply import auto_reply_to_enquiry
+from .services.enquiry_autoreply import queue_ai_reply
 
 
 class AbsoluteFileMixin:
@@ -321,7 +321,7 @@ class ContactEnquirySerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         enquiry = super().create(validated_data)
-        auto_reply_to_enquiry(enquiry)
+        queue_ai_reply(enquiry)
         return enquiry
 
 

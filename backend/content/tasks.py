@@ -873,6 +873,19 @@ def deliver_tutor_application_acknowledgements() -> int:
 
 
 @shared_task(ignore_result=True)
+def deliver_enquiry_replies() -> int:
+    from content.services.enquiry_autoreply import deliver_next_reply
+
+    delivered = 0
+    for _ in range(10):
+        sent = deliver_next_reply()
+        if sent is None:
+            break
+        delivered += int(sent)
+    return delivered
+
+
+@shared_task(ignore_result=True)
 def replicate_private_homework() -> int:
     """Periodically process durable pending backups, including legacy promotion."""
     from content.services.homework_storage import pending_homework, replicate_one

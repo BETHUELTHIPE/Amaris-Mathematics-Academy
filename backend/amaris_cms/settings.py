@@ -637,6 +637,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30.0,
         "options": {"queue": "notifications"},
     },
+    "deliver-enquiry-replies": {
+        "task": "content.tasks.deliver_enquiry_replies",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
     "publish-scheduled-content": {
         "task": "content.tasks.publish_scheduled_content",
         "schedule": 60.0,
