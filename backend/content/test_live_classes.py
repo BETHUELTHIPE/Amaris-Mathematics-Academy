@@ -51,7 +51,7 @@ class TutorAvailabilitySlotAdminFormTests(TestCase):
             "level": "Grade 12",
             "starts_at": timezone.localtime(start).strftime("%Y-%m-%d %H:%M:%S"),
             "duration_hours": 1,
-            "zoom_join_url": "https://zoom.example.test/j/123456789",
+            "zoom_join_url": "https://zoom.us/j/123456789",
             "is_active": True,
         }
 
@@ -72,7 +72,7 @@ class TutorAvailabilitySlotAdminFormTests(TestCase):
             level="Grade 12",
             starts_at=self.start,
             ends_at=self.start + timedelta(hours=1),
-            zoom_join_url="https://zoom.example.test/j/123456789",
+            zoom_join_url="https://zoom.us/j/123456789",
             is_active=True,
         )
         new_start = self.start + timedelta(days=1, minutes=30)
@@ -90,7 +90,7 @@ class TutorAvailabilitySlotAdminFormTests(TestCase):
             level="Grade 12",
             starts_at=self.start,
             ends_at=self.start + timedelta(minutes=45),
-            zoom_join_url="https://zoom.example.test/j/123456789",
+            zoom_join_url="https://zoom.us/j/123456789",
         )
         with self.assertRaisesRegex(ValidationError, "whole hours"):
             slot.full_clean()
@@ -118,7 +118,7 @@ class TutorAvailabilitySlotAdminFormTests(TestCase):
                 "starts_at_0": date.strftime("%Y-%m-%d"),
                 "starts_at_1": date.strftime("%H:%M:%S"),
                 "duration_hours": "1",
-                "zoom_join_url": "https://zoom.example.test/j/123456789",
+                "zoom_join_url": "https://zoom.us/j/123456789",
                 "is_active": "on",
                 "_save": "Save",
             },
@@ -157,7 +157,7 @@ class TutorAvailabilitySlotAdminFormTests(TestCase):
             level="Grade 12",
             starts_at=self.start,
             ends_at=self.start + timedelta(hours=3),
-            zoom_join_url="https://zoom.example.test/j/123456789",
+            zoom_join_url="https://zoom.us/j/123456789",
             is_active=True,
         )
         data = self.slot_data(self.start + timedelta(hours=2))
@@ -174,7 +174,7 @@ class TutorAvailabilitySlotAdminFormTests(TestCase):
             level="Grade 12",
             starts_at=self.start,
             ends_at=self.start + timedelta(hours=2),
-            zoom_join_url="https://zoom.example.test/j/123456789",
+            zoom_join_url="https://zoom.us/j/123456789",
             is_active=True,
         )
         student = StudentRecord.objects.create(
@@ -219,7 +219,7 @@ class TutorAvailabilitySlotAdminFormTests(TestCase):
                 "starts_at_0": date.strftime("%Y-%m-%d"),
                 "starts_at_1": date.strftime("%H:%M:%S"),
                 "duration_hours": "3",
-                "zoom_join_url": "https://zoom.example.test/j/123456789",
+                "zoom_join_url": "https://zoom.us/j/123456789",
                 "is_active": "on",
                 "_save": "Save",
             },
@@ -274,7 +274,7 @@ class LiveClassBookingTests(TestCase):
             level="Grade 12",
             starts_at=start,
             ends_at=start + timedelta(hours=1),
-            zoom_join_url="https://zoom.example.test/j/123456789",
+            zoom_join_url="https://zoom.us/j/123456789",
             is_active=True,
         )
 
@@ -444,7 +444,7 @@ class LiveClassBookingTests(TestCase):
             level="Grade 12",
             starts_at=self.slot.starts_at + timedelta(minutes=30),
             ends_at=self.slot.ends_at + timedelta(minutes=30),
-            zoom_join_url="https://zoom.example.test/j/987654321",
+            zoom_join_url="https://zoom.us/j/987654321",
         )
         # Simulates legacy/imported conflicting slots that bypass admin validation.
         self.assertEqual(other.duration_hours, 1)
@@ -786,7 +786,7 @@ class LiveClassBookingTests(TestCase):
             level=self.slot.level,
             starts_at=self.slot.starts_at + timedelta(days=1),
             ends_at=self.slot.ends_at + timedelta(days=1),
-            zoom_join_url="https://zoom.example.test/j/987654321",
+            zoom_join_url="https://zoom.us/j/987654321",
             is_active=True,
         )
         second_checkout = create_live_class_checkout(
@@ -921,7 +921,7 @@ class LiveClassBookingTests(TestCase):
                 level="Grade 12",
                 starts_at=timezone.now() + timedelta(minutes=25, seconds=index * 2),
                 ends_at=timezone.now() + timedelta(minutes=85, seconds=index * 2),
-                zoom_join_url=f"https://zoom.example.test/j/{index + 100000000}",
+                zoom_join_url=f"https://zoom.us/j/{index + 100000000}",
             )
             booking = LiveClassBooking.objects.create(
                 reference=f"LCB-reminder-batch-{index}",
@@ -940,7 +940,7 @@ class LiveClassBookingTests(TestCase):
         self.assertEqual(deliver_live_class_reminder.run(), 3)
         self.assertEqual(len(mail.outbox), 3)
         self.assertIn("30 minutes", mail.outbox[0].subject)
-        self.assertIn("https://zoom.example.test/j/100000000", mail.outbox[0].body)
+        self.assertIn("https://zoom.us/j/100000000", mail.outbox[0].body)
 
         self.assertEqual(deliver_live_class_reminder.run(), 0)
         self.assertEqual(len(mail.outbox), 3)

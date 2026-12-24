@@ -1,5 +1,6 @@
 import { CalendarDays, Clock3 } from "lucide-react";
 import { answerBookingAction } from "@/app/tutor/actions";
+import { ZoomLinkField } from "@/components/tutor/zoom-link-field";
 import type { TutorBooking } from "@/lib/tutor-api";
 
 const reasons = [
@@ -16,7 +17,7 @@ const whenFormatter = new Intl.DateTimeFormat("en-ZA", {
 const when = (value: string) => whenFormatter.format(new Date(value));
 
 /** Students who booked this tutor and are waiting for an answer. */
-export function TutorBookingRequests({ bookings, zoomLink, recorded }: { bookings: TutorBooking[]; zoomLink: string; recorded: boolean }) {
+export function TutorBookingRequests({ bookings, recorded }: { bookings: TutorBooking[]; recorded: boolean }) {
   if (bookings.length === 0) return <div id="requests" />;
   const inputClass = "min-h-11 w-full min-w-0 rounded-xl border border-[#c9d5e5] bg-white px-3 font-normal";
   return (
@@ -34,9 +35,7 @@ export function TutorBookingRequests({ bookings, zoomLink, recorded }: { booking
             <p className="mt-2 flex items-start gap-2 text-sm text-[#60708a]"><Clock3 aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{booking.duration_hours} hour(s) · R{booking.amount} · answer by {when(booking.answer_due ?? booking.starts_at)}</p>
             <form action={answerBookingAction} className="mt-5 grid gap-3">
               <input type="hidden" name="reference" value={booking.reference} />
-              <label className="grid gap-2 text-sm font-semibold">Zoom meeting link
-                <input name="zoom_join_url" type="url" required maxLength={200} placeholder="https://..." defaultValue={zoomLink} className={inputClass} />
-              </label>
+              <ZoomLinkField />
               {recorded && <p className="text-sm text-[#60708a]">This class is recorded. By accepting, you agree to record it in Zoom and upload the video here afterwards.</p>}
               <button type="submit" name="answer" value="accept" className="min-h-12 rounded-full bg-[#0b2a5b] px-6 font-bold text-white hover:bg-[#123d79]">Accept booking</button>
             </form>

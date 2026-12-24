@@ -675,6 +675,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30.0,
         "options": {"queue": "notifications"},
     },
+    "deliver-changed-zoom-links": {
+        "task": "content.tasks.deliver_changed_zoom_links",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
     "deliver-booking-admin-emails": {
         "task": "content.tasks.deliver_booking_admin_emails",
         "schedule": 30.0,

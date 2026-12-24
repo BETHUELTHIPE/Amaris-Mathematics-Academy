@@ -7,6 +7,7 @@ and a document reference. Never interpolate untrusted content without escaping.
 
 from __future__ import annotations
 
+import re
 from html import escape
 from urllib.parse import urlsplit
 
@@ -14,6 +15,7 @@ from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 
 from content.models import SiteSettings
+from content.services.zoom_links import zoom_link_problem
 
 ACADEMY_LOGO_URL = (
     "https://raw.githubusercontent.com/BETHUELTHIPE/Amaris-Mathematics-Academy/"
@@ -41,6 +43,19 @@ def _safe_site_url() -> str:
     )
 
 
+def _line_html(line: str, site_url: str) -> str:
+    """Escape one line, making links to Zoom and to our own website clickable."""
+
+    def part(text: str) -> str:
+        shown = escape(text, quote=True)
+        ours = bool(site_url) and text.startswith(f"{site_url}/")
+        if text.startswith("https://") and (ours or not zoom_link_problem(text)):
+            return f'<a href="{shown}" style="color:#1f5bbd;font-weight:bold">{shown}</a>'
+        return shown
+
+    return "".join(part(text) for text in re.split(r"(https://\S+)", line))
+
+
 def official_letterhead_html(
     *,
     heading: str,
@@ -59,7 +74,7 @@ def official_letterhead_html(
 
     body = "".join(
         (
-            f'<p style="margin:0 0 14px;line-height:1.7;overflow-wrap:anywhere">{e(line)}</p>'
+            f'<p style="margin:0 0 14px;line-height:1.7;overflow-wrap:anywhere">{_line_html(str(line), url)}</p>'
             if line
             else '<div style="height:8px"></div>'
         )

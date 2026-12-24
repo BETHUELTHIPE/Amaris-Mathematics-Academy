@@ -56,6 +56,7 @@ export type TutorBooking = {
   student_name: string;
   student_email: string;
   zoom_join_url: string;
+  zoom_link_editable?: boolean;
   academic_editable?: boolean;
   academic_record?: TutorAcademicRecord | null;
   homework_uploaded?: boolean;
@@ -100,7 +101,6 @@ export type TutorDashboard = {
   tutor: { name: string; email: string };
   rate_per_hour: string;
   max_hours: number;
-  last_zoom_join_url?: string;
   slots: TutorSlot[];
   bookings: TutorBooking[];
   recording_enabled?: boolean;
@@ -161,8 +161,9 @@ export async function tutorFetch<T>(
         ? "The video upload is temporarily unavailable. Try again."
         : "Unable to save your tutor session. Check the details and try again.";
     if (response.status === 400) {
-      const body = (await response.json().catch(() => ({}))) as { detail?: unknown };
-      if (typeof body.detail === "string") message = body.detail.slice(0, 250);
+      const body = (await response.json().catch(() => ({}))) as { detail?: unknown; zoom_join_url?: unknown };
+      const problem = Array.isArray(body.zoom_join_url) ? body.zoom_join_url[0] : body.detail;
+      if (typeof problem === "string") message = problem.slice(0, 250);
     }
     throw new TutorApiError(response.status, message);
   }
@@ -230,6 +231,10 @@ export function answerTutorBooking(
   reference: string, answer: { accept: true; zoom_join_url: string } | { accept: false; reason: string },
 ): Promise<{ status: string }> {
   return tutorFetch(`/tutor/bookings/${encodeURIComponent(reference)}/answer/`, "POST", answer);
+}
+
+export function changeTutorZoomLink(reference: string, zoom_join_url: string): Promise<{ zoom_join_url: string }> {
+  return tutorFetch(`/tutor/bookings/${encodeURIComponent(reference)}/zoom-link/`, "PATCH", { zoom_join_url });
 }
 
 export type TutorVideo = { id: string; title: string; provider: "s3" | "vimeo"; ready: boolean };

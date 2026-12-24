@@ -9,7 +9,7 @@ from django.apps import apps
 from django.conf import settings
 from django.core.cache import caches
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import F, Q, QuerySet
 from django.db.utils import InterfaceError, OperationalError
 from django.utils import timezone
 
@@ -162,6 +162,7 @@ def _send_live_class_message(
     body_lines: list[str],
     attach_invoice: bool = False,
     to_email: str | None = None,
+    bcc: list[str] | None = None,
 ) -> None:
     message = official_letterhead_email(
         subject=subject,
@@ -169,6 +170,7 @@ def _send_live_class_message(
         body_lines=body_lines,
         reference=booking.reference,
         to=[to_email or booking.student.email],
+        bcc=bcc,
     )
     if attach_invoice and booking.invoice_number:
         message.attach(
@@ -330,7 +332,9 @@ def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool
                     failed_delivery = exc
                 continue
             setattr(booking, marker, timezone.now())
-            booking.save(update_fields=(marker, "updated_at"))
+            if role == "student":
+                booking.zoom_link_sent = booking.slot.zoom_join_url
+            booking.save(update_fields=(marker, "zoom_link_sent", "updated_at"))
             sent_any = True
     if failed_delivery is not None:
         raise failed_delivery
@@ -419,6 +423,73 @@ def expire_live_class_holds(_self) -> int:
         status=LiveClassBooking.Status.PENDING_PAYMENT, hold_expires_at__lte=now
     ).update(status=LiveClassBooking.Status.EXPIRED)
     return len(unanswered) + unpaid
+
+
+def _changed_zoom_links() -> QuerySet[LiveClassBooking]:
+    """Paid classes whose link is no longer the one the student was emailed."""
+    return (
+        LiveClassBooking.objects.filter(
+            status=LiveClassBooking.Status.CONFIRMED,
+            gateway_verified_at__isnull=False,
+            confirmation_sent_at__isnull=False,
+            slot__ends_at__gt=timezone.now(),
+        )
+        .exclude(zoom_link_sent="")
+        .exclude(slot__zoom_join_url="")
+        .exclude(slot__zoom_join_url=F("zoom_link_sent"))
+        .order_by("slot__starts_at")
+    )
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OSError, OperationalError, InterfaceError),
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    retry_kwargs={"max_retries": 6},
+)
+def deliver_changed_zoom_links(_self) -> int:
+    """Email a paid student, with a copy to the tutor, when their class gets another Zoom link."""
+    delivered = 0
+    failed_delivery: OSError | None = None
+    for booking_id in list(_changed_zoom_links().values_list("pk", flat=True)[:100]):
+        with transaction.atomic():
+            booking = (
+                _changed_zoom_links()
+                .select_for_update(of=("self", "slot"), skip_locked=True)
+                .select_related("student", "slot", "slot__tutor")
+                .filter(pk=booking_id)
+                .first()
+            )
+            if booking is None:
+                continue
+            tutor_email = booking.slot.tutor.email
+            try:
+                _send_live_class_message(
+                    booking,
+                    subject=f"New Zoom link for your Amaris class: {_booking_when(booking)}",
+                    heading="Your class has a new Zoom link",
+                    body_lines=[
+                        "Please use this new link. The link we sent you before may no longer work.",
+                        f"Zoom link: {booking.slot.zoom_join_url}",
+                        f"Topic: {booking.topic}",
+                        f"Tutor: {booking.slot.tutor_display_name}",
+                        f"Date and time: {_booking_when(booking)}",
+                        "The day and time of your class have not changed.",
+                    ],
+                    bcc=[tutor_email] if tutor_email else None,
+                )
+            except OSError as exc:
+                failed_delivery = failed_delivery or exc
+                continue
+            booking.zoom_link_sent = booking.slot.zoom_join_url
+            booking.save(update_fields=("zoom_link_sent", "updated_at"))
+            delivered += 1
+    if failed_delivery is not None:
+        raise failed_delivery
+    return delivered
 
 
 def _pending_live_class_request_emails(marker: str) -> QuerySet[LiveClassBooking]:

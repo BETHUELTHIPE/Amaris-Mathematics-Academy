@@ -746,6 +746,8 @@ class LiveClassBooking(TimeStampedModel):
     tutor_confirmation_sent_at = models.DateTimeField(blank=True, null=True)
     admin_confirmation_sent_at = models.DateTimeField(blank=True, null=True)
     reminder_sent_at = models.DateTimeField(blank=True, null=True)
+    # The link the student was last emailed. When the class link differs, they are sent the new one.
+    zoom_link_sent = models.URLField(blank=True, default="", db_default="", editable=False)
     # Only used when the student asked for the time instead of choosing a published slot.
     tutor_answered_at = models.DateTimeField(blank=True, null=True)
     decline_reason = models.CharField(max_length=500, blank=True, default="", db_default="")

@@ -30,7 +30,8 @@ test("a busy tutor leads to free times and free tutors, and keeps the student's 
 
 test("tutors accept with a Zoom link or decline with a required reason", () => {
   const requests = read("components/tutor/booking-requests.tsx");
-  assert.match(requests, /name="zoom_join_url" type="url" required/);
+  assert.match(requests, /<ZoomLinkField \/>/);
+  assert.match(read("components/tutor/zoom-link-field.tsx"), /name="zoom_join_url" type="url" required/);
   assert.match(requests, /<select name="reason" required/);
   assert.match(read("app/book-online-live-class/confirmation/page.tsx"), /booking\.decline_reason/);
 });

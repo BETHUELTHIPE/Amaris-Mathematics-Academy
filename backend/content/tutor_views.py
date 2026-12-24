@@ -37,6 +37,7 @@ from .class_recording_views import (
 from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorApplication, TutorAvailabilitySlot
 from .services.live_class_recordings import can_upload, watchable_recordings
 from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
+from .services.zoom_links import can_change_zoom_link, zoom_link_problem
 
 TUTOR_GROUP = "Tutors"
 RESERVED_STATUSES = (
@@ -98,6 +99,12 @@ class TutorSlotWriteSerializer(serializers.Serializer):
     duration_hours = serializers.IntegerField(min_value=1, max_value=LIVE_CLASS_MAX_HOURS)
     zoom_join_url = serializers.URLField(max_length=200)
     is_active = serializers.BooleanField(default=True)
+
+    def validate_zoom_join_url(self, value):
+        # A slot saved before links were checked can still be paused.
+        if value != self.context.get("saved_zoom_link") and (problem := zoom_link_problem(value)):
+            raise serializers.ValidationError(problem)
+        return value
 
     def validate_starts_at(self, value):
         if value <= timezone.now():
@@ -171,6 +178,7 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     student_name = serializers.CharField(allow_blank=True)
     student_email = serializers.EmailField(allow_blank=True)
     zoom_join_url = serializers.URLField(allow_blank=True)
+    zoom_link_editable = serializers.BooleanField()
     academic_editable = serializers.BooleanField()
     academic_record = TutorAcademicWriteSerializer(allow_null=True)
     homework_uploaded = serializers.BooleanField()
@@ -325,7 +333,6 @@ class TutorDashboardResponseSerializer(serializers.Serializer):
     rate_per_hour = serializers.CharField()
     max_hours = serializers.IntegerField()
     recording_enabled = serializers.BooleanField()
-    last_zoom_join_url = serializers.CharField(allow_blank=True)
     slots = TutorSlotResponseSerializer(many=True)
     bookings = TutorBookingResponseSerializer(many=True)
     summary = TutorSummarySerializer()
@@ -564,6 +571,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                     ),
                     "student_email": booking.student.email if paid else "",
                     "zoom_join_url": booking.slot.zoom_join_url if paid else "",
+                    "zoom_link_editable": can_change_zoom_link(booking),
                     "academic_editable": academic_editable,
                     "academic_record": TutorAcademicWriteSerializer(academic_record).data if academic_record else None,
                     "homework_uploaded": bool(academic_record and academic_record.homework_file),
@@ -585,14 +593,6 @@ class TutorDashboardView(TutorOnlyAPIView):
                 "rate_per_hour": f"{LIVE_CLASS_PRICE:.2f}",
                 "max_hours": LIVE_CLASS_MAX_HOURS,
                 "recording_enabled": settings.LIVE_CLASS_RECORDING_ENABLED,
-                "last_zoom_join_url": (
-                    TutorAvailabilitySlot.objects.filter(tutor=request.user)
-                    .exclude(zoom_join_url="")
-                    .order_by("-updated_at")
-                    .values_list("zoom_join_url", flat=True)
-                    .first()
-                    or ""
-                ),
                 "slots": [_slot_data(s) for s in slots],
                 "bookings": items,
                 "analytics": tutor_history(request.user, now=now),
@@ -649,7 +649,10 @@ class TutorSlotUpdateView(TutorOnlyAPIView):
                 "is_active": owned_slot.is_active,
             }
             data.update(request.data)
-            serializer = TutorSlotWriteSerializer(data=data)
+            pausing = request.data.get("is_active") is False and "zoom_join_url" not in request.data
+            serializer = TutorSlotWriteSerializer(
+                data=data, context={"saved_zoom_link": owned_slot.zoom_join_url} if pausing else {}
+            )
             serializer.is_valid(raise_exception=True)
             slot = _save_tutor_slot(request.user, serializer.validated_data, slot=owned_slot)
         return Response(_slot_data(slot))

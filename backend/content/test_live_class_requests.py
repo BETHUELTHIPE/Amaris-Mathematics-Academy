@@ -33,7 +33,7 @@ from content.services.live_classes import (
 from content.tasks import deliver_booking_admin_emails, deliver_live_class_requests, expire_live_class_holds
 
 Status = LiveClassBooking.Status
-ZOOM = "https://zoom.example.test/j/123456789"
+ZOOM = "https://us05web.zoom.us/j/123456789?pwd=synthetic"
 
 
 def make_tutor(name):
@@ -70,7 +70,9 @@ def ask(student, starts_at, *, tutor=None, hours=1, key=None, **changes):
     )
 
 
-class LiveClassRequestTests(TestCase):
+class BookingTestCase(TestCase):
+    """Two tutors, two students and their signed-in requests."""
+
     def setUp(self):
         self.thabo = make_tutor("thabo")
         self.lerato = make_tutor("lerato")
@@ -111,6 +113,8 @@ class LiveClassRequestTests(TestCase):
     def answer(self, booking, tutor=None, **data):
         return self.as_tutor("post", reverse("tutor-booking-answer", args=[booking.reference]), data, tutor)
 
+
+class LiveClassRequestTests(BookingTestCase):
     def test_any_day_and_any_hour_can_be_booked_without_a_published_slot(self):
         for days in range(2, 9):
             for hour in (2, 9, 23):
@@ -206,7 +210,6 @@ class LiveClassRequestTests(TestCase):
                 LiveClassBooking.objects.filter(pk=booking.pk).update(hold_expires_at=timezone.now())
         self.assertEqual(self.client.get(reverse("live-class-slots"), secure=True).data, [])
         self.assertEqual(self.answer(booking, accept=False, reason="Changed my mind").status_code, 400)
-        self.assertEqual(self.as_tutor("get", reverse("tutor-dashboard")).data["last_zoom_join_url"], ZOOM)
 
     def test_paying_for_an_accepted_request_confirms_it_and_shows_zoom(self):
         booking = ask(self.student, at(3, 1), tutor=self.thabo)

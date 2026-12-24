@@ -15,6 +15,7 @@ import styles from "@/components/site/student-dashboard.module.css";
 import { StudentContactDetails } from "@/components/site/student-contact-details";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
+import { StudentLiveClasses } from "@/components/site/student-live-classes";
 import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visuals";
 import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
 import { getStudentCurriculum } from "@/lib/student-api";
@@ -273,6 +274,9 @@ export default async function DashboardPage({ searchParams }: {
     }
   >
     <StudentCurriculumContext scope={scope} />
+    <Suspense fallback={<p role="status" className="mb-4 min-h-24 rounded-2xl border border-[#dce4ef] bg-white p-4 text-sm text-[#465e7d] sm:p-5">Loading your live classes…</p>}>
+      <StudentLiveClasses />
+    </Suspense>
     <section aria-labelledby="dashboard-exam-papers" className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-5">
       <div className="min-w-0">
         <h2 id="dashboard-exam-papers" className="font-semibold text-[#0b2347]">Past papers &amp; memos</h2>
