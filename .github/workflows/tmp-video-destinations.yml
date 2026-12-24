@@ -29,15 +29,17 @@ jobs:
           b="$(jq -r '.taskDefinition.containerDefinitions[]|select(.name=="backend").environment[]|select(.name=="ACADEMY_MEDIA_BUCKET").value' t.json)"
           role="$(jq -r .taskDefinition.taskRoleArn t.json)"
           echo "LOOK bucket set: $([[ -n "$b" ]] && echo yes || echo no)"
-          echo "ACADEMY_MEDIA_BUCKET=$b" >> "$GITHUB_ENV"
+          rn="${role##*/}"
+          m() { sed -E 's/[0-9]{12}/ACCOUNT/g; s/^/LOOK /'; }
+          for p in $(aws iam list-role-policies --role-name "$rn" --query 'PolicyNames[]' --output text); do
+            echo "LOOK inline $p"; aws iam get-role-policy --role-name "$rn" --policy-name "$p" --query PolicyDocument --output json | jq -c '.Statement[]' | m
+          done
+          for a in $(aws iam list-attached-role-policies --role-name "$rn" --query 'AttachedPolicies[].PolicyArn' --output text); do
+            echo "LOOK attached ${a##*/}"; v="$(aws iam get-policy --policy-arn "$a" --query Policy.DefaultVersionId --output text)"
+            aws iam get-policy-version --policy-arn "$a" --version-id "$v" --query PolicyVersion.Document --output json | jq -c '.Statement[]' | m
+          done
+          echo "LOOK boundary $(aws iam get-role --role-name "$rn" --query 'Role.PermissionsBoundary.PermissionsBoundaryArn' --output text | sed -E 's/[0-9]{12}/ACCOUNT/')"
           aws iam simulate-principal-policy --policy-source-arn "$role" --action-names s3:PutObject s3:GetObject \
             --resource-arns "arn:aws:s3:::$b/academy-media/videos/probe.mp4" \
-            --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text | sed 's/^/LOOK website role /'
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.13', cache: pip, cache-dependency-path: backend/requirements.txt}
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
-      - name: Upload, verify, play back and remove one tiny test file
-        env: {DJANGO_DEBUG: 'true'}
-        run: |
-          python -m pip install -q -r backend/requirements.txt
-          python deploy/aws/course-media/verify.py
+            --context-entries ContextKeyName=aws:SecureTransport,ContextKeyValues=true,ContextKeyType=boolean \
+            --query 'EvaluationResults[].[EvalActionName,EvalDecision,to_string(MatchedStatements[].SourcePolicyId)]' --output text | m
