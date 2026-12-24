@@ -18,7 +18,7 @@ CLUSTER = "amaris-ecs-staging"
 SERVICE = "amaris-web-staging-stateless"
 ECR = "amaris-staging-frontend"
 REGISTRY = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
-OLD_REVISION = "amaris-staging-admin-native-monitoring-full-candidate:36"
+OLD_REVISION = "amaris-staging-admin-native-monitoring-full-candidate:37"
 DIGESTS = {
     "backend": "sha256:dc65538476b94a63701fe4cbf813bd7bb95722fbd01d27e1d4d3bb769eed53f5",
     "frontend": "sha256:bafc9be2f0eb01dfc4a549c132edc9603e09ddf242f11848b8488d847ec08738",
