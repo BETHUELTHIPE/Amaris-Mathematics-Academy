@@ -67,3 +67,14 @@ body .content-wrapper { background:var(--ama-bg); }
   body ol.breadcrumb { width:auto; max-width:100%; float:none!important; justify-content:flex-start; flex-wrap:wrap; padding-inline:0; margin-inline:0; }
   body ol.breadcrumb li { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 }
+
+/* Course pages hold wide tables, so the save buttons move above the form instead of beside it. */
+@media (min-width:992px) {
+  body:is(.model-course,.model-coursemodule,.model-lesson).change-form form > .row > :is(.col-lg-9,.col-lg-3) { flex:0 0 100%; max-width:100%; }
+  body:is(.model-course,.model-coursemodule,.model-lesson).change-form form > .row > .col-lg-3 { order:-1; }
+  body:is(.model-course,.model-coursemodule,.model-lesson).change-form #jazzy-actions { position:static; display:flex; flex-wrap:wrap; gap:.5rem; margin-bottom:.75rem; }
+  body:is(.model-course,.model-coursemodule,.model-lesson).change-form #jazzy-actions > div { display:contents; }
+  body:is(.model-course,.model-coursemodule,.model-lesson).change-form #jazzy-actions :is(.form-group,.btn) { width:auto; margin:0; }
+  body:is(.model-course,.model-coursemodule,.model-lesson).change-form .add-row a { float:left !important; }
+  body:is(.model-course,.model-coursemodule,.model-lesson).change-form .field-order input { width:5rem; }
+}

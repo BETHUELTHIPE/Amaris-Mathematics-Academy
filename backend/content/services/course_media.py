@@ -43,7 +43,7 @@ VIDEO_URI = re.compile(r"/videos/([1-9][0-9]{0,18})", re.ASCII)
 class CourseFileStorage(Storage):
     """Route new course files to AWS and keep legacy names on their original storage."""
 
-    def _backend(self, name):
+    def backend_for(self, name):
         return storages["academy_media"] if name.startswith(PREFIX) else default_storage
 
     def save(self, name, content, max_length=None):
@@ -53,22 +53,22 @@ class CourseFileStorage(Storage):
             return content.claim()
         if settings.ACADEMY_MEDIA_BUCKET:
             name = PREFIX + name
-        return self._backend(name).save(name, content, max_length=max_length)
+        return self.backend_for(name).save(name, content, max_length=max_length)
 
     def _open(self, name, mode="rb"):
-        return self._backend(name).open(name, mode)
+        return self.backend_for(name).open(name, mode)
 
     def exists(self, name):
-        return self._backend(name).exists(name)
+        return self.backend_for(name).exists(name)
 
     def size(self, name):
-        return self._backend(name).size(name)
+        return self.backend_for(name).size(name)
 
     def delete(self, name):
-        return self._backend(name).delete(name)
+        return self.backend_for(name).delete(name)
 
     def url(self, name):
-        return self._backend(name).url(name)
+        return self.backend_for(name).url(name)
 
     def deconstruct(self):
         return "content.services.course_media.CourseFileStorage", (), {}

@@ -31,7 +31,7 @@ XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 # Column heading, course field, whether it must be filled in, and the note on the template's help sheet.
 COLUMNS = (
     ("Title", "title", True, "The course name. Each course needs its own title."),
-    ("Category", "category", True, "One of the course categories already in the admin."),
+    ("Category", "category", True, "The group the course belongs to, for example Grade 12 Mathematics."),
     ("Curriculum", "curriculum", True, "Choose from the list, so that students can enrol."),
     ("Level", "academic_level", True, "Choose from the list, so that students can enrol."),
     ("Price", "price", True, "In rand, for example 950 or 950.00."),
@@ -62,6 +62,9 @@ class SpreadsheetError(Exception):
 class CourseUploadForm(forms.Form):
     file = forms.FileField(
         label="Spreadsheet", widget=forms.ClearableFileInput(attrs={"accept": ".xlsx,.csv"}), help_text="Up to 5 MB."
+    )
+    add_categories = forms.BooleanField(
+        label="Add the categories that are not in the admin yet", required=False, initial=True
     )
 
     def clean_file(self):
@@ -150,10 +153,23 @@ def parse_price(text):
     return price
 
 
-def build_courses(rows):
-    """Return (courses, problems). The courses are valid drafts only when there are no problems."""
+def new_category(name, taken):
+    base = slugify(name)[:110].strip("-") or "category"
+    slug, number = base, 2
+    while slug in taken:
+        slug, number = f"{base}-{number}", number + 1
+    taken.add(slug)
+    return CourseCategory(name=name, slug=slug)
+
+
+def build_courses(rows, *, add_categories=False):
+    """Return (courses, problems). The courses are valid drafts only when there are no problems.
+
+    With add_categories, a course may hold a new category that is not saved yet.
+    """
     categories = {category.name.casefold(): category for category in CourseCategory.objects.all()}
     names = ", ".join(category.name for category in categories.values()) or "none yet, so add one in the admin first"
+    category_slugs = {category.slug for category in categories.values()}
     courses, problems, seen = [], [], {}
     for number, values in rows:
 
@@ -166,7 +182,12 @@ def build_courses(rows):
 
         category = categories.get(values["category"].casefold())
         if values["category"] and not category:
-            report("category", f"“{values['category']}” is not a category. Use one of: {names}.")
+            if not add_categories:
+                report("category", f"“{values['category']}” is not a category. Use one of: {names}.")
+            elif len(values["category"]) > 100:
+                report("category", "use up to 100 characters.")
+            else:
+                category = categories[values["category"].casefold()] = new_category(values["category"], category_slugs)
 
         curriculum = CURRICULUM_CHOICES.get(values["curriculum"].casefold())
         if values["curriculum"] and not curriculum:
@@ -281,18 +302,31 @@ class CourseUploadAdminMixin:
         if not self.has_add_permission(request):
             raise PermissionDenied
         form = CourseUploadForm(request.POST or None, request.FILES or None)
+        if not request.user.has_perm("content.add_coursecategory"):
+            del form.fields["add_categories"]
         problems = []
         if request.method == "POST" and form.is_valid():
             file = form.cleaned_data["file"]
             try:
-                courses, problems = build_courses(read_rows(file.name, file.read()))
+                courses, problems = build_courses(
+                    read_rows(file.name, file.read()), add_categories=form.cleaned_data.get("add_categories", False)
+                )
             except SpreadsheetError as exc:
                 problems = [str(exc)]
             if not problems:
+                categories = list({c.category.slug: c.category for c in courses if c.category._state.adding}.values())
                 with transaction.atomic():
+                    CourseCategory.objects.bulk_create(categories)
+                    if categories:
+                        LogEntry.objects.log_actions(request.user.pk, categories, ADDITION, "Added from a spreadsheet.")
+                    for course in courses:
+                        course.category = course.category  # Copies the id a new category has just been given.
                     # Drafts are not public, so the website's saved pages need no clearing here.
                     courses = Course.objects.bulk_create(courses)
                     LogEntry.objects.log_actions(request.user.pk, courses, ADDITION, "Added from a spreadsheet.")
+                if categories:
+                    names = ", ".join(category.name for category in categories)
+                    self.message_user(request, f"New categories added: {names}.", messages.SUCCESS)
                 self.message_user(
                     request,
                     f"Added {len(courses)} course(s) as drafts. Tick them and choose "

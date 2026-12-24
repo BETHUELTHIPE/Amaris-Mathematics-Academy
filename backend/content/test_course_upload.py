@@ -58,6 +58,19 @@ class CourseUploadTests(TestCase):
         self.assertFalse(Course.objects.filter(category=self.category).exists())
         return response.context["problems"]
 
+    def test_new_categories_are_added_when_asked(self):
+        rows = [row("One", Category="Grade 12 Maths"), row("Two", Category="grade 12 maths"), row("Three")]
+        self.assertIn("not a category", " ".join(self.problems(excel(*rows))))
+        response = self.client.post(self.url, {"file": excel(*rows), "add_categories": "on"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(CourseCategory.objects.get(name="Grade 12 Maths").courses.count(), 2)
+        self.assertEqual(self.category.courses.count(), 1)
+
+    def test_a_refused_file_adds_no_categories(self):
+        rows = [row("One", Category="Grade 12 Maths"), row("Two", Price="free")]
+        self.client.post(self.url, {"file": excel(*rows), "add_categories": "on"})
+        self.assertFalse(CourseCategory.objects.filter(name="Grade 12 Maths").exists())
+
     def test_a_long_list_is_added_as_drafts_then_published_together(self):
         response = self.upload(excel(*(row(f"Course {number}") for number in range(MAX_ROWS))))
         self.assertRedirects(response, reverse("admin:content_course_changelist") + "?status__exact=draft")

@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from botocore.exceptions import ClientError
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -26,6 +27,7 @@ from content.models import (
     Lesson,
     LiveClassBooking,
     Payment,
+    ResourceAsset,
     StudentRecord,
     TutorAvailabilitySlot,
     VideoAsset,
@@ -289,6 +291,44 @@ class StudentJourneyApiTests(APITestCase):
         self.authenticate(self.other)
         cross_user = self.client.get(reverse("student-resume", args=[self.course.slug]), secure=True)
         self.assertEqual(cross_user.status_code, 404)
+
+    def test_a_paid_student_can_open_every_lesson_and_download_the_files(self):
+        module = self.lesson.module
+        Lesson.objects.create(module=module, title="Next", slug="next", order=90, is_published=True)
+        hidden = Lesson.objects.create(module=module, title="Hidden", slug="hidden", order=91)
+
+        def add(title, **fields):
+            fields = {"is_published": True, **fields}
+            document = SimpleUploadedFile("work.pdf", b"%PDF-1.4 test")
+            return ResourceAsset.objects.create(
+                title=title, course=self.course, resource_type="worksheet", file=document, **fields
+            )
+
+        shared, own = add("Shared"), add("Worksheet", lesson=self.lesson)
+        closed = [
+            add("Draft", is_published=False),
+            add("Staff only", student_download_allowed=False),
+            add("Hidden lesson", lesson=hidden),
+        ]
+        for resource in (shared, own, *closed):
+            self.addCleanup(resource.file.storage.delete, resource.file.name)
+
+        def download(resource):
+            return self.client.get(reverse("student-course-file", args=[resource.pk]), secure=True)
+
+        self.authenticate()
+        self.assertEqual(download(shared).status_code, 404)
+        self.verified_purchase()
+        data = self.client.get(reverse("student-lesson", args=[self.course.slug, self.lesson.slug]), secure=True).data
+        self.assertEqual([lesson["slug"] for lesson in data["lessons"]], [self.lesson.slug, "next"])
+        self.assertEqual([file["title"] for file in data["files"]], ["Shared", "Worksheet"])
+        response = download(own)
+        self.assertEqual(b"".join(response.streaming_content), b"%PDF-1.4 test")
+        self.assertIn('filename="Worksheet.pdf"', response["Content-Disposition"])
+        for resource in closed:
+            self.assertEqual(download(resource).status_code, 404, resource.title)
+        self.authenticate(self.other)
+        self.assertEqual(download(shared).status_code, 404)
 
     def test_enrollment_is_required_to_get_new_lesson_playback(self):
         self.verified_purchase()

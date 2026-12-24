@@ -1,0 +1,13 @@
+{% extends "admin/change_form.html" %}
+{% block form_top %}
+{% if not is_popup and original %}
+<p>
+  {% if original.module_id %}
+    <a class="btn btn-secondary btn-sm" href="{% url 'admin:content_coursemodule_change' original.module_id %}#lessons-tab">← Back to the module “{{ original.module.title }}”</a>
+    <a class="btn btn-secondary btn-sm" href="{% url 'admin:content_course_change' original.module.course_id %}">Back to the course</a>
+  {% else %}
+    <a class="btn btn-secondary btn-sm" href="{% url 'admin:content_course_change' original.course_id %}#course-modules-tab">← Back to the course “{{ original.course.title }}”</a>
+  {% endif %}
+</p>
+{% endif %}
+{% endblock %}

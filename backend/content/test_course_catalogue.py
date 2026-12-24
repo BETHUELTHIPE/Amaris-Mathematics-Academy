@@ -74,7 +74,7 @@ class CourseAdminNoticeTests(TestCase):
             "curriculum": "CAPS",
             "academic_level": "Grade 12",
             "price": "100",
-            "outcomes": "[]",
+            "outcomes": "",
             "estimated_hours": "1",
             "order": "0",
             "status": "published",
@@ -136,7 +136,7 @@ class CourseAdminNoticeTests(TestCase):
         form = self.client.get(url).context["adminform"].form
         values = {name: form[name].value() for name in form.fields if name not in ("cover_image", "publish_at")}
         data = {name: value for name, value in values.items() if value is not None and value is not False}
-        data |= {"outcomes": "[]", "price": "200"}
+        data |= {"outcomes": "", "price": "200"}
         for prefix in ("modules", "resources"):
             data |= {f"{prefix}-TOTAL_FORMS": "0", f"{prefix}-INITIAL_FORMS": "0"}
         self.assertEqual(self.client.post(url, data).status_code, 302)
