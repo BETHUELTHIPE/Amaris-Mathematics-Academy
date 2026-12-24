@@ -2,8 +2,12 @@ name: Database backup to S3
 
 on:
   schedule:
-    # 03:23 in South Africa, every day.
+    # 03:23 in South Africa. GitHub often starts scheduled runs hours late, or not at all, so there
+    # are three more chances each day. A run skips any database already backed up that day (UTC).
     - cron: '23 1 * * *'
+    - cron: '41 5 * * *'
+    - cron: '7 11 * * *'
+    - cron: '37 17 * * *'
   workflow_dispatch:
     inputs:
       site:
@@ -15,9 +19,6 @@ on:
 permissions:
   contents: read
   id-token: write
-
-concurrency:
-  group: amaris-database-backup-s3
 
 jobs:
   backup:
@@ -53,12 +54,20 @@ jobs:
           aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
           aws-region: eu-north-1
           mask-aws-account-id: true
+      - name: See whether an automatic run is still needed today
+        id: due
+        if: github.event_name == 'schedule'
+        # If this look fails, back up anyway.
+        continue-on-error: true
+        env:
+          SITE: ${{ matrix.site }}
+        run: python scripts/backup/database_to_s3.py "$SITE" --check-due
       - name: Open the private path to RDS
         id: tunnel
-        if: matrix.site == 'staging-rds'
+        if: matrix.site == 'staging-rds' && steps.due.outputs.needed != 'false'
         run: bash scripts/backup/rds_tunnel.sh
       - name: Back up, then restore the S3 copy into a throwaway database
-        if: steps.tunnel.outputs.open != 'false'
+        if: steps.due.outputs.needed != 'false' && steps.tunnel.outputs.open != 'false'
         env:
           SITE: ${{ matrix.site }}
           AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}

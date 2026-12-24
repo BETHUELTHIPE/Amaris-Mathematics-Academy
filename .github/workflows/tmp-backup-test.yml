@@ -1,0 +1,64 @@
+name: Temporary backup test
+
+on:
+  push:
+    branches: [claude/project-thread-r3x4ij]
+    paths: [.github/workflows/tmp-backup-test.yml]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  backup:
+    if: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        site: [staging, staging-rds]
+    environment:
+      name: ${{ matrix.site == 'production' && 'production' || 'staging' }}
+      deployment: false
+    env:
+      ROLE: ${{ matrix.site == 'production' && (vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME) || '' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - run: python -m pip install -q boto3==1.44.22
+      - run: python -m unittest discover -s tests/aws
+      - if: env.ROLE != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - if: env.ROLE == ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # A leftover session token breaks permanent keys, so send it only with temporary ones.
+          aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - name: See whether an automatic run is still needed today
+        id: due
+        if: true
+        # If this look fails, back up anyway.
+        continue-on-error: true
+        env:
+          SITE: ${{ matrix.site }}
+        run: python scripts/backup/database_to_s3.py "$SITE" --check-due
+      - name: Open the private path to RDS
+        id: tunnel
+        if: matrix.site == 'staging-rds' && steps.due.outputs.needed != 'false'
+        run: bash scripts/backup/rds_tunnel.sh
+      - name: Back up, then restore the S3 copy into a throwaway database
+        if: steps.due.outputs.needed != 'false' && steps.tunnel.outputs.open != 'false'
+        env:
+          SITE: ${{ matrix.site }}
+          AMARIS_BACKUP_PASSPHRASE: ${{ secrets.AMARIS_BACKUP_PASSPHRASE }}
+          SUPABASE_PRODUCTION_DATABASE_URL: ${{ secrets.SUPABASE_PRODUCTION_DATABASE_URL }}
+        run: python scripts/backup/database_to_s3.py "$SITE"

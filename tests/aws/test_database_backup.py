@@ -2,6 +2,7 @@ import datetime
 import importlib.util
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
 
 PATH = Path(__file__).resolve().parents[2] / "scripts/backup/database_to_s3.py"
 SPEC = importlib.util.spec_from_file_location("database_to_s3", PATH)
@@ -47,6 +48,20 @@ class DatabaseBackupTest(unittest.TestCase):
         for site in ("staging", "production"):
             with self.assertRaises(backup.Blocked):
                 backup.choose_schemas(site, ["public", "amaris_assistant"])
+
+    def test_only_a_tested_backup_of_the_same_site_counts_for_today(self):
+        now = datetime.datetime(2027, 1, 2)
+        s3 = MagicMock()
+
+        def today(*names, tested="yes"):
+            s3.list_objects_v2.return_value = {"Contents": [{"Key": f"daily/2027-01-02-{name}.dump"} for name in names]}
+            s3.get_object_tagging.return_value = {"TagSet": [{"Key": "restore-tested", "Value": tested}]}
+            return backup.saved_today(s3, "bucket", {}, "staging", now)
+
+        self.assertTrue(today("staging-rds-6", "staging-7"))
+        self.assertFalse(today("staging-rds-6"))
+        self.assertFalse(today("staging-7", tested="no"))
+        self.assertFalse(today())
 
     def test_counts_may_move_only_while_the_backup_ran(self):
         self.assertEqual(backup.compare({"a": 1, "b": 5}, {"a": 2, "b": 5}, {"a": 3, "b": 5}), (2, 7))
