@@ -1,17 +1,17 @@
-name: Temporary images of the new design
+name: Temporary staging release of the new design
 on:
   push:
     branches: [claude/project-thread-c422rd]
     paths: [.github/workflows/tmp-staging-release.yml]
 permissions: {contents: read}
-concurrency: {group: amaris-staging-design-image, cancel-in-progress: false}
+concurrency: {group: amaris-staging-single-web-release, cancel-in-progress: false}
 jobs:
-  images:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+  rollout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     environment: {name: staging, deployment: false}
-    outputs:
-      frontend: ${{ steps.push.outputs.frontend }}
+    env:
+      NEW_FRONTEND: sha256:c6cadc508c2e195941cfeada3a11421e685749a8957396a615bfe35bc5c27118
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -23,7 +23,12 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - run: bash deploy/tmp-staging-release/publish.sh build
-      - run: bash deploy/tmp-staging-release/publish.sh check
-      - id: push
-        run: bash deploy/tmp-staging-release/publish.sh push
+      - run: python -m pip install -q 'boto3>=1.42,<2'
+      - name: Switch visitors over only after the private checks pass
+        run: python -u deploy/tmp-staging-release/rollout.py
+      - run: python -m pip install -q playwright && python -m playwright install --with-deps chromium >/dev/null
+      - name: Look at every public page as a visitor, on phone and computer sizes
+        run: python -u deploy/tmp-staging-release/accept.py
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: staging-pages, path: /tmp/shots, retention-days: 3, if-no-files-found: ignore}
