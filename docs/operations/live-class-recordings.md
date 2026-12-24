@@ -21,6 +21,9 @@ Private bucket in Stockholm, folder `live-class-recordings/<year>/<month>/<booki
 encrypted, use Standard-Infrequent Access, and an S3 lifecycle rule deletes them after 365 days.
 Watching gives a link that works for four hours.
 
+If a student or parent asks for a video to be deleted sooner, open it under **Class recordings**, copy its
+"S3 file" name and delete that file in the AWS console. The website itself has no permission to delete.
+
 ## Turning it on
 
 | Setting | Where | Value |
