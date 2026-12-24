@@ -2,6 +2,9 @@ import hashlib
 import re
 import uuid
 
+from django.contrib.admin.options import IS_POPUP_VAR
+from django.middleware.clickjacking import XFrameOptionsMiddleware
+from django.urls import reverse
 from django.utils.cache import get_conditional_response, patch_cache_control
 from django.utils.http import quote_etag
 
@@ -21,6 +24,19 @@ class CorrelationReferenceMiddleware:
         response = self.get_response(request)
         response["X-Correlation-ID"] = reference
         return response
+
+
+class AdminPopupFrameOptionsMiddleware(XFrameOptionsMiddleware):
+    """Let the admin show its own related-record pop-ups; every other page stays unframeable.
+
+    Jazzmin opens the view, change, add and delete icons beside a related field
+    (such as a course's category) in an iframe on the same page.
+    """
+
+    def get_xframe_options_value(self, request, response):
+        if IS_POPUP_VAR in request.GET and request.path.startswith(reverse("admin:index")):
+            return "SAMEORIGIN"
+        return super().get_xframe_options_value(request, response)
 
 
 class PublicApiConditionalGetMiddleware:

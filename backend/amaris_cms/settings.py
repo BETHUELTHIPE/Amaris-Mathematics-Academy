@@ -76,7 +76,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
-    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "amaris_cms.middleware.AdminPopupFrameOptionsMiddleware",
     "django_prometheus.middleware.PrometheusAfterMiddleware",
     "amaris_cms.middleware.PublicApiConditionalGetMiddleware",
 ]
