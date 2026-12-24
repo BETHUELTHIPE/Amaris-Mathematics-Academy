@@ -730,6 +730,11 @@ class LiveClassBooking(TimeStampedModel):
     decline_reason = models.CharField(max_length=500, blank=True, default="", db_default="")
     request_sent_at = models.DateTimeField(blank=True, null=True)
     answer_sent_at = models.DateTimeField(blank=True, null=True)
+    # A class is recorded only when the student, or a parent for a minor, agreed while booking.
+    recording_agreed_at = models.DateTimeField(blank=True, null=True)
+    recording_set_at = models.DateTimeField("Zoom recording switched on at", blank=True, null=True)
+    recording_problem = models.CharField(max_length=200, blank=True, default="", db_default="")
+    zoom_host_id = models.CharField(max_length=64, blank=True, default="", db_default="", editable=False)
 
     class Meta:
         ordering = ["-created_at"]
@@ -753,6 +758,34 @@ class LiveClassBooking(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.reference
+
+
+class LiveClassRecording(TimeStampedModel):
+    """One video of a live class. Stopping and restarting the recording in Zoom makes another."""
+
+    booking = models.ForeignKey(LiveClassBooking, related_name="recordings", on_delete=models.PROTECT)
+    zoom_file_id = models.CharField(max_length=80, unique=True)
+    started_at = models.DateTimeField()
+    ended_at = models.DateTimeField()
+    admin_only = models.BooleanField(
+        default=False, help_text="The video ran into another student's class, so only super admins may watch it."
+    )
+    saving_since = models.DateTimeField(blank=True, null=True, editable=False)
+    saved_at = models.DateTimeField("saved to S3 at", blank=True, null=True, db_index=True)
+    s3_key = models.CharField("S3 file", max_length=255, blank=True)
+    size_bytes = models.PositiveBigIntegerField(default=0)
+    last_error = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        ordering = ["-started_at", "-pk"]
+        verbose_name = "class recording"
+
+    @property
+    def minutes(self) -> int:
+        return max(1, round((self.ended_at - self.started_at).total_seconds() / 60))
+
+    def __str__(self) -> str:
+        return f"{self.booking} at {timezone.localtime(self.started_at):%Y-%m-%d %H:%M}"
 
 
 class BookingAdminEmail(TimeStampedModel):

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -15,6 +16,7 @@ from amaris_cms.telemetry import trace_operation
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot, holding_booking_q
 
 from . import paystack
+from .live_class_recordings import AGREEMENT_NEEDED
 from .payments import (
     DEFAULT_PUBLIC_SITE_URL,
     PAYFAST_LIVE_URL,
@@ -100,6 +102,7 @@ def create_live_class_checkout(
     topic: str,
     idempotency_key: str,
     payment_provider: str = LiveClassBooking.PaymentProvider.PAYFAST,
+    recording_agreed: bool = False,
 ) -> LiveClassCheckoutSession:
     key = idempotency_key.strip()
     cleaned_topic = " ".join(topic.split()).strip()
@@ -173,6 +176,8 @@ def create_live_class_checkout(
             if locked_slot.requested:
                 # The tutor accepted one student's request, not an open slot.
                 raise PaymentSecurityError("This tutor slot is no longer available.")
+            if settings.LIVE_CLASS_RECORDING_ENABLED and not recording_agreed:
+                raise PaymentSecurityError(AGREEMENT_NEEDED)
             if LiveClassBooking.objects.filter(
                 slot=locked_slot,
                 status__in=(
@@ -196,6 +201,7 @@ def create_live_class_checkout(
                     payment_provider=payment_provider,
                     paystack_mode=paystack.mode() if using_paystack else "",
                     status=LiveClassBooking.Status.PENDING_PAYMENT,
+                    recording_agreed_at=now if settings.LIVE_CLASS_RECORDING_ENABLED else None,
                 )
             except IntegrityError as exc:
                 raise PaymentSecurityError("This tutor slot has already been booked.") from exc

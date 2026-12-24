@@ -9,10 +9,11 @@ from __future__ import annotations
 from datetime import timedelta
 from uuid import UUID
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Case, F, When
+from django.db.models import Case, F, Prefetch, When
 from django.utils import timezone
 from django.utils.cache import patch_vary_headers
 from drf_spectacular.utils import extend_schema
@@ -24,7 +25,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
+from .class_recording_views import (
+    ClassRecordingLinkSerializer,
+    ClassRecordingSerializer,
+    recording_link,
+    recording_rows,
+)
 from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorApplication, TutorAvailabilitySlot
+from .services.live_class_recordings import watchable_recordings
 from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
 
 TUTOR_GROUP = "Tutors"
@@ -167,6 +175,7 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     answer_due = serializers.DateTimeField(allow_null=True)
     student_first_name = serializers.CharField(allow_blank=True)
     decline_reason = serializers.CharField(allow_blank=True)
+    recordings = ClassRecordingSerializer(many=True)
 
 
 def tutor_contact_cell(request):
@@ -311,6 +320,7 @@ class TutorDashboardResponseSerializer(serializers.Serializer):
     tutor = TutorIdentitySerializer()
     rate_per_hour = serializers.CharField()
     max_hours = serializers.IntegerField()
+    recording_enabled = serializers.BooleanField()
     last_zoom_join_url = serializers.CharField(allow_blank=True)
     slots = TutorSlotResponseSerializer(many=True)
     bookings = TutorBookingResponseSerializer(many=True)
@@ -468,6 +478,7 @@ class TutorDashboardView(TutorOnlyAPIView):
         bookings = (
             LiveClassBooking.objects.filter(slot__tutor=request.user)
             .select_related("slot", "student", "academic_record")
+            .prefetch_related(Prefetch("recordings", watchable_recordings(), to_attr="watchable"))
             # Requests that still need an answer always come first, soonest class at the top.
             .annotate(
                 waiting=Case(
@@ -518,6 +529,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                     "answer_due": booking.hold_expires_at if waiting else None,
                     "student_first_name": booking.student.first_name if waiting else "",
                     "decline_reason": booking.decline_reason,
+                    "recordings": recording_rows(booking.watchable) if paid else [],
                 }
             )
         return Response(
@@ -529,6 +541,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                 },
                 "rate_per_hour": f"{LIVE_CLASS_PRICE:.2f}",
                 "max_hours": LIVE_CLASS_MAX_HOURS,
+                "recording_enabled": settings.LIVE_CLASS_RECORDING_ENABLED,
                 "last_zoom_join_url": (
                     TutorAvailabilitySlot.objects.filter(tutor=request.user)
                     .exclude(zoom_join_url="")
@@ -553,6 +566,12 @@ class TutorDashboardView(TutorOnlyAPIView):
                 },
             }
         )
+
+
+class TutorClassRecordingView(TutorOnlyAPIView):
+    @extend_schema(responses={200: ClassRecordingLinkSerializer})
+    def get(self, request, reference: str, recording_id: int):
+        return recording_link(recording_id, booking__reference=reference, booking__slot__tutor=request.user)
 
 
 class TutorSlotCreateView(TutorOnlyAPIView):

@@ -1,3 +1,4 @@
+import logging
 import os
 from collections.abc import Callable
 from datetime import timedelta
@@ -17,13 +18,21 @@ from content.models import BookingAdminEmail, LiveClassBooking, SiteSettings, Vi
 from content.payment_models import Invoice, NotificationOutbox
 from content.services.booking_admin_emails import record_booking_event, save_email_copy, send_booking_email
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
+from content.services.live_class_recordings import (
+    RECORDING_NOTICE,
+    save_new_recordings,
+    set_recording_for_upcoming_classes,
+)
 from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
 from content.services.video_requests import video_request_eta, video_request_queue_position
+from content.services.zoom import ZoomError
 
 # Celery autodiscovery imports content.tasks; register the finance jobs.
 from . import math_correction_notifications, math_correction_tasks, math_topic_tasks, tutor_finance_tasks  # noqa: F401
 from .services.youtube_copy import perform_youtube_copy
+
+logger = logging.getLogger(__name__)
 
 
 @shared_task(ignore_result=True)
@@ -280,6 +289,7 @@ def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool
                 f"Zoom link: {booking.slot.zoom_join_url}",
                 f"Invoice: {booking.invoice_number}",
                 f"Amount paid: R{booking.amount:.2f}",
+                *([RECORDING_NOTICE] if booking.recording_agreed_at else []),
             ]
             operations_lines = [
                 f"Student: {booking.student.first_name} {booking.student.last_name}",
@@ -379,6 +389,7 @@ def _deliver_one_live_class_reminder() -> bool:
                 f"Duration: {booking.slot.duration_hours} hour(s)",
                 f"Zoom link: {booking.slot.zoom_join_url}",
                 f"Booking reference: {booking.reference}",
+                *([RECORDING_NOTICE] if booking.recording_agreed_at else []),
             ],
         )
         booking.reminder_sent_at = timezone.now()
@@ -567,6 +578,25 @@ def deliver_booking_admin_emails(_self) -> int:
     if failure is not None:
         raise failure
     return delivered
+
+
+@shared_task(ignore_result=True, autoretry_for=(OperationalError, InterfaceError), max_retries=3)
+def switch_on_live_class_recording() -> int:
+    """Turn on Zoom's automatic recording for each class shortly before it starts."""
+    return set_recording_for_upcoming_classes() if settings.LIVE_CLASS_RECORDING_ENABLED else 0
+
+
+@shared_task(ignore_result=True, autoretry_for=(OperationalError, InterfaceError), max_retries=3)
+def save_live_class_recordings() -> int:
+    """Copy finished recordings from Zoom to S3, one per run so emails are not held up for long."""
+    if not settings.LIVE_CLASS_RECORDING_ENABLED:
+        return 0
+    try:
+        return save_new_recordings()
+    except ZoomError as exc:
+        # Shown on the recording in the admin where there is one; the next run tries again.
+        logger.warning("Class recordings were not saved: %s", exc)
+        return 0
 
 
 def _send_video_request_message(

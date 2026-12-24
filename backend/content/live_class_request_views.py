@@ -35,6 +35,7 @@ class LiveClassRequestSerializer(serializers.Serializer):
     starts_at = serializers.DateTimeField()
     duration_hours = serializers.IntegerField(min_value=1, max_value=LIVE_CLASS_MAX_HOURS)
     idempotency_key = serializers.RegexField(r"^[A-Za-z0-9_-]{8,64}$")
+    recording_agreed = serializers.BooleanField(default=False)
 
     def validate_starts_at(self, value):
         return value.replace(second=0, microsecond=0)

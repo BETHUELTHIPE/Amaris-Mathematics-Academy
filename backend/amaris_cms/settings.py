@@ -434,6 +434,38 @@ STORAGES["booking_emails"] = (
     else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
 )
 
+# Recorded live classes show children, so they go only to their own private AWS bucket.
+LIVE_CLASS_RECORDING_S3_BUCKET = os.getenv("AMARIS_LIVE_CLASS_RECORDING_S3_BUCKET", "").strip()
+# Keep this equal to the expiry rule on the bucket, which deletes the videos.
+LIVE_CLASS_RECORDING_KEEP_DAYS = int(os.getenv("AMARIS_LIVE_CLASS_RECORDING_KEEP_DAYS", "365"))
+STORAGES["live_class_recordings"] = (
+    {
+        "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+        "OPTIONS": {
+            "bucket_name": LIVE_CLASS_RECORDING_S3_BUCKET,
+            "region_name": HOMEWORK_S3_REGION,
+            "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            # Long enough to watch a class through; the video player keeps using the same link.
+            "querystring_expire": 4 * 60 * 60,
+        },
+    }
+    if LIVE_CLASS_RECORDING_S3_BUCKET
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
+
+# A Zoom Server-to-Server OAuth app in the academy's own Zoom account.
+ZOOM_API_ACCOUNT_ID = os.getenv("ZOOM_API_ACCOUNT_ID", "").strip()
+ZOOM_API_CLIENT_ID = os.getenv("ZOOM_API_CLIENT_ID", "").strip()
+ZOOM_API_CLIENT_SECRET = os.getenv("ZOOM_API_CLIENT_SECRET", "").strip()
+# Students are asked to agree to recording only while classes really can be recorded and saved.
+LIVE_CLASS_RECORDING_ENABLED = env_bool("AMARIS_LIVE_CLASS_RECORDING_ENABLED", False) and all(
+    (LIVE_CLASS_RECORDING_S3_BUCKET, ZOOM_API_ACCOUNT_ID, ZOOM_API_CLIENT_ID, ZOOM_API_CLIENT_SECRET)
+)
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 STORAGES["student_data"] = STORAGES["student_private"]
@@ -567,6 +599,16 @@ CELERY_BEAT_SCHEDULE = {
         if os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true"
         else {}
     ),
+    "switch-on-live-class-recording": {
+        "task": "content.tasks.switch_on_live_class_recording",
+        "schedule": 60.0,
+        "options": {"queue": "notifications"},
+    },
+    "save-live-class-recordings": {
+        "task": "content.tasks.save_live_class_recordings",
+        "schedule": 300.0,
+        "options": {"queue": "notifications"},
+    },
     "deliver-tutor-personnel-forms": {
         "task": "content.tasks.deliver_tutor_personnel_forms",
         "schedule": 60.0,
@@ -717,6 +759,7 @@ JAZZMIN_SETTINGS = {
         "content.enrollment",
         "content.liveclassbooking",
         "content.bookingadminemail",
+        "content.liveclassrecording",
         "content.videorequest",
         "content.payment",
         "content.paymentwebhookevent",
