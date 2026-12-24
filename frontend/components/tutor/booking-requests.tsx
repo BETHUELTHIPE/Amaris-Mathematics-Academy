@@ -16,7 +16,7 @@ const whenFormatter = new Intl.DateTimeFormat("en-ZA", {
 const when = (value: string) => whenFormatter.format(new Date(value));
 
 /** Students who booked this tutor and are waiting for an answer. */
-export function TutorBookingRequests({ bookings, zoomLink }: { bookings: TutorBooking[]; zoomLink: string }) {
+export function TutorBookingRequests({ bookings, zoomLink, recorded }: { bookings: TutorBooking[]; zoomLink: string; recorded: boolean }) {
   if (bookings.length === 0) return <div id="requests" />;
   const inputClass = "min-h-11 w-full min-w-0 rounded-xl border border-[#c9d5e5] bg-white px-3 font-normal";
   return (
@@ -37,6 +37,7 @@ export function TutorBookingRequests({ bookings, zoomLink }: { bookings: TutorBo
               <label className="grid gap-2 text-sm font-semibold">Zoom meeting link
                 <input name="zoom_join_url" type="url" required maxLength={200} placeholder="https://..." defaultValue={zoomLink} className={inputClass} />
               </label>
+              {recorded && <p className="text-sm text-[#60708a]">This class is recorded. By accepting, you agree to record it in Zoom and upload the video here afterwards.</p>}
               <button type="submit" name="answer" value="accept" className="min-h-12 rounded-full bg-[#0b2a5b] px-6 font-bold text-white hover:bg-[#123d79]">Accept booking</button>
             </form>
             <details className="mt-3 rounded-xl border border-[#dce4ef] p-4">

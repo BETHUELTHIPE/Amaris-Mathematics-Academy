@@ -39,6 +39,7 @@ export async function requestLiveClassAction(
       starts_at: startsAt,
       duration_hours: hours,
       idempotency_key: text(form, "attempt", 64),
+      recording_agreed: form.get("recording") === "agreed",
     });
   } catch {
     return problem("Your booking could not be sent just now. Try again in a moment.");

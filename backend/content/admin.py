@@ -4,11 +4,15 @@ from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.core.cache import caches
+from django.core.exceptions import PermissionDenied
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.db.models import Q
+from django.http import HttpResponseRedirect
+from django.shortcuts import get_object_or_404
+from django.template.defaultfilters import filesizeformat
 from django.template.response import TemplateResponse
-from django.urls import path
+from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
 from kombu.exceptions import OperationalError
@@ -29,6 +33,7 @@ from .models import (
     Enrollment,
     Lesson,
     LiveClassBooking,
+    LiveClassRecording,
     NavigationItem,
     Page,
     PageSection,
@@ -49,6 +54,7 @@ from .models import (
 )
 from .services import paystack
 from .services.announcement_storage import readable, upload_ready
+from .services.live_class_recordings import saved_recordings, watch_url
 from .services.live_classes import process_paystack_live_class_payment
 from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
@@ -714,6 +720,25 @@ class TutorAvailabilitySlotAdmin(TimeStampedAdmin):
     ordering = ("starts_at",)
 
 
+class RecordingProblemFilter(admin.SimpleListFilter):
+    title = "class recording"
+    parameter_name = "recording"
+
+    def lookups(self, request, model_admin):
+        return (("saved", "Video saved"), ("problem", "Class ended without a video"))
+
+    def queryset(self, request, queryset):
+        if self.value() == "saved":
+            return queryset.filter(recordings__saved_at__isnull=False).distinct()
+        if self.value() == "problem":
+            return queryset.filter(
+                status__in=(LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED),
+                recording_agreed_at__isnull=False,
+                slot__ends_at__lt=timezone.now(),
+            ).exclude(recordings__saved_at__isnull=False)
+        return queryset
+
+
 class BookingConfirmationFilter(admin.SimpleListFilter):
     title = "confirmation emails"
     parameter_name = "confirmations"
@@ -785,6 +810,73 @@ class BookingAdminEmailAdmin(admin.ModelAdmin):
         return False
 
 
+@admin.register(LiveClassRecording)
+class LiveClassRecordingAdmin(admin.ModelAdmin):
+    """Every saved class video. Only super admins see all of them."""
+
+    list_display = ("class_time", "student", "tutor", "topic", "size", "saved_at", "hidden_at", "watch")
+    list_filter = ("saved_at", ("hidden_at", admin.EmptyFieldListFilter))
+    date_hierarchy = "saved_at"
+    list_select_related = ("booking__student", "booking__slot__tutor")
+    search_fields = ("booking__reference", "booking__topic", "booking__student__email", "booking__slot__tutor__email")
+    fields = ("booking", "class_time", "student", "tutor", "size", "saved_at", "hidden_at", "s3_key", "watch")
+
+    @admin.display(description="Student")
+    def student(self, obj):
+        return f"{obj.booking.student.first_name} {obj.booking.student.last_name}"
+
+    @admin.display(description="Tutor")
+    def tutor(self, obj):
+        return obj.booking.slot.tutor_display_name
+
+    @admin.display(description="Class time", ordering="booking__slot__starts_at")
+    def class_time(self, obj):
+        return obj.booking.slot.starts_at
+
+    @admin.display(description="Topic")
+    def topic(self, obj):
+        return obj.booking.topic
+
+    @admin.display(description="Size", ordering="size_bytes")
+    def size(self, obj):
+        return filesizeformat(obj.size_bytes)
+
+    @admin.display(description="Video")
+    def watch(self, obj):
+        if not saved_recordings().filter(pk=obj.pk).exists():
+            return "Deleted after its keeping time" if obj.saved_at else "Upload not finished"
+        url = reverse("admin:content_liveclassrecording_watch", args=[obj.pk])
+        return format_html('<a href="{}" target="_blank" rel="noopener">Watch</a>', url)
+
+    def get_urls(self):
+        watch = self.admin_site.admin_view(self.open_video)
+        return [path("<int:pk>/watch/", watch, name="content_liveclassrecording_watch"), *super().get_urls()]
+
+    def open_video(self, request, pk):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        recording = get_object_or_404(saved_recordings(), pk=pk)
+        response = HttpResponseRedirect(watch_url(recording))
+        response["Cache-Control"] = "private, no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def has_module_permission(self, request):
+        return bool(request.user.is_active and request.user.is_superuser)
+
+    def has_view_permission(self, request, obj=None):
+        return self.has_module_permission(request)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(LiveClassBooking)
 class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
     list_display = (
@@ -801,7 +893,15 @@ class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
         "admin_confirmation_sent_at",
         "reminder_sent_at",
     )
-    list_filter = (BookingConfirmationFilter, "status", "payment_provider", "programme", "subject", "slot__starts_at")
+    list_filter = (
+        BookingConfirmationFilter,
+        RecordingProblemFilter,
+        "status",
+        "payment_provider",
+        "programme",
+        "subject",
+        "slot__starts_at",
+    )
     search_fields = (
         "reference",
         "provider_reference",
@@ -839,6 +939,8 @@ class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
         "decline_reason",
         "request_sent_at",
         "answer_sent_at",
+        "recording_agreed_at",
+        "recording_reminders",
         "created_at",
         "updated_at",
     )
@@ -849,6 +951,13 @@ class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
             {
                 "description": "Filled in when the student asked for a time that the tutor had not published.",
                 "fields": ("tutor_answered_at", "decline_reason", "request_sent_at", "answer_sent_at"),
+            },
+        ),
+        (
+            "Class recording",
+            {
+                "description": "The videos are under Class recordings. Tutors get up to three upload reminders.",
+                "fields": ("recording_agreed_at", "recording_reminders"),
             },
         ),
         (

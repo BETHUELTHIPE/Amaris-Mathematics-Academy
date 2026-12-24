@@ -11,7 +11,7 @@ test("a student is never stopped because no tutor published a time", () => {
   assert.doesNotMatch(page, /No open tutor slot/);
   assert.match(page, /<LiveClassRequestForm/);
   // Published times are an extra choice, not a condition for booking.
-  assert.match(page, /readyForSlot && matchingSlots\.length > 0/);
+  assert.match(page, /readyForSlot && tutors !== null && matchingSlots\.length > 0/);
 });
 
 test("every half hour of the day and night can be chosen, in South African time", () => {
@@ -33,4 +33,22 @@ test("tutors accept with a Zoom link or decline with a required reason", () => {
   assert.match(requests, /name="zoom_join_url" type="url" required/);
   assert.match(requests, /<select name="reason" required/);
   assert.match(read("app/book-online-live-class/confirmation/page.tsx"), /booking\.decline_reason/);
+});
+
+test("a student agrees to being recorded in both ways of booking, and only when classes are recorded", () => {
+  const agreement = read("components/site/recording-agreement.tsx");
+  assert.match(agreement, /type="checkbox" name="recording" value="agreed" required/);
+  assert.match(agreement, /parent or guardian agrees/);
+  assert.match(form, /props\.recorded && .*<RecordingAgreement \/>/);
+  assert.match(page, /recorded && <RecordingAgreement \/>/);
+  assert.match(action, /recording_agreed: form\.get\("recording"\) === "agreed"/);
+  assert.match(read("app/book-online-live-class/checkout/page.tsx"), /value\(params\.recording\) === "agreed"/);
+});
+
+test("class videos open only through the signed-in student or tutor", () => {
+  const route = read("app/api/class-recordings/[reference]/[[...id]]/route.ts");
+  assert.match(route, /openStudentClassRecording/);
+  assert.match(route, /searchParams\.get\("role"\) === "tutor"/);
+  assert.match(route, /headers\.get\("origin"\) !== new URL\(getSiteUrl\(\)\)\.origin/);
+  assert.match(route, /endsWith\("\.amazonaws\.com"\)/);
 });

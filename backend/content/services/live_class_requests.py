@@ -11,6 +11,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
@@ -26,6 +27,7 @@ from content.models import (
 )
 
 from .booking_admin_emails import record_booking_event
+from .live_class_recordings import AGREEMENT_NEEDED
 from .live_classes import LIVE_CLASS_PRICE
 
 TUTOR_GROUP = "Tutors"
@@ -121,7 +123,7 @@ def free_tutors(starts_at: datetime, hours: int, *, now: datetime, exclude=()):
     return tutors.exclude(pk__in=busy)
 
 
-def _reserve(tutor_id, *, student, details, starts_at, hours, topic, key, now) -> LiveClassBooking | None:
+def _reserve(tutor_id, *, student, details, agreed_at, starts_at, hours, topic, key, now) -> LiveClassBooking | None:
     """Create the request, or return None when the tutor is already booked for any part of it."""
     ends_at = starts_at + timedelta(hours=hours)
     with transaction.atomic():
@@ -141,6 +143,7 @@ def _reserve(tutor_id, *, student, details, starts_at, hours, topic, key, now) -
             amount=LIVE_CLASS_PRICE * hours,
             status=LiveClassBooking.Status.REQUESTED,
             hold_expires_at=min(now + ANSWER_WINDOW, starts_at - ANSWER_BEFORE_START),
+            recording_agreed_at=agreed_at,
             **details,
         )
         record_booking_event(booking, BookingAdminEmail.Event.BOOKED)
@@ -174,6 +177,7 @@ def request_live_class(
     hours: int,
     idempotency_key: str,
     tutor_id: int | None = None,
+    recording_agreed: bool = False,
 ) -> LiveClassBooking:
     now = timezone.now()
     topic = " ".join(topic.split())
@@ -186,6 +190,8 @@ def request_live_class(
     wanted = {"student": student, "starts_at": starts_at, "hours": hours, "topic": topic}
     if existing := _existing_request(idempotency_key, tutor_id=tutor_id, **wanted):
         return existing
+    if settings.LIVE_CLASS_RECORDING_ENABLED and not recording_agreed:
+        raise RequestError(AGREEMENT_NEEDED)
     if starts_at < now + MIN_NOTICE:
         raise RequestError("Choose a time at least 1 hour from now, so the tutor can answer.")
     if starts_at > now + MAX_AHEAD:
@@ -216,9 +222,10 @@ def request_live_class(
         )
 
     details = {"programme": programme, "subject": subject, "level": level}
+    agreed_at = now if settings.LIVE_CLASS_RECORDING_ENABLED else None
     for candidate in candidates:
         try:
-            booking = _reserve(candidate, details=details, key=idempotency_key, now=now, **wanted)
+            booking = _reserve(candidate, details=details, agreed_at=agreed_at, key=idempotency_key, now=now, **wanted)
         except IntegrityError:
             # The same form was submitted twice at the same moment.
             if existing := _existing_request(idempotency_key, tutor_id=tutor_id, **wanted):

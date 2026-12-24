@@ -17,6 +17,11 @@ from content.models import BookingAdminEmail, LiveClassBooking, SiteSettings, Vi
 from content.payment_models import Invoice, NotificationOutbox
 from content.services.booking_admin_emails import record_booking_event, save_email_copy, send_booking_email
 from content.services.invoices import archive_invoice_pdf, mark_invoice_archive_failure
+from content.services.live_class_recordings import (
+    RECORDING_NOTICE,
+    TUTOR_INSTRUCTION,
+    classes_missing_a_video,
+)
 from content.services.official_letterhead import official_letterhead_email
 from content.services.reconciliation import reconcile_verified_payments
 from content.services.video_requests import video_request_eta, video_request_queue_position
@@ -280,6 +285,7 @@ def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool
                 f"Zoom link: {booking.slot.zoom_join_url}",
                 f"Invoice: {booking.invoice_number}",
                 f"Amount paid: R{booking.amount:.2f}",
+                *([RECORDING_NOTICE] if booking.recording_agreed_at else []),
             ]
             operations_lines = [
                 f"Student: {booking.student.first_name} {booking.student.last_name}",
@@ -296,7 +302,7 @@ def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool
                 recipient = booking.slot.tutor.email
                 subject = f"Amaris tutor booking confirmed — {booking.reference}"
                 heading = "A student has booked your live class"
-                lines = operations_lines
+                lines = [*operations_lines, *([TUTOR_INSTRUCTION] if booking.recording_agreed_at else [])]
             else:
                 recipient = _booking_admin_email()
                 subject = f"Amaris admin booking confirmed — {booking.reference}"
@@ -379,6 +385,7 @@ def _deliver_one_live_class_reminder() -> bool:
                 f"Duration: {booking.slot.duration_hours} hour(s)",
                 f"Zoom link: {booking.slot.zoom_join_url}",
                 f"Booking reference: {booking.reference}",
+                *([RECORDING_NOTICE] if booking.recording_agreed_at else []),
             ],
         )
         booking.reminder_sent_at = timezone.now()
@@ -567,6 +574,57 @@ def deliver_booking_admin_emails(_self) -> int:
     if failure is not None:
         raise failure
     return delivered
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OSError, OperationalError, InterfaceError),
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    retry_kwargs={"max_retries": 6},
+)
+def remind_tutors_to_upload_recordings(_self) -> int:
+    """Email a tutor whose class ended without a video, at most three times."""
+    if not settings.LIVE_CLASS_RECORDING_ENABLED:
+        return 0
+    sent = 0
+    failure: OSError | None = None
+    for booking_id in list(classes_missing_a_video().values_list("pk", flat=True)[:100]):
+        with transaction.atomic():
+            booking = (
+                classes_missing_a_video()
+                .select_for_update(of=("self",), skip_locked=True)
+                .select_related("student", "slot", "slot__tutor")
+                .filter(pk=booking_id)
+                .first()
+            )
+            if booking is None or not booking.slot.tutor.email:
+                continue
+            try:
+                _send_live_class_message(
+                    booking,
+                    subject=f"Upload the recording of your class — {booking.reference}",
+                    heading="Please upload your class recording",
+                    body_lines=[
+                        f"Student: {booking.student.first_name} {booking.student.last_name}",
+                        f"Topic: {booking.topic}",
+                        f"Date and time: {_booking_when(booking)}",
+                        "Open your tutor dashboard, find this booking and choose the MP4 video that Zoom saved.",
+                        "Delete the copy on your computer once the upload is done.",
+                    ],
+                    to_email=booking.slot.tutor.email,
+                )
+            except OSError as exc:
+                failure = failure or exc
+                continue
+            booking.recording_reminders += 1
+            booking.save(update_fields=("recording_reminders", "updated_at"))
+            sent += 1
+    if failure is not None:
+        raise failure
+    return sent
 
 
 def _send_video_request_message(

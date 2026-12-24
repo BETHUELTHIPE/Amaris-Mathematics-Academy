@@ -442,6 +442,34 @@ STORAGES["booking_emails"] = (
     else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
 )
 
+# Recorded live classes show children, so they go only to their own private AWS bucket.
+LIVE_CLASS_RECORDING_S3_BUCKET = os.getenv("AMARIS_LIVE_CLASS_RECORDING_S3_BUCKET", "").strip()
+# Keep this equal to the expiry rule on the bucket, which deletes the videos.
+LIVE_CLASS_RECORDING_KEEP_DAYS = int(os.getenv("AMARIS_LIVE_CLASS_RECORDING_KEEP_DAYS", "365"))
+STORAGES["live_class_recordings"] = (
+    {
+        "BACKEND": "amaris_cms.storage.HomeworkPrimaryS3Storage",
+        "OPTIONS": {
+            "bucket_name": LIVE_CLASS_RECORDING_S3_BUCKET,
+            "region_name": HOMEWORK_S3_REGION,
+            "endpoint_url": f"https://s3.{HOMEWORK_S3_REGION}.amazonaws.com",
+            "addressing_style": "virtual",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "querystring_auth": True,
+            # Long enough to watch a class through; the video player keeps using the same link.
+            "querystring_expire": 4 * 60 * 60,
+        },
+    }
+    if LIVE_CLASS_RECORDING_S3_BUCKET
+    else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
+)
+
+# Students are asked to agree to recording only while the videos can be saved.
+LIVE_CLASS_RECORDING_ENABLED = bool(
+    env_bool("AMARIS_LIVE_CLASS_RECORDING_ENABLED", False) and LIVE_CLASS_RECORDING_S3_BUCKET
+)
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 STORAGES["student_data"] = STORAGES["student_private"]
@@ -575,6 +603,11 @@ CELERY_BEAT_SCHEDULE = {
         if os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true"
         else {}
     ),
+    "remind-tutors-to-upload-recordings": {
+        "task": "content.tasks.remind_tutors_to_upload_recordings",
+        "schedule": 300.0,
+        "options": {"queue": "notifications"},
+    },
     "deliver-tutor-personnel-forms": {
         "task": "content.tasks.deliver_tutor_personnel_forms",
         "schedule": 60.0,
@@ -725,6 +758,7 @@ JAZZMIN_SETTINGS = {
         "content.enrollment",
         "content.liveclassbooking",
         "content.bookingadminemail",
+        "content.liveclassrecording",
         "content.videorequest",
         "content.payment",
         "content.paymentwebhookevent",
