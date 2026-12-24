@@ -68,8 +68,8 @@ def run():
     from content.direct_upload_models import DirectUpload
     from content.services import direct_uploads as du
     assert du.enabled(), "uploads"
-    body, sent = b"%PDF-1.7 staging check", None
-    row = du.begin(owner="release-check", purpose="homework", filename="check.pdf", size=len(body))
+    body = b"%PDF-1.7 staging check"
+    row = du.begin(owner=f"release-check-{os.uname().nodename}"[:80], purpose="homework", filename="check.pdf", size=len(body))
     try:
         put = urllib.request.Request(du.part_urls(row, 1)[1], data=body, method="PUT", headers={"Content-Type": ""})
         assert urllib.request.urlopen(put, timeout=10).status == 200, "part"
@@ -78,7 +78,7 @@ def run():
         assert store.get_object(Bucket=settings.ACADEMY_MEDIA_BUCKET, Key=row.key)["Body"].read() == body, "stored"
         store.delete_object(Bucket=settings.ACADEMY_MEDIA_BUCKET, Key=row.key)
     finally:
-        DirectUpload.objects.filter(owner="release-check").delete()
+        DirectUpload.objects.filter(pk=row.pk).delete()
     print("DIRECT_UPLOAD_OK")
     e = MigrationExecutor(connection)
     assert not [m for m, _ in e.migration_plan(e.loader.graph.leaf_nodes()) if m.app_label != "assistant_history"], "migrations"

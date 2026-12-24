@@ -230,7 +230,7 @@ def main():
             if report["Status"] in ("Pending", "InProgress", "Delayed"):
                 return False
             if report["Status"] != "Success" or marker not in report["StandardOutputContent"]:
-                reason = re.search(r"STAGING_STUDENT_TUTOR_PRIVATE_GATE_FAILED ([A-Za-z]+Error|PermissionDenied|NoReverseMatch|OperationalError)\b(?: line [0-9 ]+)?", report.get("StandardOutputContent", ""))
+                reason = re.search(r"STAGING_STUDENT_TUTOR_PRIVATE_GATE_FAILED ([A-Za-z]+)\b(?: line [0-9 ]+)?", report.get("StandardOutputContent", ""))
                 print("STAGING_STUDENT_TUTOR_PROBE_FAILURE", mode, report["Status"],
                       reason.group(0).split("FAILED ")[1] if reason else "unclassified", flush=True)
             for line in re.findall(r"^(?:DIRECT_UPLOAD_OK|VOICE_SPEED [0-9.]+ seconds to make [0-9.]+ seconds|VOICE_USE [0-9.]+[KMG]iB)", report["StandardOutputContent"], re.M):
