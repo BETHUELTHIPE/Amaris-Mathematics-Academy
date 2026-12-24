@@ -3,7 +3,7 @@ import test, { after } from "node:test";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-const vite = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), configFile: false, appType: "custom", server: { middlewareMode: true, hmr: false, ws: false } });
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`, root: fileURLToPath(new URL("..", import.meta.url)), configFile: false, appType: "custom", server: { middlewareMode: true, hmr: false, ws: false } });
 const { parseLocation, initialLocation, loadCountry } = await vite.ssrLoadModule("/lib/location-server.ts");
 const { africanCountries, OTHER_LOCATION } = await vite.ssrLoadModule("/lib/location-data.ts");
 after(() => vite.close());

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   appType: "custom",
   configFile: false,
   root: fileURLToPath(new URL("..", import.meta.url)),

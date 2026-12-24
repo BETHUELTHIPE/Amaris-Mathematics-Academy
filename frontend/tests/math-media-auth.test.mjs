@@ -12,7 +12,7 @@ const oldKey = process.env.SUPABASE_PUBLISHABLE_KEY;
 process.env.SUPABASE_URL = "https://auth.example.test";
 process.env.SUPABASE_PUBLISHABLE_KEY = "test-publishable-key";
 
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   root, configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
   resolve: { alias: { "@": root } },
   plugins: [{

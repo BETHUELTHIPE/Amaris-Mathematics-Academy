@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const vite = await createServer({ root, configFile: false, appType: "custom", server: { middlewareMode: true, hmr: false, ws: false } });
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`, root, configFile: false, appType: "custom", server: { middlewareMode: true, hmr: false, ws: false } });
 const { isPasswordRecoveryCallback, PASSWORD_RECOVERY_COOKIE, PASSWORD_RECOVERY_COOKIE_MAX_AGE_SECONDS } = await vite.ssrLoadModule("/lib/password-recovery.ts");
 after(() => vite.close());
 

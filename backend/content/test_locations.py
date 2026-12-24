@@ -75,7 +75,7 @@ class LocationValidationTests(SimpleTestCase):
 
 
 class ContactLocationPersistenceTests(TestCase):
-    @patch("content.serializers.auto_reply_to_enquiry")
+    @patch("content.serializers.queue_ai_reply")
     def test_separate_fields_survive_contact_storage(self, reply):
         data = {
             "name": "Synthetic Student",
@@ -113,7 +113,7 @@ class ContactLocationPersistenceTests(TestCase):
         )
         self.assertTrue(serializer.is_valid(), serializer.errors)
 
-    @patch("content.serializers.auto_reply_to_enquiry")
+    @patch("content.serializers.queue_ai_reply")
     def test_other_names_survive_contact_storage(self, reply):
         serializer = ContactEnquirySerializer(
             data={

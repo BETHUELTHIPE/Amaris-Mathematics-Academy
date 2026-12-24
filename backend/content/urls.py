@@ -21,6 +21,7 @@ from .live_class_views import (
     LiveClassCheckoutView,
     LiveClassInvoiceDownloadView,
     LiveClassSlotView,
+    StudentClassRecordingView,
 )
 from .math_activity_views import (
     ActivityCorrectionsView,
@@ -64,8 +65,10 @@ from .tutor_media_views import TutorVideoUploadFinishView, TutorVideoUploadStart
 from .tutor_personnel_views import TutorContractAcceptView, TutorPersonnelDownloadView, TutorPersonnelListView
 from .tutor_views import (
     TutorAcademicBookingView,
+    TutorClassRecordingView,
     TutorDashboardView,
     TutorEarningsView,
+    TutorRecordingUploadView,
     TutorSlotCreateView,
     TutorSlotUpdateView,
 )
@@ -156,6 +159,21 @@ urlpatterns = [
         name="student-homework",
     ),
     path("tutor/bookings/<str:reference>/homework/", TutorHomeworkDownloadView.as_view(), name="tutor-homework"),
+    path(
+        "student/live-classes/bookings/<str:reference>/recordings/<int:recording_id>/",
+        StudentClassRecordingView.as_view(),
+        name="student-class-recording",
+    ),
+    path(
+        "tutor/bookings/<str:reference>/recordings/",
+        TutorRecordingUploadView.as_view(),
+        name="tutor-class-recording-upload",
+    ),
+    path(
+        "tutor/bookings/<str:reference>/recordings/<int:recording_id>/",
+        TutorClassRecordingView.as_view(),
+        name="tutor-class-recording",
+    ),
     path("webhooks/zoom/attendance/", ZoomAttendanceWebhook.as_view(), name="zoom-attendance-webhook"),
     path("tutor/bookings/<str:reference>/academic/", TutorAcademicBookingView.as_view(), name="tutor-academic-booking"),
     path("tutor/earnings/", TutorEarningsView.as_view(), name="tutor-earnings"),

@@ -2,6 +2,7 @@
 
 import { startTransition, useActionState, useEffect, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle, Moon, Send, Sun } from "lucide-react";
+import { RecordingAgreement } from "@/components/site/recording-agreement";
 import { requestLiveClassAction } from "./actions";
 import { initialLiveClassRequestState } from "./state";
 
@@ -17,6 +18,7 @@ type Props = {
   initialDate: string;
   initialTime: string;
   initialHours: number;
+  recorded: boolean;
 };
 
 const halfHours = Array.from({ length: 48 }, (_, index) =>
@@ -114,6 +116,8 @@ export function LiveClassRequestForm(props: Props) {
           <optgroup label="Night">{nightTimes.map((value) => <option key={value} value={value}>{value}</option>)}</optgroup>
         </select>
       </label>
+
+      {props.recorded && <div className="sm:col-span-2"><RecordingAgreement /></div>}
 
       <div className="sm:col-span-2">
         <button type="submit" disabled={pending} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-7 py-3 font-bold text-white disabled:opacity-70 sm:w-auto">

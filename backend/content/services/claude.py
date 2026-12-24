@@ -30,7 +30,9 @@ def ai_configured() -> bool:
     return bool(claude_key() or getattr(settings, "OPENAI_API_KEY", ""))
 
 
-def ask_claude(*, instructions: str, input_text: str, shared_text: str = "") -> tuple[str, str] | None:
+def ask_claude(
+    *, instructions: str, input_text: str, shared_text: str = "", timeout: float | None = None
+) -> tuple[str, str] | None:
     """Return Claude's answer and its message id, or None when the backup should answer."""
     api_key = claude_key()
     if not api_key:
@@ -42,7 +44,7 @@ def ask_claude(*, instructions: str, input_text: str, shared_text: str = "") -> 
     try:
         # No retries: a visitor is waiting, and the backup is the second attempt.
         with anthropic.Anthropic(
-            api_key=api_key, timeout=settings.AMARIS_ASSISTANT_CLAUDE_TIMEOUT_SECONDS, max_retries=0
+            api_key=api_key, timeout=timeout or settings.AMARIS_ASSISTANT_CLAUDE_TIMEOUT_SECONDS, max_retries=0
         ) as client:
             message = client.messages.create(
                 model=settings.AMARIS_ASSISTANT_CLAUDE_MODEL,

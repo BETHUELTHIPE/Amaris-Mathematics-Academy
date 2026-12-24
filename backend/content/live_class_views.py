@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from django.conf import settings
 from django.core.files.storage import storages
 from django.db.models import Exists, OuterRef
 from django.http import FileResponse
@@ -12,9 +13,16 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
+from .class_recording_views import (
+    ClassRecordingLinkSerializer,
+    ClassRecordingSerializer,
+    recording_link,
+    recording_rows,
+)
 from .models import LiveClassBooking, TutorAvailabilitySlot, holding_booking_q
 from .services import paystack
 from .services.invoices import student_invoice_key
+from .services.live_class_recordings import watchable_recordings
 from .services.live_class_requests import request_unanswered
 from .services.live_classes import create_live_class_checkout, payment_resumable_until, price_for_live_class_slot
 from .services.payments import PaymentSecurityError
@@ -121,6 +129,7 @@ class LiveClassCheckoutRequestSerializer(serializers.Serializer):
     slot_id = serializers.IntegerField(min_value=1)
     topic = serializers.CharField(min_length=2, max_length=180, trim_whitespace=True)
     idempotency_key = serializers.RegexField(r"^[A-Za-z0-9_-]{8,64}$")
+    recording_agreed = serializers.BooleanField(default=False)
     payment_provider = serializers.ChoiceField(
         choices=LiveClassBooking.PaymentProvider.choices, default=LiveClassBooking.PaymentProvider.PAYFAST
     )
@@ -159,6 +168,8 @@ class LiveClassBookingStatusSerializer(serializers.Serializer):
     tutor_answer_due = serializers.DateTimeField(allow_null=True)
     tutor_unanswered = serializers.BooleanField()
     decline_reason = serializers.CharField(allow_blank=True)
+    will_be_recorded = serializers.BooleanField()
+    recordings = ClassRecordingSerializer(many=True)
 
 
 class LiveClassStudentAPIView(APIView):
@@ -169,7 +180,9 @@ class LiveClassStudentAPIView(APIView):
     def student(self):
         return self.request.user.student
 
-    def checkout_response(self, *, slot, topic: str, idempotency_key: str, payment_provider: str) -> Response:
+    def checkout_response(
+        self, *, slot, topic: str, idempotency_key: str, payment_provider: str, recording_agreed: bool = False
+    ) -> Response:
         try:
             checkout = create_live_class_checkout(
                 student=self.student,
@@ -177,6 +190,7 @@ class LiveClassStudentAPIView(APIView):
                 topic=topic,
                 idempotency_key=idempotency_key,
                 payment_provider=payment_provider,
+                recording_agreed=recording_agreed,
             )
         except paystack.PaystackUnavailable:
             return Response(
@@ -217,7 +231,11 @@ class LiveClassCheckoutView(LiveClassStudentAPIView):
     @extend_schema(responses={200: OpenApiTypes.OBJECT})
     def get(self, request):
         return Response(
-            {"paystack_enabled": paystack.checkout_enabled()}, headers={"Cache-Control": "private, no-store"}
+            {
+                "paystack_enabled": paystack.checkout_enabled(),
+                "recording_enabled": settings.LIVE_CLASS_RECORDING_ENABLED,
+            },
+            headers={"Cache-Control": "private, no-store"},
         )
 
     @extend_schema(
@@ -248,6 +266,7 @@ class LiveClassCheckoutView(LiveClassStudentAPIView):
             topic=values["topic"],
             idempotency_key=values["idempotency_key"],
             payment_provider=values["payment_provider"],
+            recording_agreed=values["recording_agreed"],
         )
 
 
@@ -320,8 +339,16 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                 ),
                 "tutor_unanswered": request_unanswered(booking),
                 "decline_reason": booking.decline_reason,
+                "will_be_recorded": bool(booking.recording_agreed_at),
+                "recordings": recording_rows(watchable_recordings().filter(booking=booking)),
             }
         )
+
+
+class StudentClassRecordingView(LiveClassStudentAPIView):
+    @extend_schema(responses={200: ClassRecordingLinkSerializer})
+    def get(self, request, reference: str, recording_id: int):
+        return recording_link(recording_id, booking__reference=reference, booking__student=self.student)
 
 
 class LiveClassInvoiceDownloadView(LiveClassStudentAPIView):

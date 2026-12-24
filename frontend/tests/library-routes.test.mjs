@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const originalFetch = globalThis.fetch;
 const state = globalThis.__libraryTest = {};
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   root, configFile: false, appType: "custom", esbuild: { jsx: "automatic" }, ssr: { noExternal: ["next"] }, resolve: { alias: { "@": root } },
   server: { middlewareMode: true, hmr: false, ws: false },
   plugins: [{
