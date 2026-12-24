@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("content", "0054_booking_admin_emails"),
+        ("content", "0055_direct_uploads"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
