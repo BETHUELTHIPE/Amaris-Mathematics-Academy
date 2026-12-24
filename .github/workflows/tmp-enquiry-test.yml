@@ -1,4 +1,4 @@
-name: Temporary enquiry reply test on staging
+name: Temporary enquiry reply test on staging, second try
 on:
   push:
     branches: [claude/project-thread-9dkibq]
