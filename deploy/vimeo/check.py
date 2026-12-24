@@ -57,6 +57,9 @@ def main():
         problems.append("the token does not belong to the Vimeo account that holds the academy folder")
     else:
         print("Vimeo plan:", me.get("account"))
+        if me.get("account") in ("basic", "free"):
+            # The website uploads with privacy.view=disable, which Vimeo refuses on its free plan.
+            problems.append("the free Vimeo plan cannot hide videos from vimeo.com, so uploads will fail")
     if get(f"{FOLDER}?fields=uri", token)[0] != 200:
         problems.append("the token cannot open the academy folder")
     for problem in problems:

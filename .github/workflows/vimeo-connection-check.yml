@@ -1,9 +1,6 @@
 name: Check the academy Vimeo connection
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/project-thread-htckl0]
-    paths: [deploy/vimeo/**, .github/workflows/vimeo-connection-check.yml]
 permissions:
   contents: read
 jobs:
