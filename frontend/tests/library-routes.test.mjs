@@ -216,19 +216,15 @@ test("student shelf shows named exam and memo filters, and previews PDFs but not
   assert.doesNotMatch(render("application/vnd.openxmlformats-officedocument.wordprocessingml.document"), /view=inline/);
 });
 
-test("only CAPS Grade 12 gets official matric paper and memo shortcuts", () => {
-  const render = (curriculum, academic_level, examOnly = false) => renderToStaticMarkup(createElement(OfficialLibrarySources, { scope: { curriculum, academic_level }, examOnly }));
+test("the Library links CAPS textbooks and points to the past papers page", () => {
+  const render = (curriculum, academic_level) => renderToStaticMarkup(createElement(OfficialLibrarySources, { scope: { curriculum, academic_level } }));
   const matric = render("caps", "Grade 12");
   assert.match(matric, /href="https:\/\/www.siyavula.com\/read\/za\/mathematics\/grade-12"/);
-  assert.match(matric, /Open question paper/);
-  assert.match(matric, /Open memorandum/);
   assert.match(matric, /rel="noreferrer"/);
-  const grade10 = render("caps", "Grade 10");
-  assert.match(grade10, /grade-10"/);
-  for (const value of [grade10, render("caps", "Grade 10", true), render("ieb", "Grade 12"), render("ncv", "NCV Level 3")]) {
-    assert.doesNotMatch(value, /education\.gov\.za|Grade 12 · November/);
-  }
-  assert.doesNotMatch(render("ieb", "Grade 10"), /siyavula\.com/);
+  assert.match(matric, /href="\/dashboard\/exam-papers"/);
+  assert.match(render("caps", "Grade 10"), /grade-10"[\s\S]*href="\/dashboard\/exam-papers"/);
+  assert.doesNotMatch(render("caps", "Grade 7"), /exam-papers/);
+  assert.doesNotMatch(render("ieb", "Grade 10"), /siyavula\.com|exam-papers/);
 });
 
 test("the Tutor textbook section groups labelled editions and renders authenticated actions", () => {
