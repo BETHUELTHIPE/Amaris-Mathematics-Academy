@@ -59,7 +59,7 @@ def call(view, who, method="get", data=None, tutor=False, refused=False, **kw):
 
 
 def book(who, k, start, tutor, hours=1):
-    return call(LiveClassRequestView, who, "post", dict(tutor_id=T(tutor).pk, programme="caps", subject="mathematics", level="Grade 12", topic="Booking test", starts_at=start.isoformat(), duration_hours=hours, idempotency_key=key(k)))
+    return call(LiveClassRequestView, who, "post", dict(tutor_id=T(tutor).pk, programme="caps", subject="mathematics", level="Grade 12", topic="Booking test", starts_at=start.isoformat(), duration_hours=hours, idempotency_key=key(k), recording_agreed=True))
 
 
 # A Sunday at 02:00 South African time, far from any real class.
