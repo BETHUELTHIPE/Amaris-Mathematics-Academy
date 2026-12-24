@@ -22,3 +22,17 @@ jobs:
         env:
           ACADEMY_VIMEO_TOKEN: ${{ secrets.ACADEMY_VIMEO_TOKEN }}
         run: python3 deploy/vimeo/check.py
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: always()
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - name: Temporary look at which media settings staging has (names only)
+        if: always()
+        run: |
+          set -euo pipefail
+          td="$(aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless --query 'services[0].taskDefinition' --output text)"
+          echo "version ${td##*:}"
+          aws ecs describe-task-definition --task-definition "$td" --output json | jq -c '.taskDefinition.containerDefinitions[] | {name, env: [.environment[]?.name | select(test("VIMEO|ACADEMY_MEDIA"))], secrets: [.secrets[]?.name | select(test("VIMEO|ACADEMY_MEDIA|RUNTIME_ENV"))]}'
