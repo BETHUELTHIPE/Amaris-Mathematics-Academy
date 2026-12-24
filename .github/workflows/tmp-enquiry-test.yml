@@ -1,4 +1,4 @@
-name: Temporary: turn on enquiry replies on staging and test
+name: Temporary enquiry replies switch on staging
 on:
   push:
     branches: [claude/project-thread-9dkibq]
