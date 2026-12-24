@@ -181,9 +181,10 @@ export type StudentVideoRequest = {
   invoice_ready: boolean;
   document_count: number;
   video: null | {
-    provider: "youtube" | "direct";
+    provider: "youtube" | "direct" | "vimeo" | "s3";
     youtube_video_id: string;
     direct_download_url: string;
+    playback_url?: string;
   };
 };
 

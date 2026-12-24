@@ -850,6 +850,8 @@ class VideoRequest(TimeStampedModel):
     class VideoProvider(models.TextChoices):
         YOUTUBE = "youtube", "YouTube unlisted"
         DIRECT = "direct", "Private direct video"
+        VIMEO = "vimeo", "Vimeo"
+        S3 = "s3", "Private AWS S3"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     reference = models.CharField(max_length=100, unique=True)
@@ -896,6 +898,18 @@ class VideoRequest(TimeStampedModel):
         blank=True,
         help_text="Store only the provider ID or private object key, never a public URL.",
     )
+    uploaded_video = models.ForeignKey(
+        VideoAsset,
+        related_name="video_requests",
+        on_delete=models.PROTECT,
+        blank=True,
+        null=True,
+        help_text=(
+            "The finished video, uploaded under Video assets to Vimeo or private AWS S3. "
+            "Leave that video unpublished if only this student should see it. "
+            "Choosing it here fills in the two fields below."
+        ),
+    )
     video_ready_at = models.DateTimeField(blank=True, null=True)
     confirmation_sent_at = models.DateTimeField(blank=True, null=True)
     position_one_sent_at = models.DateTimeField(blank=True, null=True)
@@ -914,6 +928,7 @@ class VideoRequest(TimeStampedModel):
         super().clean()
         if not 15 <= self.preferred_duration_minutes <= 180:
             raise ValidationError("Preferred video duration must be between 15 and 180 minutes.")
+        self._use_uploaded_video()
         fulfilment_statuses = {
             self.Status.QUEUED,
             self.Status.TUTOR_ASSIGNED,
@@ -930,6 +945,23 @@ class VideoRequest(TimeStampedModel):
             parsed = urlparse(self.video_external_id)
             if parsed.scheme or parsed.netloc:
                 raise ValidationError("Store the YouTube video ID, not a YouTube URL.")
+
+    def _use_uploaded_video(self):
+        uploads = (self.VideoProvider.VIMEO, self.VideoProvider.S3)
+        if self.uploaded_video is None:
+            if self.video_provider in uploads:
+                raise ValidationError({"uploaded_video": "Choose the video uploaded to Vimeo or AWS S3."})
+            return
+        video = self.uploaded_video
+        references: dict[str, str] = {
+            VideoAsset.Provider.VIMEO: video.vimeo_video_id,
+            VideoAsset.Provider.S3: video.aws_media_key,
+        }
+        reference = references.get(video.provider)
+        if not reference:
+            raise ValidationError({"uploaded_video": "Choose a video uploaded to Vimeo or AWS S3."})
+        self.video_provider = video.provider
+        self.video_external_id = reference
 
     @property
     def tutor_display_name(self) -> str:

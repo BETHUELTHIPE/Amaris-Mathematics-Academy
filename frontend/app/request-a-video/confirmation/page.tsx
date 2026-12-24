@@ -76,6 +76,29 @@ export default async function VideoRequestConfirmationPage({
                   />
                 </div>
               )}
+              {ready && item.video?.provider === "vimeo" && item.video.playback_url && (
+                <div className="mt-7 overflow-hidden rounded-2xl bg-black">
+                  <iframe
+                    className="aspect-video w-full"
+                    src={item.video.playback_url}
+                    title={`Requested lesson: ${item.topic}`}
+                    allow="fullscreen; picture-in-picture"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
+                  />
+                </div>
+              )}
+              {ready && item.video?.provider === "s3" && item.video.playback_url && (
+                <video
+                  aria-label={`Requested lesson: ${item.topic}`}
+                  className="mt-7 aspect-video w-full rounded-2xl bg-black"
+                  src={item.video.playback_url}
+                  controls
+                  controlsList="nodownload"
+                  playsInline
+                  preload="metadata"
+                />
+              )}
               {ready && item.video?.provider === "direct" && (
                 <video className="mt-7 aspect-video w-full rounded-2xl bg-black" controls controlsList="nodownload" preload="metadata">
                   <source src={`/request-a-video/video?reference=${encodeURIComponent(reference)}`} type="video/mp4" />

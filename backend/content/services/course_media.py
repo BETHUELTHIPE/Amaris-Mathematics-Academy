@@ -34,6 +34,8 @@ VIMEO_FORMATS = {
     ".ogv",
     ".ts",
 }
+# A student keeps one link for the whole lesson, so it has to outlast pausing and seeking.
+PLAYBACK_SECONDS = 4 * 60 * 60
 MAX_BYTES = 4 * 1024**3
 VIDEO_URI = re.compile(r"/videos/([1-9][0-9]{0,18})", re.ASCII)
 
@@ -249,7 +251,8 @@ def lesson_playback_url(video):
         return ""
     try:
         if video.aws_media_key and settings.ACADEMY_MEDIA_BUCKET:
-            return storages["academy_media"].url(video.aws_media_key)
+            # Only S3 storage takes an expiry, and this alias is always S3.
+            return storages["academy_media"].url(video.aws_media_key, expire=PLAYBACK_SECONDS)  # type: ignore[call-arg]
         if video.source_file and getattr(video.source_file.storage, "querystring_auth", False):
             return video.source_file.url
     except (BotoCoreError, ClientError):

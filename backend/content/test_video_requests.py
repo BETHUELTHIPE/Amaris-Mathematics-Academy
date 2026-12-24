@@ -18,7 +18,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from content.authentication import SupabaseStudentPrincipal
-from content.models import StudentRecord, VideoRequest, VideoRequestDocument
+from content.models import StudentRecord, VideoAsset, VideoRequest, VideoRequestDocument
 from content.services.payments import PaymentSecurityError
 from content.services.video_requests import (
     create_video_request_checkout,
@@ -399,6 +399,44 @@ class VideoRequestWorkflowTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["video"]["youtube_video_id"], "privateYoutubeId")
         self.assertNotIn("youtube.com", str(response.data))
+
+    def test_admin_chooses_vimeo_or_s3_for_a_requested_video(self):
+        item = VideoRequest.objects.get(reference=self.create_checkout().request_reference)
+        self.pay(item)
+        status_url = reverse("video-request-status", args=[item.reference])
+        vimeo = VideoAsset.objects.create(title="On Vimeo", provider="vimeo", vimeo_video_id="1234")
+        s3 = VideoAsset.objects.create(title="On S3", provider="s3", aws_media_key="academy-media/videos/a.mp4")
+        for video, reference, link in (
+            (vimeo, "1234", "https://player.vimeo.com/video/1234"),
+            (s3, "academy-media/videos/a.mp4", "https://signed.example.test/a.mp4"),
+        ):
+            with (
+                self.subTest(video.provider),
+                override_settings(ACADEMY_MEDIA_BUCKET="media"),
+                patch("content.services.course_media.storages") as storages,
+            ):
+                storages.__getitem__.return_value.url.return_value = "https://signed.example.test/a.mp4"
+                item.refresh_from_db()
+                item.uploaded_video = video
+                item.status = VideoRequest.Status.READY
+                item.full_clean()
+                item.save()
+                self.assertEqual((item.video_provider, item.video_external_id), (video.provider, reference))
+                released = self.authenticated_client().get(status_url, secure=True).data["video"]
+                self.assertEqual((released["provider"], released["playback_url"]), (video.provider, link))
+                self.assertEqual(released["youtube_video_id"], "")
+
+        VideoRequest.objects.filter(pk=item.pk).update(gateway_verified_at=None)
+        self.assertIsNone(self.authenticated_client().get(status_url, secure=True).data["video"])
+
+    def test_vimeo_or_s3_request_needs_a_video_uploaded_there(self):
+        item = VideoRequest.objects.get(reference=self.create_checkout().request_reference)
+        item.video_provider = VideoRequest.VideoProvider.VIMEO
+        with self.assertRaisesMessage(ValidationError, "Choose the video uploaded to Vimeo or AWS S3."):
+            item.full_clean()
+        item.uploaded_video = VideoAsset.objects.create(title="YouTube", youtube_video_id="abc")
+        with self.assertRaisesMessage(ValidationError, "Choose a video uploaded to Vimeo or AWS S3."):
+            item.full_clean()
 
     def test_ready_status_requires_private_video_reference(self):
         request = VideoRequest.objects.get(reference=self.create_checkout().request_reference)
