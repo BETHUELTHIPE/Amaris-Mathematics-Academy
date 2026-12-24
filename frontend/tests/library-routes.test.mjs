@@ -189,7 +189,7 @@ test("upload form renders labeled file input, sharing permission and required te
   assert.doesNotMatch(html, /value="ieb"|value="ncv"/);
   for (const name of ["title", "resource_type", "subject", "curriculum", "level", "file", "sharing_permitted"]) assert.ok(html.includes(`name="${name}"`));
   assert.match(html, /accept=".pdf,.docx,.xlsx,.pptx,.txt"/);
-  assert.match(html, /Maximum 50 MB/);
+  assert.match(html, /Maximum 1 GB/);
   assert.match(html, /Upload to Library/);
   assert.match(html, /<summary/);
 });

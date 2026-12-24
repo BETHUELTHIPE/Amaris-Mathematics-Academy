@@ -11,8 +11,8 @@ live classes and video requests; reconcile that entitlement before a public
 launch if those sales can be refunded outside the app.
  
 ## Student experience
-- Type one question, attach handwriting or a photo (JPEG/PNG/WebP, 8 MiB), or
-  choose a textbook, worksheet or exam PDF (up to 60 MiB). Select up to six
+- Type one question, attach handwriting or a photo (JPEG/PNG/WebP, 1 GB and 64 megapixels), or
+  choose a textbook, worksheet or exam PDF (up to 1 GB). Select up to six
   pages per question. The full original is archived to private S3. Django validates the document and extracts the specified pages. Only
   the selected pages are passed to the model. Images are resized and
   re-encoded without their original metadata. A larger scan that still exceeds

@@ -399,6 +399,15 @@ class MathTutorTests(APITestCase):
         with self.assertRaises(ValidationError):
             prepare_document(SimpleUploadedFile("fake.png", b"<html>not an image</html>"))
 
+    def test_a_large_phone_photo_is_reduced_instead_of_refused(self):
+        photo = io.BytesIO()
+        Image.new("RGB", (8000, 6000), "white").save(photo, "JPEG")
+        photo.write(b"\0" * (9 * 1024 * 1024))
+        part, pages = prepare_document(SimpleUploadedFile("page.jpg", photo.getvalue()))
+        self.assertIsNone(pages)
+        with Image.open(io.BytesIO(base64.b64decode(part["image_url"].split(",")[1]))) as sent:
+            self.assertEqual(max(sent.size), 2800)
+
     @patch("content.math_tutor_views.provider")
     def test_quota_failure_never_calls_provider(self, provider):
         self.pay(self.student)

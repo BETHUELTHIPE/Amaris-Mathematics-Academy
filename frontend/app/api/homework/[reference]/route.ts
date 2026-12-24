@@ -35,9 +35,12 @@ export async function POST(request: Request, { params }: Context): Promise<Respo
     const body = await boundedBody(request, 11 * 1024 * 1024);
     const form = await new Response(body, { headers: { "Content-Type": type } }).formData();
     const file = form.get("file");
-    if (!(file instanceof File) || !file.size || file.size > 10 * 1024 * 1024) throw new LibraryError(400, "Choose a document up to 10 MB.");
+    const stored = form.get("file_upload");
     const upload = new FormData();
-    upload.append("file", file);
+    // The page sends the file straight to private storage and posts its id. Without scripts, the file comes here.
+    if (typeof stored === "string" && stored) upload.append("file_upload", stored);
+    else if (!(file instanceof File) || !file.size || file.size > 10 * 1024 * 1024) throw new LibraryError(400, "Choose a document up to 10 MB.");
+    else upload.append("file", file);
     const response = await backend(reference, "student", { method: "POST", body: upload });
     const target = new URL("/book-online-live-class/confirmation", origin);
     target.searchParams.set("reference", reference);
@@ -51,6 +54,11 @@ export async function GET(request: Request, { params }: Context): Promise<Respon
     if (new URL(request.url).searchParams.get("role") !== "tutor") throw new LibraryError(404, "Document unavailable.");
     const { reference } = await params;
     const response = await backend(reference, "tutor");
+    if (response.status === 302) {
+      const location = response.headers.get("location");
+      if (!location || new URL(location).protocol !== "https:") throw new LibraryError(503, "Homework download is unavailable.");
+      return new NextResponse(null, { status: 302, headers: { ...privateLibraryHeaders, Location: location, "Referrer-Policy": "no-referrer" } });
+    }
     if (!response.ok) throw new LibraryError(response.status, "Homework download is unavailable.");
     return new NextResponse(response.body, { headers: {
       ...privateLibraryHeaders, "Content-Type": "application/octet-stream",

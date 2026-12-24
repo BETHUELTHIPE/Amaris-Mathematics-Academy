@@ -29,7 +29,7 @@ from .math_tutor_views import MathTutorBase, Unavailable, reserve_usage
 
 MIB = 1024 * 1024
 PART_SIZE = 5 * MIB
-SOURCE = {"application/pdf": 60 * MIB, "image/jpeg": 8 * MIB, "image/png": 8 * MIB, "image/webp": 8 * MIB}
+SOURCE = dict.fromkeys(("application/pdf", "image/jpeg", "image/png", "image/webp"), 1024 * MIB)
 VIDEO = {"video/webm": 180 * MIB, "video/mp4": 180 * MIB}
 GRADES = (
     [(f"grade-{n}", f"Grade {n}") for n in range(7, 13)]
@@ -110,7 +110,7 @@ class StartInput(serializers.Serializer):
     grade = serializers.ChoiceField(choices=GRADES)
     topic = serializers.CharField(max_length=100)
     mime = serializers.ChoiceField(choices=tuple(SOURCE) + tuple(VIDEO))
-    size = serializers.IntegerField(min_value=1, max_value=180 * MIB)
+    size = serializers.IntegerField(min_value=1, max_value=1024 * MIB)
     solution_token = serializers.CharField(required=False, max_length=18000)
     generation_id = serializers.UUIDField(required=False)
 

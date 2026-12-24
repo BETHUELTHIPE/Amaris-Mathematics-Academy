@@ -202,8 +202,7 @@ export function MathTutorWorkspace({ school, canPractise, canNarrate, initialQuo
         const mime = selectedFile.type || (/\.pdf$/i.test(selectedFile.name) ? "application/pdf"
           : /\.jpe?g$/i.test(selectedFile.name) ? "image/jpeg"
           : /\.png$/i.test(selectedFile.name) ? "image/png" : "image/webp");
-        const limit = mime === "application/pdf" ? 60 : 8;
-        if (selectedFile.size > limit * 1024 * 1024) throw new Error(`This file exceeds ${limit} MB.`);
+        if (selectedFile.size > 1024 ** 3) throw new Error("This file exceeds 1 GB.");
         asset = await uploadVaultFile(selectedFile, { kind: "source", grade, topic: topic.trim(), mime }, controller.signal, setNotice);
         setSource(asset);
         setArchive(old => [asset!, ...old.filter(item => item.id !== asset!.id)]);
@@ -385,7 +384,7 @@ export function MathTutorWorkspace({ school, canPractise, canNarrate, initialQuo
           <label className="block font-semibold">Upload handwritten work, a photo or a PDF
             <input name="file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,application/pdf,image/jpeg,image/png,image/webp" onChange={event => { setFile(event.target.files?.[0] ?? null); setSource(null); }} className={input} aria-describedby="math-file-help" />
           </label>
-          <p id="math-file-help" className="text-sm text-[#455775]">JPEG, PNG or WebP up to 8 MB; textbook, exam paper or worksheet PDF up to 60 MB. Choose up to six pages at a time. Your original is stored privately in S3; only the selected pages go to the AI.</p>
+          <p id="math-file-help" className="text-sm text-[#455775]">JPEG, PNG or WebP photo, or a textbook, exam paper or worksheet PDF, up to 1 GB. Choose up to six pages at a time. Your original is stored privately in S3; only the selected pages go to the AI.</p>
           {pdf && <div className="grid gap-3 sm:grid-cols-2">
             <label className="font-semibold">First page<input type="number" name="page_from" min={1} max={2000} placeholder="1" className={input} /></label>
             <label className="font-semibold">Last page<input type="number" name="page_to" min={1} max={2000} placeholder="Up to six pages" className={input} /></label>

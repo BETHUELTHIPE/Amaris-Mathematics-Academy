@@ -16,7 +16,8 @@ export async function POST(request: Request): Promise<Response> {
     const body = await boundedBody(request, 51 * 1024 * 1024);
     const form = await new Response(body, { headers: { "Content-Type": type } }).formData();
     const file = form.get("file");
-    if (!(file instanceof File) || file.size > 50 * 1024 * 1024 || file.size === 0) throw new LibraryError(400, "Choose a non-empty document up to 50 MB.");
+    // The page sends the file straight to private storage and posts its id instead.
+    if (!form.get("file_upload") && (!(file instanceof File) || file.size > 50 * 1024 * 1024 || file.size === 0)) throw new LibraryError(400, "Choose a non-empty document up to 50 MB.");
     const response = await libraryRequest("tutor", "", { method: "POST", body: form }, token);
     const result: unknown = await response.json().catch(() => ({ detail: "The upload could not be confirmed. Refresh before trying again." }));
     return NextResponse.json(result, { status: response.status, headers: privateLibraryHeaders });

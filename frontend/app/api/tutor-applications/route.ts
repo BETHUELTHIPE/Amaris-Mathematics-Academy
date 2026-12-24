@@ -49,7 +49,7 @@ export async function POST(request: Request): Promise<Response> {
     if (data.get("_action") !== "retry-email") {
       const location = await parseLocation(Object.fromEntries(data));
       if (!location.value) return result(Object.fromEntries(Object.entries(location.errors).map(([field, message]) => [field, [message]])), 400);
-      const documentErrors = validateRequiredTutorDocuments(data);
+      const documentErrors = validateRequiredTutorDocuments(data, true);
       if (Object.keys(documentErrors).length > 0) return result(documentErrors, 400);
       // Keep the summary readable for older API releases during an ordered rollout.
       data.set("location", [location.value.city, location.value.province, countryName(location.value.country)].join(", ").slice(0, 120));

@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from student_support.views import StudentSupportView
 
 from .assistant_views import AmarisAssistantOnboardingView, AmarisAssistantSpeechView, AmarisAssistantView
+from .direct_upload_views import DirectUploadFinishView, DirectUploadPartsView, DirectUploadView
 from .exam_preparation import ExamPreparationView
 from .homework_views import StudentHomeworkView, TutorHomeworkDownloadView
 from .library_views import (
@@ -104,6 +105,15 @@ router.register("announcements", AnnouncementViewSet, basename="announcements")
 router.register("enquiries", ContactEnquiryViewSet, basename="enquiries")
 
 urlpatterns = [
+    path("uploads/<slug:purpose>/", DirectUploadView.as_view(), name="direct-upload"),
+    path(
+        "uploads/<slug:purpose>/<uuid:upload_id>/parts/<int:first>/",
+        DirectUploadPartsView.as_view(),
+        name="direct-upload-parts",
+    ),
+    path(
+        "uploads/<slug:purpose>/<uuid:upload_id>/finish/", DirectUploadFinishView.as_view(), name="direct-upload-finish"
+    ),
     path("tutor/personnel/", TutorPersonnelListView.as_view(), name="tutor-personnel"),
     path("tutor/personnel/<uuid:record_id>/accept/", TutorContractAcceptView.as_view(), name="tutor-personnel-accept"),
     path(

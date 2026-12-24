@@ -9,9 +9,10 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 from .library_storage import AWS_LIBRARY_PREFIX, RoutedLibraryStorage
+from .services.direct_uploads import direct_file
 from .student_curriculum import CURRICULUM_CHOICES, valid_scope
 
-LIBRARY_MAX_BYTES = 50 * 1024 * 1024
+LIBRARY_MAX_BYTES = 1024**3
 LIBRARY_TYPES = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -22,11 +23,14 @@ LIBRARY_TYPES = {
 
 
 def validate_library_file(value):
+    direct = direct_file(value)
+    if direct and direct.row.status == direct.row.Status.READY:
+        return  # Checked when the upload finished; reading up to 1 GB again would only cost time.
     extension = Path(value.name).suffix.lower()
     if extension not in LIBRARY_TYPES:
         raise ValidationError("Choose a PDF, DOCX, XLSX, PPTX or TXT document.")
     if not 0 < value.size <= LIBRARY_MAX_BYTES:
-        raise ValidationError("Documents must be non-empty and no larger than 50 MB.")
+        raise ValidationError("Documents must be non-empty and no larger than 1 GB.")
     position = value.tell()
     try:
         value.seek(0)
