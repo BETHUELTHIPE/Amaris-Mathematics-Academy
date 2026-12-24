@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   root: fileURLToPath(new URL("..", import.meta.url)),
   configFile: false,
   appType: "custom",

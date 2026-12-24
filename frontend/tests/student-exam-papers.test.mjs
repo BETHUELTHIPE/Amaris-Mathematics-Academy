@@ -8,7 +8,7 @@ import { createServer } from "vite";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const state = globalThis.__amarisExamPapersTest = { allowed: true, paths: [], scope: { curriculum: "caps", academic_level: "Grade 12" } };
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   root, configFile: false, appType: "custom", esbuild: { jsx: "automatic" }, resolve: { alias: { "@": root } },
   server: { middlewareMode: true, hmr: false, ws: false },
   plugins: [{

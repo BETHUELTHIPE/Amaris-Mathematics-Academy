@@ -45,7 +45,7 @@ const stubbed = new Set([
   "@/lib/supabase/config", "@/lib/supabase/server",
   "@/lib/auth", "@/db", "@/db/schema", "@/lib/password-recovery-cookies",
 ]);
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   appType: "custom", configFile: false, root,
   plugins: [{
     name: "isolated-auth-dependencies", enforce: "pre",

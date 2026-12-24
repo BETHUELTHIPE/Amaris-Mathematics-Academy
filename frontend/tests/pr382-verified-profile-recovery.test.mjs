@@ -57,7 +57,7 @@ const stubbed = new Set([
   "next/link", "server-only", "test:profile",
 ]);
 const root = fileURLToPath(new URL("..", import.meta.url));
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   appType:"custom", configFile:false, root,
   plugins:[{
     name:"isolate-profile-account",
