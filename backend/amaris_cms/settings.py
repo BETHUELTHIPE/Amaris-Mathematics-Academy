@@ -628,6 +628,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 60.0,
         "options": {"queue": "notifications"},
     },
+    "deliver-tutor-monthly-reports": {
+        "task": "content.tutor_finance_tasks.deliver_tutor_monthly_reports",
+        "schedule": 3600.0,
+        "options": {"queue": "notifications"},
+    },
     "deliver-tutor-application-admin-notices": {
         "task": "content.tasks.deliver_tutor_application_admin_notices",
         "schedule": 30.0,

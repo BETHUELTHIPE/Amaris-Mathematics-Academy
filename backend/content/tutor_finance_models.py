@@ -155,3 +155,25 @@ class TutorPayout(TimeStampedModel):
 
     def __str__(self):
         return f"{self.earning.source_reference}: {self.state}"
+
+
+class TutorMonthlyReport(TimeStampedModel):
+    """One tutor's financial report for one calendar month, kept with the figures it was sent with."""
+
+    tutor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="monthly_reports")
+    month = models.DateField(help_text="First day of the month the report covers.")
+    figures = models.JSONField(editable=False)
+    emailed_to = models.EmailField(blank=True)
+    emailed_at = models.DateTimeField(blank=True, null=True)
+    last_error = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        ordering = ["-month", "tutor_id"]
+        constraints = [models.UniqueConstraint(fields=("tutor", "month"), name="tutor_monthly_report_unique")]
+
+    @property
+    def reference(self):
+        return f"TFR-{self.month:%Y%m}-{self.tutor_id}"
+
+    def __str__(self):
+        return self.reference
