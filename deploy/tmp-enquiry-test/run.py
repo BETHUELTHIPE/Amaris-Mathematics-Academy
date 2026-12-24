@@ -28,6 +28,9 @@ def inside(mode):
         raise SystemExit("INSIDE " + mode + " " + re.sub(r"[\w.+-]+@[\w.-]+", "EMAIL", line)[:300])
     return json.loads(line[7:])
 
+print("WHY", json.dumps(inside("why")), flush=True)
+if os.environ.get("ONLY_LOOK"):
+    raise SystemExit(0)
 address = inside("address")["address"]
 print("::add-mask::" + address)
 with sync_playwright() as p:

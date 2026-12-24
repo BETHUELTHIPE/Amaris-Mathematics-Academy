@@ -25,7 +25,13 @@ name, domain = box.split("@")
 address = f"{name.split('+')[0]}+enquirytest{run}@{domain}"
 rows = ContactEnquiry.objects.filter(email=address)
 hide = lambda t: re.sub(r"[\w.+-]+@[\w.-]+", "EMAIL", t)
-if mode == "address":
+if mode == "why":
+    import inspect
+    from content import serializers
+    out = {"switch": settings.AI_ENQUIRY_AUTOREPLY_ENABLED, "switch in environment": os.environ.get("AI_ENQUIRY_AUTOREPLY_ENABLED"),
+           "queues": "queue_ai_reply" in inspect.getsource(serializers.ContactEnquirySerializer.create),
+           "recent": [[r.pk, str(r.created_at)[:19], r.status, r.ai_reply_status, "+enquirytest" in r.email] for r in ContactEnquiry.objects.order_by("-pk")[:5]]}
+elif mode == "address":
     out = {"address": address}
 else:
     if mode == "finish":
