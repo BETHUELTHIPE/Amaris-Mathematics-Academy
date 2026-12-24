@@ -32,7 +32,7 @@ export default async function RequestVideoPage() {
             [LockKeyhole, "Private by design", "Supporting documents are stored in the private student bucket and are never listed publicly."],
             [Clock3, "Paid FIFO queue", "Your position is calculated from server-verified payment time. Estimates are ranges, not guarantees."],
             [Mail, "Progress notifications", "You receive updates when queued, next, recording and ready."],
-            [Video, "Student-only playback", "Completed YouTube or direct videos are released only through your authenticated dashboard."],
+            [Video, "Student-only playback", "Completed videos are released only through your authenticated dashboard."],
           ].map(([Icon, title, detail]) => {
             const ItemIcon = Icon as typeof Video;
             return <div key={title as string} className="rounded-2xl border border-[#dce4ef] bg-white p-6"><ItemIcon className="size-6 text-[#1f5bbd]" /><h2 className="mt-4 font-semibold">{title as string}</h2><p className="mt-2 text-sm leading-6 text-[#60708a]">{detail as string}</p></div>;

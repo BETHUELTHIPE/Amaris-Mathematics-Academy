@@ -21,6 +21,8 @@ def _milestones(item):
         source = "Private upload reference recorded"
     elif item.video_external_id.strip() and item.video_provider == VideoRequest.VideoProvider.YOUTUBE:
         source = "YouTube reference recorded"
+    elif item.video_external_id.strip() and item.video_provider in VideoRequest.VideoProvider.values:
+        source = f"{item.get_video_provider_display()} video chosen"
     else:
         source = "No supported video reference"
     if approved:

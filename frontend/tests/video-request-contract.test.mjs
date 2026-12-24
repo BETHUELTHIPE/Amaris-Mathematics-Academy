@@ -60,6 +60,8 @@ test("completed videos are only rendered from authenticated status data", () => 
   assert.match(confirmation, /item\?\.status === "ready" && item\.video/);
   assert.match(confirmation, /youtube-nocookie\.com\/embed/);
   assert.match(confirmation, /controlsList="nodownload"/);
+  assert.match(confirmation, /provider === "vimeo" && item\.video\.playback_url/);
+  assert.match(confirmation, /provider === "s3" && item\.video\.playback_url/);
   assert.match(dashboard, /getStudentVideoRequests/);
   assert.match(dashboard, /My requested videos/);
 });

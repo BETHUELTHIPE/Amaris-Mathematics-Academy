@@ -104,6 +104,11 @@ class CourseMediaTests(TestCase):
         )
 
     @patch("content.services.course_media.storages")
+    def test_s3_lesson_link_lasts_long_enough_to_watch(self, storages):
+        lesson_playback_url(VideoAsset(provider="s3", aws_media_key="academy-media/videos/a.mp4"))
+        storages.__getitem__.return_value.url.assert_called_once_with("academy-media/videos/a.mp4", expire=4 * 60 * 60)
+
+    @patch("content.services.course_media.storages")
     @patch("content.services.course_media.default_storage")
     def test_legacy_course_files_stay_on_existing_storage(self, legacy, storages):
         legacy.url.return_value = "/legacy/worksheet.pdf"

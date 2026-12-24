@@ -15,6 +15,7 @@ from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
 from .models import TutorAvailabilitySlot, VideoRequest
+from .services.course_media import lesson_playback_url
 from .services.direct_uploads import form_data
 from .services.invoices import archive_invoice_pdf, student_invoice_key
 from .services.payments import PaymentSecurityError
@@ -97,7 +98,8 @@ def _status_payload(request: VideoRequest) -> dict:
     video = None
     if playback_is_enabled(request):
         video = {
-            "provider": request.video_provider,
+            # The uploaded video may later be replaced on the other service, so ask it where it is now.
+            "provider": request.uploaded_video.provider if request.uploaded_video else request.video_provider,
             "youtube_video_id": (
                 request.video_external_id if request.video_provider == VideoRequest.VideoProvider.YOUTUBE else ""
             ),
@@ -106,6 +108,7 @@ def _status_payload(request: VideoRequest) -> dict:
                 if request.video_provider == VideoRequest.VideoProvider.DIRECT
                 else ""
             ),
+            "playback_url": lesson_playback_url(request.uploaded_video) if request.uploaded_video else "",
         }
     return {
         "request_reference": request.reference,
@@ -215,7 +218,7 @@ class VideoRequestListView(VideoRequestStudentAPIView):
     def get(self, request):
         requests = (
             VideoRequest.objects.filter(student=self.student)
-            .select_related("assigned_tutor")
+            .select_related("assigned_tutor", "uploaded_video")
             .prefetch_related("documents")[:100]
         )
         return Response([_status_payload(item) for item in requests])
@@ -231,7 +234,7 @@ class VideoRequestStatusView(VideoRequestStudentAPIView):
     def get(self, request, reference: str):
         try:
             item = (
-                VideoRequest.objects.select_related("assigned_tutor")
+                VideoRequest.objects.select_related("assigned_tutor", "uploaded_video")
                 .prefetch_related("documents")
                 .get(reference=reference, student=self.student)
             )

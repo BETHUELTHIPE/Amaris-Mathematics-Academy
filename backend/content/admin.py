@@ -252,6 +252,9 @@ class LessonAdmin(PublishableAdmin):
 @admin.register(VideoAsset)
 class VideoAssetAdmin(PublishableAdmin):
     form = VideoAssetForm
+    list_display = ("title", "provider", "submitted_by", "is_published", "created_at")
+    list_filter = ("provider",) + PublishableAdmin.list_filter
+    search_fields = ("title",)
     actions = PublishableAdmin.actions + ("copy_to_private_youtube",)
 
     def get_actions(self, request):
@@ -1119,7 +1122,7 @@ class VideoRequestAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
         "topic",
         "invoice_number",
     )
-    autocomplete_fields = ("assigned_tutor",)
+    autocomplete_fields = ("assigned_tutor", "uploaded_video")
     readonly_fields = (
         "id",
         "reference",
@@ -1176,6 +1179,7 @@ class VideoRequestAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
                 "fields": (
                     "status",
                     "assigned_tutor",
+                    "uploaded_video",
                     "video_provider",
                     "video_external_id",
                     "video_ready_at",
