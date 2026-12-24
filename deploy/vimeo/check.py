@@ -25,6 +25,19 @@ def get(path, token):
         return exc.code, {}
 
 
+def shape(value):
+    """Say what kind of value was saved, never the value itself."""
+    if re.fullmatch(r"[0-9a-f]{32}", value):
+        return "It looks like an access token, so it was revoked, deleted or mistyped."
+    if re.fullmatch(r"[0-9a-f]{40}", value):
+        return "It looks like the app's client identifier, not an access token."
+    if re.search(r"\s", value) or value.lower().startswith("bearer"):
+        return "It holds extra words or spaces; save only the token."
+    if re.fullmatch(r"[A-Za-z0-9+/=]{100,}", value):
+        return "It looks like the app's client secret, not an access token."
+    return "It does not look like a Vimeo access token (32 characters, 0-9 and a-f)."
+
+
 def main():
     token = os.environ.get("ACADEMY_VIMEO_TOKEN", "").strip()
     if not token:
@@ -32,7 +45,7 @@ def main():
         return 1
     status, verified = get("/oauth/verify", token)
     if status != 200:
-        print(f"REJECTED: Vimeo does not accept the token (HTTP {status}).")
+        print(f"REJECTED: Vimeo does not accept the token (HTTP {status}).", shape(token) if status == 401 else "")
         return 1
     problems = []
     missing = NEEDED - set((verified.get("scope") or "").split())
