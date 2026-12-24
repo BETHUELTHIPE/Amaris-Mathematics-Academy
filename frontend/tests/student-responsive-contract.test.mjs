@@ -97,6 +97,18 @@ test("protected lesson content fits narrow screens without losing the video, bod
   assert.match(page, /min-h-12 w-full items-center justify-center/);
 });
 
+test("a student can reach every lesson of a course and download its files", async () => {
+  const page = await source("../app/learn/[courseSlug]/[lessonSlug]/page.tsx");
+  assert.match(page, /All lessons in this course/);
+  assert.match(page, /aria-label="Previous and next lesson"/);
+  assert.match(page, /href=\{`\/api\/course-files\/\$\{file\.id\}`\}/);
+  assert.match(page, /last_lesson\?\.slug === lessonSlug/);
+  const route = await source("../app/api/course-files/[id]/route.ts");
+  assert.match(route, /await libraryToken\(\)/);
+  assert.match(route, /protocol !== "https:"/);
+  assert.match(route, /privateLibraryHeaders/);
+});
+
 test("protected checkout wraps references and retains POST redirect to PayFast", async () => {
   const page = await source("../app/checkout/[slug]/page.tsx");
   assert.match(page, /requireVerifiedStudent\("\/dashboard"\)/);

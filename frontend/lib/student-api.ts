@@ -191,6 +191,9 @@ export type StudentVideoRequest = {
 export type ProtectedLesson = {
   course_slug: string;
   course_title: string;
+  // Missing only while the website runs ahead of the backend during a release.
+  lessons?: { slug: string; title: string; duration_minutes: number; module_title: string }[];
+  files?: { id: number; title: string; type: string }[];
   lesson: {
     id: number;
     slug: string;

@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.files.storage import storages
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
-from django.http import FileResponse
+from django.db.models import F, OuterRef, Q, Subquery
+from django.http import FileResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status
@@ -26,6 +28,7 @@ from .models import (
     Lesson,
     LiveClassBooking,
     Payment,
+    ResourceAsset,
     VideoRequest,
 )
 from .payment_models import Invoice, NotificationOutbox
@@ -391,6 +394,48 @@ class StudentCourseInvoiceDownloadView(StudentAPIView):
         return response
 
 
+def _live(prefix=""):
+    """What an admin has published and whose publish date, if any, has passed."""
+    started = Q(**{f"{prefix}publish_at__isnull": True}) | Q(**{f"{prefix}publish_at__lte": timezone.now()})
+    return started & Q(**{f"{prefix}is_published": True})
+
+
+def _course_files():
+    """The published files students may download, unless their lesson is still hidden."""
+    in_live_lesson = _live("lesson__") & Q(lesson__module__is_published=True)
+    return ResourceAsset.objects.filter(
+        _live(), Q(lesson__isnull=True) | in_live_lesson, student_download_allowed=True
+    ).exclude(file="")
+
+
+class CourseFileUnavailable(APIException):
+    status_code = 503
+    default_detail = "This file is temporarily unavailable. Please try again."
+
+
+class StudentCourseFileView(StudentAPIView):
+    @extend_schema(responses={(200, "application/octet-stream"): bytes, 302: None})
+    def get(self, request, file_id: int):
+        courses = _paid_enrollments(self.student).values("course_id")
+        resource = get_object_or_404(_course_files(), pk=file_id, course_id__in=courses)
+        filename = f"{resource.title}{PurePosixPath(resource.file.name).suffix.lower()}"
+        try:
+            storage = resource.file.storage.backend_for(resource.file.name)
+            if getattr(storage, "querystring_auth", False):
+                # The browser fetches the file from private storage with a short-lived link.
+                url = storage.url(
+                    resource.file.name,
+                    parameters={
+                        "ResponseContentDisposition": content_disposition_header(True, filename),
+                        "ResponseCacheControl": "private, no-store",
+                    },
+                )
+                return HttpResponseRedirect(url)
+            return FileResponse(resource.file.open("rb"), as_attachment=True, filename=filename)
+        except (OSError, ValueError, BotoCoreError, ClientError) as exc:
+            raise CourseFileUnavailable from exc
+
+
 class StudentLessonView(StudentAPIView):
     @extend_schema(responses=StudentLessonResponseSerializer)
     def get(self, request, course_slug: str, lesson_slug: str):
@@ -407,10 +452,21 @@ class StudentLessonView(StudentAPIView):
             is_published=True,
         )
         video = lesson.video
+        lessons = Lesson.objects.filter(_live(), module__course=enrollment.course, module__is_published=True)
+        files = _course_files().filter(Q(lesson=lesson) | Q(lesson__isnull=True), course=enrollment.course)
         return Response(
             {
                 "course_slug": enrollment.course.slug,
                 "course_title": enrollment.course.title,
+                "lessons": list(
+                    lessons.order_by("module__order", "module_id", "order", "id").values(
+                        "slug", "title", "duration_minutes", module_title=F("module__title")
+                    )
+                ),
+                "files": [
+                    {"id": file.pk, "title": file.title, "type": file.get_resource_type_display()}
+                    for file in files.order_by("title", "id")
+                ],
                 "lesson": {
                     "id": lesson.pk,
                     "slug": lesson.slug,

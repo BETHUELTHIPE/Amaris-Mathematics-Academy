@@ -376,9 +376,24 @@ class StudentLessonSerializer(serializers.Serializer):
     video = LessonVideoSerializer(allow_null=True)
 
 
+class CourseLessonLinkSerializer(serializers.Serializer):
+    slug = serializers.SlugField()
+    title = serializers.CharField()
+    duration_minutes = serializers.IntegerField()
+    module_title = serializers.CharField()
+
+
+class CourseFileSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    title = serializers.CharField()
+    type = serializers.CharField()
+
+
 class StudentLessonResponseSerializer(serializers.Serializer):
     course_slug = serializers.SlugField()
     course_title = serializers.CharField()
+    lessons = CourseLessonLinkSerializer(many=True)
+    files = CourseFileSerializer(many=True)
     lesson = StudentLessonSerializer()
     resume = ResumeSerializer()
 

@@ -11,6 +11,17 @@
       <a class="ama-hero-action" href="{% url 'admin:amaris_monitoring_home' %}">Operations monitoring <span aria-hidden="true">→</span></a>
       {% endif %}
     </header>
+    {% if perms.content.add_course %}
+    <section class="ama-card" aria-labelledby="ama-courses-title">
+      <h2 class="ama-section-title mt-0" id="ama-courses-title">Put courses on the website</h2>
+      <p>Add one course with its modules, lessons, files and videos, or add many from one spreadsheet.</p>
+      <p>
+        <a class="btn btn-primary text-white text-decoration-none" href="{% url 'admin:content_course_add' %}">Add a course</a>
+        <a class="btn btn-primary text-white text-decoration-none" href="{% url 'admin:content_course_upload' %}">Add many from a spreadsheet</a>
+        <a class="btn btn-outline-secondary text-decoration-none" href="{% url 'admin:content_course_changelist' %}">See all courses</a>
+      </p>
+    </section>
+    {% endif %}
     {% workspace_groups app_list as groups %}
     {% if groups %}
     <section aria-labelledby="ama-shortcuts-title">
