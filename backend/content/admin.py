@@ -58,6 +58,7 @@ from .services.live_class_recordings import saved_recordings, watch_url
 from .services.live_classes import process_paystack_live_class_payment
 from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
+from .student_curriculum import course_enrolment_open
 from .tasks import upload_private_youtube_copy
 
 admin.site.site_header = "Amaris Mathematics Academy"
@@ -205,8 +206,33 @@ class CourseAdmin(PublishableAdmin):
         ("Audit", {"fields": ("created_at", "updated_at"), "classes": ("collapse",)}),
     )
 
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if obj.status == Course.Status.PUBLISHED:
+            self._warn_if_nobody_can_enrol(request, [obj])
+        if "title" not in form.fields:  # Quick edits in the list already show each status.
+            return
+        if obj.status != Course.Status.PUBLISHED:
+            notice = f"“{obj}” is not on the website. Set its status to Published to show it."
+        elif not obj.is_live:
+            notice = f"“{obj}” will appear on the website once its publish date has passed."
+        else:
+            return
+        self.message_user(request, notice, messages.WARNING)
+
+    def _warn_if_nobody_can_enrol(self, request, courses):
+        titles = [c.title for c in courses if not course_enrolment_open(c.curriculum, c.academic_level)]
+        if titles:
+            self.message_user(
+                request,
+                f"Visitors can see these courses, but no student can enrol: {', '.join(titles)}. "
+                "Use a curriculum and academic level that students register with, such as CAPS and Grade 12.",
+                messages.WARNING,
+            )
+
     @admin.action(permissions=("change",), description="Publish selected courses now")
     def publish_selected(self, request, queryset):
+        courses = list(queryset)  # The list filters may no longer match once these are published.
         updated = self._update_publishing(
             queryset,
             status=Course.Status.PUBLISHED,
@@ -214,6 +240,7 @@ class CourseAdmin(PublishableAdmin):
             publish_at=timezone.now(),
         )
         self.message_user(request, f"Published {updated} course(s).", messages.SUCCESS)
+        self._warn_if_nobody_can_enrol(request, courses)
 
     @admin.action(permissions=("change",), description="Return selected courses to draft")
     def unpublish_selected(self, request, queryset):

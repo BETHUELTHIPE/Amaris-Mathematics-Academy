@@ -6,6 +6,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_page, never_cache
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
@@ -92,14 +93,27 @@ class CourseCategoryViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = CourseCategory.objects.filter(is_active=True)
 
 
+class CoursePagination(PageNumberPagination):
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+
+class CourseThrottle(AnonRateThrottle):
+    """The website asks for courses on behalf of every visitor, from one address."""
+
+    scope = "public_courses"
+
+
 @public_cache(settings.PUBLIC_CONTENT_CACHE_SECONDS)
 class CourseViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = CourseSerializer
+    pagination_class = CoursePagination
+    throttle_classes = (CourseThrottle,)
     lookup_field = "slug"
     filterset_fields = ("category__slug", "curriculum", "academic_level", "featured")
     search_fields = ("title", "short_description", "description", "curriculum", "academic_level")
     ordering_fields = ("title", "price", "order", "created_at")
-    ordering = ("order", "title")
+    ordering = ("order", "title", "id")  # The id keeps pages stable when two courses share a title.
 
     def get_serializer_class(self):
         if getattr(self, "action", None) in {"list", "featured"}:
