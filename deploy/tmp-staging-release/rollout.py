@@ -180,7 +180,7 @@ def main():
     check(spec["taskRoleArn"].split("/")[-1] == os.environ["WEB_ROLE"], "The website uses another role now")
     for component, digest in NEW_DIGESTS.items():
         check(re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and digest != DIGESTS.get(component), "Bad new image: " + component)
-        image, = ecr.batch_get_image(repositoryName=ECR, imageIds=[{"imageDigest": digest}])["images"]
+        image = ecr.batch_get_image(repositoryName=ECR, imageIds=[{"imageDigest": digest}])["images"][0]
         # Keep the image: the registry's clean-up rule never removes inuse-* tags.
         ecr.put_image(repositoryName=ECR, imageManifest=image["imageManifest"], imageManifestMediaType=image["imageManifestMediaType"],
                       imageTag=f"inuse-web-{component}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}")
@@ -234,7 +234,7 @@ def main():
             if report["Status"] in ("Pending", "InProgress", "Delayed"):
                 return False
             if report["Status"] != "Success" or marker not in report["StandardOutputContent"]:
-                reason = re.search(r"STAGING_STUDENT_TUTOR_PRIVATE_GATE_FAILED ([A-Za-z]+Error|PermissionDenied|NoReverseMatch|OperationalError)\b(?: line [0-9 ]+)?", report.get("StandardOutputContent", ""))
+                reason = re.search(r"STAGING_STUDENT_TUTOR_PRIVATE_GATE_FAILED ([A-Za-z]+)\b(?: line [0-9 ]+)?", report.get("StandardOutputContent", ""))
                 print("STAGING_STUDENT_TUTOR_PROBE_FAILURE", mode, report["Status"],
                       reason.group(0).split("FAILED ")[1] if reason else "unclassified", flush=True)
             for line in re.findall(r"^(?:DIRECT_UPLOAD_OK|CLASS_RECORDING_OK|VOICE_SPEED [0-9.]+ seconds to make [0-9.]+ seconds|VOICE_USE [0-9.]+[KMG]iB)", report["StandardOutputContent"], re.M):
