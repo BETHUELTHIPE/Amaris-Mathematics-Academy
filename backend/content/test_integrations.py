@@ -245,7 +245,7 @@ class FrontendApiContractIntegrationTests(TestCase):
         )
         source = frontend_contract.read_text(encoding="utf-8")
         self.assertIn('cmsFetch<CmsBootstrap>("/bootstrap/")', source)
-        self.assertIn('cmsFetch<Paginated<CmsCourse>>("/courses/?page_size=100")', source)
+        self.assertIn('cmsFetch<Paginated<CmsCourse>>(`/courses/?page_size=100&page=${page}`)', source)
 
         bootstrap = self.client.get(reverse("site-bootstrap"), secure=True)
         self.assertEqual(bootstrap.status_code, 200)

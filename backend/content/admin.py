@@ -19,6 +19,7 @@ from kombu.exceptions import OperationalError
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
 from .admin_media import VideoAssetForm, begin_admin_upload
+from .course_upload import CourseUploadAdminMixin
 from .direct_upload_admin import COURSE_RESOURCE_WIDGETS, DirectUploadInputMixin
 from .models import (
     FAQ,
@@ -181,7 +182,7 @@ class CourseResourceInline(admin.TabularInline):
 
 
 @admin.register(Course)
-class CourseAdmin(PublishableAdmin):
+class CourseAdmin(CourseUploadAdminMixin, PublishableAdmin):
     list_display = (
         "title",
         "category",
