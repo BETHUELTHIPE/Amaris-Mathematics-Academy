@@ -1,4 +1,4 @@
-name: Temporary staging look for 1 GB uploads
+name: Temporary staging look for 1 GB uploads, part 2
 on:
   push:
     branches: [claude/project-thread-0rcdeb]
