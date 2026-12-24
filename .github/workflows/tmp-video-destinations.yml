@@ -29,17 +29,8 @@ jobs:
           b="$(jq -r '.taskDefinition.containerDefinitions[]|select(.name=="backend").environment[]|select(.name=="ACADEMY_MEDIA_BUCKET").value' t.json)"
           role="$(jq -r .taskDefinition.taskRoleArn t.json)"
           echo "LOOK bucket set: $([[ -n "$b" ]] && echo yes || echo no)"
-          rn="${role##*/}"
-          m() { sed -E 's/[0-9]{12}/ACCOUNT/g; s/^/LOOK /'; }
-          for p in $(aws iam list-role-policies --role-name "$rn" --query 'PolicyNames[]' --output text); do
-            echo "LOOK inline $p"; aws iam get-role-policy --role-name "$rn" --policy-name "$p" --query PolicyDocument --output json | jq -c '.Statement[]' | m
+          for pre in academy-media/videos/ academy-media/uploads/ academy-media/; do
+            aws s3api list-objects-v2 --bucket "$b" --prefix "$pre" --output json | jq -r --arg p "$pre" '[.Contents[]?|select(.Size>0)]|"LOOK files under \($p) \(length) newest \(map(.LastModified)|max)"'
           done
-          for a in $(aws iam list-attached-role-policies --role-name "$rn" --query 'AttachedPolicies[].PolicyArn' --output text); do
-            echo "LOOK attached ${a##*/}"; v="$(aws iam get-policy --policy-arn "$a" --query Policy.DefaultVersionId --output text)"
-            aws iam get-policy-version --policy-arn "$a" --version-id "$v" --query PolicyVersion.Document --output json | jq -c '.Statement[]' | m
-          done
-          echo "LOOK boundary $(aws iam get-role --role-name "$rn" --query 'Role.PermissionsBoundary.PermissionsBoundaryArn' --output text | sed -E 's/[0-9]{12}/ACCOUNT/')"
-          aws iam simulate-principal-policy --policy-source-arn "$role" --action-names s3:PutObject s3:GetObject \
-            --resource-arns "arn:aws:s3:::$b/academy-media/videos/probe.mp4" \
-            --context-entries ContextKeyName=aws:SecureTransport,ContextKeyValues=true,ContextKeyType=boolean \
-            --query 'EvaluationResults[].[EvalActionName,EvalDecision,to_string(MatchedStatements[].SourcePolicyId)]' --output text | m
+          aws iam simulate-principal-policy --policy-source-arn "$role" --action-names s3:PutObject \
+            --resource-arns "arn:aws:s3:::$b/academy-media/videos/probe.mp4" --output json | jq -c '.EvaluationResults[]|{EvalDecision,OrganizationsDecisionDetail,MissingContextValues}' | sed 's/^/LOOK /'
