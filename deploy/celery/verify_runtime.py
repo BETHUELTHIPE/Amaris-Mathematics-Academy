@@ -24,6 +24,7 @@ expected_notifications = {
     "content.tasks.deliver_live_class_confirmation",
     "content.tasks.deliver_live_class_reminder",
     "content.tasks.deliver_live_class_requests",
+    "content.tasks.deliver_changed_zoom_links",
     "content.tasks.deliver_booking_admin_emails",
     "content.tasks.remind_tutors_to_upload_recordings",
     "content.tasks.deliver_video_request_notifications",

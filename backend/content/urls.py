@@ -14,7 +14,7 @@ from .library_views import (
     TutorLibraryUpdateView,
     TutorLibraryView,
 )
-from .live_class_request_views import LiveClassRequestView, TutorBookingAnswerView
+from .live_class_request_views import LiveClassRequestView, TutorBookingAnswerView, TutorBookingZoomLinkView
 from .live_class_views import (
     LiveClassBookingStatusView,
     LiveClassCheckoutResumeView,
@@ -22,6 +22,7 @@ from .live_class_views import (
     LiveClassInvoiceDownloadView,
     LiveClassSlotView,
     StudentClassRecordingView,
+    StudentUpcomingClassesView,
 )
 from .math_activity_views import (
     ActivityCorrectionsView,
@@ -278,6 +279,12 @@ urlpatterns = [
         "student/video-requests/<str:reference>/video/",
         VideoRequestVideoDownloadView.as_view(),
         name="video-request-video",
+    ),
+    path("student/live-classes/bookings/", StudentUpcomingClassesView.as_view(), name="student-upcoming-classes"),
+    path(
+        "tutor/bookings/<str:reference>/zoom-link/",
+        TutorBookingZoomLinkView.as_view(),
+        name="tutor-booking-zoom-link",
     ),
     path(
         "student/live-classes/bookings/<str:reference>/",

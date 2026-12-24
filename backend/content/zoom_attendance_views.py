@@ -17,6 +17,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import LiveClassBooking
+from .services.zoom_links import is_zoom_host
 from .tutor_academic_models import TutorAcademicRecord, TutorZoomPresence
 from .tutor_views import TUTOR_GROUP
 
@@ -25,7 +26,7 @@ def meeting_id(url):
     try:
         parsed = urlsplit(url)
         host = parsed.hostname or ""
-        if parsed.scheme != "https" or not (host == "zoom.us" or host.endswith(".zoom.us")):
+        if parsed.scheme != "https" or not is_zoom_host(host):
             return None
         match = re.fullmatch(r"/j/(\d{9,11})/?", parsed.path)
         return match.group(1) if match else None

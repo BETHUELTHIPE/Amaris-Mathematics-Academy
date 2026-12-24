@@ -59,6 +59,7 @@ from .services.live_class_recordings import saved_recordings, watch_url
 from .services.live_classes import process_paystack_live_class_payment
 from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
+from .services.zoom_links import zoom_link_problem
 from .student_curriculum import COURSE_CURRICULA, COURSE_LEVELS, course_enrolment_open
 from .tasks import upload_private_youtube_copy
 
@@ -705,6 +706,15 @@ class TutorAvailabilitySlotAdminForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         if self.instance.pk and self.instance.duration_hours:
             self.fields["duration_hours"].initial = self.instance.duration_hours
+
+    def clean_zoom_join_url(self):
+        url = self.cleaned_data["zoom_join_url"]
+        if url and url != self.initial.get("zoom_join_url") and (problem := zoom_link_problem(url)):
+            raise forms.ValidationError(problem)
+        promised = (LiveClassBooking.Status.PENDING_PAYMENT, LiveClassBooking.Status.CONFIRMED)
+        if not url and self.instance.pk and self.instance.bookings.filter(status__in=promised).exists():
+            raise forms.ValidationError("A student has this class booked, so it needs a Zoom link.")
+        return url
 
     def clean(self):
         cleaned_data = super().clean()

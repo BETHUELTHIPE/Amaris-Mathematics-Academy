@@ -13,9 +13,11 @@ from .services.live_class_requests import (
     TutorBusy,
     answer_request,
     bookable_tutors,
+    change_zoom_link,
     request_live_class,
     tutor_name,
 )
+from .services.zoom_links import zoom_link_problem
 from .tutor_views import TutorOnlyAPIView
 
 PRIVATE = {"Cache-Control": "private, no-store"}
@@ -101,8 +103,17 @@ class TutorAnswerSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
     def validate_zoom_join_url(self, value):
-        if value and not value.startswith("https://"):
-            raise serializers.ValidationError("Enter a secure Zoom meeting link.")
+        if value and (problem := zoom_link_problem(value)):
+            raise serializers.ValidationError(problem)
+        return value
+
+
+class TutorZoomLinkSerializer(serializers.Serializer):
+    zoom_join_url = serializers.URLField(max_length=200)
+
+    def validate_zoom_join_url(self, value):
+        if problem := zoom_link_problem(value):
+            raise serializers.ValidationError(problem)
         return value
 
 
@@ -118,3 +129,19 @@ class TutorBookingAnswerView(TutorOnlyAPIView):
         if booking is None:
             return Response({"detail": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response({"booking_reference": booking.reference, "status": booking.status}, headers=PRIVATE)
+
+
+class TutorBookingZoomLinkView(TutorOnlyAPIView):
+    """Replace the link of an accepted or paid class. A paid student is emailed the new one."""
+
+    @extend_schema(request=TutorZoomLinkSerializer, responses={200: TutorZoomLinkSerializer})
+    def patch(self, request, reference: str):
+        serializer = TutorZoomLinkSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            booking = change_zoom_link(tutor=request.user, reference=reference, **serializer.validated_data)
+        except RequestError as exc:
+            raise serializers.ValidationError({"detail": str(exc)}) from exc
+        if booking is None:
+            return Response({"detail": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(serializer.validated_data, headers=PRIVATE)

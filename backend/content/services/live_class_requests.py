@@ -29,6 +29,7 @@ from content.models import (
 from .booking_admin_emails import record_booking_event
 from .live_class_recordings import AGREEMENT_NEEDED
 from .live_classes import LIVE_CLASS_PRICE
+from .zoom_links import can_change_zoom_link
 
 TUTOR_GROUP = "Tutors"
 MIN_NOTICE = timedelta(hours=1)
@@ -280,4 +281,20 @@ def answer_request(*, tutor, reference: str, accept: bool, zoom_join_url: str = 
             booking.decline_reason = reason[:500]
         booking.save(update_fields=("status", "tutor_answered_at", "decline_reason", "hold_expires_at", "updated_at"))
         record_booking_event(booking, BookingAdminEmail.Event.ACCEPTED if accept else BookingAdminEmail.Event.DECLINED)
+        return booking
+
+
+def change_zoom_link(*, tutor, reference: str, zoom_join_url: str):
+    """Give an accepted or paid class a new Zoom link. Returns None when the class is not this tutor's."""
+    with transaction.atomic():
+        found = LiveClassBooking.objects.filter(reference=reference, slot__tutor=tutor).first()
+        if found is None:
+            return None
+        slot = TutorAvailabilitySlot.objects.select_for_update().get(pk=found.slot_id)
+        booking = LiveClassBooking.objects.select_for_update().get(pk=found.pk)
+        booking.slot = slot
+        if not can_change_zoom_link(booking):
+            raise RequestError("The Zoom link can be changed only for an accepted or paid class that has not ended.")
+        slot.zoom_join_url = zoom_join_url
+        slot.save(update_fields=("zoom_join_url", "updated_at"))
         return booking

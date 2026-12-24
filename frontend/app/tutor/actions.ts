@@ -2,7 +2,7 @@
 
 import { resolveCurriculumFields } from "@/lib/school-curriculum.mjs";
 import { redirect } from "next/navigation";
-import { answerTutorBooking, createTutorSlot, TutorApiError, updateTutorSlot, saveTutorAcademicRecord, type TutorAcademicRecord, type SlotInput } from "@/lib/tutor-api";
+import { answerTutorBooking, changeTutorZoomLink, createTutorSlot, TutorApiError, updateTutorSlot, saveTutorAcademicRecord, type TutorAcademicRecord, type SlotInput } from "@/lib/tutor-api";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { hasVerifiedAccountEmail } from "@/lib/verified-account-email";
 
@@ -14,17 +14,29 @@ function cleanStart(value: string): string {
   return date.toISOString();
 }
 
+function zoomLink(form: FormData): string {
+  // Django decides whether students can join with the link; a cut-off link would never work.
+  const link = String(form.get("zoom_join_url") || "").trim();
+  if (!link.startsWith("https://") || link.length > 200) throw new Error("Enter a secure Zoom meeting link.");
+  return link;
+}
+
+function passcodeNote(link: string): string {
+  return /\/[jw]\/\d/.test(link) && !/[?&]pwd=/.test(link)
+    ? " Your link has no passcode in it. If your meeting needs one, change it to the full invite link."
+    : "";
+}
+
 function slotInput(form: FormData): SlotInput {
   const { programme, subject, level } = resolveCurriculumFields(form, false);
   const duration = Number(form.get("duration_hours"));
-  const zoom = String(form.get("zoom_join_url") || "").trim().slice(0, 200);
+  const zoom = zoomLink(form);
   if (!["caps", "ieb", "tvet", "university"].includes(programme)) throw new Error("Choose a programme.");
   if (!["mathematics", "mathematical_literacy"].includes(subject)) throw new Error("Choose a subject.");
   if (level.length < 2) throw new Error("Enter the grade or academic level.");
   if (!Number.isInteger(duration) || duration < 1 || duration > 24) {
     throw new Error("Choose between 1 and 24 whole hours.");
   }
-  if (!zoom.startsWith("https://")) throw new Error("Enter a secure Zoom meeting link.");
   return {
     programme,
     subject,
@@ -87,12 +99,13 @@ export async function answerBookingAction(form: FormData): Promise<void> {
   const reference = String(form.get("reference") || "");
   const accept = form.get("answer") === "accept";
   let errorMessage = "";
+  let note = "";
   try {
     if (!reference || reference.length > 100) throw new Error("Booking not found.");
     if (accept) {
-      const zoom = String(form.get("zoom_join_url") || "").trim();
-      if (!zoom.startsWith("https://") || zoom.length > 200) throw new Error("Enter a secure Zoom meeting link.");
+      const zoom = zoomLink(form);
       await answerTutorBooking(reference, { accept, zoom_join_url: zoom });
+      note = passcodeNote(zoom);
     } else {
       const parts = [form.get("reason"), form.get("reason_details")].map((part) => String(part || "").trim());
       await answerTutorBooking(reference, { accept, reason: parts.filter(Boolean).join(" ").slice(0, 500) });
@@ -102,8 +115,24 @@ export async function answerBookingAction(form: FormData): Promise<void> {
   }
   if (errorMessage) go(errorMessage, "error");
   go(accept
-    ? "Booking accepted. The student has been asked to pay, and the time is held for them."
+    ? `Booking accepted. The student has been asked to pay, and the time is held.${note}`
     : "Booking declined. Your reason will be sent to the student.", "success");
+}
+
+export async function changeZoomLinkAction(form: FormData): Promise<void> {
+  const reference = String(form.get("reference") || "");
+  let errorMessage = "";
+  let note = "";
+  try {
+    if (!reference || reference.length > 100) throw new Error("Booking not found.");
+    const zoom = zoomLink(form);
+    await changeTutorZoomLink(reference, zoom);
+    note = passcodeNote(zoom);
+  } catch (error) {
+    errorMessage = failureMessage(error);
+  }
+  if (errorMessage) go(errorMessage, "error");
+  go(`Zoom link changed. A student who has paid is emailed the new link.${note}`, "success");
 }
 
 export async function tutorLoginAction(form: FormData): Promise<void> {

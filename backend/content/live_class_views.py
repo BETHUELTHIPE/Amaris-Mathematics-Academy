@@ -26,6 +26,7 @@ from .services.live_class_recordings import watchable_recordings
 from .services.live_class_requests import request_unanswered
 from .services.live_classes import create_live_class_checkout, payment_resumable_until, price_for_live_class_slot
 from .services.payments import PaymentSecurityError
+from .services.zoom_links import student_zoom_link
 
 
 class LiveClassSlotFilterSerializer(serializers.Serializer):
@@ -292,6 +293,44 @@ class LiveClassCheckoutResumeView(LiveClassStudentAPIView):
         )
 
 
+class StudentUpcomingClassSerializer(serializers.Serializer):
+    reference = serializers.CharField()
+    status = serializers.CharField()
+    topic = serializers.CharField()
+    level = serializers.CharField()
+    tutor = serializers.CharField()
+    starts_at = serializers.DateTimeField()
+    ends_at = serializers.DateTimeField()
+    zoom_join_url = serializers.URLField(allow_blank=True)
+
+
+class StudentUpcomingClassesView(LiveClassStudentAPIView):
+    """The student's own classes that have not ended, for their dashboard."""
+
+    @extend_schema(responses={200: StudentUpcomingClassSerializer(many=True)})
+    def get(self, request):
+        now = timezone.now()
+        bookings = (
+            LiveClassBooking.objects.filter(holding_booking_q(now), student=self.student, slot__ends_at__gt=now)
+            .select_related("slot", "slot__tutor")
+            .order_by("slot__starts_at")[:20]
+        )
+        rows = [
+            {
+                "reference": booking.reference,
+                "status": booking.status,
+                "topic": booking.topic,
+                "level": booking.level,
+                "tutor": booking.slot.tutor_display_name,
+                "starts_at": booking.slot.starts_at,
+                "ends_at": booking.slot.ends_at,
+                "zoom_join_url": student_zoom_link(booking),
+            }
+            for booking in bookings
+        ]
+        return Response(rows, headers={"Cache-Control": "private, no-store"})
+
+
 class LiveClassBookingStatusView(LiveClassStudentAPIView):
     @extend_schema(responses={200: LiveClassBookingStatusSerializer})
     def get(self, request, reference: str):
@@ -325,9 +364,7 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                 "currency": booking.currency,
                 "invoice_number": booking.invoice_number,
                 "invoice_ready": bool(booking.confirmation_sent_at),
-                "zoom_join_url": (
-                    booking.slot.zoom_join_url if booking.status == LiveClassBooking.Status.CONFIRMED else ""
-                ),
+                "zoom_join_url": student_zoom_link(booking),
                 "payment_resumable_until": payment_resumable_until(booking),
                 "programme_code": booking.programme,
                 "subject_code": booking.subject,

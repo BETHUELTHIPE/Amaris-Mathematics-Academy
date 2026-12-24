@@ -375,6 +375,22 @@ export async function getStudentLiveClassBooking(
   );
 }
 
+export type StudentUpcomingClass = {
+  reference: string;
+  status: string;
+  topic: string;
+  level: string;
+  tutor: string;
+  starts_at: string;
+  ends_at: string;
+  zoom_join_url: string;
+};
+
+export async function getStudentUpcomingClasses(): Promise<StudentUpcomingClass[]> {
+  if (__E2E_SYNTHETIC_STUDENT__) return [];
+  return studentFetch<StudentUpcomingClass[]>("/student/live-classes/bookings/");
+}
+
 export async function createStudentVideoRequestCheckout(
   formData: FormData,
 ): Promise<VideoRequestCheckoutSession> {

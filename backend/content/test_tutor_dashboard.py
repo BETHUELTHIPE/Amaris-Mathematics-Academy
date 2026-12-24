@@ -59,7 +59,7 @@ class TutorSelfServiceTests(TestCase):
             "level": "Grade 12",
             "starts_at": (starts_at or self.starts_at).isoformat(),
             "duration_hours": hours,
-            "zoom_join_url": "https://zoom.example.test/j/123456789",
+            "zoom_join_url": "https://zoom.us/j/123456789",
             "is_active": True,
         }
 

@@ -6,7 +6,8 @@ import { redirect } from "next/navigation";
 import { BookOpen, CalendarDays, CheckCircle2, Clock3, LibraryBig, Plus, ShieldCheck, Video } from "lucide-react";
 import { getStudentIdentity } from "@/lib/auth";
 import { TutorBookingRequests } from "@/components/tutor/booking-requests";
-import { createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction, saveTutorAcademicAction } from "@/app/tutor/actions";
+import { ZoomLinkField } from "@/components/tutor/zoom-link-field";
+import { changeZoomLinkAction, createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction, saveTutorAcademicAction } from "@/app/tutor/actions";
 import { getTutorDashboard, getTutorEarnings, getTutorMonthlyReports, TutorApiError, type TutorEarnings, type TutorMonthlyReport } from "@/lib/tutor-api";
 import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
 import { TutorMonthlyReportsPanel } from "@/components/tutor/monthly-reports";
@@ -132,7 +133,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
       <div className="mx-auto max-w-7xl space-y-8 px-5 py-10 lg:px-8 lg:py-14">
         {notices.success && <div role="status" className="flex items-center gap-3 rounded-xl border border-[#a7ddcb] bg-[#ebfbf4] p-4 text-sm text-[#136950] [overflow-wrap:anywhere]"><CheckCircle2 className="size-5 shrink-0" />{notices.success.slice(0, 180)}</div>}
         {notices.error && <div role="alert" className="rounded-xl border border-[#f5c2bf] bg-[#fff3f3] p-4 text-sm text-[#9b2525] [overflow-wrap:anywhere]">{notices.error.slice(0, 180)}</div>}
-        <TutorBookingRequests bookings={dashboard.bookings.filter((booking) => booking.answer_due)} zoomLink={dashboard.last_zoom_join_url ?? ""} recorded={dashboard.recording_enabled === true} />
+        <TutorBookingRequests bookings={dashboard.bookings.filter((booking) => booking.answer_due)} recorded={dashboard.recording_enabled === true} />
         <Link href="/tutor/dashboard/library" prefetch={false} className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
         <Link href="/tutor/dashboard/personnel" prefetch={false} className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
         <Link id="lesson-videos" href="/tutor/dashboard/videos" prefetch={false} className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Lesson videos</h2><p className="mt-2 text-sm text-[#60708a]">Upload recordings and check their review status.</p></Link>
@@ -218,6 +219,16 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
                     <a href={booking.zoom_join_url} target="_blank" rel="noopener noreferrer" className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-full bg-[#0b2a5b] px-5 text-sm font-bold text-white">
                       <Video className="size-4" /> Open Zoom class
                     </a>
+                  )}
+                  {booking.zoom_link_editable && (
+                    <details className="mt-4 rounded-xl border border-[#dce4ef] p-4">
+                      <summary className="cursor-pointer font-semibold text-[#1f5bbd]">Change the Zoom link</summary>
+                      <form action={changeZoomLinkAction} className="mt-4 grid gap-3">
+                        <input type="hidden" name="reference" value={booking.reference} />
+                        <ZoomLinkField>We email the new link to a student who has paid.</ZoomLinkField>
+                        <button type="submit" className="min-h-11 rounded-full bg-[#0b2a5b] px-4 text-sm font-semibold text-white">Save new link</button>
+                      </form>
+                    </details>
                   )}
                   {booking.decline_reason && <p className="mt-3 text-sm text-[#263852]">Your reason: {booking.decline_reason}</p>}
                   {!booking.student_email && booking.status !== "declined" && <p className="mt-3 text-xs text-[#60708a]">Student details and Zoom access are shown after verified payment.</p>}
