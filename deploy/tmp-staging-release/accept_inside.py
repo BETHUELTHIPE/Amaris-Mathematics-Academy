@@ -74,17 +74,10 @@ if mode == "admins":
     second = main.email.lower().replace("30@", "8@")
     rows = list(U.objects.filter(email__iexact=second))
     out["second_account"] = [dict(staff=u.is_staff, superuser=u.is_superuser, active=u.is_active, password=u.has_usable_password(), groups=[g.name for g in u.groups.all()], login_is_email=u.username.lower() == second) for u in rows]
-    if len(rows) <= 1:
-        u = rows[0] if rows else U(username=second, email=second)
-        if not rows:
-            u.set_unusable_password()
-        u.is_staff = u.is_superuser = u.is_active = True
-        u.save()
-        out["second_now"] = dict(superuser=u.is_superuser, password=u.has_usable_password(), created=not rows)
     others = [a for a in U.objects.filter(is_active=True, is_superuser=True).exclude(email="").values_list("email", flat=True) if a.lower() not in (main.email.lower(), second)]
     out["student_records_of_second"] = StudentRecord.objects.filter(email__iexact=second).count()
     out["other_super_admins"] = ["ends " + a[a.index("@") - 2:a.index("@")] for a in others]
-    out["ready"] = len(rows) <= 1 and not others
+    out["ready"] = sum(u.is_superuser and u.is_active for u in rows) == 1 and not others
 elif mode == "setup":
     out["real_tutors"] = U.objects.filter(is_active=True, groups__name="Tutors").distinct().count()
     for who in ("one", "two"):
