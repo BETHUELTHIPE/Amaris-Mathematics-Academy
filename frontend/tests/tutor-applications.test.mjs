@@ -22,7 +22,7 @@ export async function createSupabaseServerClient() { return { auth: {
 } }; }
 `;
 const stubs = new Set(["@/lib/supabase/config", "@/lib/supabase/server", "@/lib/tutor-applications", "test:applicants"]);
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   root: fileURLToPath(new URL("..", import.meta.url)), configFile: false, appType: "custom",
   plugins: [{ name: "applicant-test-services", enforce: "pre", resolveId(id) { if (id === "@/lib/assistant-request-origin" || id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/tutor-required-documents") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubs.has(id)) return "\0test:applicants"; }, load(id) { if (id === "\0test:applicants") return mock; } }],
   server: { middlewareMode: true, hmr: false, ws: false },

@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const originalFetch = globalThis.fetch;
 const fixture = globalThis.__mathPresenceFixture = {};
 const fake = "\0math-presence:";
-const vite = await createServer({
+const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   define: { __E2E_SYNTHETIC_STUDENT__: "false", __E2E_SYNTHETIC_WORKFLOWS__: "false" },
   root, configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
   resolve: { alias: { "@": root } },
