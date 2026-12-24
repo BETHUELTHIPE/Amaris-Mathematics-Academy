@@ -24,8 +24,8 @@ test("all four programmes expose selectable grade/level choices without tutor av
   }
   assert.deepEqual(getGradeLevels("caps"), SCHOOL_GRADES);
   assert.deepEqual(getGradeLevels("ieb"), SCHOOL_GRADES);
-  assert.ok(getGradeLevels("tvet").includes("N3"));
-  assert.ok(getGradeLevels("tvet").includes("NC(V) Level 4"));
+  assert.deepEqual(getGradeLevels("tvet"), ["NC(V) Level 2", "NC(V) Level 3", "NC(V) Level 4"]);
+  assert.ok(getGradeLevels("tvet", ["N4"]).includes("N4"), "a class a tutor already offers can still be booked");
   assert.ok(getGradeLevels("university").includes("Year 1"));
 });
 

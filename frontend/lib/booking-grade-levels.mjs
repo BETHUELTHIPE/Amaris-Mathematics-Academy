@@ -21,11 +21,6 @@ export const gradeLevelsByProgramme = {
   caps: SCHOOL_GRADES,
   ieb: SCHOOL_GRADES,
   tvet: [
-    "N2",
-    "N3",
-    "N4",
-    "N5",
-    "N6",
     "NC(V) Level 2",
     "NC(V) Level 3",
     "NC(V) Level 4",
