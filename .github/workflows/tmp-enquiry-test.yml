@@ -1,13 +1,14 @@
-name: Temporary enquiry reply test on staging, second try
+name: Temporary: turn on enquiry replies on staging and test
 on:
   push:
     branches: [claude/project-thread-9dkibq]
     paths: [.github/workflows/tmp-enquiry-test.yml]
 permissions: {contents: read}
+concurrency: {group: amaris-staging-single-web-release, cancel-in-progress: false}
 jobs:
   enquiry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 50
     environment: {name: staging, deployment: false}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -21,4 +22,5 @@ jobs:
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
       - run: python -m pip install -q 'boto3>=1.42,<2' playwright && python -m playwright install --with-deps chromium >/dev/null
+      - run: python -u deploy/tmp-staging-release/rollout.py
       - run: python -u deploy/tmp-enquiry-test/run.py

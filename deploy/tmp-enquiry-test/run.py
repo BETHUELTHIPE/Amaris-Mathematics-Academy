@@ -43,11 +43,11 @@ with sync_playwright() as p:
     started = time.monotonic()
     page.get_by_role("button", name=re.compile("Send enquiry")).click()
     page.get_by_text("Enquiry received", exact=True).wait_for(timeout=40000)
-    print("FORM", round(time.monotonic() - started, 1), "s:", page.locator("[role=status]").last.inner_text().replace("\n", " | ")[:500], flush=True)
+    print("FORM", round(time.monotonic() - started, 1), "s:", page.locator("[role=status]").filter(has_text="Enquiry received").inner_text().replace("\n", " | ")[:500], flush=True)
 sent = time.monotonic()
 for _ in range(45):
     rows = inside("status")
-    if rows and rows[0]["reply"] != "pending":
+    if rows and rows[0]["reply"] != "pending":  # the job runs every 30 seconds, and waits a few minutes between AI attempts
         break
     time.sleep(10)
 print("REPLY after", round(time.monotonic() - sent), "s", json.dumps(rows, indent=1), flush=True)
