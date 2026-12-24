@@ -176,10 +176,11 @@ def main():
     check({"name": "AMARIS_DIRECT_UPLOADS_ENABLED", "value": "true"} in backend["environment"], "The large upload setting is missing")
     check({"AMARIS_LIVE_CLASS_RECORDING_S3_BUCKET", "AMARIS_LIVE_CLASS_RECORDING_ENABLED", "ACADEMY_MEDIA_BUCKET"} <= names,
           "The class recording or lesson video settings are missing")
-    was = [x["value"] for x in backend["environment"] if x["name"] == SWITCH]
-    print("ENQUIRY REPLIES WERE", was, flush=True)
-    check(was and was != ["true"] and SWITCH not in {x["name"] for x in backend["secrets"]}, "The enquiry reply switch is not simply off")
-    backend["environment"] = [x for x in backend["environment"] if x["name"] != SWITCH] + [{"name": SWITCH, "value": "true"}]
+    # The stored settings bundle turns the switch off, so it is turned on after the bundle is loaded, like PAYSTACK_ENABLED.
+    script, anchor = backend["entryPoint"][2], "export PAYSTACK_ENABLED=false\n"
+    check(script.count(anchor) == 1 and script.index("unset AMARIS_RUNTIME_ENV") < script.index(anchor) and SWITCH not in script,
+          "The start-up script is not as expected")
+    backend["entryPoint"][2] = script.replace(anchor, anchor + f"export {SWITCH}=true\n")
     candidate = ecs.register_task_definition(**payload)["taskDefinition"]["taskDefinitionArn"]
     probe = base64.b64encode(Path(__file__).with_name("probe.py").read_bytes()).decode("ascii")
     print("STAGING_STUDENT_TUTOR_RELEASE_PREFLIGHT_OK", "hosts", len(eligible), "pause minutes",

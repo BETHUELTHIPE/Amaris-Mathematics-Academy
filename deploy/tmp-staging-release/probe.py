@@ -64,6 +64,7 @@ def run():
     from django.contrib.auth.models import Group
     assert Group.objects.filter(name="Tutors").count() == 1 and Group.objects.get(name="Tutors").user_set.exists(), "tutors"
     assert settings.AMARIS_TUTOR_LIBRARY_AWS_WRITES, "library"
+    assert settings.AI_ENQUIRY_AUTOREPLY_ENABLED, "enquiries"
     # Every storage step a large upload needs, with this server's own permissions. Its test file is removed.
     from content.direct_upload_models import DirectUpload
     from content.services import direct_uploads as du
