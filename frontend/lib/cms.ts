@@ -38,7 +38,7 @@ type CmsCourse = {
   modules?: Array<{ title: string }>;
 };
 
-type Paginated<T> = { results: T[] };
+type Paginated<T> = { count: number; results: T[] };
 type CmsBootstrap = {
   settings: CmsSettings | null;
   navigation: CmsNavigationItem[];
@@ -185,9 +185,18 @@ function mapCourse(course: CmsCourse): Course {
   };
 }
 
+const getCoursePage = (page: number) =>
+  cmsFetch<Paginated<CmsCourse>>(`/courses/?page_size=100&page=${page}`);
+
 export async function getManagedCourses(): Promise<Course[]> {
-  const response = await cmsFetch<Paginated<CmsCourse>>("/courses/?page_size=100");
-  return response?.results?.length ? response.results.map(mapCourse) : courses;
+  const first = await getCoursePage(1);
+  if (!first?.results?.length) return courses;
+  // Counted from the first page, because the CMS may send fewer than were asked for.
+  const pageCount = Math.ceil(first.count / first.results.length);
+  const rest = await Promise.all(Array.from({ length: pageCount - 1 }, (_, index) => getCoursePage(index + 2)));
+  const all = [first, ...rest].flatMap((page) => page?.results ?? []);
+  // A course can appear on two pages when one is added between the requests.
+  return [...new Map(all.map((course) => [course.slug, mapCourse(course)])).values()];
 }
 
 export async function getManagedAnnouncements() {

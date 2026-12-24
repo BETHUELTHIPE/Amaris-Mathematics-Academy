@@ -18,6 +18,14 @@ LEVELS = {
     "university": frozenset(("University",)),
     "adult": frozenset(("Adult learner",)),
 }
+# What a new course may use, so that students who registered with it can enrol.
+COURSE_CURRICULA = ("CAPS", "IEB", "CAPS / IEB", "NC(V)", "University", "Adult learner")
+COURSE_LEVELS = (
+    *(f"Grade {grade}" for grade in range(7, 13)),
+    *(f"NCV Level {level}" for level in range(2, 5)),
+    "University",
+    "Adult learner",
+)
 _COURSE_LABELS = {
     "caps": ("CAPS", "CAPS / IEB"),
     "ieb": ("IEB", "CAPS / IEB"),
@@ -62,6 +70,15 @@ def matching_courses(queryset, student, *, prefix=""):
     for label in _COURSE_LABELS[curriculum]:
         allowed |= Q(**{f"{prefix}curriculum__iexact": label})
     return queryset.filter(allowed, **{f"{prefix}academic_level__iexact": level})
+
+
+def course_enrolment_open(curriculum, level):
+    """Whether any registered student could buy a course with these labels."""
+    return any(
+        curriculum.casefold() in {label.casefold() for label in labels}
+        and level.casefold() in {allowed.casefold() for allowed in LEVELS[key]}
+        for key, labels in _COURSE_LABELS.items()
+    )
 
 
 def matching_documents(queryset, student):
