@@ -137,7 +137,7 @@ class LiveClassPaystackTests(TestCase):
     def test_disabled_provider_or_incomplete_account_creates_no_hold(self):
         with mock.patch.dict("os.environ", {"PAYSTACK_ENABLED": "false"}):
             options = self.student_api.get(reverse("live-class-checkout"), secure=True)
-            self.assertEqual(options.json(), {"paystack_enabled": False})
+            self.assertEqual(options.json(), {"paystack_enabled": False, "recording_enabled": False})
             self.assertEqual(self.checkout().status_code, 400)
         self.student_api.force_authenticate(
             SupabaseStudentPrincipal(self.student, str(self.student.supabase_user_id), self.student.email, False)

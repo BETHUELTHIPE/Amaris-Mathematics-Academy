@@ -751,6 +751,9 @@ class LiveClassBooking(TimeStampedModel):
     decline_reason = models.CharField(max_length=500, blank=True, default="", db_default="")
     request_sent_at = models.DateTimeField(blank=True, null=True)
     answer_sent_at = models.DateTimeField(blank=True, null=True)
+    # A class is recorded only when the student, or a parent for a minor, agreed while booking.
+    recording_agreed_at = models.DateTimeField(blank=True, null=True)
+    recording_reminders = models.PositiveSmallIntegerField(default=0, db_default=0, editable=False)
 
     class Meta:
         ordering = ["-created_at"]
@@ -774,6 +777,28 @@ class LiveClassBooking(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.reference
+
+
+class LiveClassRecording(TimeStampedModel):
+    """One uploaded video of a live class. A class whose recording was stopped and restarted has several."""
+
+    booking = models.ForeignKey(LiveClassBooking, related_name="recordings", on_delete=models.PROTECT)
+    s3_key = models.CharField("S3 file", max_length=255, unique=True)
+    size_bytes = models.PositiveBigIntegerField()
+    saved_at = models.DateTimeField("saved to S3 at", blank=True, null=True, db_index=True)
+    hidden_at = models.DateTimeField(
+        "removed by the tutor at",
+        blank=True,
+        null=True,
+        help_text="The tutor said this is the wrong video. Only super admins can still watch it.",
+    )
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        verbose_name = "class recording"
+
+    def __str__(self) -> str:
+        return f"{self.booking} video {self.pk}"
 
 
 class BookingAdminEmail(TimeStampedModel):

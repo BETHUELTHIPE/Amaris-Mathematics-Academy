@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("content", "0055_direct_uploads"),
+        ("content", "0056_live_class_recordings"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

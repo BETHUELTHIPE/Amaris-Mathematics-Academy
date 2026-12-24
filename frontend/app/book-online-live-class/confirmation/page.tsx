@@ -188,6 +188,24 @@ export default async function LiveClassConfirmationPage({
                 </a>
               )}
 
+              {booking.will_be_recorded && (
+                <section className="mt-6 rounded-2xl border border-[#dce4ef] p-5" aria-labelledby="class-recording-title">
+                  <h2 id="class-recording-title" className="text-xl font-semibold">Class recording</h2>
+                  {booking.recordings?.length ? (
+                    <div className="mt-3 flex flex-wrap gap-3">
+                      {booking.recordings.map((recording, index) => (
+                        <a key={recording.id} href={`/api/class-recordings/${encodeURIComponent(reference)}/${recording.id}`} target="_blank" rel="noreferrer"
+                          className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[#0b2a5b] px-5 text-sm font-bold text-white">
+                          <Video aria-hidden="true" className="size-4" /> Watch {booking?.recordings?.length === 1 ? "your class" : `part ${index + 1}`}
+                        </a>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-sm leading-6 text-[#60708a]">Your tutor records this class. You can watch the video here after they upload it.</p>
+                  )}
+                </section>
+              )}
+
               {classRecord.length > 0 && (
                 <section className="mt-6 rounded-2xl border border-[#dce4ef] p-5" aria-labelledby="class-record-title">
                   <h2 id="class-record-title" className="text-xl font-semibold">Your class record</h2>
