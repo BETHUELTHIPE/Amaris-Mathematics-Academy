@@ -18,7 +18,7 @@ CLUSTER = "amaris-ecs-staging"
 SERVICE = "amaris-web-staging-stateless"
 ECR = "amaris-staging-frontend"
 REGISTRY = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
-OLD_REVISION = "amaris-staging-admin-native-monitoring-full-candidate:39"
+OLD_REVISION = "amaris-staging-admin-native-monitoring-full-candidate:40"
 DIGESTS = {
     "backend": "sha256:ea22ddf2e823099817c40c1d247380b419ccba7cc2dd182f5cb3f2608ead332a",
     "frontend": "sha256:4504ffbdb6d03cca4a6c78f2900f16ce24444448e7c946040dba4c0b9760750d",
@@ -170,6 +170,7 @@ def main():
     check({"AMARIS_TUTOR_LIBRARY_AWS_WRITES", "AMARIS_TUTOR_LIBRARY_S3_BUCKET"} <= {x["name"] for x in backend["environment"]},
           "The Library settings are missing")
     check({"name": "AMARIS_ASSISTANT_VOICE_URL", "value": VOICE_URL} in backend["environment"], "George's setting is missing")
+    check("export AI_ENQUIRY_AUTOREPLY_ENABLED=true" in backend["entryPoint"][2], "Enquiry replies are not switched on")
     check({"name": "PUBLIC_SITE_URL", "value": SITE} in backend["environment"], "The website address is missing")
     names = {x["name"] for x in backend["environment"] + backend["secrets"]}
     check({"name": "AMARIS_DIRECT_UPLOADS_ENABLED", "value": "true"} in backend["environment"], "The large upload setting is missing")

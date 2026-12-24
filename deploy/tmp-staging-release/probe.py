@@ -24,6 +24,7 @@ def run():
     assert db["HOST"].endswith(".rds.amazonaws.com") and db["NAME"] == "amaris_web_staging", "database"
     assert not settings.SUPABASE_PROJECT_REF and settings.AWS_RDS_DATABASE_HOST == db["HOST"] and settings.SUPABASE_URL
     assert not settings.AMARIS_MATH_TUTOR_ENABLED, "tutor"
+    assert settings.AI_ENQUIRY_AUTOREPLY_ENABLED, "enquiries"
     assert settings.AMARIS_ASSISTANT_VOICE_URL == "http://127.0.0.1:8090", "voice"
     assert os.getenv("PAYSTACK_ENABLED", "false").strip().lower() != "true", "paystack"
     from django.urls import reverse
