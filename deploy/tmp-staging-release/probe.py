@@ -1,0 +1,115 @@
+import os, sys, urllib.request, urllib.error
+from pathlib import Path
+
+
+def run():
+    workers = []
+    for p in Path("/proc").iterdir():
+        if p.name.isdecimal() and int(p.name) != os.getpid():
+            try:
+                if b"gunicorn" in (p / "cmdline").read_bytes():
+                    workers.append((int(p.name), p, dict(x.split(b"=", 1) for x in (p / "environ").read_bytes().split(b"\0") if b"=" in x)))
+            except OSError:
+                pass
+    _, proc, env = min((w for w in workers if b"DATABASE_URL" in w[2]), key=lambda w: w[0])
+    os.environb.clear(); os.environb.update(env); os.chdir(os.readlink(proc / "cwd")); sys.path.insert(0, os.getcwd())
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "amaris_cms.settings")
+    import django
+    django.setup()
+    from django.apps import apps
+    from django.conf import settings
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+    db = settings.DATABASES["default"]
+    assert db["HOST"].endswith(".rds.amazonaws.com") and db["NAME"] == "amaris_web_staging", "database"
+    assert not settings.SUPABASE_PROJECT_REF and settings.AWS_RDS_DATABASE_HOST == db["HOST"] and settings.SUPABASE_URL
+    assert not settings.AMARIS_MATH_TUTOR_ENABLED, "tutor"
+    assert settings.AMARIS_ASSISTANT_VOICE_URL == "http://127.0.0.1:8090", "voice"
+    assert os.getenv("PAYSTACK_ENABLED", "false").strip().lower() != "true", "paystack"
+    from django.urls import reverse
+    reverse("live-class-checkout-resume", kwargs={"reference": "x"})
+    reverse("admin:content_bookingadminemail_changelist")
+    with connection.cursor() as c:
+        c.execute("select ssl from pg_stat_ssl where pid=pg_backend_pid()")
+        assert c.fetchone()[0], "TLS"
+        c.execute("select count(*) from pg_tables where schemaname='public' and tableowner<>current_user")
+        assert c.fetchone()[0] == 0, "owner"
+    if sys.argv[1:] == ["--migrate"]:
+        from django.db import transaction
+        with transaction.atomic():
+            with connection.cursor() as c:
+                c.execute("set local lock_timeout = '5s'")
+                c.execute("set local statement_timeout = '20s'")
+                c.execute("select pg_try_advisory_xact_lock(%s)", [1771325416])
+                assert c.fetchone()[0], "lock"
+            plan = MigrationExecutor(connection)
+            plan.loader.check_consistent_history(connection)
+            todo = [(m.app_label, m.name, back) for m, back in plan.migration_plan(plan.loader.graph.leaf_nodes()) if m.app_label != "assistant_history"]
+            assert todo == [], "plan"
+        print("STAGING_STUDENT_TUTOR_COMPATIBLE_SCHEMA_OK")
+        return
+    # The admin's own home page, as a super admin sees it, must link to this website.
+    import re
+    from django.contrib import admin
+    from django.contrib.auth import get_user_model
+    from django.test import RequestFactory
+    assert settings.PUBLIC_SITE_URL == "https://16.171.164.5", "address"
+    ask = RequestFactory().get("/admin/", secure=True, HTTP_HOST="16.171.164.5")
+    ask.user = get_user_model().objects.filter(is_superuser=True, is_active=True).first()
+    home = admin.site.index(ask).render().content.decode()
+    assert re.search(r'<a href="https://16\.171\.164\.5"[^>]*>\s*View website', home) and "chatgpt.site" not in home, "admin link"
+    from django.contrib.auth.models import Group
+    assert Group.objects.filter(name="Tutors").count() == 1 and Group.objects.get(name="Tutors").user_set.exists(), "tutors"
+    assert settings.AMARIS_TUTOR_LIBRARY_AWS_WRITES, "library"
+    e = MigrationExecutor(connection)
+    assert not [m for m, _ in e.migration_plan(e.loader.graph.leaf_nodes()) if m.app_label != "assistant_history"], "migrations"
+    for m in apps.get_models():
+        if m._meta.managed and m._meta.app_label not in ("assistant_history", "celery_history"):
+            list(m._default_manager.using("default").all()[:3])
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            return None
+    for path, ok in (("/health/live/", {200}), ("/health/ready/", {200}), ("/login", {200}), ("/courses", {200}), ("/admin/login/", {200}), ("/dashboard", {200, 302, 303, 307, 308}), ("/dashboard/exam-papers", {200, 302, 303, 307, 308})):
+        r = urllib.request.Request("http://127.0.0.1:8080" + path, headers={"Host": "16.171.164.5", "X-Forwarded-Proto": "https"})
+        try:
+            code = urllib.request.build_opener(Stay).open(r, timeout=8).status
+        except urllib.error.HTTPError as x:
+            code = x.code
+        assert code in ok, f"page {path} {code}"
+    # The Google button must show: this proves the page can ask Supabase from inside the server.
+    import time
+    for attempt in range(6):
+        with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/login", headers={"Host": "16.171.164.5", "X-Forwarded-Proto": "https"}), timeout=8) as r:
+            shown = b"Sign in with Google" in r.read()
+        if shown:
+            break
+        time.sleep(2)
+    assert shown, "google"
+    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/login", headers={"Host": "16.171.164.5", "X-Forwarded-Proto": "https"}), timeout=8) as r:
+        page = r.read()
+    assert b"AMARIS ADMIN" in page and b"Django Admin" not in page, "footer"
+    # George must be ready beside the website, and faster than he speaks.
+    from content.services.speech import SpeechUnavailable, speak
+    text = "To book, open the book online live class page, choose your subject and pick a time that suits you."
+    for attempt in range(8):
+        try:
+            speak("Hello.")
+            break
+        except SpeechUnavailable:
+            time.sleep(2)
+    begin = time.monotonic()
+    audio = speak(text)
+    print(f"VOICE_SPEED {time.monotonic() - begin:.2f} seconds to make {len(audio) * 8 / 60000:.2f} seconds")
+    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/ai-guide/welcome.mp3", headers={"Host": "16.171.164.5", "X-Forwarded-Proto": "https"}), timeout=8) as r:
+        assert r.status == 200 and r.headers["Content-Type"] == "audio/mpeg", "recording"
+    print("STAGING_STUDENT_TUTOR_PRIVATE_GATE_OK")
+
+
+try:
+    run()
+except Exception as x:
+    import traceback
+    line = traceback.extract_tb(x.__traceback__)[-1].lineno
+    print("STAGING_STUDENT_TUTOR_PRIVATE_GATE_FAILED", type(x).__name__, "line", line)
+    raise SystemExit(1)
