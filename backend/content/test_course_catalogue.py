@@ -100,14 +100,48 @@ class CourseAdminNoticeTests(TestCase):
         self.assertIn("once its publish date", self.add(slug="later", **later))
 
     def test_the_admin_is_told_when_nobody_can_enrol(self):
-        self.assertIn("no student can enrol: New course", self.add(academic_level="Gr 12"))
-        course = Course.objects.get(slug="new-course")
-        Course.objects.filter(pk=course.pk).update(status="draft", is_published=False)
+        course = self.old_course()
         response = self.client.post(
             reverse("admin:content_course_changelist") + "?status__exact=draft",
             {"action": "publish_selected", "_selected_action": [course.pk]},
         )
         self.assertIn("no student can enrol", " ".join(map(str, get_messages(response.wsgi_request))))
+
+    def old_course(self):
+        return Course.objects.create(
+            category=self.category,
+            title="Mathematics N4",
+            slug="n4",
+            short_description="Short",
+            description="Long",
+            curriculum="NATED",
+            academic_level="TVET N4",
+            price=100,
+        )
+
+    def test_new_courses_use_the_levels_students_register_with(self):
+        for level in (2, 3, 4):
+            self.add(slug=f"ncv-{level}", curriculum="NC(V)", academic_level=f"NCV Level {level}")
+        self.assertEqual(Course.objects.filter(category=self.category).count(), 3)
+        url = reverse("admin:content_course_add")
+        self.assertNotContains(self.client.get(url), "N4")
+        for curriculum, level in (("NATED", "TVET N4"), ("CAPS", "NCV Level 2")):
+            with self.assertRaises(AssertionError):
+                self.add(slug="refused", curriculum=curriculum, academic_level=level)
+        self.assertFalse(Course.objects.filter(slug="refused").exists())
+
+    def test_an_existing_n4_course_can_still_be_edited(self):
+        course = self.old_course()
+        url = reverse("admin:content_course_change", args=[course.pk])
+        form = self.client.get(url).context["adminform"].form
+        values = {name: form[name].value() for name in form.fields if name not in ("cover_image", "publish_at")}
+        data = {name: value for name, value in values.items() if value is not None and value is not False}
+        data |= {"outcomes": "[]", "price": "200"}
+        for prefix in ("modules", "resources"):
+            data |= {f"{prefix}-TOTAL_FORMS": "0", f"{prefix}-INITIAL_FORMS": "0"}
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        course.refresh_from_db()
+        self.assertEqual((course.curriculum, course.academic_level, course.price), ("NATED", "TVET N4", 200))
 
     def test_enrolment_labels_match_the_students_choices(self):
         for labels in (("caps", "grade 9"), ("CAPS / IEB", "Grade 12"), ("Higher Education", "University")):

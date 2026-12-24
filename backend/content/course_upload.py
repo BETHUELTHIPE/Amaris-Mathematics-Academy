@@ -20,7 +20,7 @@ from openpyxl.styles import Font
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .models import Course, CourseCategory
-from .student_curriculum import LEVELS
+from .student_curriculum import COURSE_CURRICULA, COURSE_LEVELS, course_enrolment_open
 
 MAX_ROWS = 500
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -41,10 +41,18 @@ COLUMNS = (
     ("Hours", "estimated_hours", False, "Estimated hours of study, as a whole number."),
 )
 FIELD_LABELS = {field: label for label, field, _required, _note in COLUMNS} | {"slug": "Title"}
-CURRICULUM_LABELS = ("CAPS", "IEB", "CAPS / IEB", "NC(V)", "University", "Adult learner")
-LEVEL_LABELS = tuple(
-    sorted({level for levels in LEVELS.values() for level in levels}, key=lambda level: (level[:3], len(level), level))
-)
+
+
+def _choices(labels):
+    choices = {label.casefold(): label for label in labels}
+    # The website writes the TVET levels both ways.
+    choices |= {key.replace("ncv", "nc(v)"): label for key, label in choices.items()}
+    choices |= {key.replace("nc(v)", "ncv"): label for key, label in choices.items()}
+    return choices
+
+
+CURRICULUM_CHOICES = _choices(COURSE_CURRICULA)
+LEVEL_CHOICES = _choices(COURSE_LEVELS)
 
 
 class SpreadsheetError(Exception):
@@ -146,7 +154,6 @@ def build_courses(rows):
     """Return (courses, problems). The courses are valid drafts only when there are no problems."""
     categories = {category.name.casefold(): category for category in CourseCategory.objects.all()}
     names = ", ".join(category.name for category in categories.values()) or "none yet, so add one in the admin first"
-    labels = {label.casefold(): label for label in (*CURRICULUM_LABELS, *LEVEL_LABELS)}
     courses, problems, seen = [], [], {}
     for number, values in rows:
 
@@ -161,18 +168,30 @@ def build_courses(rows):
         if values["category"] and not category:
             report("category", f"“{values['category']}” is not a category. Use one of: {names}.")
 
+        curriculum = CURRICULUM_CHOICES.get(values["curriculum"].casefold())
+        if values["curriculum"] and not curriculum:
+            report("curriculum", f"“{values['curriculum']}” is not offered. Use one of: {', '.join(COURSE_CURRICULA)}.")
+        level = LEVEL_CHOICES.get(values["academic_level"].casefold())
+        if values["academic_level"] and not level:
+            report(
+                "academic_level",
+                f"“{values['academic_level']}” is not offered. Use one of: {', '.join(COURSE_LEVELS)}.",
+            )
+        if curriculum and level and not course_enrolment_open(curriculum, level):
+            report("academic_level", f"{curriculum} students do not register with {level}.")
+
         course = Course(
             category=category,
             title=values["title"],
             slug=slugify(values["title"])[:200].strip("-"),
-            curriculum=labels.get(values["curriculum"].casefold(), values["curriculum"]),
-            academic_level=labels.get(values["academic_level"].casefold(), values["academic_level"]),
+            curriculum=curriculum or "",
+            academic_level=level or "",
             short_description=values["short_description"],
             description=values["description"],
             outcomes=[item.strip() for item in re.split(r"[;\n]", values.get("outcomes", "")) if item.strip()],
             status=Course.Status.DRAFT,
         )
-        checked = {*blank, "category"}
+        checked = {*blank, "category", "curriculum", "academic_level"}
         if values["price"]:
             try:
                 course.price = parse_price(values["price"])
@@ -227,7 +246,7 @@ def template_workbook():
 
     lists = workbook.create_sheet("Lists")
     categories = tuple(CourseCategory.objects.values_list("name", flat=True))
-    for source, target, options in (("A", "B", categories), ("B", "C", CURRICULUM_LABELS), ("C", "D", LEVEL_LABELS)):
+    for source, target, options in (("A", "B", categories), ("B", "C", COURSE_CURRICULA), ("C", "D", COURSE_LEVELS)):
         for number, option in enumerate(options, start=1):
             cell = lists[f"{source}{number}"]
             cell.value = option

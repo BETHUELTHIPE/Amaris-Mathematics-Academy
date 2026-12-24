@@ -46,7 +46,7 @@ test("one page that fails to load does not hide the other courses", async () => 
 const catalogue = [
   { title: "Algebra", description: "", curriculum: "CAPS / IEB", level: "Grade 10" },
   { title: "Calculus", description: "", curriculum: "CAPS", level: "Grade 12" },
-  { title: "Mathematics N4", description: "", curriculum: "NATED", level: "TVET N4" },
+  { title: "TVET algebra", description: "", curriculum: "NC(V)", level: "NCV Level 2" },
   { title: "Linear algebra", description: "", curriculum: "Higher Education", level: "University" },
 ];
 const titles = (choice) => filterCourses(catalogue, { query: "", programme: "All", level: "", ...choice }).map(({ title }) => title);
@@ -55,7 +55,7 @@ test("the filters come from the courses themselves", () => {
   assert.deepEqual(sorted(catalogue.flatMap(courseProgrammes)), ["CAPS", "IEB", "TVET", "University"]);
   assert.deepEqual(sorted(["Grade 10", "Grade 9", "Grade 10"]), ["Grade 9", "Grade 10"]);
   assert.deepEqual(titles({ programme: "IEB" }), ["Algebra"]);
-  assert.deepEqual(titles({ programme: "TVET" }), ["Mathematics N4"]);
+  assert.deepEqual(titles({ programme: "TVET" }), ["TVET algebra"]);
   assert.deepEqual(titles({ programme: "CAPS", level: "Grade 12" }), ["Calculus"]);
 });
 

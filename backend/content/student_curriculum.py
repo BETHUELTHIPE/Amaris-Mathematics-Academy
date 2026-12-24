@@ -18,6 +18,14 @@ LEVELS = {
     "university": frozenset(("University",)),
     "adult": frozenset(("Adult learner",)),
 }
+# What a new course may use, so that students who registered with it can enrol.
+COURSE_CURRICULA = ("CAPS", "IEB", "CAPS / IEB", "NC(V)", "University", "Adult learner")
+COURSE_LEVELS = (
+    *(f"Grade {grade}" for grade in range(7, 13)),
+    *(f"NCV Level {level}" for level in range(2, 5)),
+    "University",
+    "Adult learner",
+)
 _COURSE_LABELS = {
     "caps": ("CAPS", "CAPS / IEB"),
     "ieb": ("IEB", "CAPS / IEB"),

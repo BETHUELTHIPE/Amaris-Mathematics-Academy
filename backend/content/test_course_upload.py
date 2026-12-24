@@ -8,8 +8,9 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from openpyxl import Workbook, load_workbook
 
-from .course_upload import COLUMNS, LEVEL_LABELS, MAX_ROWS, parse_price
+from .course_upload import COLUMNS, MAX_ROWS, parse_price
 from .models import Course, CourseCategory
+from .student_curriculum import COURSE_LEVELS
 
 HEADINGS = [label for label, *_ in COLUMNS]
 
@@ -99,6 +100,19 @@ class CourseUploadTests(TestCase):
             self.assertIn(expected, text)
         self.assertEqual(len(problems), 8, text)
 
+    def test_tvet_courses_use_ncv_levels_two_to_four(self):
+        rows = [row(f"TVET {n}", Curriculum="NC(V)", Level=f"NC(V) Level {n}") for n in (2, 3, 4)]
+        self.assertEqual(self.upload(excel(*rows)).status_code, 302)
+        levels = Course.objects.filter(category=self.category, curriculum="NC(V)").order_by("academic_level")
+        self.assertEqual(
+            list(levels.values_list("academic_level", flat=True)), ["NCV Level 2", "NCV Level 3", "NCV Level 4"]
+        )
+        response = self.upload(excel(row("N4", Curriculum="NATED", Level="TVET N4"), row("Mixed", Level="NCV Level 2")))
+        text = "\n".join(response.context["problems"])
+        self.assertIn("Row 2, Curriculum: “NATED” is not offered.", text)
+        self.assertIn("Row 2, Level: “TVET N4” is not offered.", text)
+        self.assertIn("Row 3, Level: CAPS students do not register with NCV Level 2.", text)
+
     def test_an_existing_course_is_never_changed(self):
         self.upload(excel(row("Algebra")))
         response = self.upload(excel(row("Algebra", Price=1), row("Geometry")))
@@ -128,7 +142,7 @@ class CourseUploadTests(TestCase):
     def test_the_template_can_be_filled_in_and_uploaded(self):
         response = self.client.get(reverse("admin:content_course_upload_template"))
         workbook = load_workbook(io.BytesIO(response.content))
-        workbook["Courses"].append(row("From the template", Level=LEVEL_LABELS[0]))
+        workbook["Courses"].append(row("From the template", Level=COURSE_LEVELS[0]))
         output = io.BytesIO()
         workbook.save(output)
         response = self.upload(SimpleUploadedFile("courses.xlsx", output.getvalue()))

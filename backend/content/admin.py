@@ -59,7 +59,7 @@ from .services.live_class_recordings import saved_recordings, watch_url
 from .services.live_classes import process_paystack_live_class_payment
 from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
-from .student_curriculum import course_enrolment_open
+from .student_curriculum import COURSE_CURRICULA, COURSE_LEVELS, course_enrolment_open
 from .tasks import upload_private_youtube_copy
 
 admin.site.site_header = "Amaris Mathematics Academy"
@@ -181,8 +181,32 @@ class CourseResourceInline(admin.TabularInline):
     fields = ("title", "resource_type", "file", "is_published", "student_download_allowed")
 
 
+class CourseForm(forms.ModelForm):
+    """Offer the curricula and levels students register with. An older course keeps its own."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name, options in (("curriculum", COURSE_CURRICULA), ("academic_level", COURSE_LEVELS)):
+            if name not in self.fields:
+                continue
+            current = getattr(self.instance, name)
+            offered = [*([current] if current and current not in options else []), *options]
+            self.fields[name] = forms.ChoiceField(
+                label=self.fields[name].label, choices=[("", "Choose one"), *((option, option) for option in offered)]
+            )
+
+    def clean(self):
+        cleaned = super().clean()
+        curriculum, level = cleaned.get("curriculum"), cleaned.get("academic_level")
+        changed = {"curriculum", "academic_level"} & set(self.changed_data)
+        if curriculum and level and changed and not course_enrolment_open(curriculum, level):
+            self.add_error("academic_level", f"{curriculum} students do not register with {level}.")
+        return cleaned
+
+
 @admin.register(Course)
 class CourseAdmin(CourseUploadAdminMixin, PublishableAdmin):
+    form = CourseForm
     list_display = (
         "title",
         "category",
@@ -227,7 +251,8 @@ class CourseAdmin(CourseUploadAdminMixin, PublishableAdmin):
             self.message_user(
                 request,
                 f"Visitors can see these courses, but no student can enrol: {', '.join(titles)}. "
-                "Use a curriculum and academic level that students register with, such as CAPS and Grade 12.",
+                "Use a curriculum and academic level that students register with, such as CAPS and Grade 12, "
+                "or NC(V) and NCV Level 2.",
                 messages.WARNING,
             )
 
