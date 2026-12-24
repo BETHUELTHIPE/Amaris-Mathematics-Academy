@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
 import { useRouter } from "next/navigation";
 import type { LibraryTeachingScope } from "@/lib/library-api";
+import { attachUploads, MAX_UPLOAD_BYTES } from "@/lib/direct-upload";
 import { Upload, Eye, EyeOff } from "lucide-react";
 
 function errorText(body: Record<string, unknown>): string {
@@ -16,6 +17,7 @@ export function LibraryUpload({ teachingScopes }: { teachingScopes: LibraryTeach
   const [uploadCount, setUploadCount] = useState(0);
   const [notice, setNotice] = useState("");
   const [failed, setFailed] = useState(false);
+  const [progress, setProgress] = useState("");
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -23,18 +25,19 @@ export function LibraryUpload({ teachingScopes }: { teachingScopes: LibraryTeach
     const data = new FormData(form);
     const file = data.get("file");
     setFailed(false); setNotice("");
-    if (!(file instanceof File) || !file.size || file.size > 50 * 1024 * 1024) {
-      setFailed(true); setNotice("Choose a non-empty document no larger than 50 MB."); return;
+    if (!(file instanceof File) || !file.size || file.size > MAX_UPLOAD_BYTES) {
+      setFailed(true); setNotice("Choose a non-empty document no larger than 1 GB."); return;
     }
     setBusy(true);
     try {
+      await attachUploads(data, ["file"], "library", setProgress, 50 * 1024 * 1024);
       const response = await fetch("/api/library/upload", { method: "POST", body: data });
       const body = await response.json() as Record<string, unknown>;
       if (!response.ok) throw new Error(errorText(body));
       form.reset(); setUploadCount(count => count + 1); setNotice("Document uploaded. Students in the selected curriculum and level can find it in their Library."); router.refresh();
     } catch (error) {
       setFailed(true); setNotice(error instanceof Error ? error.message : "The upload was not confirmed. Refresh the Library before retrying.");
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setProgress(""); }
   }
   return <details className="rounded-2xl border border-[#cbd7e7] bg-white p-5 sm:p-7">
     <summary className="cursor-pointer text-lg font-semibold text-[#0b2a5b]"><Upload aria-hidden="true" className="mr-2 inline size-5" />Upload a document for students</summary>
@@ -48,10 +51,11 @@ export function LibraryUpload({ teachingScopes }: { teachingScopes: LibraryTeach
       <StudentCurriculumFields key={uploadCount} levelField="level" allowedScopes={teachingScopes} />
       <label className="text-sm font-semibold">Description (optional)<textarea name="description" maxLength={2000} rows={3} className={fieldClass} placeholder="Help students choose the right document." /></label>
       <label className="text-sm font-semibold">Document<input type="file" name="file" required accept=".pdf,.docx,.xlsx,.pptx,.txt" className={`${fieldClass} file:mr-3 file:rounded-lg file:border-0 file:bg-[#edf3ff] file:px-3 file:py-2 file:font-semibold`} aria-describedby="library-file-help" /></label>
-      <p id="library-file-help" className="text-sm text-[#60708a]">PDF, DOCX, XLSX, PPTX or TXT. Maximum 50 MB per document.</p>
+      <p id="library-file-help" className="text-sm text-[#60708a]">PDF, DOCX, XLSX, PPTX or TXT. Maximum 1 GB per document.</p>
       <label className="flex items-start gap-3 text-sm leading-6"><input type="checkbox" name="sharing_permitted" value="true" required className="mt-1 size-4 shrink-0" />I have permission to share this document with Amaris students.</label>
       <input type="hidden" name="is_published" value="true" />
       <button disabled={busy} className="min-h-12 rounded-full bg-[#0b2a5b] px-6 font-semibold text-white disabled:opacity-60">{busy ? "Uploading document…" : "Upload to Library"}</button>
+      {progress && <p role="status" className="text-sm text-[#60708a]">{progress} Keep this page open.</p>}
       {notice && <p role={failed ? "alert" : "status"} className={`rounded-xl p-4 text-sm ${failed ? "bg-[#fff3f3] text-[#9b2525]" : "bg-[#ebfbf4] text-[#136950]"}`}>{notice}</p>}
     </form>
   </details>;

@@ -458,8 +458,8 @@ class AnnouncementMedia(TimeStampedModel):
             raise ValidationError({"file": "File extension does not match the selected media type."})
         # Existing stored objects should not trigger a remote S3 HEAD during metadata edits.
         if not self.file._committed:
-            if self.file.size > 50 * 1024 * 1024:
-                raise ValidationError({"file": "Maximum announcement file size is 50 MB."})
+            if self.file.size > 1024**3:
+                raise ValidationError({"file": "Maximum announcement file size is 1 GB."})
             # Validate signatures to reject renamed HTML or executable files.
             pos = self.file.tell()
             header = self.file.read(16)
@@ -1085,6 +1085,7 @@ class WebVitalBucket(models.Model):
 
 
 # Django discovers the recruitment models through this application module.
+from .direct_upload_models import DirectUpload  # noqa: E402,F401
 from .library_models import LibraryResource  # noqa: E402,F401
 from .math_activity_review import MathActivityReview  # noqa: E402,F401
 from .math_correction_notification_models import MathCorrectionReadyNotice  # noqa: E402,F401

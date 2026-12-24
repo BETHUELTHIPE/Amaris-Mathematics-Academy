@@ -125,10 +125,10 @@ class MarketingMediaTests(TestCase):
 
     def test_reject_file_over_supabase_bucket_limit(self):
         file = SimpleUploadedFile("oversize.pdf", b"%PDF-1.7\n")
-        file.size = 50 * 1024 * 1024 + 1
+        file.size = 1024**3 + 1
         obj = AnnouncementMedia(announcement=self.announcement, kind="pdf", title="Oversize")
         obj.file = file
-        with self.assertRaisesMessage(ValidationError, "Maximum announcement file size is 50 MB"):
+        with self.assertRaisesMessage(ValidationError, "Maximum announcement file size is 1 GB"):
             obj.full_clean()
 
     def test_reject_non_video_file_disguised_as_mp4(self):

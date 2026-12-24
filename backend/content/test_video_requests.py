@@ -288,6 +288,50 @@ class VideoRequestWorkflowTests(TestCase):
         with self.assertRaises(PaymentSecurityError):
             self.create_checkout(key="video-doc-big-001", documents=[oversized])
 
+    def test_checkout_page_claims_a_direct_upload_and_posts_files_too_big_for_memory(self):
+        from content.models import DirectUpload
+
+        key = "academy-media/uploads/v1/video-request/synthetic.pdf"
+        row = DirectUpload.objects.create(
+            owner=f"student:{self.student.supabase_user_id}",
+            purpose="video-request",
+            original_name="whole-book.pdf",
+            content_type="application/pdf",
+            size_bytes=1024**3,
+            key=key,
+            upload_id="synthetic",
+            sha256="a" * 64,
+            status="ready",
+        )
+        form = {
+            "programme": "caps",
+            "subject": "mathematics",
+            "level": "Grade 12",
+            "topic": "Differential calculus",
+            "request_type": "chapter_topic",
+            "preferred_duration_minutes": "60",
+            "idempotency_key": "video-direct-001",
+            "documents_upload": str(row.pk),
+        }
+        route = reverse("video-request-checkout")
+        with patch("content.services.direct_uploads.s3_client") as s3:
+            response = self.authenticated_client().post(route, form, format="multipart", secure=True)
+            self.assertEqual(response.status_code, 201, response.data)
+            s3.return_value.delete_object_tagging.assert_called_once()
+            stored = VideoRequest.objects.get(idempotency_key="video-direct-001").documents.get()
+            self.assertEqual((stored.storage_path, stored.size_bytes, stored.sha256), (key, 1024**3, "a" * 64))
+            again = self.authenticated_client().post(
+                route, {**form, "idempotency_key": "video-direct-002"}, format="multipart", secure=True
+            )
+            self.assertEqual(again.status_code, 400)
+            self.assertIn("Choose it again", str(again.data))
+        # Django keeps posted files over 2.5 MB on disk, and those cannot be copied with the form.
+        big = SimpleUploadedFile("big.pdf", b"%PDF-" + b"x" * (3 * 1024 * 1024), content_type="application/pdf")
+        form = {**form, "idempotency_key": "video-direct-003", "documents": big}
+        del form["documents_upload"]
+        response = self.authenticated_client().post(route, form, format="multipart", secure=True)
+        self.assertEqual(response.status_code, 201, response.data)
+
     def test_verified_payment_creates_fifo_ticket_and_invoice(self):
         checkout = self.create_checkout()
         request = VideoRequest.objects.get(reference=checkout.request_reference)

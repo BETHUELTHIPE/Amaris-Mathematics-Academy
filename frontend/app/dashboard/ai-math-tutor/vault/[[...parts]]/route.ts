@@ -30,7 +30,7 @@ async function requestVault(request: Request, props: Props, method: "GET" | "POS
   const watch = parts.length === 2 && uuid.test(id) && action === "watch";
   const progress = parts.length === 2 && uuid.test(id) && action === "progress";
   const finish = parts.length === 2 && uuid.test(id) && action === "finish";
-  const part = parts.length === 3 && uuid.test(id) && action === "parts" && /^(?:[1-9]|[1-3][0-9])$/.test(number);
+  const part = parts.length === 3 && uuid.test(id) && action === "parts" && /^[1-9][0-9]{0,2}$/.test(number);
   if (!(method === "GET" && (root || watch || progress) || method === "POST" && (root || finish || progress) || method === "PUT" && part)) {
     return error("Not found.", 404);
   }

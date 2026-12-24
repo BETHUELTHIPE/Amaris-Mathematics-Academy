@@ -35,7 +35,8 @@ from .models import LiveClassBooking, VideoRequest
 from .student_views import StudentAPIView, verified_enrollments
 
 MAX_UPLOAD = 12 * 1024 * 1024
-MAX_IMAGE = 8 * 1024 * 1024
+MAX_FILE = 1024**3
+MAX_PIXELS = 64_000_000  # Any current phone photo. Decoding more would use too much server memory.
 MAX_PAGES_PER_ANSWER = 6
 MAX_STEPS = 8
 SALT = "amaris-math-tutor-solution-v1"
@@ -136,8 +137,8 @@ def _encoded(mime, data):
 
 
 def prepare_document(upload, start=None, end=None):
-    if not 0 < upload.size <= 60 * 1024 * 1024:
-        raise ValidationError("Upload a file of 60 MB or less.")
+    if not 0 < upload.size <= MAX_FILE:
+        raise ValidationError("Upload a file of 1 GB or less.")
     header = upload.read(8)
     upload.seek(0)
     if header.startswith(b"%PDF-"):
@@ -171,15 +172,13 @@ def prepare_document(upload, start=None, end=None):
         }, [first, last, total]
     if start is not None or end is not None:
         raise ValidationError("Page numbers apply only to PDFs.")
-    if upload.size > MAX_IMAGE:
-        raise ValidationError("Upload an image of 8 MB or less.")
-    data = upload.read(MAX_IMAGE + 1)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
-                if image.width * image.height > 16_000_000 or getattr(image, "n_frames", 1) != 1:
-                    raise ValidationError("Choose one photo no larger than 16 megapixels.")
+            with Image.open(upload, formats=("JPEG", "PNG", "WEBP")) as image:
+                if image.width * image.height > MAX_PIXELS or getattr(image, "n_frames", 1) != 1:
+                    raise ValidationError("Choose one photo no larger than 64 megapixels.")
+                image.draft("RGB", (2800, 2800))  # Decode a large JPEG at a reduced size.
                 clean = ImageOps.exif_transpose(image).convert("RGB")
                 clean.thumbnail((2800, 2800))
                 output = io.BytesIO()

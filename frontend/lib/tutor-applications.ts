@@ -40,6 +40,8 @@ export async function applicationRequest(path = "", init: RequestInit = {}, toke
       ...init,
       headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}` },
       cache: "no-store",
+      // Private storage links go to the browser; the server must not download the file itself.
+      redirect: "manual",
       signal: AbortSignal.timeout(30_000),
     });
   } catch {

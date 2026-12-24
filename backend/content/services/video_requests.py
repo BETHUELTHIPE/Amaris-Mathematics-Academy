@@ -22,6 +22,7 @@ from PIL import Image, UnidentifiedImageError
 
 from content.models import StudentRecord, VideoRequest, VideoRequestDocument
 
+from .direct_uploads import DirectUploadedFile, is_direct
 from .payments import (
     DEFAULT_PUBLIC_SITE_URL,
     PAYFAST_LIVE_URL,
@@ -72,6 +73,12 @@ class ValidatedDocument:
     data: bytes
     sha256: str
     extension: str
+    size: int
+    direct: DirectUploadedFile | None = None
+
+    def store(self, storage, path: str) -> str:
+        """Save the bytes at path, or keep a direct upload where it already is."""
+        return self.direct.claim() if self.direct else storage.save(path, ContentFile(self.data, name=Path(path).name))
 
 
 def _clean_text(value: object, *, maximum: int, minimum: int = 0) -> str:
@@ -83,6 +90,17 @@ def _clean_text(value: object, *, maximum: int, minimum: int = 0) -> str:
 
 def _validate_document(upload) -> ValidatedDocument:
     original_name = Path(str(getattr(upload, "name", "document"))).name[:255]
+    if isinstance(upload, DirectUploadedFile):
+        row = upload.row
+        return ValidatedDocument(
+            original_name=original_name,
+            content_type=row.content_type,
+            data=b"",
+            sha256=row.sha256,
+            extension=ALLOWED_DOCUMENT_TYPES[row.content_type],
+            size=row.size_bytes,
+            direct=upload,
+        )
     size = int(getattr(upload, "size", 0) or 0)
     if size <= 0 or size > MAX_DOCUMENT_SIZE:
         raise PaymentSecurityError("Each supporting document must be between 1 byte and 10 MB.")
@@ -113,6 +131,7 @@ def _validate_document(upload) -> ValidatedDocument:
         data=data,
         sha256=hashlib.sha256(data).hexdigest(),
         extension=ALLOWED_DOCUMENT_TYPES[content_type],
+        size=size,
     )
 
 
@@ -130,6 +149,8 @@ AWS_DOCUMENT_PREFIX = "students/video-request/v1/"
 
 
 def video_request_document_storage(path):
+    if is_direct(path):
+        return storages["academy_media"]
     return storages["video_request_documents_aws" if path.startswith(AWS_DOCUMENT_PREFIX) else "student_private"]
 
 
@@ -263,17 +284,20 @@ def create_video_request_checkout(
             if validated_documents and not request.documents.exists():
                 for document in validated_documents:
                     path = video_request_document_key(request, document, use_aws=use_aws)
-                    saved = storage.save(path, ContentFile(document.data, name=Path(path).name))
-                    if saved != path:
+                    saved = document.store(storage, path)
+                    if document.direct:
+                        path = saved
+                    elif saved != path:
                         storage.delete(saved)
                         raise OSError("Private storage returned a non-deterministic document path.")
-                    saved_paths.append(path)
+                    else:
+                        saved_paths.append(path)
                     VideoRequestDocument.objects.create(
                         request=request,
                         original_name=document.original_name,
                         storage_path=path,
                         content_type=document.content_type,
-                        size_bytes=len(document.data),
+                        size_bytes=document.size,
                         sha256=document.sha256,
                     )
     except Exception:

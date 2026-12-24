@@ -2,9 +2,10 @@
 
 import { LocationFields } from "@/components/site/location-fields";
 import type { InitialLocation } from "@/lib/location-data";
+import { attachUploads } from "@/lib/direct-upload";
 import { useRouter } from "next/navigation";
 import { Upload } from "lucide-react";
-import { REQUIRED_TUTOR_DOCUMENTS, MAX_TUTOR_DOCUMENTS_TOTAL_BYTES, validateRequiredTutorDocuments } from "@/lib/tutor-required-documents";
+import { REQUIRED_TUTOR_DOCUMENTS, POSTED_TUTOR_DOCUMENT_BYTES, validateRequiredTutorDocuments } from "@/lib/tutor-required-documents";
 import { useRef, useState, type FormEvent } from "react";
 
 const input = "min-w-0 min-h-12 w-full rounded-xl border border-[#cbd6e5] bg-white px-4 py-3 text-base font-normal text-[#263852] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1f5bbd]";
@@ -13,6 +14,7 @@ const labels: Record<string, string> = { full_name: "Full name", phone: "Phone",
 export function ApplicationForm({ name, email, location }: { name: string; email: string; location: InitialLocation }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
+  const [progress, setProgress] = useState("");
   const [documents, setDocuments] = useState<Record<string, File | null>>({});
   const [errors, setErrors] = useState<{ field: string; message: string }[]>([]);
   const errorSummary = useRef<HTMLDivElement>(null);
@@ -29,13 +31,18 @@ export function ApplicationForm({ name, email, location }: { name: string; email
     }
     if (!problems.length) {
       setPending(true);
+      let uploading = true;
       try {
+        await attachUploads(data, REQUIRED_TUTOR_DOCUMENTS.map(({ name }) => name), "tutor-application", setProgress, POSTED_TUTOR_DOCUMENT_BYTES);
+        uploading = false;
+        setProgress("Submitting your application…");
         const response = await fetch("/api/tutor-applications", { method: "POST", body: data, headers: { Accept: "application/json" } });
         const body = await response.json() as Record<string, unknown> & { application?: { reference?: string } };
         if (response.ok && body.application?.reference) { router.replace("/tutor/apply?submitted=1#application-status"); return; }
         if (response.status === 401) problems = [{ field: "detail", message: "Your session expired. Sign in again in another tab, then retry this form." }];
         else problems = Object.entries(body).map(([field, message]) => ({ field, message: Array.isArray(message) ? message.join(" ") : typeof message === "string" ? message : "Check this field." }));
-      } catch { problems = [{ field: "detail", message: "The service did not respond. Your entries and files are still selected. Please retry; an application received already will not be duplicated." }]; }
+      } catch (cause) { problems = uploading && cause instanceof Error ? [{ field: "documents", message: cause.message }] : [{ field: "detail", message: "The service did not respond. Your entries and files are still selected. Please retry; an application received already will not be duplicated." }]; }
+      setProgress("");
       setPending(false);
     }
     setErrors(problems);
@@ -61,7 +68,7 @@ export function ApplicationForm({ name, email, location }: { name: string; email
       <Text label="Why would you like to tutor at Amaris?" name="motivation" minLength={20} maxLength={4000} />
     </fieldset>
     <fieldset disabled={pending} className="min-w-0 grid gap-4"><legend className="mb-5 text-xl font-semibold">3. Upload your six required documents</legend>
-      <p id="file-help" className="text-sm leading-6 text-[#60708a]">Every document below is compulsory. Choose one PDF, JPEG or PNG file in each field (maximum 5 MB each, 30 MB total). Make sure your scans are clear and readable. Files are held privately for authorized recruitment review and are never included in confirmation emails.</p>
+      <p id="file-help" className="text-sm leading-6 text-[#60708a]">Every document below is compulsory. Choose one PDF, JPEG or PNG file in each field (maximum 1 GB each). Make sure your scans are clear and readable. Files are held privately for authorized recruitment review and are never included in confirmation emails.</p>
       <div className="grid gap-4">
         {REQUIRED_TUTOR_DOCUMENTS.map(({ name, label, description }, index) => {
           const file = documents[name];
@@ -78,7 +85,8 @@ export function ApplicationForm({ name, email, location }: { name: string; email
           </div>;
         })}
       </div>
-      <p id="documents" role="status" className="text-sm leading-6 text-[#52617a]">{selectedFiles.length} of 6 required files selected · {(selectedFiles.reduce((total, file) => total + file.size, 0) / (1024 * 1024)).toFixed(2)} MB of {(MAX_TUTOR_DOCUMENTS_TOTAL_BYTES / (1024 * 1024)).toFixed(0)} MB.</p>
+      <p id="documents" role="status" className="text-sm leading-6 text-[#52617a]">{selectedFiles.length} of 6 required files selected · {(selectedFiles.reduce((total, file) => total + file.size, 0) / (1024 * 1024)).toFixed(2)} MB in total.</p>
+      {progress && <p role="status" className="text-sm font-semibold leading-6 text-[#0b2a5b]">{progress} Keep this page open.</p>}
       <label id="consent" className="flex items-start gap-3 rounded-xl bg-[#f5f7fb] p-5 text-sm leading-6"><input type="checkbox" name="consent" value="true" required className="mt-1 size-5 shrink-0 accent-[#1f5bbd]" /><span>I confirm that this application is accurate and these are my qualifications. I have read the recruitment privacy notice below and consent to Amaris reviewing these documents and contacting me about this application.</span></label>
     </fieldset>
     <p aria-live="polite" className="text-sm text-[#52617a]">{pending ? "Submitting your application and private documents. Please keep this page open." : "Submit once. You can return here to view your reference and status."}</p>
