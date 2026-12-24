@@ -251,7 +251,8 @@ def lesson_playback_url(video):
         return ""
     try:
         if video.aws_media_key and settings.ACADEMY_MEDIA_BUCKET:
-            return storages["academy_media"].url(video.aws_media_key, expire=PLAYBACK_SECONDS)
+            # Only S3 storage takes an expiry, and this alias is always S3.
+            return storages["academy_media"].url(video.aws_media_key, expire=PLAYBACK_SECONDS)  # type: ignore[call-arg]
         if video.source_file and getattr(video.source_file.storage, "querystring_auth", False):
             return video.source_file.url
     except (BotoCoreError, ClientError):

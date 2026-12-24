@@ -932,10 +932,11 @@ class VideoRequest(TimeStampedModel):
                 raise ValidationError({"uploaded_video": "Choose the video uploaded to Vimeo or AWS S3."})
             return
         video = self.uploaded_video
-        reference = {
-            self.VideoProvider.VIMEO: video.vimeo_video_id,
-            self.VideoProvider.S3: video.aws_media_key,
-        }.get(video.provider)
+        references: dict[str, str] = {
+            VideoAsset.Provider.VIMEO: video.vimeo_video_id,
+            VideoAsset.Provider.S3: video.aws_media_key,
+        }
+        reference = references.get(video.provider)
         if not reference:
             raise ValidationError({"uploaded_video": "Choose a video uploaded to Vimeo or AWS S3."})
         self.video_provider = video.provider
