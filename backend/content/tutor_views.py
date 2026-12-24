@@ -14,8 +14,11 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Case, F, Prefetch, When
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.cache import patch_vary_headers
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
@@ -396,6 +399,44 @@ class TutorEarningsView(TutorOnlyAPIView):
                 "payment_history": confirmed_tutor_payments(request.user, request.query_params.get("payments_page")),
             }
         )
+
+
+class TutorMonthlyReportSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    month = serializers.DateField()
+    reference = serializers.CharField()
+    earned = serializers.CharField(source="figures.earned")
+    paid = serializers.CharField(source="figures.paid")
+    closing = serializers.CharField(source="figures.closing")
+    emailed_at = serializers.DateTimeField(allow_null=True)
+
+
+class PrivateTutorReportView(TutorOnlyAPIView):
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["Vary"] = "Authorization"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
+class TutorMonthlyReportListView(PrivateTutorReportView):
+    """The signed-in tutor's own reports for the latest three years."""
+
+    @extend_schema(responses={200: TutorMonthlyReportSerializer(many=True)})
+    def get(self, request):
+        return Response(TutorMonthlyReportSerializer(request.user.monthly_reports.all()[:36], many=True).data)
+
+
+class TutorMonthlyReportDownloadView(PrivateTutorReportView):
+    @extend_schema(responses={(200, "application/pdf"): OpenApiTypes.BINARY})
+    def get(self, request, report_id):
+        from content.services.tutor_monthly_reports import report_filename, report_pdf
+
+        report = get_object_or_404(request.user.monthly_reports.select_related("tutor"), pk=report_id)
+        response = HttpResponse(report_pdf(report), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{report_filename(report)}"'
+        return response
 
 
 def _slot_data(slot):

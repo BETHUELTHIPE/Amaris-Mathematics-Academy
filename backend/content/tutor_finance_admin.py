@@ -9,6 +9,7 @@ from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
@@ -17,10 +18,12 @@ from django.utils.html import format_html
 from django.views.decorators.debug import sensitive_post_parameters
 
 from .services.manual_tutor_payout import record_settled_eft
+from .services.tutor_monthly_reports import report_filename, report_pdf
 from .tutor_finance_models import (
     TutorContract,
     TutorCourseAssignment,
     TutorEarning,
+    TutorMonthlyReport,
     TutorPaymentProfile,
     TutorPayout,
 )
@@ -261,3 +264,84 @@ class TutorPayoutAdmin(FinanceSuperuserAdmin):
                 "form": form,
             },
         )
+
+
+@admin.register(TutorMonthlyReport)
+class TutorMonthlyReportAdmin(FinanceSuperuserAdmin):
+    """Every monthly report, exactly as the tutor received it."""
+
+    list_display = (
+        "reference",
+        "tutor",
+        "month",
+        "earned",
+        "paid",
+        "still_owed",
+        "classes_without_earnings",
+        "emailed_at",
+        "last_error",
+        "pdf_link",
+    )
+    list_filter = ("month", ("emailed_at", admin.EmptyFieldListFilter))
+    list_select_related = ("tutor",)
+    search_fields = ("tutor__username", "tutor__email", "tutor__first_name", "tutor__last_name")
+    fields = (
+        "reference",
+        "tutor",
+        "month",
+        "earned",
+        "paid",
+        "still_owed",
+        "classes_without_earnings",
+        "emailed_to",
+        "emailed_at",
+        "last_error",
+        "created_at",
+        "pdf_link",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def get_urls(self):
+        return [
+            path(
+                "<int:object_id>/pdf/",
+                self.admin_site.admin_view(self.pdf_view),
+                name="content_tutormonthlyreport_pdf",
+            )
+        ] + super().get_urls()
+
+    @admin.display(description="Earned (R)")
+    def earned(self, report):
+        return report.figures["earned"]
+
+    @admin.display(description="Paid out (R)")
+    def paid(self, report):
+        return report.figures["paid"]
+
+    @admin.display(description="Still owed (R)")
+    def still_owed(self, report):
+        return report.figures["closing"]
+
+    @admin.display(description="Classes without earnings")
+    def classes_without_earnings(self, report):
+        return report.figures["classes_without_earnings"]
+
+    @admin.display(description="Report")
+    def pdf_link(self, report):
+        return format_html(
+            '<a href="{}">Download PDF</a>', reverse("admin:content_tutormonthlyreport_pdf", args=[report.pk])
+        )
+
+    def pdf_view(self, request, object_id):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        report = get_object_or_404(TutorMonthlyReport.objects.select_related("tutor"), pk=object_id)
+        response = HttpResponse(report_pdf(report), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{report_filename(report)}"'
+        response["Cache-Control"] = "private, no-store"
+        return response

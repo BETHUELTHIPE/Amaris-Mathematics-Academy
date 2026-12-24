@@ -13,7 +13,8 @@ from content.services.tutor_finance import (
     record_live_class_sale,
     refresh_eligible_earnings,
 )
-from content.tutor_finance_models import TutorEarning, TutorPayout
+from content.services.tutor_monthly_reports import create_due_reports, send_report
+from content.tutor_finance_models import TutorEarning, TutorMonthlyReport, TutorPayout
 
 
 @shared_task(ignore_result=True)
@@ -134,3 +135,40 @@ def email_tutor_payout_receipt(_self):
         payout.receipt_emailed_at = timezone.now()
         payout.save(update_fields=["receipt_emailed_at", "updated_at"])
     return 1
+
+
+@shared_task(ignore_result=True)
+def deliver_tutor_monthly_reports():
+    """Write last month's report for every tutor, then email each one once.
+
+    Runs hourly, so a report missed while the servers were off goes out when they return.
+    One address that fails does not hold up the other tutors; it is tried again next hour.
+    """
+    create_due_reports()
+    waiting = TutorMonthlyReport.objects.filter(emailed_at__isnull=True).exclude(tutor__email="")
+    sent = 0
+    failure = None
+    for report_id in list(waiting.order_by("month", "pk").values_list("pk", flat=True)):
+        with transaction.atomic():
+            report = (
+                waiting.select_for_update(of=("self",), skip_locked=True)
+                .select_related("tutor")
+                .filter(pk=report_id)
+                .first()
+            )
+            if report is None:
+                continue
+            try:
+                send_report(report)
+            except OSError as exc:
+                failure = failure or exc
+                report.last_error = type(exc).__name__
+            else:
+                report.emailed_to = report.tutor.email
+                report.emailed_at = timezone.now()
+                report.last_error = ""
+                sent += 1
+            report.save(update_fields=["emailed_to", "emailed_at", "last_error", "updated_at"])
+    if failure is not None:
+        raise failure
+    return sent
