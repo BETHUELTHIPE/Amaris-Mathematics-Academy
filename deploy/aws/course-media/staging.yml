@@ -85,6 +85,12 @@ Resources:
                   - s3:ListMultipartUploadParts
                   - s3:PutObjectTagging
                 Resource: !Sub '${MediaBucket.Arn}/academy-media/uploads/*'
+              - Sid: StudentTextbookReadOnly
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${MediaBucket.Arn}/curriculum/v1/*'
+                Condition:
+                  Bool: {'aws:SecureTransport': 'true'}
 Outputs:
   BucketName: {Value: !Ref MediaBucket}
   TaskRoleArn: {Value: !GetAtt MediaTaskRole.Arn}
