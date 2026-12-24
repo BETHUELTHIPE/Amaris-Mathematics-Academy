@@ -1,0 +1,57 @@
+name: Temporary images of requested videos and enquiry replies
+on:
+  push:
+    branches: [claude/project-thread-htckl0]
+    paths: [.github/workflows/tmp-staging-release.yml]
+permissions: {contents: read}
+concurrency: {group: amaris-requested-video-images, cancel-in-progress: false}
+jobs:
+  images:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    environment: {name: staging, deployment: false}
+    outputs:
+      backend: ${{ steps.push.outputs.backend }}
+      frontend: ${{ steps.push.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - run: bash deploy/tmp-staging-release/publish.sh build
+      - run: bash deploy/tmp-staging-release/publish.sh check
+      - id: push
+        run: bash deploy/tmp-staging-release/publish.sh push
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    env:
+      HAS_ASSISTANT: ${{ secrets.AMARIS_ASSISTANT_ANTHROPIC_API_KEY != '' }}
+      HAS_TUTOR: ${{ secrets.AMARIS_MATH_TUTOR_ANTHROPIC_API_KEY != '' }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - name: Read-only look at the jobs service (names only)
+        run: |
+          set -euo pipefail
+          m() { sed -E 's/[0-9]{12}/ACCOUNT/g; s/^/LOOK /'; }
+          echo "LOOK key saved in GitHub: assistant $HAS_ASSISTANT tutor $HAS_TUTOR"
+          for s in amaris-staging-singleton-jobs amaris-web-staging-stateless; do
+            td="$(aws ecs describe-services --cluster amaris-ecs-staging --services $s --query 'services[0].taskDefinition' --output text)"
+            aws ecs describe-task-definition --task-definition "$td" --output json > t.json
+            jq -c '.taskDefinition|{family,revision,executionRoleArn,boxes:[.containerDefinitions[]|{name,env:[.environment[]?.name],secrets:[.secrets[]?|[.name,(.valueFrom|sub(".*:(secret|parameter)";"\\(.|capture(":(?<k>secret|parameter)").k)"))]]}]}' t.json | m
+            r="$(jq -r '.taskDefinition.executionRoleArn' t.json)"; r="${r##*/}"
+            for p in $(aws iam list-role-policies --role-name "$r" --query 'PolicyNames[]' --output text); do aws iam get-role-policy --role-name "$r" --policy-name "$p" --query PolicyDocument --output json | jq -c '.Statement' | m; done
+            aws iam list-attached-role-policies --role-name "$r" --query 'AttachedPolicies[].PolicyName' --output text | m
+          done
