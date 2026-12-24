@@ -72,12 +72,54 @@ test("the page respects the existing verified-student entry guard", async () => 
   finally { state.allowed = true; }
 });
 
-test("Grade 10 and NC(V) dashboards do not expose CAPS Grade 12 materials", async () => {
-  for (const scope of [{ curriculum: "caps", academic_level: "Grade 10" }, { curriculum: "ncv", academic_level: "NCV Level 3" }]) {
-    state.scope = scope;
-    const html = renderToStaticMarkup(await ExamPage());
-    assert.match(html, new RegExp(scope.academic_level));
-    assert.doesNotMatch(html, /education\.gov\.za|Open question paper|Grade 12/);
+async function renderFor(curriculum, academic_level) {
+  state.scope = { curriculum, academic_level };
+  try { return renderToStaticMarkup(await ExamPage()); }
+  finally { state.scope = { curriculum: "caps", academic_level: "Grade 12" }; }
+}
+
+test("every listed sitting has Paper 1 and 2 with memos in both languages, on DBE only", async () => {
+  const { examPapersFor } = await vite.ssrLoadModule("/lib/exam-papers.ts");
+  // DBE's own page serves the wrong file for these, so they are left out.
+  const missing = new Set([
+    "Grade 12 November 2023 Mathematical Literacy Afrikaans 2 question",
+    "Grade 12 November 2022 Mathematical Literacy English 2 memo",
+    "Grade 12 November 2022 Mathematical Literacy Afrikaans 2 memo",
+    "Grade 10 Common paper 2018 Mathematics Afrikaans 1 question",
+  ]);
+  const expected = { "Grade 10": 4, "Grade 11": 4, "Grade 12": 24 };
+  for (const [academic_level, count] of Object.entries(expected)) {
+    const { sessions } = examPapersFor({ curriculum: "caps", academic_level });
+    assert.equal(sessions.length, count, academic_level);
+    for (const session of sessions) {
+      const label = `${academic_level} ${session.sitting} ${session.year}`;
+      const subjects = academic_level === "Grade 12" ? ["Mathematics", "Mathematical Literacy"] : ["Mathematics"];
+      for (const subject of subjects) for (const language of ["English", "Afrikaans"]) for (const number of [1, 2]) {
+        const paper = session.papers.find(row => row.subject === subject && row.language === language && row.paper === number);
+        for (const kind of ["question", "memo"]) {
+          const name = `${label} ${subject} ${language} ${number} ${kind}`;
+          assert.equal(Boolean(paper?.[kind]), !missing.has(name), name);
+        }
+        for (const url of [paper.question, paper.memo, paper.insert]) if (url) assert.equal(new URL(url).origin, "https://www.education.gov.za");
+      }
+    }
+  }
+});
+
+test("students only see papers for their own curriculum and level", async () => {
+  const grade10 = await renderFor("caps", "Grade 10");
+  assert.match(grade10, /Common paper 2018/);
+  assert.doesNotMatch(grade10, /November 2025|Mathematical Literacy|ieb\.co\.za/);
+  const ieb = await renderFor("ieb", "Grade 12");
+  assert.match(ieb, /www\.ieb\.co\.za/);
+  assert.doesNotMatch(ieb, /education\.gov\.za/);
+  const ncv = await renderFor("ncv", "NCV Level 3");
+  assert.match(ncv, /www\.dhet\.gov\.za/);
+  assert.doesNotMatch(ncv, /education\.gov\.za|ieb\.co\.za/);
+  for (const scope of [["caps", "Grade 7"], ["ieb", "Grade 11"], ["university", "University"]]) {
+    const html = await renderFor(...scope);
+    assert.match(html, /No official exam papers or memos are published/);
+    assert.doesNotMatch(html, /target="_blank"/);
   }
 });
 

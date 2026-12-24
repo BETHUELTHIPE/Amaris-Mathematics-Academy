@@ -4,10 +4,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from student_dashboard_speed import CURRENT, layout_fits, signed_context, start_fixtures
+from student_dashboard_speed import ARTIFACTS, CURRENT, layout_fits, signed_context, start_fixtures
 
 ROUTE = "/dashboard/exam-papers"
-OFFICIAL = {"www.education.gov.za", "www.swgc.co.za"}
+OFFICIAL = {"www.education.gov.za"}
 
 
 def main():
@@ -34,8 +34,21 @@ def main():
                 assert target.scheme == "https" and target.hostname in OFFICIAL, target
                 assert link.get_attribute("target") == "_blank"
                 assert "noreferrer" in link.get_attribute("rel").split()
-            expect(content.get_by_role("link", name="Open question paper", exact=False)).to_have_count(2)
-            expect(content.get_by_role("link", name="Open memorandum", exact=False)).to_have_count(2)
+            questions = content.get_by_role("link", name="Open question paper", exact=False)
+            memos = content.get_by_role("link", name="Open memorandum", exact=False)
+            expect(questions).to_have_count(48)
+            expect(memos).to_have_count(48)
+            english = questions.first.get_attribute("href")
+            content.get_by_label("Year").select_option("2024")
+            expect(questions).to_have_count(4)
+            content.get_by_label("Year").select_option("2025")
+            content.get_by_label("Language").select_option("Afrikaans")
+            assert questions.first.get_attribute("href") != english
+            content.get_by_label("Subject").select_option("Mathematical Literacy")
+            expect(content.get_by_text("Mathematical Literacy Paper 1", exact=True)).to_have_count(2)
+            layout_fits(page)
+            ARTIFACTS.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=ARTIFACTS / f"exam-papers-{width}.png")
             print(f"EXAM_LINKS_VISIBLE_AND_FIT width={width}", flush=True)
             ctx.close()
         ctx = signed_context(browser, CURRENT, 390, 844, signed=False)

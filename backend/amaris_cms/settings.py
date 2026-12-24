@@ -692,7 +692,7 @@ JAZZMIN_SETTINGS = {
     "topmenu_links": [
         {
             "name": "View website",
-            "url": "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site",
+            "url": PUBLIC_SITE_URL,
             "new_window": True,
         },
         {"model": "content.course"},

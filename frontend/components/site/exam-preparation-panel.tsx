@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { FolderOpen, BookOpen } from "lucide-react";
 import { offersMathematicalLiteracy, schoolScopeDisplay, type SchoolScope } from "@/lib/student-curriculum";
@@ -95,6 +96,7 @@ export function ExamPreparationPanel({ school }: { school: SchoolScope }) {
   return <section className="space-y-5 rounded-2xl border border-[#dce4ef] bg-white p-4 text-[#0b2347] sm:p-6">
     <h2 className="flex items-center gap-2 text-xl font-bold"><FolderOpen aria-hidden="true"/> Topic-based past examination questions</h2>
     <p>2015–2025. Questions for {schoolScopeDisplay(school)}. Choose your subject and language. Questions are grouped by what they assess, not by their number in a paper.</p>
+    <p><Link href="/dashboard/exam-papers" className="inline-flex min-h-11 items-center font-semibold text-[#1f5bbd] underline">Open full past papers and memos for your {curriculum === "ncv" ? "level" : "grade"}</Link></p>
     <div className="grid gap-3 sm:grid-cols-2">
       <label>Subject<select className={input} value={subject} onChange={e=>{setSubject(e.target.value);reset();}}><option value="mathematics">Mathematics</option>{offersMathematicalLiteracy(school)&&<option value="mathematical-literacy">Mathematical Literacy</option>}</select></label>
       <label>Language<select className={input} value={language} onChange={e=>{setLanguage(e.target.value);reset();}}><option value="en">English</option><option value="af">Afrikaans</option></select></label>

@@ -1,5 +1,6 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 
@@ -14,6 +15,9 @@ class ErrorContent:
     action_url: str
 
 
+# Resolved per request from PUBLIC_SITE_URL, so each site links to itself.
+PUBLIC_WEBSITE = "public-website"
+
 ERROR_CONTENT = {
     400: ErrorContent(
         "Request not understood",
@@ -21,7 +25,7 @@ ERROR_CONTENT = {
         "We could not safely process the request.",
         "Check the information you entered, then return and try once more.",
         "Return to the website",
-        "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site/",
+        PUBLIC_WEBSITE,
     ),
     403: ErrorContent(
         "Access restricted",
@@ -45,7 +49,7 @@ ERROR_CONTENT = {
         "New attempts are temporarily paused to protect the academy.",
         "Wait a few minutes, then try once. Repeated attempts will not shorten the wait.",
         "Return to the website",
-        "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site/",
+        PUBLIC_WEBSITE,
     ),
     500: ErrorContent(
         "Something went wrong",
@@ -60,6 +64,8 @@ ERROR_CONTENT = {
 
 def _render_error(request: HttpRequest, status: int) -> HttpResponse:
     content = ERROR_CONTENT[status]
+    if content.action_url == PUBLIC_WEBSITE:
+        content = replace(content, action_url=f"{settings.PUBLIC_SITE_URL}/")
     return render(
         request,
         "errors/status.html",
