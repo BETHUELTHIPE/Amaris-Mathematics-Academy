@@ -20,6 +20,7 @@ from . import tutor_textbook_archive
 from .authentication import SupabaseStudentAuthentication
 from .library_models import LibraryResource, validate_library_file
 from .models import TutorTeachingScope
+from .services.direct_uploads import form_data
 from .student_curriculum import CURRICULUM_CHOICES, matching_documents, valid_scope
 from .tutor_views import SupabaseTutorAuthentication
 
@@ -257,7 +258,11 @@ class TutorLibraryView(TutorLibraryMixin, LibraryListView):
 
     @extend_schema(request=LibraryWriteSerializer, responses={201: LibraryReadSerializer})
     def post(self, request):
-        serializer = LibraryWriteSerializer(data=request.data)
+        try:
+            data = form_data(request, ("file",), purpose="library", owner=f"tutor:{request.user.pk}")
+        except DjangoValidationError as exc:
+            raise ValidationError({"file": exc.messages}) from exc
+        serializer = LibraryWriteSerializer(data=data)
         serializer.is_valid(raise_exception=True)
         scope = (serializer.validated_data["curriculum"], serializer.validated_data["level"])
         if scope not in self.teaching_scopes():

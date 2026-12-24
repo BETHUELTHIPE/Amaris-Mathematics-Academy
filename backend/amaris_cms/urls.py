@@ -9,6 +9,8 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from redis import Redis
 
+from content.direct_upload_views import admin_direct_upload
+
 from . import error_views
 
 
@@ -65,6 +67,7 @@ urlpatterns = [
     path("errors/404/", error_views.error_404, name="error-404"),
     path("errors/429/", error_views.error_429, name="error-429"),
     path("errors/500/", error_views.error_500, name="error-500"),
+    path("admin/direct-upload/", admin_direct_upload, name="admin-direct-upload"),
     path("admin/", admin.site.urls),
     path("api/v1/", include("content.urls")),
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),

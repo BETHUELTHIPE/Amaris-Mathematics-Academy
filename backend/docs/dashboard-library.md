@@ -6,7 +6,7 @@ The Library shares teaching resources with every verified student. It is indepen
 - Approved tutors: **Tutor dashboard → Library** (`/tutor/dashboard/library`), upload documents, download published resources and publish/hide their own uploads. Approval uses the existing active Django user in the `Tutors` group and verified Supabase email. Recruitment applications and browser role claims do not grant access.
 - Django administrators: **Academy content → Library**, upload, replace, edit, publish, hide or delete resources using normal model permissions. Admin downloads include drafts and require the model view/change permission.
 
-Each resource has a title, description, type (textbook/past exam paper/memorandum/worksheet/study notes/other), subject, grade/level/module, uploader and publication status. Uploads require permission to share. Allowed formats: PDF, DOCX, XLSX, PPTX, UTF-8 TXT. Maximum 50 MiB, matching the currently inspected private bucket limit; no bucket configuration or plan changes are made.
+Each resource has a title, description, type (textbook/past exam paper/memorandum/worksheet/study notes/other), subject, grade/level/module, uploader and publication status. Uploads require permission to share. Allowed formats: PDF, DOCX, XLSX, PPTX, UTF-8 TXT. Maximum 1 GB (see `docs/operations/large-uploads.md`).
 
 ## Storage and access
 

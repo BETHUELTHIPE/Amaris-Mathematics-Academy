@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from content.services.direct_uploads import PREFIX as DIRECT_PREFIX
 from content.tutor_academic_models import TutorAcademicRecord
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,8 @@ def pending_homework(now):
         .filter(
             homework_backup_at__isnull=True,
         )
+        # Sent straight to the versioned AWS bucket, and larger than Supabase accepts.
+        .exclude(homework_file__startswith=DIRECT_PREFIX)
         .filter(Q(homework_backup_retry_at__isnull=True) | Q(homework_backup_retry_at__lte=now))
     )
 

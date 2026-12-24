@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CurriculumFields } from "@/components/site/curriculum-fields";
 import { resolveCurriculumFields } from "@/lib/school-curriculum.mjs";
+import { attachUploads } from "@/lib/direct-upload";
 import { FileUp, LoaderCircle, ShieldCheck } from "lucide-react";
 import type { VideoRequestCheckoutSession } from "@/lib/student-api";
 import { PayFastHostedCheckout } from "@/components/site/payfast-hosted-checkout";
@@ -12,6 +13,7 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
   const [checkout, setCheckout] = useState<VideoRequestCheckoutSession | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [progress, setProgress] = useState("");
   const summaryHeading = useRef<HTMLHeadingElement>(null);
 
   // The summary is much shorter than the form, so without this the student is
@@ -36,6 +38,8 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
       const selection = resolveCurriculumFields(data);
       data.set("level", selection.level);
       data.set("topic", selection.topic);
+      if (files.length > 5) throw new Error("Upload no more than five supporting documents.");
+      await attachUploads(data, ["documents"], "video-request", setProgress, 10 * 1024 * 1024);
       const response = await fetch("/api/video-requests/checkout", {
         method: "POST",
         body: data,
@@ -49,6 +53,7 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "We could not create the video request.");
     } finally {
+      setProgress("");
       setSubmitting(false);
     }
   }
@@ -106,11 +111,12 @@ export function VideoRequestForm({ packages }: { packages: VideoRequestPackage[]
           <span className="rounded-2xl border border-dashed border-[#aac3ec] bg-[#f8fbff] p-5">
             <span className="flex items-center gap-2"><FileUp className="size-5 text-[#1f5bbd]" />Upload up to five PDF, JPEG or PNG files</span>
             <input name="documents" type="file" multiple accept="application/pdf,image/jpeg,image/png" className="mt-3 block w-full text-sm font-normal" />
-            <span className="mt-2 block text-xs font-normal text-[#60708a]">Maximum 10 MB per file and 25 MB total. Documents stay private.</span>
+            <span className="mt-2 block text-xs font-normal text-[#60708a]">Maximum 1 GB per file. Documents stay private.</span>
           </span>
         </label>
       </div>
 
+      {progress && <p role="status" className="mt-5 text-sm text-[#60708a]">{progress} Keep this page open.</p>}
       {error && <div role="alert" className="mt-5 rounded-xl border border-[#e7a5ab] bg-[#fff1f2] p-4 text-sm text-[#9f2330]">{error}</div>}
 
       <button disabled={submitting} type="submit" className="mt-7 flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white disabled:cursor-wait disabled:opacity-70">

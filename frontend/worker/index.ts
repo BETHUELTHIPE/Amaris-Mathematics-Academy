@@ -25,6 +25,8 @@ interface ExecutionContext {
 }
 
 const protectedPrefixes = ["/tutor", "/api/tutor-applications", "/api/tutor-videos", "/dashboard", "/learn", "/documents", "/checkout", "/book-online-live-class", "/request-a-video", "/api/video-requests", "/api/auth-state"];
+// These pages send files straight to private AWS storage.
+const directUploadPages = new Set(["/request-a-video", "/tutor/apply", "/tutor/dashboard/library", "/book-online-live-class/confirmation"]);
 const mutatingMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const csp = [
   "default-src 'self'",
@@ -87,10 +89,14 @@ function secureResponse(response: Response, pathname: string, env: Env): Respons
   secured.headers.set("Cross-Origin-Opener-Policy", "same-origin");
   secured.headers.set("Cross-Origin-Resource-Policy", "same-site");
 
-  const policy = pathname === "/tutor/dashboard" || pathname === "/tutor/dashboard/"
+  const page = pathname.replace(/\/$/, "");
+  const policy = page === "/tutor/dashboard"
     ? csp.replace("connect-src 'self' https://*.supabase.co",
       "connect-src 'self' https://*.supabase.co https://*.s3.eu-north-1.amazonaws.com https://*.vimeo.com")
-    : csp;
+    : directUploadPages.has(page)
+      ? csp.replace("connect-src 'self' https://*.supabase.co",
+        "connect-src 'self' https://*.supabase.co https://*.s3.eu-north-1.amazonaws.com")
+      : csp;
   if (env.CSP_REPORT_ONLY?.toLowerCase() === "true") {
     secured.headers.set("Content-Security-Policy-Report-Only", policy);
   } else {

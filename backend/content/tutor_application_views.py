@@ -5,10 +5,10 @@ from dataclasses import dataclass
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
-from django.core.files.base import ContentFile
+from django.core.exceptions import ValidationError
 from django.core.files.storage import storages
 from django.db import IntegrityError, transaction
-from django.http import FileResponse
+from django.http import FileResponse, HttpResponseRedirect
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
@@ -21,6 +21,7 @@ from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
 from .models import TutorApplication, TutorApplicationDocument
+from .services.direct_uploads import DirectUploadedFile, download_url, form_data, is_direct
 from .services.payments import PaymentSecurityError
 from .services.tutor_applications import deliver_application_acknowledgement
 from .services.video_requests import validate_documents
@@ -200,7 +201,12 @@ class TutorApplicationView(ApplicantAPIView):
         if existing:
             # A lost response or double click never creates a duplicate or sends another acknowledgement.
             return Response({"application": ApplicationOutput(existing).data})
-        serializer = ApplicationInput(data=request.data)
+        fields = [name for name, _category, _label in REQUIRED_TUTOR_DOCUMENTS]
+        try:
+            data = form_data(request, fields, purpose="tutor-application", owner=f"applicant:{request.user.pk}")
+        except ValidationError as exc:
+            raise serializers.ValidationError({"documents": exc.messages}) from exc
+        serializer = ApplicationInput(data=data)
         serializer.is_valid(raise_exception=True)
         attrs = dict(serializer.validated_data)
         attrs.pop("consent")
@@ -211,11 +217,13 @@ class TutorApplicationView(ApplicantAPIView):
         ]
         legacy_uploads = attrs.pop("documents", [])
         if labeled:
-            if sum(upload.size for _name, _category, upload in labeled) > MAX_TUTOR_UPLOAD_TOTAL:
+            # Files sent straight to private storage were already held to 1 GB each.
+            posted = [item for item in labeled if not isinstance(item[2], DirectUploadedFile)]
+            if sum(upload.size for _name, _category, upload in posted) > MAX_TUTOR_UPLOAD_TOTAL:
                 raise serializers.ValidationError({"documents": "Six files may total no more than 30 MB."})
             invalid = {
                 name: ["Each file must be between 1 byte and 5 MB."]
-                for name, _category, upload in labeled
+                for name, _category, upload in posted
                 if not 0 < upload.size <= MAX_TUTOR_DOCUMENT_SIZE
             }
             if invalid:
@@ -243,15 +251,16 @@ class TutorApplicationView(ApplicantAPIView):
                     key = (
                         f"tutor-applications/{request.user.id}/{application.pk}/{uuid.uuid4().hex}{document.extension}"
                     )
-                    path = storage.save(key, ContentFile(document.data))
-                    saved.append(path)
+                    path = document.store(storage, key)
+                    if not document.direct:
+                        saved.append(path)
                     TutorApplicationDocument.objects.create(
                         application=application,
                         category=category,
                         storage_path=path,
                         original_name=document.original_name[:200],
                         content_type=document.content_type,
-                        size_bytes=len(document.data),
+                        size_bytes=document.size,
                         sha256=document.sha256,
                     )
         except Exception as exc:
@@ -268,6 +277,8 @@ class TutorApplicationView(ApplicantAPIView):
                 if existing:
                     return Response({"application": ApplicationOutput(existing).data})
                 raise
+            if isinstance(exc, ValidationError):
+                raise serializers.ValidationError({"documents": exc.messages}) from exc
             if isinstance(exc, (OSError, BotoCoreError, ClientError)):
                 return Response({"detail": "Documents could not be stored. Please retry."}, status=503)
             raise
@@ -310,6 +321,12 @@ class TutorApplicationDocumentView(ApplicantAPIView):
 
 def private_document_response(document):
     try:
+        if is_direct(document.storage_path):
+            # Too large to pass through the website. The link is private and lasts five minutes.
+            redirect = HttpResponseRedirect(download_url(document.storage_path, document.original_name))
+            redirect["Cache-Control"] = "private, no-store"
+            redirect["Referrer-Policy"] = "no-referrer"
+            return redirect
         # Never return a public storage URL. Download only after object-level authorization.
         stream = storages["tutor_qualifications"].open(document.storage_path, "rb")
     except (OSError, BotoCoreError, ClientError):

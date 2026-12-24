@@ -15,6 +15,19 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
       VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration:
+        Rules:
+          # Browser uploads keep this tag until a saved form uses them.
+          - Id: remove-unclaimed-uploads
+            Status: Enabled
+            Prefix: academy-media/uploads/
+            TagFilters: [{Key: amaris-upload, Value: unclaimed}]
+            ExpirationInDays: 2
+          - Id: remove-replaced-and-unfinished-uploads
+            Status: Enabled
+            Prefix: academy-media/uploads/
+            NoncurrentVersionExpiration: {NoncurrentDays: 30}
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 2}
       OwnershipControls:
         Rules: [{ObjectOwnership: BucketOwnerEnforced}]
       PublicAccessBlockConfiguration:
@@ -65,6 +78,13 @@ Resources:
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload]
                 Resource: !Sub '${MediaBucket.Arn}/academy-media/*'
+              - Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                  - s3:DeleteObjectTagging
+                  - s3:ListMultipartUploadParts
+                  - s3:PutObjectTagging
+                Resource: !Sub '${MediaBucket.Arn}/academy-media/uploads/*'
 Outputs:
   BucketName: {Value: !Ref MediaBucket}
   TaskRoleArn: {Value: !GetAtt MediaTaskRole.Arn}

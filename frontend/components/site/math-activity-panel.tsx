@@ -252,8 +252,8 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
       try {
         let photo = active.workflow?.photo_id ?? null;
         if (!photo && file) {
-          if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8 * 1024 * 1024) {
-            throw new Error("Choose a JPEG, PNG or WebP photo up to 8 MB.");
+          if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 1024 ** 3) {
+            throw new Error("Choose a JPEG, PNG or WebP photo up to 1 GB.");
           }
           let asset: Pick<VaultItem, "id">;
           if (uploaded.current?.file === file && uploaded.current.activity === active.id) asset = uploaded.current;

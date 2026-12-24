@@ -45,6 +45,10 @@ class CourseFileStorage(Storage):
         return storages["academy_media"] if name.startswith(PREFIX) else default_storage
 
     def save(self, name, content, max_length=None):
+        from .direct_uploads import DirectUploadedFile
+
+        if isinstance(content, DirectUploadedFile):
+            return content.claim()
         if settings.ACADEMY_MEDIA_BUCKET:
             name = PREFIX + name
         return self._backend(name).save(name, content, max_length=max_length)
