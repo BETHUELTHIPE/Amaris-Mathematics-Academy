@@ -7,8 +7,9 @@ import { BookOpen, CalendarDays, CheckCircle2, Clock3, LibraryBig, Plus, ShieldC
 import { getStudentIdentity } from "@/lib/auth";
 import { TutorBookingRequests } from "@/components/tutor/booking-requests";
 import { createTutorSlotAction, pauseTutorSlotAction, updateTutorSlotAction, saveTutorAcademicAction } from "@/app/tutor/actions";
-import { getTutorDashboard, getTutorEarnings, TutorApiError, type TutorEarnings } from "@/lib/tutor-api";
+import { getTutorDashboard, getTutorEarnings, getTutorMonthlyReports, TutorApiError, type TutorEarnings, type TutorMonthlyReport } from "@/lib/tutor-api";
 import { TutorEarningsPanel } from "@/components/site/tutor-earnings";
+import { TutorMonthlyReportsPanel } from "@/components/tutor/monthly-reports";
 import { ClassRecordings } from "@/components/tutor/class-recordings";
 import { TutorHistoryPanel } from "@/components/tutor/history-panel";
 import { TutorTeachingDashboard } from "@/components/tutor/teaching-dashboard";
@@ -43,6 +44,10 @@ async function TutorEarningsDetails({ pending }: { pending: Promise<TutorEarning
   return <TutorEarningsPanel earnings={await pending} />;
 }
 
+async function TutorMonthlyReportsDetails({ pending }: { pending: Promise<TutorMonthlyReport[] | null> }) {
+  return <TutorMonthlyReportsPanel reports={await pending} />;
+}
+
 type DashboardSearch = { section?: string; error?: string; success?: string; slots_page?: string; bookings_page?: string; payments_page?: string };
 
 export default async function TutorDashboardPage({ searchParams }: { searchParams: Promise<DashboardSearch> }) {
@@ -66,6 +71,9 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
   // Fetch only the selected workflow. Django authorizes each private read independently.
   const pendingEarnings = active === "earnings"
     ? getTutorEarnings(notices.payments_page).catch((): TutorEarnings | null => null)
+    : null;
+  const pendingReports = active === "earnings"
+    ? getTutorMonthlyReports().catch((): TutorMonthlyReport[] | null => null)
     : null;
   let dashboard: Awaited<ReturnType<typeof getTutorDashboard>>;
   try {
@@ -132,7 +140,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
           <TutorDashboardTabs active={active} />
           {active === "teaching" && <TutorTeachingDashboard activity={dashboard.teaching_activity} />}
           {active === "performance" && <TutorTeachingDashboard activity={dashboard.teaching_activity} academic={dashboard.academic_activity} mode="performance" />}
-          {pendingEarnings && <div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense><TutorHistoryPanel history={dashboard.analytics} /></div>}
+          {pendingEarnings && <div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense>{pendingReports && <Suspense fallback={<p role="status" className="rounded-3xl border border-[#dce4ef] bg-white p-5 text-sm sm:p-8">Loading your monthly reports…</p>}><TutorMonthlyReportsDetails pending={pendingReports} /></Suspense>}<TutorHistoryPanel history={dashboard.analytics} /></div>}
         </div>
         <section className="rounded-[2rem] border border-[#dce4ef] bg-white p-6 sm:p-9" aria-labelledby="new-tutor-slot">
           <div className="flex items-start gap-4">

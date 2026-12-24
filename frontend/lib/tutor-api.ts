@@ -199,6 +199,15 @@ export function getTutorEarnings(paymentPage?: string): Promise<TutorEarnings> {
   return tutorFetch<TutorEarnings>(`/tutor/earnings/${query}`);
 }
 
+export type TutorMonthlyReport = {
+  id: number; month: string; reference: string;
+  earned: string; paid: string; closing: string; emailed_at: string | null;
+};
+
+export function getTutorMonthlyReports(): Promise<TutorMonthlyReport[]> {
+  return tutorFetch<TutorMonthlyReport[]>("/tutor/reports/");
+}
+
 export type SlotInput = {
   programme?: string;
   subject?: string;
