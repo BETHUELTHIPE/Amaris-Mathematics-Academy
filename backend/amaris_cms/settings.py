@@ -457,13 +457,9 @@ STORAGES["live_class_recordings"] = (
     else {"BACKEND": "amaris_cms.storage.UnconfiguredHomeworkStorage"}
 )
 
-# A Zoom Server-to-Server OAuth app in the academy's own Zoom account.
-ZOOM_API_ACCOUNT_ID = os.getenv("ZOOM_API_ACCOUNT_ID", "").strip()
-ZOOM_API_CLIENT_ID = os.getenv("ZOOM_API_CLIENT_ID", "").strip()
-ZOOM_API_CLIENT_SECRET = os.getenv("ZOOM_API_CLIENT_SECRET", "").strip()
-# Students are asked to agree to recording only while classes really can be recorded and saved.
-LIVE_CLASS_RECORDING_ENABLED = env_bool("AMARIS_LIVE_CLASS_RECORDING_ENABLED", False) and all(
-    (LIVE_CLASS_RECORDING_S3_BUCKET, ZOOM_API_ACCOUNT_ID, ZOOM_API_CLIENT_ID, ZOOM_API_CLIENT_SECRET)
+# Students are asked to agree to recording only while the videos can be saved.
+LIVE_CLASS_RECORDING_ENABLED = bool(
+    env_bool("AMARIS_LIVE_CLASS_RECORDING_ENABLED", False) and LIVE_CLASS_RECORDING_S3_BUCKET
 )
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -599,13 +595,8 @@ CELERY_BEAT_SCHEDULE = {
         if os.getenv("AMARIS_MATH_CLASSROOM_WATCH_EMAILS_ENABLED", "").lower() == "true"
         else {}
     ),
-    "switch-on-live-class-recording": {
-        "task": "content.tasks.switch_on_live_class_recording",
-        "schedule": 60.0,
-        "options": {"queue": "notifications"},
-    },
-    "save-live-class-recordings": {
-        "task": "content.tasks.save_live_class_recordings",
+    "remind-tutors-to-upload-recordings": {
+        "task": "content.tasks.remind_tutors_to_upload_recordings",
         "schedule": 300.0,
         "options": {"queue": "notifications"},
     },

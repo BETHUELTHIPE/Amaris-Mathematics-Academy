@@ -809,13 +809,12 @@ class BookingAdminEmailAdmin(admin.ModelAdmin):
 class LiveClassRecordingAdmin(admin.ModelAdmin):
     """Every saved class video. Only super admins see all of them."""
 
-    list_display = ("started_at", "student", "tutor", "topic", "minutes", "size", "saved_at", "watch")
-    list_filter = ("started_at", "admin_only", ("saved_at", admin.EmptyFieldListFilter))
-    date_hierarchy = "started_at"
+    list_display = ("class_time", "student", "tutor", "topic", "size", "saved_at", "hidden_at", "watch")
+    list_filter = ("saved_at", ("hidden_at", admin.EmptyFieldListFilter))
+    date_hierarchy = "saved_at"
     list_select_related = ("booking__student", "booking__slot__tutor")
     search_fields = ("booking__reference", "booking__topic", "booking__student__email", "booking__slot__tutor__email")
-    fields = ("booking", "student", "tutor", "started_at", "ended_at", "size", "admin_only", "saved_at", "s3_key")
-    fields += ("last_error", "watch")
+    fields = ("booking", "class_time", "student", "tutor", "size", "saved_at", "hidden_at", "s3_key", "watch")
 
     @admin.display(description="Student")
     def student(self, obj):
@@ -824,6 +823,10 @@ class LiveClassRecordingAdmin(admin.ModelAdmin):
     @admin.display(description="Tutor")
     def tutor(self, obj):
         return obj.booking.slot.tutor_display_name
+
+    @admin.display(description="Class time", ordering="booking__slot__starts_at")
+    def class_time(self, obj):
+        return obj.booking.slot.starts_at
 
     @admin.display(description="Topic")
     def topic(self, obj):
@@ -836,7 +839,7 @@ class LiveClassRecordingAdmin(admin.ModelAdmin):
     @admin.display(description="Video")
     def watch(self, obj):
         if not saved_recordings().filter(pk=obj.pk).exists():
-            return "Deleted after its keeping time" if obj.saved_at else "Not saved yet"
+            return "Deleted after its keeping time" if obj.saved_at else "Upload not finished"
         url = reverse("admin:content_liveclassrecording_watch", args=[obj.pk])
         return format_html('<a href="{}" target="_blank" rel="noopener">Watch</a>', url)
 
@@ -932,8 +935,7 @@ class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
         "request_sent_at",
         "answer_sent_at",
         "recording_agreed_at",
-        "recording_set_at",
-        "recording_problem",
+        "recording_reminders",
         "created_at",
         "updated_at",
     )
@@ -949,8 +951,8 @@ class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
         (
             "Class recording",
             {
-                "description": "The videos are under Class recordings.",
-                "fields": ("recording_agreed_at", "recording_set_at", "recording_problem"),
+                "description": "The videos are under Class recordings. Tutors get up to three upload reminders.",
+                "fields": ("recording_agreed_at", "recording_reminders"),
             },
         ),
         (

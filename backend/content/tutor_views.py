@@ -26,13 +26,13 @@ from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
 from .class_recording_views import (
-    ClassRecordingLinkSerializer,
     ClassRecordingSerializer,
-    recording_link,
+    TutorRecordingMixin,
+    TutorRecordingUploadMixin,
     recording_rows,
 )
 from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorApplication, TutorAvailabilitySlot
-from .services.live_class_recordings import watchable_recordings
+from .services.live_class_recordings import can_upload, watchable_recordings
 from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
 
 TUTOR_GROUP = "Tutors"
@@ -176,6 +176,7 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     student_first_name = serializers.CharField(allow_blank=True)
     decline_reason = serializers.CharField(allow_blank=True)
     recordings = ClassRecordingSerializer(many=True)
+    recording_upload = serializers.BooleanField()
 
 
 def tutor_contact_cell(request):
@@ -530,6 +531,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                     "student_first_name": booking.student.first_name if waiting else "",
                     "decline_reason": booking.decline_reason,
                     "recordings": recording_rows(booking.watchable) if paid else [],
+                    "recording_upload": can_upload(booking, now),
                 }
             )
         return Response(
@@ -568,10 +570,12 @@ class TutorDashboardView(TutorOnlyAPIView):
         )
 
 
-class TutorClassRecordingView(TutorOnlyAPIView):
-    @extend_schema(responses={200: ClassRecordingLinkSerializer})
-    def get(self, request, reference: str, recording_id: int):
-        return recording_link(recording_id, booking__reference=reference, booking__slot__tutor=request.user)
+class TutorRecordingUploadView(TutorRecordingUploadMixin, TutorOnlyAPIView):
+    """Start uploading the video of the tutor's own class."""
+
+
+class TutorClassRecordingView(TutorRecordingMixin, TutorOnlyAPIView):
+    """Watch, confirm or take back one video of the tutor's own class."""
 
 
 class TutorSlotCreateView(TutorOnlyAPIView):

@@ -94,6 +94,8 @@ export type LiveClassCheckoutSession = {
   };
 };
 
+export type ClassRecording = { id: number; saved_at: string };
+
 export type LiveClassBookingStatus = {
   booking_reference: string;
   status: string;
@@ -117,6 +119,8 @@ export type LiveClassBookingStatus = {
   tutor_answer_due?: string | null;
   tutor_unanswered?: boolean;
   decline_reason?: string;
+  will_be_recorded?: boolean;
+  recordings?: ClassRecording[];
 };
 
 export type BookableTutor = { id: number; name: string };
@@ -130,6 +134,7 @@ export type LiveClassRequestInput = {
   starts_at: string;
   duration_hours: number;
   idempotency_key: string;
+  recording_agreed: boolean;
 };
 
 export type LiveClassRequestResult =
@@ -289,14 +294,22 @@ async function liveClassCheckoutKey(slotId: string, topic: string, attempt: stri
   return `liveclass-${hex}`;
 }
 
+async function liveClassOptions(): Promise<{ paystack_enabled?: boolean; recording_enabled?: boolean }> {
+  return studentFetch("/student/live-classes/checkout/");
+}
+
 export async function supportsPaystackLiveClassCheckout(): Promise<boolean> {
   try {
-    const options = await studentFetch<{ paystack_enabled?: boolean }>("/student/live-classes/checkout/");
-    return options.paystack_enabled === true;
+    return (await liveClassOptions()).paystack_enabled === true;
   } catch {
     // Older AWS backend revisions and a disabled provider retain PayFast checkout.
     return false;
   }
+}
+
+/** Whether live classes are recorded, so the student has to agree before booking. */
+export async function liveClassesAreRecorded(): Promise<boolean> {
+  return (await liveClassOptions()).recording_enabled === true;
 }
 
 export async function createStudentLiveClassCheckout(
@@ -304,6 +317,7 @@ export async function createStudentLiveClassCheckout(
   topic: string,
   attempt: string,
   paymentProvider: LiveClassPaymentProvider = "payfast",
+  recordingAgreed = false,
 ): Promise<LiveClassCheckoutSession> {
   return studentFetch<LiveClassCheckoutSession>("/student/live-classes/checkout/", {
     method: "POST",
@@ -311,6 +325,7 @@ export async function createStudentLiveClassCheckout(
       slot_id: slotId,
       topic: topic.trim(),
       payment_provider: paymentProvider,
+      recording_agreed: recordingAgreed,
       idempotency_key: await liveClassCheckoutKey(slotId, topic, attempt),
     }),
   });
@@ -424,6 +439,10 @@ export async function streamStudentRequestedVideo(reference: string): Promise<Re
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function openStudentClassRecording(path: string): Promise<{ url: string }> {
+  return studentFetch<{ url: string }>(path);
 }
 
 export async function downloadStudentLiveClassInvoice(reference: string): Promise<Response> {

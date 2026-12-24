@@ -63,6 +63,8 @@ export type TutorBooking = {
   answer_due?: string | null;
   student_first_name?: string;
   decline_reason?: string;
+  recordings?: { id: number; saved_at: string }[];
+  recording_upload?: boolean;
 };
 
 export type TutorHistoryMonth = {
@@ -101,6 +103,7 @@ export type TutorDashboard = {
   last_zoom_join_url?: string;
   slots: TutorSlot[];
   bookings: TutorBooking[];
+  recording_enabled?: boolean;
   summary: { upcoming_slots: number; confirmed_classes: number };
   analytics?: TutorHistory;
   teaching_activity?: TutorTeachingActivity;
@@ -126,7 +129,7 @@ const verifiedTutorToken = cache(async () => {
 
 export async function tutorFetch<T>(
   path: string,
-  method: "GET" | "POST" | "PATCH" = "GET",
+  method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
   data?: Record<string, unknown>,
 ): Promise<T> {
   const token = await verifiedTutorToken();

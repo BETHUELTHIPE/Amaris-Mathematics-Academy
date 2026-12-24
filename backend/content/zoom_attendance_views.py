@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from urllib.parse import urlsplit
 
 from django.db import transaction
 from django.utils import timezone
@@ -16,9 +17,20 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import LiveClassBooking
-from .services.zoom import meeting_id
 from .tutor_academic_models import TutorAcademicRecord, TutorZoomPresence
 from .tutor_views import TUTOR_GROUP
+
+
+def meeting_id(url):
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if parsed.scheme != "https" or not (host == "zoom.us" or host.endswith(".zoom.us")):
+            return None
+        match = re.fullmatch(r"/j/(\d{9,11})/?", parsed.path)
+        return match.group(1) if match else None
+    except ValueError:
+        return None
 
 
 def signed_digest(secret, message):

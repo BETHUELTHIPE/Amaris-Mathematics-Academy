@@ -67,6 +67,7 @@ from .tutor_views import (
     TutorClassRecordingView,
     TutorDashboardView,
     TutorEarningsView,
+    TutorRecordingUploadView,
     TutorSlotCreateView,
     TutorSlotUpdateView,
 )
@@ -152,6 +153,11 @@ urlpatterns = [
         "student/live-classes/bookings/<str:reference>/recordings/<int:recording_id>/",
         StudentClassRecordingView.as_view(),
         name="student-class-recording",
+    ),
+    path(
+        "tutor/bookings/<str:reference>/recordings/",
+        TutorRecordingUploadView.as_view(),
+        name="tutor-class-recording-upload",
     ),
     path(
         "tutor/bookings/<str:reference>/recordings/<int:recording_id>/",

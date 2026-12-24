@@ -16,7 +16,8 @@ import { getLiveClassSlots } from "@/lib/live-classes";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { getVerifiedStudentBookingName } from "@/lib/registered-booking-name";
 import { getGradeLevels, programmes, subjects } from "@/lib/booking-grade-levels.mjs";
-import { getBookableTutors, type BookableTutor } from "@/lib/student-api";
+import { getBookableTutors, liveClassesAreRecorded, type BookableTutor } from "@/lib/student-api";
+import { RecordingAgreement } from "@/components/site/recording-agreement";
 import { LiveClassRequestForm } from "./live-class-request-form";
 import { LiveClassBookingFilters } from "./live-class-booking-filters";
 
@@ -98,7 +99,12 @@ export default async function BookOnlineLiveClassPage({
   );
 
   let tutors: BookableTutor[] | null = null;
-  if (readyForSlot) tutors = await getBookableTutors().catch(() => null);
+  let recorded = false;
+  if (readyForSlot) {
+    // Without knowing whether classes are recorded, the student could not be asked to agree.
+    [tutors, recorded] = await Promise.all([getBookableTutors(), liveClassesAreRecorded()])
+      .catch((): [null, boolean] => [null, false]);
+  }
   const today = new Date();
   const lastDay = new Date(today.getTime() + 365 * 86_400_000);
   const wantedDate = queryValue(params.date);
@@ -176,6 +182,7 @@ export default async function BookOnlineLiveClassPage({
             </div>
           ) : (
             <LiveClassRequestForm
+              recorded={recorded}
               tutors={tutors}
               programme={validProgramme}
               subject={validSubject}
@@ -191,14 +198,12 @@ export default async function BookOnlineLiveClassPage({
           )}
         </section>
 
-        {readyForSlot && matchingSlots.length > 0 && (
+        {readyForSlot && tutors !== null && matchingSlots.length > 0 && (
           <section className="mt-10" aria-labelledby="available-slots">
             <p className="eyebrow">Book and pay now</p>
             <h2 id="available-slots" className="mt-2 text-2xl font-semibold tracking-[-.035em]">Times tutors have already opened</h2>
             <div className="mt-5 grid gap-4 lg:grid-cols-2">
               {matchingSlots.map((slot) => {
-                const checkoutUrl =
-                  `/book-online-live-class/checkout?slot=${encodeURIComponent(String(slot.id))}&topic=${encodeURIComponent(topic)}&attempt=${crypto.randomUUID()}`;
                 return (
                   <article key={slot.id} className="rounded-2xl border border-[#dce4ef] bg-white p-6">
                     <div className="flex items-start justify-between gap-4">
@@ -224,13 +229,15 @@ export default async function BookOnlineLiveClassPage({
                         <div><dt className="sr-only">Delivery</dt><dd>Zoom link is released after verified payment.</dd></div>
                       </div>
                     </dl>
-                    <Link
-                      href={checkoutUrl}
-                      prefetch={false}
-                      className="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white"
-                    >
-                      Choose this slot <ArrowRight className="size-4" />
-                    </Link>
+                    <form method="get" action="/book-online-live-class/checkout" className="mt-6 grid gap-4">
+                      <input type="hidden" name="slot" value={slot.id} />
+                      <input type="hidden" name="topic" value={topic} />
+                      <input type="hidden" name="attempt" value={crypto.randomUUID()} />
+                      {recorded && <RecordingAgreement />}
+                      <button type="submit" className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white">
+                        Choose this slot <ArrowRight className="size-4" />
+                      </button>
+                    </form>
                   </article>
                 );
               })}

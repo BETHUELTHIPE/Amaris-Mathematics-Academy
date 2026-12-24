@@ -50,12 +50,13 @@ export default async function LiveClassCheckoutPage({
   const attempt = value(params.attempt).trim();
   const provider = value(params.provider);
   const resume = value(params.resume).trim();
+  const recordingAgreed = value(params.recording) === "agreed";
   if (resume && !/^[A-Za-z0-9_-]{1,100}$/.test(resume)) redirect("/book-online-live-class");
   if (!resume && (!slotId || topic.length < 2 || !/^[0-9a-f-]{36}$/i.test(attempt))) redirect("/book-online-live-class");
 
   const returnTo = resume
     ? `/book-online-live-class/checkout?resume=${encodeURIComponent(resume)}`
-    : `/book-online-live-class/checkout?slot=${encodeURIComponent(slotId)}&topic=${encodeURIComponent(topic)}&attempt=${encodeURIComponent(attempt)}`;
+    : `/book-online-live-class/checkout?slot=${encodeURIComponent(slotId)}&topic=${encodeURIComponent(topic)}&attempt=${encodeURIComponent(attempt)}${recordingAgreed ? "&recording=agreed" : ""}`;
   if (provider && provider !== "payfast" && provider !== "paystack") redirect("/book-online-live-class");
   const student = await requireVerifiedStudent(provider ? `${returnTo}&provider=${provider}` : returnTo);
   const registeredName = await getVerifiedStudentBookingName(student.id);
@@ -88,7 +89,7 @@ export default async function LiveClassCheckoutPage({
   try {
     checkout = resume
       ? await resumeStudentLiveClassCheckout(resume)
-      : await createStudentLiveClassCheckout(slotId, topic, attempt, provider === "paystack" ? "paystack" : "payfast");
+      : await createStudentLiveClassCheckout(slotId, topic, attempt, provider === "paystack" ? "paystack" : "payfast", recordingAgreed);
   } catch {
     // The booking page explains whether the hold ended or the payment is already in.
     redirect(resume
