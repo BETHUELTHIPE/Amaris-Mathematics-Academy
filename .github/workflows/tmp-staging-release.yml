@@ -1,4 +1,4 @@
-name: Temporary staging booking permission look
+name: Temporary staging booking booking email folder
 on:
   push:
     branches: [claude/project-thread-4sqppr]
@@ -21,4 +21,4 @@ jobs:
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
       - run: python -m pip install -q 'boto3>=1.42,<2'
-      - run: python -u deploy/tmp-staging-release/iam.py
+      - run: python -u deploy/tmp-staging-release/iam_fix.py
