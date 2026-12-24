@@ -487,6 +487,13 @@ class ContactEnquiry(TimeStampedModel):
         RESOLVED = "resolved", "Resolved"
         SPAM = "spam", "Spam"
 
+    class AIReply(models.TextChoices):
+        NOT_QUEUED = "not_queued", "Not queued"
+        PENDING = "pending", "Waiting to be sent"
+        ANSWERED = "answered", "Answered by Amaris AI"
+        RECEIPT = "receipt", "Receipt only, needs a person"
+        FAILED = "failed", "Not sent, needs a person"
+
     name = models.CharField(max_length=120)
     email = models.EmailField(unique=False)
     phone = models.CharField(max_length=30, blank=True)
@@ -501,11 +508,25 @@ class ContactEnquiry(TimeStampedModel):
     )
     admin_notes = models.TextField(blank=True)
     resolved_at = models.DateTimeField(blank=True, null=True)
+    # Database defaults keep earlier enquiries, and any saved by the previous release, out of the queue.
+    ai_reply_status = models.CharField(
+        "Amaris AI reply",
+        max_length=16,
+        choices=AIReply.choices,
+        default=AIReply.NOT_QUEUED,
+        db_default=AIReply.NOT_QUEUED,
+    )
+    ai_reply_text = models.TextField("Reply written by Amaris AI", blank=True, default="", db_default="")
+    ai_reply_attempts = models.PositiveSmallIntegerField(default=0, db_default=0)
+    ai_reply_next_at = models.DateTimeField(blank=True, null=True)
 
     class Meta:
         ordering = ["-created_at"]
         verbose_name_plural = "Contact enquiries"
-        indexes = [models.Index(fields=["status", "-created_at"], name="enquiry_status_created_idx")]
+        indexes = [
+            models.Index(fields=["status", "-created_at"], name="enquiry_status_created_idx"),
+            models.Index(fields=["ai_reply_status", "ai_reply_next_at"], name="enquiry_ai_reply_due_idx"),
+        ]
 
     def __str__(self) -> str:
         return f"{self.subject} — {self.name}"

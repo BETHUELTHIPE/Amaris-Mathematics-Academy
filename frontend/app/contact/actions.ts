@@ -59,7 +59,7 @@ export async function submitEnquiry(_previousState: EnquiryState, formData: Form
           signal: AbortSignal.timeout(6_000),
         });
         if (cmsResponse.ok) {
-          return { status: "success", message: "Thank you. Your enquiry has been received, and the Amaris team will respond as soon as possible." };
+          return { status: "success", message: "Thank you. Your enquiry has been received. Amaris AI, our automated assistant, will email you a first reply soon. If you need a person, call, WhatsApp or visit us." };
         }
         console.error("Django CMS rejected contact enquiry", cmsResponse.status);
       } catch (cmsError) {

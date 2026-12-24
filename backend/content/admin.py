@@ -471,10 +471,11 @@ class AnnouncementMediaAdmin(SuperuserMarketingAdmin, TimeStampedAdmin):
 
 @admin.register(ContactEnquiry)
 class ContactEnquiryAdmin(TimeStampedAdmin):
-    list_display = ("subject", "name", "email", "status", "assigned_to", "created_at")
-    list_filter = ("status", "created_at", "assigned_to")
+    list_display = ("subject", "name", "email", "status", "ai_reply_status", "assigned_to", "created_at")
+    list_filter = ("status", "ai_reply_status", "created_at", "assigned_to")
     list_editable = ("status", "assigned_to")
     search_fields = ("name", "email", "phone", "subject", "message")
+    exclude = ("ai_reply_attempts", "ai_reply_next_at")
     readonly_fields = (
         "name",
         "email",
@@ -484,6 +485,8 @@ class ContactEnquiryAdmin(TimeStampedAdmin):
         "country",
         "province",
         "city",
+        "ai_reply_status",
+        "ai_reply_text",
         "created_at",
         "updated_at",
     )
