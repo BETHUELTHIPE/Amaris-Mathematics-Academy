@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("content", "0056_live_class_recordings"),
+        ("content", "0057_enquiry_ai_reply"),
     ]
 
     operations = [
