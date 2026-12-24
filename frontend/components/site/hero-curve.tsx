@@ -6,7 +6,7 @@ const timed = (values: Record<string, string>) => values as CSSProperties;
 const curves = {
   parabola: { formula: "y = x²", path: "M40 60Q120 380 200 60", points: [[80, 180], [160, 180]] },
   line: { formula: "y = ½x + 1", path: "M20 230L460 10", points: [[120, 180], [280, 100]] },
-  steps: { formula: "y = ⌊x⌋", path: "M40 260H120V220H200V180H280V140H360V100H440", points: [[200, 180], [360, 100]] },
+  steps: { formula: "y = ⌊½x⌋", path: "M40 260H120V220H200V180H280V140H360V100H440", points: [[200, 180], [360, 100]] },
   sine: { formula: "y = sin x", path: "M0 220C40 160 80 160 120 220S200 280 240 220S320 160 360 220S440 280 480 220", points: [[120, 220], [240, 220], [360, 220]] },
 } satisfies Record<string, { formula: string; path: string; points: number[][] }>;
 
