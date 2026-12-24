@@ -30,7 +30,7 @@ export default async function PaymentPendingPage({ searchParams }: {
   if (!(await isPaid((await searchParams).reference))) {
     return <RecoveryPage definition={experienceRecoveryDefinitions["payment-pending"]} />;
   }
-  return <main className="min-h-screen bg-[#f5f7fb]">
+  return <main className="graph-page min-h-screen bg-[#f5f7fb]">
     <Header />
     <section className="mx-auto max-w-2xl px-5 py-14 lg:px-8 lg:py-20">
       <div className="rounded-[2rem] border border-[#dce4ef] bg-white p-7 shadow-[0_25px_75px_rgba(7,21,45,.1)] sm:p-10">

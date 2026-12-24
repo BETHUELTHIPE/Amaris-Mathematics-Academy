@@ -14,6 +14,7 @@ import { TutorMonthlyReportsPanel } from "@/components/tutor/monthly-reports";
 import { ClassRecordings } from "@/components/tutor/class-recordings";
 import { TutorHistoryPanel } from "@/components/tutor/history-panel";
 import { TutorTeachingDashboard } from "@/components/tutor/teaching-dashboard";
+import { CurveBackdrop } from "@/components/site/hero-curve";
 import { TutorLoading, TutorWorkspace } from "@/components/tutor/workspace";
 import { TutorDashboardTabs, tutorSection } from "@/components/tutor/dashboard-tabs";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
@@ -108,9 +109,10 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
 
   return (
     <>
-      <section className="bg-[#07152d] text-white">
-        <div className="mx-auto max-w-7xl px-5 py-10 lg:px-8 lg:py-14">
-          <p className="text-xs font-bold uppercase tracking-[.18em] text-[#ffcc66]">Private tutor workspace</p>
+      <section className="relative overflow-hidden bg-[#07152d] text-white">
+        <CurveBackdrop />
+        <div className="relative mx-auto max-w-7xl px-5 py-10 lg:px-8 lg:py-14">
+          <p className="text-sm font-bold text-[#ffcc66]">Private tutor workspace</p>
           <div className="mt-3 flex flex-wrap items-start justify-between gap-5">
             <div className="min-w-0 [overflow-wrap:anywhere]">
               <h1 className="text-4xl font-semibold tracking-tight">Welcome, {dashboard.tutor.name}.</h1>

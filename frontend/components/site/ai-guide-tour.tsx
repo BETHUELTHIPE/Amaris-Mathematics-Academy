@@ -98,7 +98,7 @@ export function AiGuideTour() {
   return (
     <section className="rounded-3xl border border-[#dce4ef] bg-white p-6 shadow-[0_18px_55px_rgba(7,21,45,.06)] sm:p-10" aria-labelledby="ai-guide-step-title">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm font-bold uppercase tracking-wide text-[#1f5bbd]">Step {index + 1} of {lessons.length}</p>
+        <p className="text-sm font-bold text-[#1f5bbd]">Step {index + 1} of {lessons.length}</p>
         <span className="inline-flex items-center gap-2 text-sm text-[#60708a]"><Bot className="size-4" aria-hidden="true" /> Client speaking guide</span>
       </div>
       <h2 id="ai-guide-step-title" className="mt-5 text-3xl font-semibold tracking-tight text-[#07152d] sm:text-4xl">{current.title}</h2>

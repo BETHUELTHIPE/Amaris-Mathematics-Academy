@@ -24,44 +24,58 @@
 }
 @utility scrollbar-gutter-stable { scrollbar-gutter:stable; }
 
-:root { --background:#f5f7fb; --foreground:#0a1b36; --card:#fff; --card-foreground:#0a1b36; --popover:#fff; --popover-foreground:#0a1b36; --primary:#0b2a5b; --primary-foreground:#fff; --secondary:#edf3ff; --secondary-foreground:#174f9f; --muted:#edf1f6; --muted-foreground:#60708a; --accent:#ffcc66; --accent-foreground:#07152d; --destructive:#c53838; --border:#dce4ef; --input:#d7e0ec; --ring:#2767d8; --chart-1:#2767d8; --chart-2:#20a68a; --chart-3:#ffcc66; --chart-4:#7048d1; --chart-5:#df6d4f; --radius:.875rem; }
+/* Headings only. "optional" never shifts the layout: a slow first visit simply
+   keeps the system font. The file is preloaded in app/layout.tsx. */
+@font-face { font-family:"Red Hat Display"; src:url("/fonts/red-hat-display.woff2") format("woff2"); font-weight:500 800; font-style:normal; font-display:optional; }
+
+:root { --font-display:"Red Hat Display","Aptos Display","Segoe UI",Arial,sans-serif; --ease-out-soft:cubic-bezier(.2,.7,.2,1); --background:#f5f7fb; --foreground:#0a1b36; --card:#fff; --card-foreground:#0a1b36; --popover:#fff; --popover-foreground:#0a1b36; --primary:#0b2a5b; --primary-foreground:#fff; --secondary:#edf3ff; --secondary-foreground:#174f9f; --muted:#edf1f6; --muted-foreground:#60708a; --accent:#ffcc66; --accent-foreground:#07152d; --destructive:#c53838; --border:#dce4ef; --input:#d7e0ec; --ring:#2767d8; --chart-1:#2767d8; --chart-2:#20a68a; --chart-3:#ffcc66; --chart-4:#7048d1; --chart-5:#df6d4f; --radius:.875rem; }
 @theme inline { --color-background:var(--background); --color-foreground:var(--foreground); --color-card:var(--card); --color-card-foreground:var(--card-foreground); --color-popover:var(--popover); --color-popover-foreground:var(--popover-foreground); --color-primary:var(--primary); --color-primary-foreground:var(--primary-foreground); --color-secondary:var(--secondary); --color-secondary-foreground:var(--secondary-foreground); --color-muted:var(--muted); --color-muted-foreground:var(--muted-foreground); --color-accent:var(--accent); --color-accent-foreground:var(--accent-foreground); --color-destructive:var(--destructive); --color-border:var(--border); --color-input:var(--input); --color-ring:var(--ring); --color-chart-1:var(--chart-1); --color-chart-2:var(--chart-2); --color-chart-3:var(--chart-3); --color-chart-4:var(--chart-4); --color-chart-5:var(--chart-5); --radius-sm:calc(var(--radius) - 4px); --radius-md:calc(var(--radius) - 2px); --radius-lg:var(--radius); --radius-xl:calc(var(--radius) + 6px); --font-sans:"Aptos","Segoe UI",Arial,sans-serif; --font-mono:"SFMono-Regular",Consolas,monospace; }
 * { box-sizing:border-box; }
 html { scroll-behavior:smooth; scroll-padding-top:8rem; }
 body { margin:0; background:var(--background); color:var(--foreground); font-family:"Aptos","Segoe UI",Arial,sans-serif; }
+/* Printed letterheads, invoices and policies keep the document typeface. */
+:is(h1,h2,h3):not(.document-preview *) { font-family:var(--font-display); font-weight:700; text-wrap:pretty; }
+h1:not(.document-preview *) { font-weight:800; letter-spacing:-.035em; text-wrap:balance; }
 a,button { outline-offset:4px; }
 a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible { outline:3px solid #ffcc66; }
 .graph-paper { background-image:linear-gradient(rgba(255,255,255,.12) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.12) 1px,transparent 1px); background-size:42px 42px; mask-image:linear-gradient(90deg,black,transparent 72%); }
-.eyebrow { color:#1f5bbd; font-size:.78rem; font-weight:800; letter-spacing:.18em; text-transform:uppercase; }
-.section-title { color:#0a1b36; font-size:clamp(2.3rem,5vw,4.4rem); font-weight:650; letter-spacing:-.05em; line-height:1.02; }
-/* Distinct section heights avoid the large scroll jumps from one generic
-   800px placeholder, particularly on 320px mobile viewports. Browser skips
-   offscreen layout/painting; mobile estimates below are measured content-box
-   heights (section height less its padding) to preserve the page's scroll range. */
-@media (min-width: 768px) {
-  .home-deferred-featured { content-visibility:auto; contain-intrinsic-size:auto 900px; }
-  .home-deferred-steps { content-visibility:auto; contain-intrinsic-size:auto 650px; }
-  .home-deferred-cta { content-visibility:auto; contain-intrinsic-size:auto 360px; }
+.eyebrow { color:#1f5bbd; font-size:.95rem; font-weight:700; }
+/* Faint maths-book squares behind sign-in, contact and payment cards. */
+.graph-page { background-image:linear-gradient(#dfe7f2 1px,transparent 1px),linear-gradient(90deg,#dfe7f2 1px,transparent 1px); background-size:32px 32px; background-position:center top; }
+.section-title { text-wrap:balance!important; color:#0a1b36; font-size:clamp(2.2rem,4.6vw,3.9rem); font-weight:700; letter-spacing:-.035em; line-height:1.05; }
+/* The browser skips layout and painting of these sections until they come near
+   the screen. Each height is the section's measured content-box height, which
+   keeps the scrollbar steady; measure again after changing a section. */
+.home-deferred-ways,.home-deferred-featured,.home-deferred-steps,.home-deferred-cta { content-visibility:auto; }
+@media (max-width:359px) {
+  .home-deferred-ways { contain-intrinsic-size:auto 1074px; }
+  .home-deferred-featured { contain-intrinsic-size:auto 1505px; }
+  .home-deferred-steps { contain-intrinsic-size:auto 518px; }
+  .home-deferred-cta { contain-intrinsic-size:auto 370px; }
 }
-/* Measured at 320, 390, 412 and 640px on the real homepage. Keeping each
-   section's approximate natural content height avoids the old generic 800px
-   placeholders while deferring offscreen mobile style/layout work. */
-@media (max-width: 767px) {
-  .home-deferred-featured { content-visibility:auto; contain-intrinsic-size:auto 1410px; }
-  .home-deferred-steps { content-visibility:auto; contain-intrinsic-size:auto 916px; }
-  .home-deferred-cta { content-visibility:auto; contain-intrinsic-size:auto 409px; }
+@media (min-width:360px) and (max-width:639px) {
+  .home-deferred-ways { contain-intrinsic-size:auto 910px; }
+  .home-deferred-featured { contain-intrinsic-size:auto 1349px; }
+  .home-deferred-steps { contain-intrinsic-size:auto 490px; }
+  .home-deferred-cta { contain-intrinsic-size:auto 346px; }
 }
-@media (max-width: 359px) {
-  .home-deferred-featured { contain-intrinsic-size:auto 1504px; }
-  .home-deferred-steps { contain-intrinsic-size:auto 1000px; }
+@media (min-width:640px) and (max-width:767px) {
+  .home-deferred-ways { contain-intrinsic-size:auto 785px; }
+  .home-deferred-featured { contain-intrinsic-size:auto 1238px; }
+  .home-deferred-steps { contain-intrinsic-size:auto 453px; }
+  .home-deferred-cta { contain-intrinsic-size:auto 339px; }
 }
-@media (min-width: 400px) and (max-width: 639px) {
-  .home-deferred-featured { contain-intrinsic-size:auto 1373px; }
+@media (min-width:768px) and (max-width:1023px) {
+  .home-deferred-ways { contain-intrinsic-size:auto 729px; }
+  .home-deferred-featured { contain-intrinsic-size:auto 1174px; }
+  .home-deferred-steps { contain-intrinsic-size:auto 537px; }
+  .home-deferred-cta { contain-intrinsic-size:auto 339px; }
 }
-@media (min-width: 640px) and (max-width: 767px) {
-  .home-deferred-featured { contain-intrinsic-size:auto 1310px; }
-  .home-deferred-steps { contain-intrinsic-size:auto 794px; }
-  .home-deferred-cta { contain-intrinsic-size:auto 396px; }
+@media (min-width:1024px) {
+  .home-deferred-ways { contain-intrinsic-size:auto 460px; }
+  .home-deferred-featured { contain-intrinsic-size:auto 548px; }
+  .home-deferred-steps { contain-intrinsic-size:auto 480px; }
+  .home-deferred-cta { contain-intrinsic-size:auto 283px; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior:auto; }
@@ -71,7 +85,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,
 .letterhead-accent { height:.45rem; background:linear-gradient(90deg,#07152d 0 58%,#1f5bbd 58% 82%,#ffcc66 82% 100%); }
 @page { size:A4; margin:0; }
 @media print {
-  .home-deferred-featured,.home-deferred-steps,.home-deferred-cta { content-visibility:visible; contain-intrinsic-size:none; }
+  .home-deferred-ways,.home-deferred-featured,.home-deferred-steps,.home-deferred-cta { content-visibility:visible; contain-intrinsic-size:none; }
   html,body { background:#fff!important; print-color-adjust:exact; -webkit-print-color-adjust:exact; }
   .print-hidden { display:none!important; }
   .document-preview { margin:0!important; padding:0!important; background:#fff!important; }
@@ -144,4 +158,48 @@ details[open] > summary .header-chevron { transform:rotate(180deg); }
   pre { max-inline-size:100%; overflow-x:auto; }
   .document-preview, .document-preview .print-sheet { min-inline-size:0; }
   .document-preview .print-sheet { max-inline-size:100%; }
+}
+
+/* Motion and drawings. Every movement lives inside the no-preference query, so
+   the resting state is always the finished state. public/motion.js replays the
+   [data-play] drawings when they are first scrolled into view. */
+.plot-grid { stroke:currentColor; stroke-width:1; opacity:.16; }
+.plot-axis { stroke:currentColor; stroke-width:1.5; opacity:.45; }
+/* A solid panel under the home page heading that melts into the photograph. */
+.hero-panel { background:#07152d; mask-image:linear-gradient(90deg,#000 76%,transparent); }
+.plot-line { fill:none; stroke:var(--plot,#ffcc66); stroke-width:3; stroke-linecap:round; stroke-linejoin:round; }
+.plot-point { fill:var(--plot,#ffcc66); transform-box:fill-box; transform-origin:center; }
+
+a:active,button:not(:disabled):active { scale:.985; }
+a > .lucide-arrow-right,a > .lucide-arrow-up-right { transition:translate 220ms var(--ease-out-soft); }
+a:hover > .lucide-arrow-right,.group:hover a > .lucide-arrow-right { translate:3px 0; }
+a:hover > .lucide-arrow-up-right,.group:hover a > .lucide-arrow-up-right { translate:2px -2px; }
+
+@keyframes plot-draw { from { stroke-dasharray:1; stroke-dashoffset:1; } to { stroke-dasharray:1; stroke-dashoffset:0; } }
+@keyframes plot-pop { from { opacity:0; scale:0; } 70% { opacity:1; scale:1.35; } to { opacity:1; scale:1; } }
+@keyframes tread { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0); } }
+@keyframes riser { from { clip-path:inset(100% 0 0 0); } to { clip-path:inset(0); } }
+/* A wipe, like handwriting. No fading, so text never passes through low contrast. */
+@keyframes step-in {
+  from { mask:linear-gradient(90deg,#000 50%,transparent 58%) 100% 0 / 250% 100% no-repeat; }
+  to { mask:linear-gradient(90deg,#000 50%,transparent 58%) 0 0 / 250% 100% no-repeat; }
+}
+@keyframes hero-rise { from { translate:0 18px; } to { translate:0 0; } }
+@keyframes hero-settle { from { scale:1.045; } to { scale:1; } }
+@media (prefers-reduced-motion:no-preference) {
+  .plot-line { animation:plot-draw var(--draw,1.6s) cubic-bezier(.5,.1,.2,1) var(--at,.35s) backwards; }
+  .plot-point { animation:plot-pop 420ms ease-out var(--at,1.7s) backwards; }
+  .stair-tread { animation:tread 340ms ease-out var(--at,0s) backwards; }
+  .stair-riser { animation:riser 220ms ease-out var(--at,0s) backwards; }
+  .step-in { animation:step-in 520ms var(--ease-out-soft) var(--at,0s) backwards; }
+  /* Transform only: fading the main heading would delay Largest Contentful Paint. */
+  .hero-rise { animation:hero-rise 640ms var(--ease-out-soft) backwards; }
+  .hero-settle { animation:hero-settle 1.8s var(--ease-out-soft) backwards; }
+  @view-transition { navigation:auto; }
+  ::view-transition-group(root) { animation-duration:220ms; }
+  .site-header { view-transition-name:site-header; }
+}
+@media (prefers-reduced-motion:reduce) {
+  a:active,button:not(:disabled):active { scale:none; }
+  main *,main *::before,main *::after { transition-duration:.01ms!important; }
 }

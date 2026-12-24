@@ -79,7 +79,7 @@ function RecentTopicProgress({ progress }: { progress: TopicProgress }) {
     ["practice", "Practise next"],
   ] as const;
   return <section aria-labelledby="recent-topic-progress" className="rounded-2xl border border-[#dce4ef] bg-[#f7faff] p-4 sm:p-5">
-    <p className="text-xs font-bold uppercase tracking-wider text-[#245aab]">Your practice in numbers</p>
+    <p className="text-sm font-bold text-[#245aab]">Your practice in numbers</p>
     <h3 id="recent-topic-progress" className="mt-1 text-xl font-bold">Your topic progress</h3>
     <p className="mt-1 text-sm text-[#3b4d67]">Last {progress.days} South African calendar days. Marks under review or withdrawn aren’t counted.</p>
     {progress.topics.length === 0
@@ -148,7 +148,7 @@ function ActivityJourney({ item, video, expired }: { item: Item | null; video: b
     }
   }, [id, signature]);
   return <section aria-labelledby="math-activity-journey" className="rounded-2xl border border-[#dce4ef] bg-[#f7faff] p-4 sm:p-5">
-    <p className="text-xs font-bold uppercase tracking-wider text-[#245aab]">From first question to feedback</p>
+    <p className="text-sm font-bold text-[#245aab]">From first question to feedback</p>
     <h3 id="math-activity-journey" className="mt-1 text-xl font-bold">Your activity journey</h3>
     <p className="mt-1 text-sm text-[#3b4d67]">{item ? <>Showing: <strong>{label(item.topic)}</strong></> : "The tracker updates as you work."}</p>
     <p role="status" aria-live="polite" aria-atomic="true" className={announcement ? "mt-3 rounded-lg bg-[#eaf6ee] p-3 text-sm font-semibold text-[#173d2a]" : "sr-only"}>{announcement}</p>
@@ -316,7 +316,7 @@ export function MathActivityPanel({ onExplain, videoRevision = 0 }: {
 
   return <section aria-labelledby="class-activity-title" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 text-[#0b2347] sm:p-6">
     <div>
-      <p className="text-xs font-bold uppercase tracking-wider text-[#245aab]">Practise with your AI tutor</p>
+      <p className="text-sm font-bold text-[#245aab]">Practise with your AI tutor</p>
       <h2 id="class-activity-title" className="mt-2 text-2xl font-bold">Class activities</h2>
       <p className="mt-2 text-sm">I’ll give you five verified past-paper questions from your grade and topic, and up to 12 minutes to write. Our practice target is 80%. A lower score is a chance to learn, not a final school mark.</p>
       {state && <p className="mt-2 text-sm font-bold">{state.remaining} of {state.limit} activities left today. Resets at midnight South African time.</p>}

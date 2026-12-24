@@ -340,7 +340,7 @@ export function MathTutorWorkspace({ school, canPractise, canNarrate, initialQuo
   const pdf = source ? source.mime === "application/pdf" : file?.name.toLowerCase().endsWith(".pdf");
   return <div ref={workspace} className="space-y-5">
     <section className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-input">
-      <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">01 · Choose what to learn</p>
+      <p className="text-sm font-bold text-[#245aab]">01 · Choose what to learn</p>
       <h2 id="math-input" className="mt-2 text-2xl font-bold text-[#0b2347]">What are you working on?</h2>
       <form onSubmit={solve} className="mt-4 space-y-4">
         <fieldset disabled={Boolean(busy)} className="space-y-4">
@@ -416,7 +416,7 @@ export function MathTutorWorkspace({ school, canPractise, canNarrate, initialQuo
     {error && <p role="alert" className="rounded-xl bg-[#fff1ee] p-4 text-[#812416]">{error}</p>}
     {answer?.status === "clarify" && <p role="status" className="rounded-xl border border-[#ced9e8] bg-white p-4 text-[#0b2347]">{answer.clarification}</p>}
     {answer?.status === "solved" && <section ref={output} className="rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6" aria-labelledby="math-output">
-      <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">02 · Step-by-step solution</p>
+      <p className="text-sm font-bold text-[#245aab]">02 · Step-by-step solution</p>
       <h2 id="math-output" className="mt-2 text-2xl font-bold text-[#0b2347]">{answer.question}</h2>
       {answer.pages && <p className="mt-2 text-sm text-[#455775]">PDF pages {answer.pages[0]} to {answer.pages[1]} of {answer.pages[2]}.</p>}
       <ol className="mt-5 space-y-3">{answer.steps?.slice(visibleStep, visibleStep + 1).map((step, index) => <li key={visibleStep + index} className="space-y-2 rounded-xl border border-[#dbe4f2] p-4">
@@ -438,7 +438,7 @@ export function MathTutorWorkspace({ school, canPractise, canNarrate, initialQuo
       </aside>}
       <p className="mt-3 text-sm text-[#455775]">AI can misread handwriting or make mathematical mistakes. Compare the question and check each step.</p>
       {canNarrate && answer.solution_token && <section aria-labelledby="math-video-title" className="mt-6 border-t border-[#dce4ef] pt-5">
-        <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">03 · Whiteboard lesson</p>
+        <p className="text-sm font-bold text-[#245aab]">03 · Whiteboard lesson</p>
         <h3 id="math-video-title" className="mt-2 text-xl font-bold">Watch these same steps explained</h3>
         <p className="my-3 text-sm text-[#455775]">{answer.corrections
           ? "This lesson is based on your marked class activity. You can leave this page while it is prepared. Only you can watch it from your signed-in account."
@@ -466,7 +466,7 @@ export function MathTutorWorkspace({ school, canPractise, canNarrate, initialQuo
     </section>}
     <section aria-labelledby="private-math-library" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6">
       <div>
-        <p className="text-xs font-bold uppercase tracking-[.12em] text-[#245aab]">My private files and lessons</p>
+        <p className="text-sm font-bold text-[#245aab]">My private files and lessons</p>
         <h2 id="private-math-library" className="mt-2 text-2xl font-bold text-[#0b2347]">My Maths Library</h2>
         <dl className="mt-3 grid gap-2 break-words text-sm sm:grid-cols-3">
           <div><dt className="font-bold">Full name</dt><dd>{owner.name}</dd></div>

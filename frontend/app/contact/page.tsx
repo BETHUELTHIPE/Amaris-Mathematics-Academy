@@ -40,7 +40,7 @@ export default async function ContactPage({ searchParams }: { searchParams: Prom
           </div>
           <div className="relative min-w-0 max-w-full overflow-hidden rounded-[2rem] bg-white p-6 shadow-[0_22px_70px_rgba(9,35,75,.12)] ring-1 ring-[#dce4ef] sm:p-9">
             <div className="absolute right-0 top-0 h-2 w-36 bg-[#ffcc66]" />
-            <p className="text-xs font-bold uppercase tracking-[.18em] text-[#1f5bbd]">Enquiry form</p>
+            <p className="text-sm font-bold text-[#1f5bbd]">Enquiry form</p>
             <h2 className="mt-3 text-3xl font-semibold tracking-[-.035em] text-[#0a1b36]">Send us a message</h2>
             <p className="mt-3 text-base leading-7 text-[#60708a]">All fields are required and marked with an asterisk. We will use your details only to respond to this enquiry. Amaris AI, our automated assistant, writes the first reply by email. You can also call, WhatsApp or visit us.</p>
             <EnquiryForm location={location} />
@@ -49,7 +49,7 @@ export default async function ContactPage({ searchParams }: { searchParams: Prom
       </section>
       <section className="bg-[#0b2a5b] px-5 py-16 text-white lg:px-8">
         <div className="mx-auto max-w-7xl">
-          <p className="text-xs font-bold uppercase tracking-[.18em] text-[#ffcc66]">Help us respond faster</p>
+          <p className="text-sm font-bold text-[#ffcc66]">Help us respond faster</p>
           <div className="mt-5 grid gap-8 md:grid-cols-3">
             {[["Course guidance", "Include your curriculum, level and the mathematics topics you want to strengthen."], ["Payment support", "Include your order reference, but never send card details, passwords or one-time PINs."], ["Technical help", "Tell us which device you used, what you expected and what happened instead."]].map(([title, copy]) => <div key={title}><h2 className="text-xl font-semibold">{title}</h2><p className="mt-3 text-base leading-7 text-white/65">{copy}</p></div>)}
           </div>

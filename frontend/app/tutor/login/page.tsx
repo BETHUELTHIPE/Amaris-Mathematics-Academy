@@ -18,14 +18,14 @@ export default async function TutorLoginPage({ searchParams }: { searchParams: P
   if (identity?.emailVerified) redirect("/tutor/dashboard");
 
   return (
-    <main className="min-h-screen bg-[#f5f7fb]">
+    <main className="graph-page min-h-screen bg-[#f5f7fb]">
       <Header />
       <section className="mx-auto grid max-w-6xl gap-8 px-5 py-12 lg:grid-cols-[1fr_1.05fr] lg:items-center lg:gap-16 lg:px-8 lg:py-20">
         <div className="rounded-[2rem] bg-[#07152d] p-8 text-white lg:p-11">
           <span className="grid size-14 place-items-center rounded-2xl bg-[#ffcc66] text-[#07152d]">
             <GraduationCap className="size-7" />
           </span>
-          <p className="mt-8 text-xs font-bold uppercase tracking-[.2em] text-[#ffcc66]">Amaris tutor workspace</p>
+          <p className="mt-8 text-sm font-bold text-[#ffcc66]">Amaris tutor workspace</p>
           <h1 className="mt-4 text-4xl font-semibold tracking-tight lg:text-5xl">Teach on your own timetable.</h1>
           <p className="mt-5 max-w-lg text-base leading-8 text-white/70">
             Create Zoom availability, choose the number of teaching hours, manage your bookings, and prepare for upcoming classes.

@@ -31,7 +31,7 @@ export async function GoogleAuthButton({
         {" "}and{" "}
         <Link href="/privacy" className="font-semibold text-[#1f5bbd] underline">Privacy Policy</Link>.
       </p>
-      <div className="mt-4 flex items-center gap-4 text-xs font-bold uppercase tracking-[.12em] text-[#60708a]"><span className="h-px flex-1 bg-[#dce4ef]" /><span>{divider}</span><span className="h-px flex-1 bg-[#dce4ef]" /></div>
+      <div className="mt-4 flex items-center gap-4 text-sm font-bold text-[#60708a]"><span className="h-px flex-1 bg-[#dce4ef]" /><span>{divider}</span><span className="h-px flex-1 bg-[#dce4ef]" /></div>
     </div>
   );
 }

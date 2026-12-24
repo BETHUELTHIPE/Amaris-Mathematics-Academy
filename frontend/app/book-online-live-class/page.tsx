@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
+import { PageHero } from "@/components/site/hero-curve";
 import { getLiveClassSlots } from "@/lib/live-classes";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { getVerifiedStudentBookingName } from "@/lib/registered-booking-name";
@@ -113,18 +114,12 @@ export default async function BookOnlineLiveClassPage({
   return (
     <main className="min-h-screen bg-[#f5f7fb]">
       <Header />
-      <section className="border-b border-[#dce4ef] bg-white">
-        <div className="mx-auto max-w-7xl px-5 py-12 lg:px-8 lg:py-16">
-          <p className="eyebrow">Book online live class · Zoom</p>
-          <h1 className="mt-4 max-w-4xl text-4xl font-semibold tracking-[-.045em] sm:text-5xl">
-            Choose your programme, topic and tutor time.
-          </h1>
-          <p className="mt-5 max-w-3xl text-base leading-8 text-[#60708a]">
+      <PageHero form curve="line" title="Choose your programme, topic and tutor time.">
+        <p>
             Book any tutor, Monday to Sunday, day or night, for 1 to 24 hours on Zoom at <strong>R250 per hour</strong>. Your tutor accepts first, and then you pay.
             CAPS and IEB Mathematics support Grades 7–12, with a syllabus guide and chapter choices for each grade. Your booking is confirmed only after PayFast verifies the payment.
           </p>
-        </div>
-      </section>
+      </PageHero>
 
       <section className="mx-auto max-w-7xl px-5 py-10 lg:px-8 lg:py-14">
         <ol className="grid gap-4 md:grid-cols-2 xl:grid-cols-4" aria-label="Booking process">

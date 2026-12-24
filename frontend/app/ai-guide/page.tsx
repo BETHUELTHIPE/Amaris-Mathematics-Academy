@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowRight, Bot, GraduationCap, Headphones, MessageCircle } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
+import { CurveBackdrop } from "@/components/site/hero-curve";
 import { AmarisAssistantLauncher } from "@/components/site/amaris-assistant-launcher";
 import { AiGuideTour } from "@/components/site/ai-guide-tour";
 
@@ -16,9 +17,10 @@ export default async function AiGuidePage({ searchParams }: { searchParams: Prom
   return (
     <main className="min-h-screen bg-[#f5f7fb] text-[#07152d]">
       <Header />
-      <section className="bg-[#07152d] px-5 py-16 text-white lg:px-8">
-        <div className="mx-auto max-w-6xl">
-          <p className="inline-flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-[#ffcc66]"><Bot className="size-5" aria-hidden="true" /> Amaris AI Guide</p>
+      <section className="relative overflow-hidden bg-[#07152d] px-5 py-16 text-white lg:px-8">
+        <CurveBackdrop />
+        <div className="relative mx-auto max-w-6xl">
+          <p className="inline-flex items-center gap-2 text-sm font-bold text-[#ffcc66]"><Bot className="size-5" aria-hidden="true" /> Amaris AI Guide</p>
           <h1 className="mt-5 max-w-4xl text-4xl font-semibold leading-tight tracking-tight sm:text-6xl">We explain Amaris in simple English.</h1>
           <p className="mt-6 max-w-3xl text-lg leading-8 text-white/75">Are you a learner, a parent or someone who works and wants to study? Start here. We will explain how our website works, one simple step at a time.</p>
           <div className="mt-7 flex flex-wrap gap-3 text-sm text-white/75">

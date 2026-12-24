@@ -12,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { Footer } from "@/components/site/footer";
+import { CurveBackdrop } from "@/components/site/hero-curve";
 import { Header } from "@/components/site/header";
 import { ShareSupportProject } from "@/components/site/share-support-project";
 import { PUBLIC_SUPPORT_URL } from "@/lib/support-sharing";
@@ -64,9 +65,9 @@ export default async function SupportOurProjectPage() {
     <main className="min-h-screen bg-[#f5f7fb] text-[#07152d]">
       <Header />
       <section className="relative overflow-hidden bg-[#07152d] px-5 py-20 text-white sm:py-24 lg:px-8">
-        <div aria-hidden="true" className="pointer-events-none absolute -right-24 top-0 size-80 rounded-full bg-[#1f5bbd]/25 blur-3xl" />
+        <CurveBackdrop />
         <div className="relative mx-auto max-w-7xl">
-          <p className="inline-flex items-center gap-2 text-sm font-bold uppercase tracking-[.16em] text-[#ffcc66]">
+          <p className="inline-flex items-center gap-2 text-sm font-bold text-[#ffcc66]">
             <HandHeart className="size-5" aria-hidden="true" /> Support Our Project
           </p>
           <h1 className="mt-5 max-w-4xl text-4xl font-semibold leading-tight tracking-[-.04em] sm:text-6xl">
@@ -94,7 +95,7 @@ export default async function SupportOurProjectPage() {
 
       <section className="bg-[#eaf1fb] px-5 py-12 lg:px-8" aria-labelledby="share-our-project">
         <div className="mx-auto max-w-7xl">
-          <p className="text-xs font-bold uppercase tracking-[.18em] text-[#1f5bbd]">Help spread the word</p>
+          <p className="text-sm font-bold text-[#1f5bbd]">Help spread the word</p>
           <h2 id="share-our-project" className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
             Share this project with someone who could help.
           </h2>
@@ -108,7 +109,7 @@ export default async function SupportOurProjectPage() {
 
       <section className="mx-auto max-w-7xl px-5 py-16 lg:px-8 lg:py-20" aria-labelledby="support-options">
         <div className="max-w-3xl">
-          <p className="text-xs font-bold uppercase tracking-[.18em] text-[#1f5bbd]">Ways to make a difference</p>
+          <p className="text-sm font-bold text-[#1f5bbd]">Ways to make a difference</p>
           <h2 id="support-options" className="mt-3 text-3xl font-semibold tracking-[-.04em] sm:text-4xl">
             Choose the kind of support that suits you.
           </h2>
@@ -169,7 +170,7 @@ export default async function SupportOurProjectPage() {
       <section className="px-5 py-16 lg:px-8 lg:py-20">
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-8 rounded-[2rem] bg-[#0b2a5b] p-8 text-white md:flex-row md:items-center sm:p-12">
           <div className="max-w-2xl">
-            <p className="text-sm font-semibold uppercase tracking-[.16em] text-[#ffcc66]">Get involved</p>
+            <p className="text-sm font-semibold text-[#ffcc66]">Get involved</p>
             <h2 className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">Let&apos;s talk about what we can build together.</h2>
             <p className="mt-4 text-base leading-8 text-white/70">
               Send our team a short message about how you would like to support the Amaris education project.

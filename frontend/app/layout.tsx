@@ -27,7 +27,9 @@ export default function RootLayout({
           roughly 470 ms on the public pages.
         */}
         <style id="amaris-global-styles" dangerouslySetInnerHTML={{ __html: globalStyles }} />
+        <link rel="preload" href="/fonts/red-hat-display.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         <script src="/header-navigation.js" defer />
+        <script src="/motion.js" defer />
       </head>
       <body className="antialiased">
         {children}
