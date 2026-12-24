@@ -28,15 +28,18 @@ export function CourseBrowser({ courses }: { courses: Course[] }) {
       </div>
       {matches.length > 0 && <p role="status" className="mt-6 text-sm font-medium text-[#60708a]">Showing {visible.length} of {matches.length} {matches.length === 1 ? "course" : "courses"}</p>}
       <div className="mt-5 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-        {visible.map((course, index) => (
-          <article key={course.slug} className="group flex min-h-[350px] flex-col overflow-hidden rounded-3xl border border-[#dce4ef] bg-white shadow-[0_20px_55px_rgba(7,21,45,.055)] transition hover:-translate-y-1 hover:shadow-[0_24px_70px_rgba(7,21,45,.11)]">
-            <div className={`h-2 ${index % 3 === 0 ? "bg-[#2767d8]" : index % 3 === 1 ? "bg-[#ffcc66]" : "bg-[#20a68a]"}`} />
-            <div className="flex flex-1 flex-col p-6">
-              <div className="flex items-center justify-between gap-3"><span className="rounded-full bg-[#edf3ff] px-3 py-1 text-xs font-bold text-[#1f5bbd]">{course.curriculum}</span><span className="text-sm font-semibold text-[#60708a]">{course.level}</span></div>
-              <h2 className="mt-6 text-2xl font-semibold leading-tight tracking-[-0.025em] text-[#0a1b36]">{course.title}</h2>
-              <p className="mt-3 text-sm leading-6 text-[#60708a]">{course.description}</p>
-              <div className="mt-5 flex gap-4 text-xs font-medium text-[#60708a]"><span className="flex items-center gap-1.5"><BookOpen className="size-4" />{course.lessons} lessons</span><span className="flex items-center gap-1.5"><Clock3 className="size-4" />{course.hours} hours</span></div>
-              <div className="mt-auto flex items-end justify-between gap-4 pt-7"><div><span className="text-xs text-[#60708a]">Once-off access</span><p className="text-2xl font-bold text-[#0a1b36]">{formatRand(course.price)}</p></div><Link href={`/courses/${course.slug}`} className="grid size-11 place-items-center rounded-full bg-[#0b2a5b] text-white transition group-hover:bg-[#2767d8]" aria-label={`View ${course.title}`}><ArrowUpRight className="size-5" /></Link></div>
+        {visible.map((course) => (
+          <article key={course.slug} className="group relative flex min-h-[330px] flex-col rounded-3xl border border-[#dce4ef] bg-white p-7 transition duration-300 hover:-translate-y-1 hover:border-[#b9cbe6] hover:shadow-[0_25px_60px_rgba(7,21,45,.12)]">
+            <p className="text-sm font-semibold text-[#526280]"><span className="text-[#1f5bbd]">{course.curriculum}</span> · {course.level}</p>
+            <h2 className="mt-4 text-2xl font-bold leading-tight tracking-[-0.025em] text-[#0a1b36]">{course.title}</h2>
+            <p className="mt-3 text-base leading-7 text-[#526280]">{course.description}</p>
+            <div className="mt-5 flex gap-4 text-sm font-medium text-[#526280]"><span className="flex items-center gap-1.5"><BookOpen className="size-4" />{course.lessons} lessons</span><span className="flex items-center gap-1.5"><Clock3 className="size-4" />{course.hours} hours</span></div>
+            <div className="mt-auto pt-7">
+              <div className="flex items-end justify-between gap-4 border-t border-[#e6ecf4] pt-5">
+                <div><p className="text-2xl font-bold tabular-nums text-[#0a1b36]">{formatRand(course.price)}</p><span className="text-sm text-[#526280]">Once-off access</span></div>
+                {/* The link covers the whole card, so any part of it can be tapped. */}
+                <Link href={`/courses/${course.slug}`} className="grid size-12 shrink-0 place-items-center rounded-full bg-[#0b2a5b] text-white transition after:absolute after:inset-0 after:rounded-3xl group-hover:bg-[#2767d8]" aria-label={`View ${course.title}`}><ArrowUpRight className="size-5" /></Link>
+              </div>
             </div>
           </article>
         ))}

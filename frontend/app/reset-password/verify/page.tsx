@@ -19,11 +19,11 @@ export default async function VerifyRecoveryPage({
   const tokenHash = params.token_hash && /^[A-Za-z0-9._-]{24,256}$/.test(params.token_hash)
     ? params.token_hash
     : null;
-  return <main className="min-h-screen bg-[#f5f7fb]">
+  return <main className="graph-page min-h-screen bg-[#f5f7fb]">
     <Header />
     <section className="mx-auto max-w-xl px-5 py-16 lg:px-8">
       <div className="rounded-3xl border border-[#dce4ef] bg-white p-7 shadow-lg sm:p-10">
-        <p className="text-xs font-bold uppercase tracking-widest text-[#1f5bbd]">Amaris account recovery</p>
+        <p className="text-sm font-bold text-[#1f5bbd]">Amaris account recovery</p>
         <h1 className="mt-4 text-3xl font-semibold text-[#07152d]">Verify your password reset.</h1>
         <p className="mt-4 text-sm leading-7 text-[#60708a]">
           For your security, the same verification process applies to students, tutors and all other registered Amaris accounts. Email links open this page without using your recovery code.

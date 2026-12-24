@@ -93,7 +93,7 @@ export function FounderProfile() {
             {qualifications.map(({ title, institution, dates, description }) => (
               <article key={title} className="rounded-3xl border border-[#dce4ef] bg-[#f5f7fb] p-6 sm:p-7">
                 <GraduationCap aria-hidden="true" className="size-7 text-[#1f5bbd]" />
-                <p className="mt-6 text-xs font-bold uppercase tracking-[.12em] text-[#1f5bbd]">{dates}</p>
+                <p className="mt-6 text-sm font-bold text-[#1f5bbd]">{dates}</p>
                 <h3 className="mt-3 text-xl font-semibold text-[#07152d]">{title}</h3>
                 <p className="mt-2 font-medium text-[#344765]">{institution}</p>
                 <p className="mt-4 text-sm leading-7 text-[#60708a]">{description}</p>
@@ -119,7 +119,7 @@ export function FounderProfile() {
           <ol className="grid gap-4 sm:grid-cols-2">
             {experience.map(({ role, organisation, period, detail }) => (
               <li key={role} className="rounded-2xl border border-[#dce4ef] bg-white p-6">
-                <p className="text-xs font-bold uppercase tracking-[.12em] text-[#1f5bbd]">{period}</p>
+                <p className="text-sm font-bold text-[#1f5bbd]">{period}</p>
                 <h3 className="mt-3 text-lg font-semibold leading-snug text-[#07152d]">{role}</h3>
                 <p className="mt-2 text-sm font-semibold text-[#344765]">{organisation}</p>
                 <p className="mt-3 text-sm leading-7 text-[#60708a]">{detail}</p>
@@ -131,7 +131,7 @@ export function FounderProfile() {
 
       <section id="academy-technology" aria-labelledby="academy-technology-title" className="bg-[#07152d] py-20 text-white lg:py-24">
         <div className="mx-auto max-w-7xl px-5 lg:px-8">
-          <p className="text-xs font-bold uppercase tracking-[.18em] text-[#ffcc66]">Behind the platform</p>
+          <p className="text-sm font-bold text-[#ffcc66]">Behind the platform</p>
           <h2 id="academy-technology-title" className="mt-4 max-w-3xl text-3xl font-semibold tracking-[-.04em] sm:text-4xl">
             Technology used to build Amaris Mathematics Academy
           </h2>

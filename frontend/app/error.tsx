@@ -16,7 +16,7 @@ export default function ErrorPage({ error }: { error: Error & { digest?: string 
   return (
     <main className="grid min-h-screen place-items-center bg-[#07152d] px-5 py-16 text-white">
       <section className="w-full max-w-2xl text-center">
-        <p className="text-xs font-extrabold uppercase tracking-[.2em] text-[#ffcc66]">Amaris Mathematics Academy</p>
+        <p className="text-sm font-bold text-[#ffcc66]">Amaris Mathematics Academy</p>
         <h1 className="mt-5 text-4xl font-semibold tracking-[-.045em] sm:text-6xl">We could not load this page.</h1>
         <p className="mx-auto mt-6 max-w-xl text-lg leading-8 text-white/70">Your information remains protected. Return to the academy home page and try again, or contact support if the problem continues.</p>
         <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">

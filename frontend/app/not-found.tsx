@@ -4,7 +4,7 @@ export default function NotFound() {
   return (
     <main className="grid min-h-screen place-items-center bg-[#07152d] px-5 py-16 text-white">
       <section className="w-full max-w-2xl text-center">
-        <p className="text-xs font-extrabold uppercase tracking-[.2em] text-[#ffcc66]">Amaris Mathematics Academy</p>
+        <p className="text-sm font-bold text-[#ffcc66]">Amaris Mathematics Academy</p>
         <p className="mt-6 font-mono text-6xl font-semibold tracking-[-.06em] text-white/20">404</p>
         <h1 className="mt-5 text-4xl font-semibold tracking-[-.045em] sm:text-6xl">We could not find that page.</h1>
         <p className="mx-auto mt-6 max-w-xl text-lg leading-8 text-white/70">

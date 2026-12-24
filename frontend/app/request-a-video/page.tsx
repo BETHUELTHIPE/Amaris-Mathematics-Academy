@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Clock3, LockKeyhole, Mail, Video } from "lucide-react";
 import { Footer } from "@/components/site/footer";
+import { PageHero } from "@/components/site/hero-curve";
 import { Header } from "@/components/site/header";
 import { VideoRequestForm } from "@/components/site/video-request-form";
 import { requireVerifiedStudent } from "@/lib/auth";
@@ -18,13 +19,9 @@ export default async function RequestVideoPage() {
   return (
     <main className="min-h-screen bg-[#f5f7fb]">
       <Header />
-      <section className="border-b border-[#dce4ef] bg-white">
-        <div className="mx-auto max-w-7xl px-5 py-12 lg:px-8 lg:py-16">
-          <p className="eyebrow">Request a topic video</p>
-          <h1 className="mt-4 max-w-4xl text-4xl font-semibold tracking-[-.045em] sm:text-5xl">Send the exact mathematics work you want explained.</h1>
-          <p className="mt-5 max-w-3xl text-base leading-8 text-[#60708a]">Payment is verified before your permanent ticket enters the tutor queue. Your documents, queue status, invoice and completed video remain linked to your student account.</p>
-        </div>
-      </section>
+      <PageHero form curve="parabola" title="Send the exact mathematics work you want explained.">
+        <p>Payment is verified before your permanent ticket enters the tutor queue. Your documents, queue status, invoice and completed video remain linked to your student account.</p>
+      </PageHero>
       <section className="mx-auto grid max-w-7xl gap-8 px-5 py-10 lg:grid-cols-[minmax(0,1fr)_340px] lg:px-8 lg:py-14">
         <VideoRequestForm packages={packages} />
         <aside className="grid h-fit gap-4">

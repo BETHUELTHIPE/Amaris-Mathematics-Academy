@@ -33,13 +33,16 @@
 * { box-sizing:border-box; }
 html { scroll-behavior:smooth; scroll-padding-top:8rem; }
 body { margin:0; background:var(--background); color:var(--foreground); font-family:"Aptos","Segoe UI",Arial,sans-serif; }
-h1,h2,h3 { font-family:var(--font-display); text-wrap:balance; }
-h3 { text-wrap:pretty; }
+/* Printed letterheads, invoices and policies keep the document typeface. */
+:is(h1,h2,h3):not(.document-preview *) { font-family:var(--font-display); font-weight:700; text-wrap:pretty; }
+h1:not(.document-preview *) { font-weight:800; letter-spacing:-.035em; text-wrap:balance; }
 a,button { outline-offset:4px; }
 a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible { outline:3px solid #ffcc66; }
 .graph-paper { background-image:linear-gradient(rgba(255,255,255,.12) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.12) 1px,transparent 1px); background-size:42px 42px; mask-image:linear-gradient(90deg,black,transparent 72%); }
-.eyebrow { color:#1f5bbd; font-size:.78rem; font-weight:800; letter-spacing:.18em; text-transform:uppercase; }
-.section-title { color:#0a1b36; font-size:clamp(2.2rem,4.6vw,3.9rem); font-weight:700; letter-spacing:-.035em; line-height:1.05; }
+.eyebrow { color:#1f5bbd; font-size:.95rem; font-weight:700; }
+/* Faint maths-book squares behind sign-in, contact and payment cards. */
+.graph-page { background-image:linear-gradient(#dfe7f2 1px,transparent 1px),linear-gradient(90deg,#dfe7f2 1px,transparent 1px); background-size:32px 32px; background-position:center top; }
+.section-title { text-wrap:balance!important; color:#0a1b36; font-size:clamp(2.2rem,4.6vw,3.9rem); font-weight:700; letter-spacing:-.035em; line-height:1.05; }
 /* The browser skips layout and painting of these sections until they come near
    the screen. Each height is the section's measured content-box height, which
    keeps the scrollbar steady; measure again after changing a section. */
@@ -162,6 +165,8 @@ details[open] > summary .header-chevron { transform:rotate(180deg); }
    [data-play] drawings when they are first scrolled into view. */
 .plot-grid { stroke:currentColor; stroke-width:1; opacity:.16; }
 .plot-axis { stroke:currentColor; stroke-width:1.5; opacity:.45; }
+/* A solid panel under the home page heading that melts into the photograph. */
+.hero-panel { background:#07152d; mask-image:linear-gradient(90deg,#000 76%,transparent); }
 .plot-line { fill:none; stroke:var(--plot,#ffcc66); stroke-width:3; stroke-linecap:round; stroke-linejoin:round; }
 .plot-point { fill:var(--plot,#ffcc66); transform-box:fill-box; transform-origin:center; }
 
@@ -174,7 +179,11 @@ a:hover > .lucide-arrow-up-right,.group:hover a > .lucide-arrow-up-right { trans
 @keyframes plot-pop { from { opacity:0; scale:0; } 70% { opacity:1; scale:1.35; } to { opacity:1; scale:1; } }
 @keyframes tread { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0); } }
 @keyframes riser { from { clip-path:inset(100% 0 0 0); } to { clip-path:inset(0); } }
-@keyframes step-in { from { opacity:0; translate:0 12px; } to { opacity:1; translate:0 0; } }
+/* A wipe, like handwriting. No fading, so text never passes through low contrast. */
+@keyframes step-in {
+  from { mask:linear-gradient(90deg,#000 50%,transparent 58%) 100% 0 / 250% 100% no-repeat; }
+  to { mask:linear-gradient(90deg,#000 50%,transparent 58%) 0 0 / 250% 100% no-repeat; }
+}
 @keyframes hero-rise { from { translate:0 18px; } to { translate:0 0; } }
 @keyframes hero-settle { from { scale:1.045; } to { scale:1; } }
 @media (prefers-reduced-motion:no-preference) {

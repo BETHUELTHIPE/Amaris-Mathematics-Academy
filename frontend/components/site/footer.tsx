@@ -31,7 +31,7 @@ export async function Footer() {
   const djangoAdminUrl = getDjangoAdminUrl();
   return (
     <footer className="border-t border-white/10 bg-[#061126] text-white">
-      <div className="mx-auto grid max-w-7xl gap-10 px-5 py-14 sm:grid-cols-2 lg:grid-cols-[1.35fr_.7fr_1.15fr] lg:px-8">
+      <div className="mx-auto grid max-w-7xl gap-10 px-5 py-14 sm:grid-cols-2 lg:grid-cols-[1.1fr_1.25fr_1fr] lg:px-8">
         <div className="max-w-md">
           <div className="flex items-center gap-3 font-semibold">
             <Image
@@ -44,16 +44,16 @@ export async function Footer() {
             />
             <span>{academyBrand.name}</span>
           </div>
-          <p className="mt-5 text-sm leading-7 text-white/58">Structured mathematics courses for South African school, TVET and university students. Learn clearly, practise deliberately and track real progress.</p>
+          <p className="mt-5 text-sm leading-7 text-white/70">Structured mathematics courses for South African school, TVET and university students. Learn clearly, practise deliberately and track real progress.</p>
         </div>
         <div>
           <p className="text-sm font-semibold text-[#ffcc66]">Explore</p>
-          <div className="mt-4 grid gap-3 text-sm text-white/65">
+          <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 text-sm text-white/75 [&>a]:underline-offset-4 [&>a:hover]:underline">
             {links.map(({ label, url, open_in_new_tab }) => <a key={url} href={url} className="inline-flex min-h-6 items-center" target={open_in_new_tab ? "_blank" : undefined} rel={open_in_new_tab ? "noreferrer" : undefined}>{label}</a>)}
             <a href="/ai-guide" className="inline-flex min-h-10 items-center font-semibold text-[#ffcc66] transition hover:text-white focus-visible:underline">Amaris AI Guide — listen or chat</a>
             <a href="/support-our-project" className="inline-flex min-h-10 items-center font-semibold text-[#ffcc66] transition hover:text-white focus-visible:underline">Support Our Project</a>
             <a href="/documents">Documents & invoices</a>
-            <div className="pt-2"><ShareWebsiteButton /></div>
+            <div className="col-span-2 pt-2"><ShareWebsiteButton /></div>
           </div>
         </div>
         <div>

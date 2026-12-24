@@ -6,6 +6,7 @@ import { ArrowRight, Check, CirclePlay, PlaySquare, Presentation, SquarePen } fr
 import { Header } from "@/components/site/header";
 import { HeaderNavigation } from "@/components/site/header-navigation";
 import { Footer } from "@/components/site/footer";
+import { CurveBackdrop } from "@/components/site/hero-curve";
 import { WorkedExample } from "@/components/site/worked-example";
 import { AmarisAssistantLauncher } from "@/components/site/amaris-assistant-launcher";
 import { formatRand } from "@/lib/courses";
@@ -77,19 +78,6 @@ function InitialHeaderShell() {
   );
 }
 
-/** Phones do not download the photograph; they get this drawn curve instead. */
-function PhoneCurve() {
-  return (
-    <svg viewBox="0 0 390 560" preserveAspectRatio="xMidYMax slice" aria-hidden="true" className="absolute inset-0 h-full w-full text-white sm:hidden" style={{ "--plot": "rgba(120,168,240,.34)" } as CSSProperties}>
-      <g className="plot-grid" style={{ opacity: 0.06 }}>
-        {[0, 1, 2, 3, 4, 5, 6, 7].map((n) => <path key={n} d={`M${22 + n * 50} 0V560`} />)}
-        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => <path key={n} d={`M0 ${30 + n * 50}H390`} />)}
-      </g>
-      <path className="plot-line" pathLength={1} d="M-10 545C150 540 270 470 320 300S372 60 400 -20" />
-    </svg>
-  );
-}
-
 const journey = [
   ["Choose your level", "Find the pathway that matches your curriculum, grade and goal."],
   ["Enrol securely", "Create your profile, then pay through PayFast or Google Pay."],
@@ -126,8 +114,9 @@ export default function Home() {
         {/* Direct delivery avoids the Vinext image optimizer path while keeping the LCP image discoverable in the initial HTML. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/amaris-math-hero.webp" alt="A student working through mathematics in a focused study environment" width={1600} height={900} fetchPriority="high" loading="eager" decoding="async" className="hero-settle absolute inset-0 hidden h-full w-full object-cover object-[62%_center] sm:block" />
-        <div className="absolute inset-0 hidden bg-[linear-gradient(90deg,#07152d_0%,rgba(7,21,45,.94)_36%,rgba(7,21,45,.5)_58%,rgba(7,21,45,0)_78%)] sm:block" />
-        <PhoneCurve />
+        <div className="hero-panel absolute inset-y-0 left-0 hidden w-full sm:block lg:w-[calc(max(50vw-40rem,0px)+61rem)]" />
+        {/* Phones do not download the photograph; they get a drawn curve instead. */}
+        <CurveBackdrop only="phone" />
         <div className="relative mx-auto max-w-7xl px-5 pb-28 pt-14 sm:pb-32 sm:pt-16 lg:px-8 lg:pt-20">
           <div className="hero-rise max-w-[48rem]">
             <h1 className="text-[clamp(2.6rem,11.5vw,3.4rem)] font-extrabold leading-[1.02] tracking-[-.035em] sm:text-6xl lg:text-[4.75rem]">Master mathematics, <span className="block whitespace-nowrap text-[#ffcc66]">one clear step</span> at a time.</h1>
@@ -178,17 +167,17 @@ export default function Home() {
       </section>
 
       <section className="home-deferred-steps mx-auto max-w-7xl px-5 py-24 lg:px-8 lg:py-32">
-        <h2 className="section-title max-w-2xl lg:max-w-xl">From registration to real progress.</h2>
+        <h2 className="section-title relative z-10 max-w-2xl lg:max-w-xl">From registration to real progress.</h2>
         <Staircase />
       </section>
 
       <section className="home-deferred-cta px-5 pb-24 lg:px-8">
-        <div data-play className="relative isolate mx-auto flex max-w-7xl flex-col justify-between gap-8 overflow-hidden rounded-[2rem] bg-[#ffcc66] p-8 sm:p-12 lg:flex-row lg:items-center lg:p-16">
-          <svg viewBox="0 0 1200 300" preserveAspectRatio="xMaxYMax slice" aria-hidden="true" className="absolute inset-0 -z-10 h-full w-full text-[#07152d]" style={{ "--plot": "rgba(7,21,45,.16)" } as CSSProperties}>
-            <path className="plot-line" pathLength={1} d="M0 280C420 275 760 250 940 160S1120 30 1200 -20" />
+        <div data-play className="relative mx-auto flex max-w-7xl flex-col justify-between gap-8 overflow-hidden rounded-[2rem] bg-[#ffcc66] p-8 sm:p-12 lg:flex-row lg:items-center lg:p-16">
+          <svg viewBox="0 0 400 300" preserveAspectRatio="xMaxYMax slice" aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 hidden h-full w-[32%] lg:block" style={{ "--plot": "rgba(7,21,45,.18)" } as CSSProperties}>
+            <path className="plot-line" pathLength={1} d="M0 292C170 285 290 235 340 130S385 20 392 -10" />
           </svg>
           <h2 className="max-w-2xl text-4xl font-extrabold leading-[1.08] tracking-[-.035em] text-[#07152d] sm:text-5xl">Your next mathematics breakthrough starts with one lesson.</h2>
-          <a href="/register" className="inline-flex min-h-13 shrink-0 items-center justify-center gap-2 rounded-full bg-[#07152d] px-8 py-4 font-bold text-white transition hover:bg-[#0b2a5b]">Create your profile <ArrowRight className="size-4" /></a>
+          <a href="/register" className="relative inline-flex min-h-13 shrink-0 items-center justify-center gap-2 rounded-full bg-[#07152d] px-8 py-4 font-bold text-white transition hover:bg-[#0b2a5b]">Create your profile <ArrowRight className="size-4" /></a>
         </div>
       </section>
       <AmarisAssistantLauncher />

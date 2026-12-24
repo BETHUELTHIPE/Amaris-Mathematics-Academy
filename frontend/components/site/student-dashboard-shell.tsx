@@ -5,6 +5,7 @@ import { signOutAction } from "@/app/auth/actions";
 import { academyBrand } from "@/lib/brand";
 import { getManagedBrand } from "@/lib/cms";
 import { DashboardNavigation, type DashboardSection } from "@/components/site/dashboard-navigation";
+import { CurveBackdrop } from "@/components/site/hero-curve";
 import styles from "./student-dashboard.module.css";
 
 function WorkspaceLogo({ src }: { src: string }) {
@@ -69,10 +70,10 @@ export function StudentDashboardShell({
       <a className={styles.skipLink} href="#student-dashboard-content">Skip to dashboard content</a>
       <WorkspaceHeader />
       <section className={styles.banner} aria-labelledby="student-dashboard-title">
-        <div className={styles.bannerAccent} data-dashboard-decor aria-hidden="true" />
+        <div className={styles.bannerAccent} data-dashboard-decor aria-hidden="true"><CurveBackdrop /></div>
         <div className="mx-auto flex max-w-7xl min-w-0 flex-col justify-between gap-4 px-4 py-6 sm:px-6 sm:py-9 md:flex-row md:items-center lg:px-8">
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#ffda8b]">Student workspace</p>
+            <p className="text-sm font-bold text-[#ffda8b]">Student workspace</p>
             <h1 id="student-dashboard-title" className="mt-2 text-3xl font-semibold leading-tight tracking-[-.04em] [overflow-wrap:anywhere] sm:text-4xl lg:text-5xl">{title}</h1>
             <p className={`${styles.bannerDescription} mt-2 max-w-2xl text-sm leading-6 [overflow-wrap:anywhere] sm:text-base`}>{description}</p>
             {headerDetails}

@@ -18,13 +18,7 @@
 .bannerAccent {
   position: absolute;
   z-index: -1;
-  top: -6rem;
-  right: -3rem;
-  width: clamp(12rem, 36vw, 26rem);
-  aspect-ratio: 1;
-  border: 1px solid #b7d4f333;
-  border-radius: 50%;
-  box-shadow: 0 0 0 2rem #8eb8e314, 0 0 0 5rem #8eb8e30d;
+  inset: 0;
   opacity: .9;
   pointer-events: none;
 }

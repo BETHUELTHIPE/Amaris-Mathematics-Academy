@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { ArrowDown, ArrowRight, BadgeCheck, BookOpen, BriefcaseBusiness, Check, Clock3, GraduationCap, Laptop, MapPin, Moon, ShieldCheck, Sun, Users } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
+import { CurveBackdrop } from "@/components/site/hero-curve";
 import { ShareMatricUpgrades } from "@/components/site/share-matric-upgrades";
 import { PUBLIC_MATRIC_UPGRADES_URL } from "@/lib/matric-upgrades-sharing";
 
@@ -44,10 +45,10 @@ export default function MatricUpgradesPage() {
     <main className="min-h-screen bg-[#f5f7fb] text-[#0a1b36]">
       <Header />
       <section className="relative overflow-hidden bg-[#07152d] text-white">
-        <div className="graph-paper pointer-events-none absolute inset-0 opacity-20" aria-hidden="true" />
+        <CurveBackdrop />
         <div className="relative mx-auto grid max-w-7xl gap-12 px-5 py-16 lg:grid-cols-[1.2fr_.8fr] lg:items-center lg:px-8 lg:py-24">
           <div>
-            <p className="inline-flex items-start gap-2 text-xs font-bold uppercase leading-6 tracking-[.16em] text-[#ffcc66]"><GraduationCap aria-hidden="true" className="mt-1 size-4 shrink-0" />Matric upgrades · Adult learners · New possibilities</p>
+            <p className="inline-flex items-start gap-2 text-sm font-bold leading-6 text-[#ffcc66]"><GraduationCap aria-hidden="true" className="mt-1 size-4 shrink-0" />Matric upgrades · Adult learners · New possibilities</p>
             <h1 className="mt-6 max-w-4xl text-4xl font-semibold leading-[1.06] tracking-[-.045em] sm:text-6xl lg:text-7xl">Your next chapter starts with <span className="text-[#ffcc66]">a stronger matric.</span></h1>
             <p className="mt-6 max-w-2xl text-lg leading-8 text-[#d0dcee]">Your previous results do not have to define your next step. Whether you are working, raising a family or returning to study, get focused online tuition to help you work towards better matric marks.</p>
             <p className="mt-4 max-w-xl text-base leading-7 text-[#d0dcee]">Improve a pass. Rewrite a subject. Rebuild your confidence. Make room for the future you are working towards.</p>
@@ -58,7 +59,7 @@ export default function MatricUpgradesPage() {
             <p className="mt-5 flex items-start gap-2 text-sm leading-6 text-[#d0dcee]"><ShieldCheck aria-hidden="true" className="mt-1 size-4 shrink-0 text-[#ffcc66]" />You must secure your exam centre before attending classes.</p>
           </div>
           <aside className="rounded-3xl border border-white/20 bg-white/5 p-7 sm:p-8" aria-labelledby="possibilities-heading">
-            <p className="text-xs font-bold uppercase tracking-[.18em] text-[#ffcc66]">A plan for the life you already have</p>
+            <p className="text-sm font-bold text-[#ffcc66]">A plan for the life you already have</p>
             <h2 id="possibilities-heading" className="mt-4 text-3xl font-semibold leading-tight tracking-tight">Keep earning.<br />Keep learning.<br /><span className="text-[#ffcc66]">Keep moving forward.</span></h2>
             <div className="mt-8 space-y-4">{[
               { icon: Clock3, title: "Work around your commitments", copy: "Choose from available tutor slots that fit your routine." },
@@ -72,7 +73,7 @@ export default function MatricUpgradesPage() {
       <section id="exam-centre" className="scroll-mt-52 border-b border-[#ead9af] bg-[#fff8e7]" aria-labelledby="exam-centre-heading">
         <div className="mx-auto grid max-w-7xl gap-8 px-5 py-12 lg:grid-cols-[1.2fr_.8fr] lg:px-8 lg:py-16">
           <div>
-            <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.15em] text-[#765314]"><MapPin aria-hidden="true" className="size-4 shrink-0" />Your required first step</p>
+            <p className="flex items-center gap-2 text-sm font-bold text-[#765314]"><MapPin aria-hidden="true" className="size-4 shrink-0" />Your required first step</p>
             <h2 id="exam-centre-heading" className="mt-4 text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">Secure your exam centre.<br />Then start classes with us.</h2>
             <p className="mt-5 max-w-2xl text-base leading-8 text-[#624b22]"><strong>Before attending any Amaris class, you must secure an authorised examination centre</strong> and confirm your examination registration arrangements. Creating an Amaris account or booking tuition does not register you for a matric examination.</p>
             <ul className="mt-5 space-y-3 text-sm leading-7 text-[#624b22]">{["Confirm the NSC or Senior Certificate route and eligibility that apply to you.","Contact an authorised centre or your provincial education office about subjects, dates and registration requirements.","Secure your centre before attending Amaris lessons and keep your registration arrangements up to date."].map(item=><li key={item} className="flex gap-3"><Check aria-hidden="true" className="mt-1 size-4 shrink-0 text-[#765314]" /><span>{item}</span></li>)}</ul>
@@ -88,7 +89,7 @@ export default function MatricUpgradesPage() {
 
       <section id="share-matric-upgrades" className="border-b border-[#dce4ef] bg-[#eaf1fb]" aria-labelledby="share-matric-heading">
         <div className="mx-auto max-w-7xl px-5 py-12 lg:px-8 lg:py-16">
-          <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1f5bbd]">Pass the opportunity forward</p>
+          <p className="text-sm font-bold text-[#1f5bbd]">Pass the opportunity forward</p>
           <h2 id="share-matric-heading" className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
             Know someone who wants to upgrade their matric?
           </h2>
@@ -127,7 +128,7 @@ export default function MatricUpgradesPage() {
 
       <section className="bg-[#07152d] text-white" aria-labelledby="start-heading">
         <div className="mx-auto max-w-7xl px-5 py-16 text-center lg:px-8 lg:py-20">
-          <p className="text-xs font-bold uppercase tracking-[.18em] text-[#ffcc66]">Your ambition still deserves a chance</p>
+          <p className="text-sm font-bold text-[#ffcc66]">Your ambition still deserves a chance</p>
           <h2 id="start-heading" className="mx-auto mt-5 max-w-3xl text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">You have worked for your life.<br /><span className="text-[#ffcc66]">Now work towards your next chapter.</span></h2>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-8 text-[#d0dcee]">Secure your exam centre first. Then create your Amaris profile and explore available lessons that support your goals.</p>
           <div className="mt-8 flex flex-wrap justify-center gap-3"><a href="/register" className={`inline-flex min-h-12 items-center gap-2 rounded-full bg-[#ffcc66] px-6 py-3.5 font-bold text-[#07152d] hover:bg-[#ffe09a] ${darkFocus}`}>Create my Amaris profile <ArrowRight aria-hidden="true" className="size-4 shrink-0" /></a><a href="/book-online-live-class" className={`inline-flex min-h-12 items-center rounded-full border border-white/40 px-6 py-3.5 font-semibold hover:bg-white/10 ${darkFocus}`}>Centre secured? Book a lesson</a></div>

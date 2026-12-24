@@ -21,7 +21,7 @@ export default async function EmailCodeLoginPage({
   const next = safeRelativePath(params.next);
 
   return (
-    <main className="min-h-screen bg-[#f5f7fb]">
+    <main className="graph-page min-h-screen bg-[#f5f7fb]">
       <Header />
       <section className="mx-auto max-w-xl px-5 py-16 lg:px-8 lg:py-24">
         <div className="min-w-0 rounded-[2rem] border border-[#dce4ef] bg-white p-6 text-center shadow-[0_25px_75px_rgba(7,21,45,.1)] sm:p-10">

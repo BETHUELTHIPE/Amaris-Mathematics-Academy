@@ -63,7 +63,7 @@ function StudentNextStep({
   return (
     <section aria-labelledby="student-next-step" className={`${styles.nextStep} grid min-w-0 gap-4 rounded-2xl border border-[#d3e2f5] px-4 py-5 sm:px-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-center`}>
       <div className="min-w-0">
-        <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.12em] text-[#17488b]">
+        <p className="flex items-center gap-2 text-sm font-bold text-[#17488b]">
           <BookOpen aria-hidden="true" className="size-4 shrink-0" /> Your next step
         </p>
         <h2 id="student-next-step" className="mt-2 text-xl font-semibold tracking-tight text-[#0b2347] [overflow-wrap:anywhere] sm:text-2xl">{title}</h2>

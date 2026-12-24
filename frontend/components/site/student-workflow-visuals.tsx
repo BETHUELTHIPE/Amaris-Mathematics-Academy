@@ -49,7 +49,7 @@ export function StudentWorkflowVisuals({
       {workflows.map((workflow) => <article key={workflow.kind + "-" + workflow.reference} className="min-w-0 rounded-2xl border border-[#dce4ef] bg-[#fbfcff] p-4 sm:p-5">
         <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <p className="text-xs font-semibold uppercase tracking-wide text-[#315e9b]">
+            <p className="text-sm font-semibold text-[#315e9b]">
               {workflow.kind === "video_request" ? "Requested video" : workflow.kind === "live_class" ? "Online class" : "Course purchase"}
             </p>
             <h3 className="mt-1 break-words text-lg font-bold [overflow-wrap:anywhere]">{workflow.title}</h3>
@@ -95,7 +95,7 @@ export function StudentWorkflowVisuals({
               <span>Recorded learning progress</span><strong className="text-[#0b2a5b]">{percent}%</strong>
             </div>
             <div role="progressbar" aria-label={course.title + " learning progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="mt-2 h-2 overflow-hidden rounded-full bg-[#e6ecf5]">
-              <div className="h-full rounded-full bg-[#2867b8]" style={{ width: percent + "%" }} />
+              <div className="stair-tread h-full rounded-full bg-[#2867b8]" style={{ width: percent + "%" }} />
             </div>
           </div>;
         })}

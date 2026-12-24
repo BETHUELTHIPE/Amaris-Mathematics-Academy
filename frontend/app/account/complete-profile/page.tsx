@@ -22,7 +22,7 @@ export default async function CompleteProfilePage({
   const { error } = await searchParams;
 
   return (
-    <main className="min-h-screen bg-[#f5f7fb]">
+    <main className="graph-page min-h-screen bg-[#f5f7fb]">
       <Header />
       <section className="mx-auto max-w-xl px-5 py-16">
         <div className="rounded-3xl border border-[#dce4ef] bg-white p-7 shadow-sm sm:p-10">

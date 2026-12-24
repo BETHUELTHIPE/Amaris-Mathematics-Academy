@@ -44,7 +44,7 @@ export function RecoveryScreen({ definition, reference }: { definition: Recovery
             <span className="grid size-14 place-items-center rounded-2xl border border-[#ffcc66]/30 bg-[#ffcc66]/10 text-[#ffcc66]"><Icon className="size-7" /></span>
             {definition.code && <span className="font-mono text-5xl font-semibold tracking-[-.06em] text-white/20 sm:text-7xl">{definition.code}</span>}
           </div>
-          <p className="mt-8 text-xs font-extrabold uppercase tracking-[.2em] text-[#ffcc66]">{definition.eyebrow}</p>
+          <p className="mt-8 text-sm font-bold text-[#ffcc66]">{definition.eyebrow}</p>
           <h1 className="mt-4 max-w-3xl text-4xl font-semibold tracking-[-.05em] sm:text-6xl">{definition.title}</h1>
           <p className="mt-6 max-w-2xl text-lg leading-8 text-white/70">{definition.message}</p>
           {definition.reassurance && <p className="mt-4 max-w-2xl text-sm leading-7 text-white/52">{definition.reassurance}</p>}
@@ -56,7 +56,7 @@ export function RecoveryScreen({ definition, reference }: { definition: Recovery
         </div>
 
         <aside className="rounded-[2rem] border border-white/12 bg-white/[.07] p-7 shadow-2xl backdrop-blur sm:p-9">
-          <p className="text-xs font-extrabold uppercase tracking-[.18em] text-[#ffcc66]">Safe next steps</p>
+          <p className="text-sm font-bold text-[#ffcc66]">Safe next steps</p>
           <ol className="mt-6 grid gap-5 text-sm leading-6 text-white/70">
             <li className="flex gap-4"><span className="grid size-7 shrink-0 place-items-center rounded-full bg-white/10 font-bold text-white">1</span><span>Use the main action once and allow the page time to respond.</span></li>
             <li className="flex gap-4"><span className="grid size-7 shrink-0 place-items-center rounded-full bg-white/10 font-bold text-white">2</span><span>For payment issues, check your order before starting another payment.</span></li>
