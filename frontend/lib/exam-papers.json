@@ -317,7 +317,7 @@
      "subject": "Mathematical Literacy",
      "language": "Afrikaans",
      "paper": 2,
-     "question": "https://www.education.gov.za/LinkClick.aspx?fileticket=KLYyQ2fFlgE%3D&tabid=4682&portalid=0&mid=12680",
+     "question": null,
      "memo": "https://www.education.gov.za/LinkClick.aspx?fileticket=qVim9petgX4%3D&tabid=4682&portalid=0&mid=12680",
      "insert": "https://www.education.gov.za/LinkClick.aspx?fileticket=WfU3VM6pjmw%3D&tabid=4682&portalid=0&mid=12680"
     },
@@ -466,7 +466,7 @@
      "language": "Afrikaans",
      "paper": 2,
      "question": "https://www.education.gov.za/LinkClick.aspx?fileticket=nsS9HiQbJbc%3D&tabid=3294&portalid=0&mid=10985",
-     "memo": "https://www.education.gov.za/LinkClick.aspx?fileticket=JgrkNz0gw2o%3D&tabid=3294&portalid=0&mid=10985",
+     "memo": null,
      "insert": "https://www.education.gov.za/LinkClick.aspx?fileticket=nsS9HiQbJbc%3D&tabid=3294&portalid=0&mid=10985"
     },
     {
@@ -482,7 +482,7 @@
      "language": "English",
      "paper": 2,
      "question": "https://www.education.gov.za/LinkClick.aspx?fileticket=Bs_l02h3JGs%3D&tabid=3294&portalid=0&mid=10985",
-     "memo": "https://www.education.gov.za/LinkClick.aspx?fileticket=JgrkNz0gw2o%3D&tabid=3294&portalid=0&mid=10985",
+     "memo": null,
      "insert": "https://www.education.gov.za/LinkClick.aspx?fileticket=FND0hy9gwmE%3D&tabid=3294&portalid=0&mid=10985"
     },
     {
@@ -1789,7 +1789,7 @@
      "subject": "Mathematics",
      "language": "Afrikaans",
      "paper": 1,
-     "question": "https://www.education.gov.za/LinkClick.aspx?fileticket=KWeHqRBXx_U%3D&tabid=1853&portalid=0&mid=8657",
+     "question": null,
      "memo": "https://www.education.gov.za/LinkClick.aspx?fileticket=odfn3DagL_E%3D&tabid=1853&portalid=0&mid=8657",
      "insert": null
     },

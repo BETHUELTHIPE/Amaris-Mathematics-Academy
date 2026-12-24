@@ -2,7 +2,7 @@
 
 Stores links only. DBE reserves copyright, so no paper is copied. Run by hand when DBE adds a sitting:
     python scripts/build_exam_paper_links.py            # rebuild the links
-    python scripts/build_exam_paper_links.py --check    # also confirm each link serves a PDF
+    python scripts/build_exam_paper_links.py --check    # also confirm each link serves a document
 """
 
 import argparse
@@ -21,6 +21,14 @@ GRADES = {"Grade 10": "Grade10Exams.aspx", "Grade 11": "Grade11Exams.aspx"}
 GRADE_BASE = f"https://{HOST}/Curriculum/NationalSeniorCertificate(NSC)Examinations/"
 SECTION = re.compile(r"(Mathematics|Mathematical Literacy)(?::\s*(20\d\d))?")
 LINK = re.compile(r'ctlTitle_\d+"[^>]*href="([^"]*)"[^>]*>([^<]*)')
+
+# DBE published a different paper behind these labels (opened and read on 2026-12-24).
+# Keyed by file and page section, because the same file is correct in its own section.
+WRONG_FILES = {
+    ("KLYyQ2fFlgE=", "12680"),  # Grade 12 Mathematical Literacy P2 Nov 2023 Afrikaans is really Mathematics P2
+    ("JgrkNz0gw2o=", "10985"),  # Grade 12 Mathematical Literacy memo 2 Nov 2022 is really the Afrikaans question paper
+    ("KWeHqRBXx_U=", "8657"),  # Grade 10 Mathematics P1 2018 Afrikaans is really Grade 11 P1 2017
+}
 
 
 def fetch(url, first_bytes=None):
@@ -70,7 +78,9 @@ def add_document(papers, subject, title, url):
         )
         if paper[kind]:
             raise ValueError(f"Two documents for {key} {kind}")
-        paper[kind] = url
+        query = dict(parse_qsl(urlsplit(url).query))
+        if (query.get("fileticket"), query.get("mid")) not in WRONG_FILES:
+            paper[kind] = url
 
 
 def sections(page):
@@ -122,7 +132,7 @@ def check(url):
     try:
         body, response = fetch(url, 1024)
         size = response.headers.get("Content-Range", "").rpartition("/")[2] or response.headers.get("Content-Length")
-        return url, b"%PDF-" in body, int(size or 0), response.url
+        return url, body.startswith((b"%PDF-", b"PK")), int(size or 0), response.url
     except (OSError, ValueError) as exc:
         return url, False, 0, str(exc)
 
@@ -140,7 +150,7 @@ def main():
         for url, ok, size, target in results:
             print("ok " if ok else "BAD", size, url, target)
         if not all(result[1] for result in results):
-            raise SystemExit("Some links did not return a PDF")
+            raise SystemExit("Some links did not return a PDF or Word document")
 
 
 if __name__ == "__main__":

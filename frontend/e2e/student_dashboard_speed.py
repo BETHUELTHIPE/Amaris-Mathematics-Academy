@@ -171,6 +171,8 @@ class FixtureServer(BaseHTTPRequestHandler):
                 "gateway_mode": "sandbox", "starts_at": DATE, "ends_at": "2027-04-08T10:00:00+02:00",
                 "checkout_expires_at": DATE, "active": True,
             }])
+        if path == "/student/curriculum/":
+            return self.respond({"curriculum": "caps", "academic_level": "Grade 12"})
         if path == "/student/video-requests/":
             return self.respond([])
         return self.respond({}, 404)

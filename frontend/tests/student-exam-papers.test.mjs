@@ -80,6 +80,13 @@ async function renderFor(curriculum, academic_level) {
 
 test("every listed sitting has Paper 1 and 2 with memos in both languages, on DBE only", async () => {
   const { examPapersFor } = await vite.ssrLoadModule("/lib/exam-papers.ts");
+  // DBE's own page serves the wrong file for these, so they are left out.
+  const missing = new Set([
+    "Grade 12 November 2023 Mathematical Literacy Afrikaans 2 question",
+    "Grade 12 November 2022 Mathematical Literacy English 2 memo",
+    "Grade 12 November 2022 Mathematical Literacy Afrikaans 2 memo",
+    "Grade 10 Common paper 2018 Mathematics Afrikaans 1 question",
+  ]);
   const expected = { "Grade 10": 4, "Grade 11": 4, "Grade 12": 24 };
   for (const [academic_level, count] of Object.entries(expected)) {
     const { sessions } = examPapersFor({ curriculum: "caps", academic_level });
@@ -89,7 +96,10 @@ test("every listed sitting has Paper 1 and 2 with memos in both languages, on DB
       const subjects = academic_level === "Grade 12" ? ["Mathematics", "Mathematical Literacy"] : ["Mathematics"];
       for (const subject of subjects) for (const language of ["English", "Afrikaans"]) for (const number of [1, 2]) {
         const paper = session.papers.find(row => row.subject === subject && row.language === language && row.paper === number);
-        assert.ok(paper?.question && paper.memo, `${label} ${subject} ${language} ${number}`);
+        for (const kind of ["question", "memo"]) {
+          const name = `${label} ${subject} ${language} ${number} ${kind}`;
+          assert.equal(Boolean(paper?.[kind]), !missing.has(name), name);
+        }
         for (const url of [paper.question, paper.memo, paper.insert]) if (url) assert.equal(new URL(url).origin, "https://www.education.gov.za");
       }
     }

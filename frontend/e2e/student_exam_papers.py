@@ -45,7 +45,7 @@ def main():
             content.get_by_label("Language").select_option("Afrikaans")
             assert questions.first.get_attribute("href") != english
             content.get_by_label("Subject").select_option("Mathematical Literacy")
-            expect(content.get_by_text("Mathematical Literacy Paper 1")).to_have_count(4)
+            expect(content.get_by_text("Mathematical Literacy Paper 1", exact=True)).to_have_count(2)
             layout_fits(page)
             ARTIFACTS.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=ARTIFACTS / f"exam-papers-{width}.png")
