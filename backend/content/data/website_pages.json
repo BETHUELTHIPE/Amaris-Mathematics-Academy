@@ -1,0 +1,192 @@
+[
+  {
+    "title": "Payment Policy",
+    "path": "/payment-policy",
+    "sources": [
+      "lib/policies.json"
+    ],
+    "text": [
+      "Effective 30 September 2026",
+      "This policy explains how Amaris Mathematics Academy handles payments for online courses and live mathematics classes. Please read the price and service details before confirming a checkout.",
+      "Prices and checkout: Prices are shown in South African rand before payment. Online courses are priced on their course pages. A one-hour live class is R250. Checkout is processed by PayFast; available payment methods may depend on your device and PayFast. We do not ask you to send card details by email or WhatsApp.",
+      "When access or a booking begins: Starting checkout or returning from PayFast does not itself activate a course or confirm a class. We verify payment through our server before granting private course access or reserving a live class. A live-class checkout holds an available tutor slot for a limited time. If verification is still pending, keep your payment reference and check your account or contact us.",
+      "Receipts and invoices: After a verified purchase, we create an invoice and send confirmation to the email on your student account. A confirmed live-class invoice is available as a PDF from your booking confirmation page after delivery. Keep the payment and booking references for support.",
+      "Failed, duplicate or late payments: A failed or cancelled checkout does not grant access. If money was taken but your course or class is not confirmed, contact us with the reference and the email on your account. A payment verified after a live-class slot is no longer available is reviewed by our team; we will work with you on a replacement class or an appropriate refund. Please do not pay again until we have checked the first transaction.",
+      "Cancellations and refunds: To request a cancellation or refund, email us with your name, account email, payment reference, service purchased and the reason. For a live class, contact us as soon as you know you cannot attend. We review the payment, whether access or teaching has begun, any service issue and your rights under applicable South African law. We will explain the outcome and the payment method used for any approved refund. Nothing in this policy limits rights that the law gives you.",
+      "Payment support: Email bethuelmoukangwe8@gmail.com or call 071 415 6665. We may ask for the transaction reference and account email, but never for your password or full card number."
+    ]
+  },
+  {
+    "title": "How We Work Policy",
+    "path": "/working-policy",
+    "sources": [
+      "lib/policies.json"
+    ],
+    "text": [
+      "Effective 24 December 2026",
+      "This policy describes how Amaris Mathematics Academy delivers its online learning and live classes, and what students can expect when working with us.",
+      "Getting started: Create your own student profile and verify your email before buying. Choose a course that fits your curriculum and level, or book a live class with a tutor and tell us the topic you want to cover. Keep your account details current so we can send your booking and learning information.",
+      "Online courses: After payment is verified, purchased course lessons are available through your private dashboard. Courses use structured videos, worked examples and practice activities. You can return to your lessons and track progress. Your course access and learning materials are personal to your account.",
+      "Live classes: You can ask any listed tutor for a live class on any day, Monday to Sunday, day or night, at least one hour ahead. A class lasts from 1 to 24 whole hours and costs R250 per hour. A tutor can teach only one booking at a time, so if your time is taken we show you other times or tutors. The tutor has up to 24 hours to accept your request, or to decline it with a reason. You pay after the tutor accepts, and we hold your time for up to 24 hours while you pay. If a tutor has already opened a time, you can book it and pay straight away. A class is confirmed only after payment verification. We then email the class details and provide the Zoom join link to the confirmed student. We aim to send a reminder around 30 minutes before the start. Times are shown in South Africa time.",
+      "Preparation and attendance: Please bring your topic, questions and any relevant work to the class, join on time and use a reliable internet connection. If you cannot attend, contact us as early as possible with your booking reference. We review requests to move a class against tutor availability and the circumstances. We cannot promise a particular mark or examination result.",
+      "Changes and service issues: If a tutor or platform issue prevents a booked class from taking place, contact us so we can investigate and arrange a suitable new time or an appropriate refund. If a paid course or lesson is inaccessible, send us the course name, account email and payment reference. We will check the verified purchase and help restore access.",
+      "Student information and support: We use account, progress, payment and booking information to provide the service and respond to support requests. Student invoices are stored separately from academy administration files and downloads require an authenticated account. See our Privacy Policy and Student Terms for more detail. Reach us at bethuelmoukangwe8@gmail.com or 071 415 6665."
+    ]
+  },
+  {
+    "title": "Student Terms",
+    "path": "/terms",
+    "sources": [
+      "app/terms/page.tsx"
+    ],
+    "text": [
+      "Effective 8 September 2026",
+      "Student accounts: You must provide accurate registration information, keep your password private and use only your own student account. Email verification is required before paid course access.",
+      "Courses and access: Course access is personal and may not be shared, copied or redistributed. Access begins only after the applicable payment has been verified.",
+      "Learning materials: Videos, notes, worked examples and assessments remain the intellectual property of Amaris Mathematics Academy or its licensors.",
+      "Payments and support: Course prices are shown in South African rand. Payment, refund and access questions should be sent to the academy using the contact details below.",
+      "Amaris Assistant: The assistant explains published academy information and may make mistakes. Confirm important details directly with the academy. Use only your own account and do not enter passwords, card details or verification codes. See the privacy policy for how saved chats are handled.",
+      "Responsible use: You may not attempt to bypass authentication, access another student's information or interfere with the website or its learning services."
+    ]
+  },
+  {
+    "title": "Privacy Policy",
+    "path": "/privacy",
+    "sources": [
+      "app/privacy/page.tsx"
+    ],
+    "text": [
+      "Effective 8 September 2026",
+      "Tutor recruitment: Tutor applicants provide contact details, teaching experience, availability and qualification copies. These are used for human recruitment review and application communication. Qualifications are private to the applicant and authorised recruitment administrators. Contact the academy to request access, correction, withdrawal or deletion.",
+      "Anonymous browser performance: When enabled, we sample about 20% of eligible browsing sessions to understand browser loading, interaction responsiveness and layout stability (LCP, INP and CLS). The sitewide reports are reduced to daily histogram counts by broad page category, device class, coarse network category and performance range; we do not transmit names, account IDs, full URLs, cookies, interaction targets or query strings. Existing dashboard-only timing diagnostics may appear briefly in Render application logs. Browser Do Not Track and Global Privacy Control preferences are respected, and sitewide daily aggregates older than 90 days are removed.",
+      "Information we collect: We collect the registration details you provide, account security and verification information, enquiries, course enrolments, payment status and learning progress.",
+      "How we use it: We use this information to create and secure your account, provide courses, verify payments, track progress, respond to support requests and improve the learning service.",
+      "Amaris Assistant: When you use Amaris Assistant, we save the name, verified email address, location selection, terms and disclaimer acceptance, and conversation to your Amaris account so you can return to it. To generate answers, the AI provider may process the question and recent messages, but it does not receive your onboarding form. Voice features depend on your browser’s speech services. Do not share sensitive information in chat.",
+      "Enquiry form: When you send an enquiry, Amaris AI, our automated assistant, writes the first reply using the information on this website and sends it by email. The AI provider processes your first name, enquiry type and message, but we do not give it your email address, phone number or location. Our team can read your enquiry and the reply. Do not include sensitive information in your message.",
+      "Live class recordings: Where a live class is recorded, we ask for agreement before the booking is made. A learner under 18 needs the agreement of a parent or guardian. The tutor records the class in Zoom and uploads the video to our private, encrypted storage in the European Union (Stockholm, Sweden). Only that student, their tutor and authorised academy administrators can watch it. It is used for revision, teaching quality and resolving concerns, never for advertising, and is deleted after 12 months. Contact the academy to withdraw your agreement or ask for a recording to be deleted sooner.",
+      "Service providers: Supabase provides authentication and profile storage. Payment and video providers process the information needed to deliver their services under their own privacy terms.",
+      "Security and retention: Access is restricted by authenticated user identity and row-level database policies. We retain information only for legitimate learning, support, legal and accounting purposes.",
+      "Your choices: You may ask to access, correct or delete eligible personal information, or raise a privacy concern, by contacting the academy."
+    ]
+  },
+  {
+    "title": "How It Works",
+    "path": "/how-it-works",
+    "sources": [
+      "app/how-it-works/page.tsx"
+    ],
+    "text": [
+      "Create your student profile: Register before buying so your courses, payments and progress stay safely connected to you.",
+      "Choose the right pathway: Filter by curriculum and level, then review the outcomes and complete course structure.",
+      "Complete secure payment: Pay through PayFast. Google Pay appears inside checkout when it is available for your device.",
+      "Learn, practise and progress: Open your private dashboard, continue from your last lesson and measure each completed step."
+    ]
+  },
+  {
+    "title": "Pricing",
+    "path": "/pricing",
+    "sources": [
+      "app/pricing/page.tsx"
+    ],
+    "text": [
+      "No hidden platform charge. Course access is activated only after PayFast verifies payment."
+    ]
+  },
+  {
+    "title": "About Us",
+    "path": "/about",
+    "sources": [
+      "app/about/page.tsx",
+      "components/site/about-founder-profile.tsx"
+    ],
+    "text": [
+      "Amaris Mathematics Academy was built around a simple teaching belief: students do not need more noise. They need careful explanations, purposeful practice and a clear view of their progress.",
+      "Make rigorous mathematics feel structured, human and achievable.",
+      "A learning path where every student knows what to do next.",
+      "Bethuel Moukangwe founded Amaris to give students a structured, supportive path to mathematical confidence. He completed a BSc in Mathematics and Applied Mathematics at the University of South Africa in 2019 and brings more than 17 years of education experience.",
+      "From 2008 to 2025, he lectured Mathematics, Physical Sciences and Mathematical Literacy for the Department of Higher Education and Training.",
+      "Short, focused teaching that reveals the reasoning behind each method.",
+      "Worked examples show the full route from the question to a checked answer.",
+      "Activities target the exact skill a student needs to strengthen.",
+      "Progress reflects completed learning, not simply an opened page."
+    ]
+  },
+  {
+    "title": "Matric Upgrades",
+    "path": "/matric-upgrades",
+    "sources": [
+      "app/matric-upgrades/page.tsx"
+    ],
+    "text": [
+      "Secure your exam centre: Confirm your eligibility and qualification route, contact an authorised examination centre or provincial education office, and secure your centre before attending any Amaris class.",
+      "Choose your subjects and goal: Tell us which marks you want to improve and what you are working towards. We will confirm subject support, available tutors and lesson options with you.",
+      "Find lessons that fit your life: Look for available daytime, evening or weekend sessions around your work and family commitments. Class times depend on tutor availability.",
+      "Practise with a purpose: Use tutor guidance, revision and past-paper practice to prepare for the examination you will write through your secured exam centre.",
+      "Can I attend classes before securing an exam centre? No. You must secure your examination centre before attending Amaris classes. You can enquire or create an Amaris account while planning, but neither action secures an exam centre or registers you for an examination.",
+      "Will Amaris register me for matric examinations? Amaris provides tutoring and academic preparation. You must arrange examination registration separately through the Department of Basic Education, your provincial education office or an authorised examination centre, as appropriate to your route.",
+      "Can I study while working shifts? Yes, you can enquire about online lessons around your work schedule. Daytime, evening and weekend options depend on the tutors and slots available. Confirm suitable times before booking.",
+      "Which subjects and fees are available? Tell us which subjects you want to upgrade. Our team can confirm subject support, tutor availability and the applicable fees. Do not assume that every subject or class time is currently available.",
+      "Will better marks guarantee university or college admission? Improved results may help you meet entrance requirements, but each institution and programme makes its own admission decisions. Check the requirements for your intended course before choosing the subjects you want to improve.",
+      "Amaris provides tutoring and academic preparation. We do not supply exam venues, register candidates for matric examinations or issue matric certificates.",
+      "Ask about Mathematics, Mathematical Literacy, Physical Sciences, Life Sciences, Accounting, languages or another subject. We will confirm subject support, tutor availability, class times and applicable fees with you."
+    ]
+  },
+  {
+    "title": "AI Software Developer (planned programme, not accredited, not open for enrolment)",
+    "path": "/ai-software-developer",
+    "sources": [
+      "app/ai-software-developer/page.tsx"
+    ],
+    "text": [
+      "Is Amaris accredited to offer this qualification? No. Amaris Mathematics Academy is not yet accredited by QCTO to offer this qualification. We are in the process of applying for accreditation. Approval has not been granted. This page introduces the proposed programme and invites interest enquiries only.",
+      "Can I enrol or pay for a place now? No. We are not opening enrolment or accepting payments for this qualification through this page. An enquiry does not reserve a place or register you as a learner. Any future offering depends on accreditation approval and QCTO confirmation of an applicable, valid enrolment route.",
+      "What is the minimum entry requirement? The official qualification record specifies an NQF Level 4 qualification. Recognition of Prior Learning may be available through appropriately accredited providers and approved workplaces; Amaris is not currently offering RPL for this qualification. Future admission requirements will be confirmed before any approved intake.",
+      "Why does the official record show an end date? The SAQA record shows that the qualification passed its registration end date on 31 December 2025, with a last enrolment date of 31 December 2026 and last achievement date of 31 December 2029. These are qualification dates, not Amaris intake dates. They do not authorise Amaris to enrol learners or extend any deadline. We must confirm the applicable route with QCTO before offering an intake.",
+      "What are the fees, duration and class format? Fees, duration, start dates and delivery arrangements have not been announced. We will confirm these only once the accreditation position and valid qualification route allow us to make a reliable offer. Do not make payments or plans on the assumption that a place or intake is available.",
+      "Is workplace experience included in the qualification? Yes. The official structure includes 60 credits of compulsory work experience alongside knowledge and practical skills modules. Amaris has not announced workplace arrangements and does not guarantee a placement or employment. Those arrangements would need to be confirmed for any future approved offering.",
+      "Does attendance alone earn the certificate? No. The qualification requires completion of its knowledge, practical skills and work experience components, followed by the required external integrated summative assessment through the relevant QCTO assessment arrangements. Amaris is not currently delivering or issuing this qualification."
+    ]
+  },
+  {
+    "title": "Support Our Project",
+    "path": "/support-our-project",
+    "sources": [
+      "app/support-our-project/page.tsx"
+    ],
+    "text": [
+      "Support a learner: Ask us about helping a learner access structured Mathematics lessons or learning materials. We will discuss the learner's needs and a suitable arrangement before any commitment.",
+      "Contribute learning resources: Support the development of revision guides, practice activities and accessible educational content for school, TVET and university learners.",
+      "Become a technology partner: Collaborate on accessible online learning, reliable digital services and tools that help students learn wherever they are.",
+      "Share your expertise: Educators, mentors, employers and community organisations can contact us about tutoring partnerships, career guidance or learner support.",
+      "These are opportunities to discuss, not pre-approved sponsorship packages.",
+      "This page does not collect donations or card details. Do not send banking information, passwords or payment details in an enquiry. Any future payment method will be confirmed through an official Amaris channel."
+    ]
+  },
+  {
+    "title": "Become a tutor",
+    "path": "/tutor/apply",
+    "sources": [
+      "app/tutor/apply/page.tsx"
+    ],
+    "text": [
+      "Help school, TVET and university learners build confidence. Tell us what you can teach and submit your qualifications for our recruitment team to review.",
+      "Register and verify: Create an account and confirm your email, or sign in with your existing account.",
+      "Apply with qualifications: Complete your teaching profile and upload your qualification documents.",
+      "Receive acknowledgement: Get an application reference and an email acknowledgement. Return here to track review.",
+      "Applications are reviewed by people; registration does not grant tutor access."
+    ]
+  },
+  {
+    "title": "Request a topic video",
+    "path": "/request-a-video",
+    "sources": [
+      "app/request-a-video/page.tsx"
+    ],
+    "text": [
+      "Payment is verified before your permanent ticket enters the tutor queue. Your documents, queue status, invoice and completed video remain linked to your student account.",
+      "Your position is calculated from server-verified payment time. Estimates are ranges, not guarantees.",
+      "You receive updates when queued, next, recording and ready.",
+      "Completed YouTube or direct videos are released only through your authenticated dashboard."
+    ]
+  }
+]
