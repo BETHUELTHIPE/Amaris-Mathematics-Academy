@@ -2,7 +2,7 @@
 
 | Data | How it reaches S3 | How often | Kept for |
 |---|---|---|---|
-| Staging database (AWS RDS), and the staging and live databases (Supabase) | Workflow **Database backup to S3** | Every day at 03:23 South African time | 35 days; the copy from the 1st of each month for 400 days |
+| Staging database (AWS RDS), and the staging and live databases (Supabase) | Workflow **Database backup to S3** | Every day, planned for 03:23 South African time | 35 days; the copy from the 1st of each month for 400 days |
 | Files in Supabase storage | Lambdas `amaris-staging-storage-mirror` and `amaris-production-storage-mirror` | Every hour | See the mirror buckets |
 | Course media, announcements, homework, tutor personnel files | Written straight to S3 by the website | At upload | Until removed |
 
@@ -44,3 +44,6 @@ The nightly check proves that the backup loads into plain PostgreSQL 17. Steps 3
 
 Open **Actions → Database backup to S3 → Run workflow** on `main`. To create or check the buckets, run
 `python scripts/backup/database_to_s3.py setup` with AWS administrator access.
+
+GitHub can start scheduled runs hours late or miss them, so the workflow has four start times a day and skips databases
+already backed up that day. The failure email is sent by the run itself, so a run that never starts sends nothing.

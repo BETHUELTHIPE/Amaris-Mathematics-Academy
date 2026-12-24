@@ -282,6 +282,30 @@ def lifecycle_rules(existing):
     return [rule for rule in existing if rule.get("ID") not in ours] + RULES
 
 
+def saved_today(s3, bucket, owner, site, now):
+    """Say whether a restore-tested backup of this site was already saved today (UTC)."""
+    prefix = f"daily/{now:%Y-%m-%d}-{site}-"
+    for item in s3.list_objects_v2(Bucket=bucket, Prefix=prefix, **owner).get("Contents", []):
+        name = item["Key"].removeprefix(prefix).removesuffix(".dump")
+        # "staging" is also the start of "staging-rds", so what follows must be only the run number.
+        if name.isdecimal():
+            tags = s3.get_object_tagging(Bucket=bucket, Key=item["Key"], **owner)["TagSet"]
+            if {"Key": "restore-tested", "Value": "yes"} in tags:
+                return True
+    return False
+
+
+def report_due(site):
+    """Tell the workflow whether this automatic run is still needed."""
+    account = boto3.client("sts", region_name=REGION).get_caller_identity()["Account"]
+    bucket = bucket_name(site.removesuffix("-rds"), account)
+    now = datetime.datetime.now(datetime.UTC)
+    done = saved_today(boto3.client("s3", region_name=REGION), bucket, {"ExpectedBucketOwner": account}, site, now)
+    print(f"{site}: {'already backed up today' if done else 'backup needed'}")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"needed={'false' if done else 'true'}\n")
+
+
 def setup():
     s3 = boto3.client("s3", region_name=REGION)
     account = boto3.client("sts", region_name=REGION).get_caller_identity()["Account"]
@@ -314,9 +338,16 @@ def setup():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=["setup", *REQUIRED])
-    action = parser.parse_args().action
+    parser.add_argument("--check-due", action="store_true", help="only report whether SITE still needs a backup today")
+    arguments = parser.parse_args()
+    action = arguments.action
     try:
-        setup() if action == "setup" else backup(action)
+        if action == "setup":
+            setup()
+        elif arguments.check_due:
+            report_due(action)
+        else:
+            backup(action)
     except Blocked as error:
         raise SystemExit(f"BLOCKED: {error}") from None
     except ClientError as error:
