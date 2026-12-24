@@ -1,0 +1,43 @@
+name: Temporary look at staging video destinations
+on:
+  push:
+    branches: [claude/project-thread-htckl0]
+    paths: [.github/workflows/tmp-video-destinations.yml]
+permissions: {contents: read}
+jobs:
+  s3:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - name: Read the running website settings and role (read-only)
+        run: |
+          set -euo pipefail
+          aws ecs describe-services --cluster amaris-ecs-staging --services amaris-web-staging-stateless > s.json
+          td="$(jq -r '.services[0].taskDefinition' s.json)"
+          echo "LOOK version ${td##*:} deployments $(jq '.services[0].deployments|length' s.json)"
+          aws ecs describe-task-definition --task-definition "$td" > t.json
+          b="$(jq -r '.taskDefinition.containerDefinitions[]|select(.name=="backend").environment[]|select(.name=="ACADEMY_MEDIA_BUCKET").value' t.json)"
+          role="$(jq -r .taskDefinition.taskRoleArn t.json)"
+          echo "LOOK bucket set: $([[ -n "$b" ]] && echo yes || echo no)"
+          echo "ACADEMY_MEDIA_BUCKET=$b" >> "$GITHUB_ENV"
+          aws iam simulate-principal-policy --policy-source-arn "$role" --action-names s3:PutObject s3:GetObject \
+            --resource-arns "arn:aws:s3:::$b/academy-media/videos/probe.mp4" \
+            --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text | sed 's/^/LOOK website role /'
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13', cache: pip, cache-dependency-path: backend/requirements.txt}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+      - name: Upload, verify, play back and remove one tiny test file
+        env: {DJANGO_DEBUG: 'true'}
+        run: |
+          python -m pip install -q -r backend/requirements.txt
+          python deploy/aws/course-media/verify.py
