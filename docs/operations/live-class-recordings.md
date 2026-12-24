@@ -34,4 +34,4 @@ If a student or parent asks for a video to be deleted sooner, open it under **Cl
 
 The task roles of the website need `s3:PutObject` and `s3:GetObject` on `live-class-recordings/*`, and the
 bucket's CORS rule must allow `PUT` from the website's address with the headers `Content-Type`,
-`If-None-Match`, `x-amz-server-side-encryption` and `x-amz-storage-class`. Apply migration 0055 first.
+`If-None-Match`, `x-amz-server-side-encryption` and `x-amz-storage-class`. Apply migration 0056 first.
