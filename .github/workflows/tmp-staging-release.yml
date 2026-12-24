@@ -28,3 +28,4 @@ jobs:
       - run: bash deploy/tmp-staging-release/publish.sh check
       - id: push
         run: bash deploy/tmp-staging-release/publish.sh push
+# built from main at ef157a87
