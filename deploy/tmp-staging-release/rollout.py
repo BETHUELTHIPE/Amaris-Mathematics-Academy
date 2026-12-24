@@ -176,7 +176,7 @@ def main():
     backend["environment"].append({"name": "AMARIS_DIRECT_UPLOADS_ENABLED", "value": "true"})
     for component, digest in NEW_DIGESTS.items():
         check(re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and digest != DIGESTS.get(component), "Bad new image: " + component)
-        image, = ecr.batch_get_image(repositoryName=ECR, imageIds=[{"imageDigest": digest}])["images"]
+        image = ecr.batch_get_image(repositoryName=ECR, imageIds=[{"imageDigest": digest}])["images"][0]
         # Keep the image: the registry's clean-up rule never removes inuse-* tags.
         ecr.put_image(repositoryName=ECR, imageManifest=image["imageManifest"], imageManifestMediaType=image["imageManifestMediaType"],
                       imageTag=f"inuse-web-{component}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}")
