@@ -121,6 +121,14 @@ def run():
         except urllib.error.HTTPError as x:
             code = x.code
         assert code in ok, f"page {path} {code}"
+    # Course category pop-ups may open inside this site's own admin only.
+    for path, want in (("/admin/content/coursecategory/add/?_popup=1", "SAMEORIGIN"), ("/admin/login/", "DENY")):
+        r = urllib.request.Request("http://127.0.0.1:8080" + path, headers={"Host": "16.171.164.5", "X-Forwarded-Proto": "https"})
+        try:
+            got = urllib.request.build_opener(Stay).open(r, timeout=8).headers
+        except urllib.error.HTTPError as x:
+            got = x.headers
+        assert got.get_all("X-Frame-Options") == [want], "frames"
     # The Google button must show: this proves the page can ask Supabase from inside the server.
     import time
     for attempt in range(6):

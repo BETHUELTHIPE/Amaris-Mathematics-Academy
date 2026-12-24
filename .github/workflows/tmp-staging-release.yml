@@ -1,18 +1,18 @@
-name: Temporary images of requested videos and enquiry replies
+name: Temporary staging release of requested videos and enquiry replies
 on:
   push:
     branches: [claude/project-thread-htckl0]
     paths: [.github/workflows/tmp-staging-release.yml]
 permissions: {contents: read}
-concurrency: {group: amaris-requested-video-images, cancel-in-progress: false}
+concurrency: {group: amaris-staging-single-web-release, cancel-in-progress: false}
 jobs:
-  images:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+  rollout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     environment: {name: staging, deployment: false}
-    outputs:
-      backend: ${{ steps.push.outputs.backend }}
-      frontend: ${{ steps.push.outputs.frontend }}
+    env:
+      NEW_BACKEND: sha256:ea22ddf2e823099817c40c1d247380b419ccba7cc2dd182f5cb3f2608ead332a
+      NEW_FRONTEND: sha256:4504ffbdb6d03cca4a6c78f2900f16ce24444448e7c946040dba4c0b9760750d
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -24,8 +24,14 @@ jobs:
           aws-region: eu-north-1
           allowed-account-ids: '110156539003'
           mask-aws-account-id: true
-      - run: bash deploy/tmp-staging-release/publish.sh build
-      - run: bash deploy/tmp-staging-release/publish.sh check
-      - id: push
-        run: bash deploy/tmp-staging-release/publish.sh push
-# built from main at ef157a87
+      - run: python -m pip install -q 'boto3>=1.42,<2'
+      - name: Switch visitors over only after the private checks pass
+        run: python -u deploy/tmp-staging-release/rollout.py
+      - name: Let the jobs service read the saved Claude key
+        env: {CLAUDE_KEY: '${{ secrets.AMARIS_ASSISTANT_ANTHROPIC_API_KEY || secrets.AMARIS_MATH_TUTOR_ANTHROPIC_API_KEY }}'}
+        run: python -u deploy/tmp-staging-release/claude_key.py
+      - name: Then run the background jobs on the same release
+        run: python -u deploy/tmp-staging-release/jobs.py
+      - run: python -m pip install -q playwright && sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+      - name: Send a lesson video from the website's address to S3, play it as the student, remove it
+        run: python -u deploy/tmp-staging-release/accept.py
