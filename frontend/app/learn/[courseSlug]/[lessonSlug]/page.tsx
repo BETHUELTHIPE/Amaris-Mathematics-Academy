@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Clock3, Save } from "lucide-react";
+import { ArrowLeft, ArrowRight, Clock3, Download, Save } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { requireVerifiedStudent } from "@/lib/auth";
@@ -27,7 +27,15 @@ export default async function LessonPage({
     notFound();
   }
 
-  const requestedPosition = Math.max(0, Number(query.t ?? data.resume.last_position_seconds) || 0);
+  // The saved position belongs to the last lesson the student opened, not to every lesson.
+  const savedPosition = data.resume.last_lesson?.slug === lessonSlug ? data.resume.last_position_seconds : 0;
+  const requestedPosition = Math.max(0, Number(query.t ?? savedPosition) || 0);
+  const lessons = data.lessons ?? [];
+  const files = data.files ?? [];
+  const lessonHref = (slug: string) => `/learn/${encodeURIComponent(courseSlug)}/${encodeURIComponent(slug)}`;
+  const position = lessons.findIndex((lesson) => lesson.slug === lessonSlug);
+  const previous = lessons[position - 1];
+  const next = position >= 0 ? lessons[position + 1] : undefined;
   const minutes = Math.floor(requestedPosition / 60);
   const seconds = requestedPosition % 60;
 
@@ -75,7 +83,22 @@ export default async function LessonPage({
             preload="metadata"
           />
         )}
-        <article className="prose prose-slate mt-8 max-w-none break-words whitespace-pre-wrap [overflow-wrap:anywhere]">{data.lesson.lesson_body || "Lesson content is being prepared."}</article>
+        <article className="prose prose-slate mt-8 max-w-none break-words whitespace-pre-wrap [overflow-wrap:anywhere]">{data.lesson.lesson_body || (data.lesson.video || files.length ? "" : "Lesson content is being prepared.")}</article>
+        {files.length > 0 && (
+          <section aria-labelledby="lesson-files" className="mt-8">
+            <h2 id="lesson-files" className="text-xl font-semibold">Files to download</h2>
+            <ul className="mt-3 grid gap-2">
+              {files.map((file) => (
+                <li key={file.id}>
+                  <a href={`/api/course-files/${file.id}`} className="flex min-h-11 items-center gap-3 rounded-xl border border-[#dce4ef] px-4 py-3 font-semibold text-[#1f5bbd] hover:underline">
+                    <Download aria-hidden="true" className="size-4 shrink-0" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{file.title} <span className="font-normal text-[#52647c]">({file.type})</span></span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         <form action={saveLessonProgressAction} className="mt-8 flex flex-wrap items-center gap-3">
           <input type="hidden" name="courseSlug" value={courseSlug} />
           <input type="hidden" name="lessonSlug" value={lessonSlug} />
@@ -83,6 +106,28 @@ export default async function LessonPage({
           <input type="hidden" name="progressPercent" value={Math.max(data.resume.progress_percent, 1)} />
           <button type="submit" className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white sm:w-auto"><Save className="size-4" />Save progress</button>
         </form>
+        {(previous || next) && (
+          <nav aria-label="Previous and next lesson" className="mt-6 flex flex-wrap justify-between gap-3 text-sm font-semibold text-[#1f5bbd]">
+            {previous ? <Link href={lessonHref(previous.slug)} prefetch={false} className="inline-flex min-h-11 items-center gap-2 hover:underline"><ArrowLeft aria-hidden="true" className="size-4 shrink-0" />{previous.title}</Link> : <span />}
+            {next && <Link href={lessonHref(next.slug)} prefetch={false} className="inline-flex min-h-11 items-center gap-2 hover:underline">{next.title}<ArrowRight aria-hidden="true" className="size-4 shrink-0" /></Link>}
+          </nav>
+        )}
       </div>
+      {lessons.length > 1 && (
+        <nav aria-labelledby="course-lessons" className="mt-6 rounded-3xl border border-[#dce4ef] bg-white p-5 sm:p-8">
+          <h2 id="course-lessons" className="text-xl font-semibold">All lessons in this course</h2>
+          <ol className="mt-3">
+            {lessons.map((lesson, index) => (
+              <li key={lesson.slug}>
+                {lesson.module_title !== lessons[index - 1]?.module_title && <h3 className="mt-4 text-sm font-bold text-[#52647c] [overflow-wrap:anywhere]">{lesson.module_title}</h3>}
+                <Link href={lessonHref(lesson.slug)} prefetch={false} aria-current={lesson.slug === lessonSlug ? "page" : undefined} className="flex min-h-11 items-center justify-between gap-3 rounded-lg px-3 py-2 text-[#1f5bbd] hover:underline aria-[current=page]:bg-[#edf3ff] aria-[current=page]:font-bold">
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{lesson.title}</span>
+                  {lesson.duration_minutes > 0 && <span className="shrink-0 text-sm font-normal text-[#52647c]">{lesson.duration_minutes} min</span>}
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </nav>
+      )}
     </section><Footer /></main>;
 }

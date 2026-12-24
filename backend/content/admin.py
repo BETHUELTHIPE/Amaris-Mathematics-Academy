@@ -19,6 +19,16 @@ from kombu.exceptions import OperationalError
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
 from .admin_media import VideoAssetForm, begin_admin_upload
+from .course_admin import (
+    CourseForm,
+    CourseModuleForm,
+    CourseModuleInline,
+    CoursePartForm,
+    CourseResourceInline,
+    LessonForm,
+    LessonInline,
+    LessonResourceInline,
+)
 from .course_upload import CourseUploadAdminMixin
 from .direct_upload_admin import COURSE_RESOURCE_WIDGETS, DirectUploadInputMixin
 from .models import (
@@ -60,7 +70,7 @@ from .services.live_classes import process_paystack_live_class_payment
 from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
 from .services.zoom_links import zoom_link_problem
-from .student_curriculum import COURSE_CURRICULA, COURSE_LEVELS, course_enrolment_open
+from .student_curriculum import course_enrolment_open
 from .tasks import upload_private_youtube_copy
 
 admin.site.site_header = "Amaris Mathematics Academy"
@@ -168,43 +178,6 @@ class CourseCategoryAdmin(TimeStampedAdmin):
     prepopulated_fields = {"slug": ("name",)}
 
 
-class CourseModuleInline(admin.TabularInline):
-    model = CourseModule
-    extra = 0
-    fields = ("title", "description", "order", "is_published")
-    ordering = ("order",)
-
-
-class CourseResourceInline(admin.TabularInline):
-    model = ResourceAsset
-    formfield_overrides = COURSE_RESOURCE_WIDGETS
-    extra = 0
-    fields = ("title", "resource_type", "file", "is_published", "student_download_allowed")
-
-
-class CourseForm(forms.ModelForm):
-    """Offer the curricula and levels students register with. An older course keeps its own."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        for name, options in (("curriculum", COURSE_CURRICULA), ("academic_level", COURSE_LEVELS)):
-            if name not in self.fields:
-                continue
-            current = getattr(self.instance, name)
-            offered = [*([current] if current and current not in options else []), *options]
-            self.fields[name] = forms.ChoiceField(
-                label=self.fields[name].label, choices=[("", "Choose one"), *((option, option) for option in offered)]
-            )
-
-    def clean(self):
-        cleaned = super().clean()
-        curriculum, level = cleaned.get("curriculum"), cleaned.get("academic_level")
-        changed = {"curriculum", "academic_level"} & set(self.changed_data)
-        if curriculum and level and changed and not course_enrolment_open(curriculum, level):
-            self.add_error("academic_level", f"{curriculum} students do not register with {level}.")
-        return cleaned
-
-
 @admin.register(Course)
 class CourseAdmin(CourseUploadAdminMixin, PublishableAdmin):
     form = CourseForm
@@ -246,6 +219,31 @@ class CourseAdmin(CourseUploadAdminMixin, PublishableAdmin):
             return
         self.message_user(request, notice, messages.WARNING)
 
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        if form.instance.status == Course.Status.PUBLISHED:  # Its modules are saved by now.
+            self._warn_if_empty(request, [form.instance])
+
+    def _warn_if_empty(self, request, courses):
+        """Students open a course at a lesson, so one without lessons can be bought but not opened."""
+        ready = set(
+            Lesson.objects.filter(
+                Q(publish_at__isnull=True) | Q(publish_at__lte=timezone.now()),
+                is_published=True,
+                module__is_published=True,
+                module__course__in=courses,
+            ).values_list("module__course_id", flat=True)
+        )
+        titles = [course.title for course in courses if course.pk not in ready]
+        if titles:
+            more = f" and {len(titles) - 5} more" if len(titles) > 5 else ""
+            self.message_user(
+                request,
+                f"Students who buy these courses have no published lesson to open yet: {', '.join(titles[:5])}{more}. "
+                "Open the course, add a module under Course modules, save, then choose Add lessons.",
+                messages.WARNING,
+            )
+
     def _warn_if_nobody_can_enrol(self, request, courses):
         titles = [c.title for c in courses if not course_enrolment_open(c.curriculum, c.academic_level)]
         if titles:
@@ -268,19 +266,12 @@ class CourseAdmin(CourseUploadAdminMixin, PublishableAdmin):
         )
         self.message_user(request, f"Published {updated} course(s).", messages.SUCCESS)
         self._warn_if_nobody_can_enrol(request, courses)
+        self._warn_if_empty(request, courses)
 
     @admin.action(permissions=("change",), description="Return selected courses to draft")
     def unpublish_selected(self, request, queryset):
         updated = self._update_publishing(queryset, status=Course.Status.DRAFT, is_published=False, publish_at=None)
         self.message_user(request, f"Moved {updated} course(s) to draft.", messages.SUCCESS)
-
-
-class LessonInline(admin.TabularInline):
-    model = Lesson
-    extra = 0
-    fields = ("title", "slug", "video", "duration_minutes", "order", "is_published", "is_free_preview")
-    ordering = ("order",)
-    autocomplete_fields = ("video",)
 
 
 @admin.register(CourseModule)
@@ -290,7 +281,9 @@ class CourseModuleAdmin(TimeStampedAdmin):
     list_editable = ("order", "is_published")
     search_fields = ("title", "description", "course__title")
     autocomplete_fields = ("course",)
+    form = CourseModuleForm
     inlines = (LessonInline,)
+    change_form_template = "admin/content/course_part_form.html"
 
 
 @admin.register(Lesson)
@@ -301,6 +294,14 @@ class LessonAdmin(PublishableAdmin):
     search_fields = ("title", "summary", "lesson_body", "module__title", "module__course__title")
     prepopulated_fields = {"slug": ("title",)}
     autocomplete_fields = ("module", "video")
+    form = LessonForm
+    inlines = (LessonResourceInline,)
+    fieldsets = (
+        ("Lesson", {"fields": ("module", "title", "summary", "lesson_body", "video", "duration_minutes")}),
+        ("Publishing", {"fields": ("is_published", "publish_at", "is_free_preview", "order", "slug")}),
+        ("Audit", {"fields": ("created_at", "updated_at"), "classes": ("collapse",)}),
+    )
+    change_form_template = "admin/content/course_part_form.html"
 
 
 @admin.register(VideoAsset)
@@ -440,6 +441,7 @@ class YouTubeLessonCopyAdmin(TimeStampedAdmin):
 
 @admin.register(ResourceAsset)
 class ResourceAssetAdmin(PublishableAdmin):
+    form = CoursePartForm
     formfield_overrides = COURSE_RESOURCE_WIDGETS
     list_display = ("title", "resource_type", "course", "lesson", "student_download_allowed", "is_published")
     list_filter = PublishableAdmin.list_filter + ("resource_type", "student_download_allowed", "course")

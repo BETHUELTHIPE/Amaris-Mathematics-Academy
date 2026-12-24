@@ -32,7 +32,8 @@ class MediaUploadWidget(forms.HiddenInput):
             '<button type="button" class="button" data-upload-start>Upload video</button> '
             '<progress data-upload-progress value="0" max="100" hidden></progress> '
             '<p data-upload-status aria-live="polite"></p>'
-            '<p class="help">Select S3 or Vimeo under Provider, upload, then save this record. '
+            '<p class="help">Give the video a title, choose the file, then press Save. '
+            "The website plays MP4, WebM and M4V files. "
             '<a href="{}" target="_blank" rel="noopener noreferrer">Open the academy Vimeo folder</a>.</p>'
             "{}</div>",
             (attrs or {}).get("data-asset", ""),
@@ -62,6 +63,10 @@ class VideoAssetForm(forms.ModelForm):
         widget.attrs["data-asset"] = self.asset_id
         if not user or not user.is_superuser:
             widget.attrs["data-upload-admin"] = "disabled"
+        if not self.asset_id:
+            self.initial.setdefault("is_published", True)
+            if widget.attrs.get("data-upload-admin") != "disabled" and enabled_providers()["s3"]:
+                self.initial["provider"] = VideoAsset.Provider.S3  # Files from this computer go here.
         self.original_provider = self.instance.provider if self.asset_id else ""
         if enabled_providers()["s3"] and getattr(user, "is_superuser", False):
             # Keep the old file reference intact while new assets use direct AWS uploads.

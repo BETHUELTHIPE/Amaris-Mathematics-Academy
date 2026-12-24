@@ -85,14 +85,22 @@
       refresh();
     });
 
-    form.addEventListener("submit", (event) => {
+    form.addEventListener("submit", async (event) => {
       if (busy) {
         event.preventDefault();
         status.textContent = "Wait for the upload to finish before saving.";
+        return;
       }
+      if (ticket.value || input.disabled || !input.files[0]) return;
+      // Saving with a chosen file uploads it first, then saves.
+      event.preventDefault();
+      const submitter = event.submitter;
+      controls.scrollIntoView({ block: "center" });
+      await start();
+      if (ticket.value) form.requestSubmit(submitter);
     });
 
-    button.addEventListener("click", async () => {
+    async function start() {
       const file = input.files[0];
       const destination = provider.value;
       const title = form.elements.title.value.trim();
@@ -132,7 +140,8 @@
         button.disabled = false;
         input.disabled = false;
       }
-    });
+    }
+    button.addEventListener("click", start);
     refresh();
   });
 })();
