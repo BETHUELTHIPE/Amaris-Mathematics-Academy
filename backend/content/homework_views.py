@@ -5,7 +5,7 @@ from pathlib import Path
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.http import FileResponse
+from django.http import FileResponse, HttpResponseRedirect
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 from .authentication import SupabaseStudentAuthentication
 from .library_models import validate_library_file
 from .models import LiveClassBooking
+from .services.direct_uploads import DirectUploadedFile, download_url, form_data, is_direct
 from .services.homework_storage import digest, homework_download, read_verified
 from .tutor_academic_models import TutorAcademicRecord
 from .tutor_views import SupabaseTutorAuthentication
@@ -27,7 +28,7 @@ class HomeworkUploadSerializer(serializers.Serializer):
     file = serializers.FileField()
 
     def validate_file(self, value):
-        if value.size > 10 * 1024 * 1024:
+        if not isinstance(value, DirectUploadedFile) and value.size > 10 * 1024 * 1024:
             raise serializers.ValidationError("Homework must be at most 10 MB.")
         try:
             validate_library_file(value)
@@ -100,7 +101,12 @@ class StudentHomeworkView(PrivateHomeworkView):
     @extend_schema(request=HomeworkUploadSerializer, responses={201: HomeworkStateSerializer})
     def post(self, request, reference):
         self.booking(request, reference)
-        serializer = HomeworkUploadSerializer(data=request.data)
+        owner = f"student:{request.user.student.supabase_user_id}"
+        try:
+            data = form_data(request, ("file",), purpose="homework", owner=owner)
+        except ValidationError as exc:
+            raise serializers.ValidationError({"file": exc.messages}) from exc
+        serializer = HomeworkUploadSerializer(data=data)
         serializer.is_valid(raise_exception=True)
         upload = serializer.validated_data["file"]
         stored = None
@@ -112,12 +118,17 @@ class StudentHomeworkView(PrivateHomeworkView):
                     return Response({"detail": "No homework has been assigned for this booking."}, status=409)
                 if record.homework_file:
                     return Response({"detail": "Homework has already been uploaded."}, status=409)
-                upload.seek(0)
-                expected = digest(upload.read())
-                upload.seek(0)
-                record.homework_file.save(upload.name, upload, save=False)
-                stored = (record.homework_file.storage, record.homework_file.name)
-                read_verified(*stored, expected)
+                if isinstance(upload, DirectUploadedFile):
+                    # Already in private storage, and checked there.
+                    expected = upload.row.sha256
+                    record.homework_file.name = upload.claim()
+                else:
+                    upload.seek(0)
+                    expected = digest(upload.read())
+                    upload.seek(0)
+                    record.homework_file.save(upload.name, upload, save=False)
+                    stored = (record.homework_file.storage, record.homework_file.name)
+                    read_verified(*stored, expected)
                 record.homework_sha256 = expected
                 record.homework_primary_at = timezone.now()
                 record.homework_original_name = Path(upload.name).name[:255]
@@ -152,12 +163,14 @@ class TutorHomeworkDownloadView(PrivateHomeworkView):
     def owned(self, rows, request):
         return rows.filter(slot__tutor=request.user)
 
-    @extend_schema(responses={(200, "application/octet-stream"): bytes})
+    @extend_schema(responses={(200, "application/octet-stream"): bytes, 302: None})
     def get(self, request, reference):
         record = getattr(self.booking(request, reference), "academic_record", None)
         if not record or not record.homework_file:
             raise NotFound()
         try:
+            if is_direct(record.homework_file.name):
+                return HttpResponseRedirect(download_url(record.homework_file.name, record.homework_original_name))
             return FileResponse(
                 homework_download(record),
                 as_attachment=True,

@@ -15,6 +15,7 @@ from kombu.exceptions import OperationalError
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
 from .admin_media import VideoAssetForm, begin_admin_upload
+from .direct_upload_admin import COURSE_RESOURCE_WIDGETS, DirectUploadInputMixin
 from .models import (
     FAQ,
     LIVE_CLASS_MAX_HOURS,
@@ -167,6 +168,7 @@ class CourseModuleInline(admin.TabularInline):
 
 class CourseResourceInline(admin.TabularInline):
     model = ResourceAsset
+    formfield_overrides = COURSE_RESOURCE_WIDGETS
     extra = 0
     fields = ("title", "resource_type", "file", "is_published", "student_download_allowed")
 
@@ -375,6 +377,7 @@ class YouTubeLessonCopyAdmin(TimeStampedAdmin):
 
 @admin.register(ResourceAsset)
 class ResourceAssetAdmin(PublishableAdmin):
+    formfield_overrides = COURSE_RESOURCE_WIDGETS
     list_display = ("title", "resource_type", "course", "lesson", "student_download_allowed", "is_published")
     list_filter = PublishableAdmin.list_filter + ("resource_type", "student_download_allowed", "course")
     search_fields = ("title", "description", "course__title", "lesson__title")
@@ -424,7 +427,9 @@ class SuperuserMarketingAdmin:
         return self._allowed(request)
 
 
-class PrivateAnnouncementFileInput(forms.ClearableFileInput):
+class PrivateAnnouncementFileInput(DirectUploadInputMixin, forms.ClearableFileInput):
+    purpose = "admin-announcement"
+
     def is_initial(self, value):
         return bool(value and readable(value.name))
 

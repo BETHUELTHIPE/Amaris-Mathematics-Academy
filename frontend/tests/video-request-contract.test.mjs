@@ -38,7 +38,7 @@ test("request form supports all programmes, secure files and server-priced check
   assert.deepEqual(programmes.map(([, label]) => label), ["CAPS", "IEB", "TVET", "University"]);
   assert.match(form, /<CurriculumFields/);
   assert.match(form, /application\/pdf,image\/jpeg,image\/png/);
-  assert.match(form, /Maximum 10 MB per file and 25 MB total/);
+  assert.match(form, /Maximum 1 GB per file/);
   assert.match(form, /Server-priced/);
   assert.ok(form.includes("<PayFastHostedCheckout checkout={checkout}"));
   const hostedForm = await readFile(new URL("../components/site/payfast-hosted-checkout.tsx", import.meta.url), "utf8");

@@ -12,6 +12,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.files.storage import Storage, default_storage, storages
 from django.utils.deconstruct import deconstructible
 
+from .direct_uploads import DirectUploadedFile, is_direct
+
 PREFIX = "marketing/announcements/aws-v1/"
 TYPES = {
     ".jpg": "image/jpeg",
@@ -48,8 +50,12 @@ def upload_ready():
     return legacy_ready()
 
 
+def on_aws(name):
+    return name.startswith(PREFIX) or is_direct(name)
+
+
 def readable(name):
-    return bool(name) and (aws_ready() if name.startswith(PREFIX) else legacy_ready())
+    return bool(name) and (aws_ready() if on_aws(name) else legacy_ready())
 
 
 def new_key(name):
@@ -81,6 +87,8 @@ def _check_host(url, aws):
 @deconstructible
 class AnnouncementMediaStorage(Storage):
     def save(self, name, content, max_length=None):
+        if isinstance(content, DirectUploadedFile):
+            return content.claim()
         if not settings.ANNOUNCEMENT_AWS_STORAGE_ENABLED:
             if not legacy_ready():
                 raise ImproperlyConfigured("Private announcement storage is not configured.")
@@ -91,8 +99,8 @@ class AnnouncementMediaStorage(Storage):
         key = new_key(name)
         if suffix not in TYPES or not key.startswith(PREFIX) or (max_length and len(key) > max_length):
             raise ValueError("Invalid announcement file name.")
-        if content.size > 50 * 1024 * 1024:
-            raise ValueError("Announcement uploads are capped at 50 MB.")
+        if content.size > 1024**3:
+            raise ValueError("Announcement uploads are capped at 1 GB.")
         content.seek(0)
         # Conditional PUT needs only PutObject. A HEAD for a missing key can return 403
         # when the task role deliberately has no ListBucket permission.
@@ -111,14 +119,14 @@ class AnnouncementMediaStorage(Storage):
     def _open(self, name, mode="rb"):
         if not readable(name):
             raise FileNotFoundError(name)
-        backend = storages["academy_media"] if name.startswith(PREFIX) else default_storage
+        backend = storages["academy_media"] if on_aws(name) else default_storage
         return backend.open(name, mode)
 
     def url(self, name, expire=120):
         if not readable(name):
             raise ImproperlyConfigured("Private announcement storage is not configured.")
         seconds = max(1, min(int(expire), 120))
-        if name.startswith(PREFIX):
+        if on_aws(name):
             url = _client().generate_presigned_url(
                 "get_object",
                 Params={"Bucket": settings.ACADEMY_MEDIA_BUCKET, "Key": name},

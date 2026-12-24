@@ -327,6 +327,14 @@ if ACADEMY_MEDIA_BUCKET:
         },
     }
 
+# Files of up to 1 GB go from the browser to the private media bucket. Turn this on once the
+# bucket has the upload permissions and clean-up rules in deploy/aws/course-media/staging.yml.
+AMARIS_DIRECT_UPLOADS_ENABLED = env_bool("AMARIS_DIRECT_UPLOADS_ENABLED", False)
+# Anyone can register, so these keep one account, or many, from filling the bucket.
+AMARIS_DIRECT_UPLOAD_ACCOUNT_DAILY_GB = int(os.getenv("AMARIS_DIRECT_UPLOAD_ACCOUNT_DAILY_GB", "12"))
+AMARIS_DIRECT_UPLOAD_ACCOUNT_DAILY_FILES = int(os.getenv("AMARIS_DIRECT_UPLOAD_ACCOUNT_DAILY_FILES", "60"))
+AMARIS_DIRECT_UPLOAD_SITE_DAILY_GB = int(os.getenv("AMARIS_DIRECT_UPLOAD_SITE_DAILY_GB", "100"))
+
 # Route only new Dashboard Library documents to AWS. Keep the alias configured
 # for existing AWS objects even if the write flag is turned off.
 AMARIS_TUTOR_LIBRARY_AWS_WRITES = env_bool("AMARIS_TUTOR_LIBRARY_AWS_WRITES", False)

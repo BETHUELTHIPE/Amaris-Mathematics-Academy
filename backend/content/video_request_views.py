@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from botocore.exceptions import BotoCoreError, ClientError
+from django.core.exceptions import ValidationError
 from django.core.files.storage import storages
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
@@ -14,6 +15,7 @@ from rest_framework.views import APIView
 
 from .authentication import SupabaseStudentAuthentication
 from .models import TutorAvailabilitySlot, VideoRequest
+from .services.direct_uploads import form_data
 from .services.invoices import archive_invoice_pdf, student_invoice_key
 from .services.payments import PaymentSecurityError
 from .services.video_request_access import playback_is_enabled
@@ -155,9 +157,11 @@ class VideoRequestCheckoutView(VideoRequestStudentAPIView):
         responses={201: VideoRequestCheckoutResponseSerializer},
     )
     def post(self, request):
-        data = request.data.copy()
-        if hasattr(data, "setlist"):
-            data.setlist("documents", request.FILES.getlist("documents"))
+        owner = f"student:{self.student.supabase_user_id}"
+        try:
+            data = form_data(request, ("documents",), purpose="video-request", owner=owner)
+        except ValidationError as exc:
+            raise serializers.ValidationError({"detail": exc.messages[0]}) from exc
         serializer = VideoRequestCheckoutSerializer(data=data)
         serializer.is_valid(raise_exception=True)
         values = serializer.validated_data
@@ -177,6 +181,8 @@ class VideoRequestCheckoutView(VideoRequestStudentAPIView):
             )
         except PaymentSecurityError as exc:
             raise serializers.ValidationError({"detail": str(exc)}) from exc
+        except ValidationError as exc:
+            raise serializers.ValidationError({"detail": exc.messages[0]}) from exc
         except (OSError, BotoCoreError, ClientError):
             return Response(
                 {"detail": "Private document storage is temporarily unavailable."},

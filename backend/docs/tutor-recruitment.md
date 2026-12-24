@@ -2,7 +2,7 @@
 
 ## Applicant journey
 
-The matching frontend adds `/tutor/apply` (Become a tutor in navigation), `/tutor/register`, `/tutor/verify-email` and `/tutor/apply/login`. Existing Amaris accounts can sign in without registering again. Applicants verify their Supabase email, complete a form and attach 1–5 PDF/JPEG/PNG qualifications (5 MiB per file, 15 MiB total). A successful receipt shows a reference, review status, private downloads and the acknowledgement email state.
+The matching frontend adds `/tutor/apply` (Become a tutor in navigation), `/tutor/register`, `/tutor/verify-email` and `/tutor/apply/login`. Existing Amaris accounts can sign in without registering again. Applicants verify their Supabase email, complete a form and attach 1–5 PDF/JPEG/PNG qualifications (1 GB per file). A successful receipt shows a reference, review status, private downloads and the acknowledgement email state.
 
 The account is not an approved tutor. No user-submitted role or application status grants the existing tutor dashboard or the Django Tutors group. Recruitment staff review qualifications manually. The existing tutor approval process remains a separate administrator action.
 
