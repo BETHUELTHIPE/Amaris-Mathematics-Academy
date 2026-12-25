@@ -1,7 +1,7 @@
 """What students, tutors and staff are doing now, counted from the academy's own records.
 
-Every figure comes from a saved date or status. Nothing is estimated, and someone who only reads pages is
-not counted, because the website does not record that.
+Every figure comes from a saved date or status. Nothing is estimated. Students who only read pages count as
+active, but the charts count only what someone did, such as booking, paying or handing in work.
 """
 
 from collections import Counter
@@ -30,6 +30,7 @@ from .models import (
     VideoAsset,
     VideoRequest,
 )
+from .student_page_models import StudentPageView
 from .tutor_academic_models import TutorAcademicRecord
 from .tutor_personnel_models import TutorPersonnelRecord
 from .tutor_workflow_admin import _roster, _status_data, _tutors
@@ -272,7 +273,9 @@ def _histograms(start, now):
 
 def _active_students(now):
     since = now - timedelta(minutes=ACTIVE_MINUTES)
-    people: set[int] = set()
+    people = set(
+        StudentPageView.objects.filter(last_seen_at__gte=since, last_seen_at__lte=now).values_list("student", flat=True)
+    )
     for source in STUDENT_SOURCES:
         people.update(source.rows(since, now).values_list(source.person or "pk", flat=True))
     return len(people)
@@ -288,7 +291,7 @@ def _now_tiles(now, tutors, presence):
         {
             "name": "Students active",
             "value": _active_students(now),
-            "detail": f"Did something in the last {ACTIVE_MINUTES} minutes",
+            "detail": f"Used the website in the last {ACTIVE_MINUTES} minutes",
             "url": reverse("admin:amaris_student_workflows"),
         },
         {

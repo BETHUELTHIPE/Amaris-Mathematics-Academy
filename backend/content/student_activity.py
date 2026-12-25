@@ -11,6 +11,8 @@ from django.utils import timezone
 
 from .models import StudentRecord
 from .parent_report_models import StudentActivity
+from .student_pages import OPENED as OPENED_FILES
+from .student_pages import note_page
 
 logger = logging.getLogger(__name__)
 Kind = StudentActivity.Kind
@@ -53,5 +55,11 @@ class StudentActivityMiddleware:
             match = request.resolver_match
             kind = OPENED.get(match.url_name) if match and request.method == "GET" else None
             if kind:
-                note_activity(student, kind, "/".join(str(value) for value in match.kwargs.values()))
+                item = "/".join(str(value) for value in match.kwargs.values())
+                note_activity(student, kind, item)
+                if kind in OPENED_FILES:
+                    try:
+                        note_page(student, kind, item[:420])
+                    except DatabaseError as exc:
+                        logger.warning("student_page_not_saved", extra={"error": type(exc).__name__})
         return response

@@ -42,6 +42,7 @@ from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, M
 from .parent_report_views import ParentPageView, StudentParentView
 from .payfast_views import PayFastITNView
 from .rum import collect_web_vitals
+from .student_presence import StudentPresenceView
 from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
 from .student_views import (
     AcceptancePaymentCompleteView,
@@ -254,6 +255,7 @@ urlpatterns = [
     path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
     path("student/parent/", StudentParentView.as_view(), name="student-parent"),
     path("parent-reports/<str:token>/", ParentPageView.as_view(), name="parent-page"),
+    path("student/presence/", StudentPresenceView.as_view(), name="student-presence"),
     path("student/number/", StudentNumberView.as_view(), name="student-number"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),

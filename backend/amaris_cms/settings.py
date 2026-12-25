@@ -497,6 +497,7 @@ REST_FRAMEWORK = {
         "public_courses": "6000/hour",
         "assistant": "30/hour",
         "assistant_voice": "300/hour",
+        "student_presence": "600/hour",
         "student_support": "30/hour",
         "video_requests": "20/hour",
     },

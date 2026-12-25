@@ -1164,6 +1164,7 @@ from .math_guardian_models import MathTutorGuardianAuthorization  # noqa: E402,F
 from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
 from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
 from .parent_report_models import ParentContact, ProgressReport, StudentActivity  # noqa: E402,F401
+from .student_page_models import StudentPageView  # noqa: E402,F401
 from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
 from .tutor_record_models import TutorRecord  # noqa: E402,F401

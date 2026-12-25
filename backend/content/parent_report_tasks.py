@@ -6,6 +6,7 @@ from django.utils import timezone
 
 from content.services.parent_contacts import ask_parents, reports_enabled
 from content.services.progress_reports import create_due_reports, forget_old_activity, ready_to_send, send_report
+from content.student_pages import forget_old_pages
 
 
 @shared_task(ignore_result=True)
@@ -15,6 +16,7 @@ def deliver_parent_reports():
     One address that fails does not hold up the other parents; it is tried again on the next run.
     """
     forget_old_activity()
+    forget_old_pages()
     if not reports_enabled():
         return 0
     ask_parents()
