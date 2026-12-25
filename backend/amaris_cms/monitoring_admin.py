@@ -2,6 +2,7 @@
 
 import json
 import re
+from http.client import HTTPException
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
@@ -572,6 +573,10 @@ class AmarisAdminSite(AdminSite):
         if any(segment in {".", ".."} for segment in parts):
             return HttpResponseNotFound()
 
+        if (tool, subpath) == ("prometheus", "api/v1/notifications/live"):
+            # An endless stream, which this proxy cannot pass on. This answer tells the browser to stop asking.
+            return HttpResponse(status=204)
+
         encoded_path = urllib_parse.quote(subpath, safe="/-._~")
         prefix = f"{PROXY_PREFIX}{tool}/"
         target = f"{upstream}{prefix}{encoded_path}"
@@ -618,7 +623,10 @@ class AmarisAdminSite(AdminSite):
             if status >= 500:
                 return HttpResponse("Monitoring service unavailable.", status=502)
 
-            body = response.read(MAX_RESPONSE_BYTES + 1)
+            try:
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+            except (HTTPException, OSError):  # it began to answer, then stopped
+                return HttpResponse("Monitoring service unavailable.", status=502)
             if len(body) > MAX_RESPONSE_BYTES:
                 return HttpResponse("Monitoring response too large.", status=502)
             content_type = response.headers.get("Content-Type", "application/octet-stream")
