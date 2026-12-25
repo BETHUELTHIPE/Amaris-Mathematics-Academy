@@ -20,7 +20,6 @@ from .class_recording_views import (
     recording_rows,
 )
 from .models import LiveClassBooking, TutorAvailabilitySlot, holding_booking_q
-from .services import paystack
 from .services.invoices import student_invoice_key
 from .services.live_class_recordings import watchable_recordings
 from .services.live_class_requests import request_unanswered
@@ -131,16 +130,12 @@ class LiveClassCheckoutRequestSerializer(serializers.Serializer):
     topic = serializers.CharField(min_length=2, max_length=180, trim_whitespace=True)
     idempotency_key = serializers.RegexField(r"^[A-Za-z0-9_-]{8,64}$")
     recording_agreed = serializers.BooleanField(default=False)
-    payment_provider = serializers.ChoiceField(
-        choices=LiveClassBooking.PaymentProvider.choices, default=LiveClassBooking.PaymentProvider.PAYFAST
-    )
 
 
 class LiveClassCheckoutResponseSerializer(serializers.Serializer):
     booking_reference = serializers.CharField()
     status = serializers.CharField()
     gateway_url = serializers.URLField()
-    payment_provider = serializers.ChoiceField(choices=LiveClassBooking.PaymentProvider.choices)
     test_mode = serializers.BooleanField()
     fields = serializers.DictField(child=serializers.CharField())
     booking = serializers.DictField()
@@ -181,21 +176,14 @@ class LiveClassStudentAPIView(APIView):
     def student(self):
         return self.request.user.student
 
-    def checkout_response(
-        self, *, slot, topic: str, idempotency_key: str, payment_provider: str, recording_agreed: bool = False
-    ) -> Response:
+    def checkout_response(self, *, slot, topic: str, idempotency_key: str, recording_agreed: bool = False) -> Response:
         try:
             checkout = create_live_class_checkout(
                 student=self.student,
                 slot=slot,
                 topic=topic,
                 idempotency_key=idempotency_key,
-                payment_provider=payment_provider,
                 recording_agreed=recording_agreed,
-            )
-        except paystack.PaystackUnavailable:
-            return Response(
-                {"detail": "Paystack is temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
         except PaymentSecurityError as exc:
             raise serializers.ValidationError({"detail": str(exc)}) from exc
@@ -208,7 +196,6 @@ class LiveClassStudentAPIView(APIView):
                 "booking_reference": booking.reference,
                 "status": booking.status,
                 "gateway_url": checkout.gateway_url,
-                "payment_provider": checkout.payment_provider,
                 "test_mode": checkout.test_mode,
                 "fields": checkout.fields,
                 "booking": {
@@ -233,7 +220,6 @@ class LiveClassCheckoutView(LiveClassStudentAPIView):
     def get(self, request):
         return Response(
             {
-                "paystack_enabled": paystack.checkout_enabled(),
                 "recording_enabled": settings.LIVE_CLASS_RECORDING_ENABLED,
             },
             headers={"Cache-Control": "private, no-store"},
@@ -266,7 +252,6 @@ class LiveClassCheckoutView(LiveClassStudentAPIView):
             slot=slot,
             topic=values["topic"],
             idempotency_key=values["idempotency_key"],
-            payment_provider=values["payment_provider"],
             recording_agreed=values["recording_agreed"],
         )
 
@@ -289,7 +274,6 @@ class LiveClassCheckoutResumeView(LiveClassStudentAPIView):
             slot=booking.slot,
             topic=booking.topic,
             idempotency_key=booking.idempotency_key,
-            payment_provider=booking.payment_provider,
         )
 
 

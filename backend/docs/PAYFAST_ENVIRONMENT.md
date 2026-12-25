@@ -1,5 +1,7 @@
 # PayFast student checkout and tutor settlement
 
+PayFast is the only payment provider for courses, live classes and requested videos.
+
 The operator selected **PayFast sandbox** and explicitly chose to retain the
 existing seven-day settlement hold plus service-completion requirement on
 15 October 2026. PayFast collects student payments for courses, live classes
@@ -23,6 +25,12 @@ values reject checkout/verification; synthetic acceptance completion also fails
 closed. Course, class and video checkout use the same resolver as ITN validation.
 The HTTP verifier rejects a missing or different merchant identity before
 checking the signature and contacting PayFast's validation endpoint.
+
+Live mode refuses to open a checkout unless the merchant ID, merchant key and
+passphrase are all set, the merchant is not the shared sandbox one, and the
+return, cancel and notification addresses use HTTPS. With wrong settings a
+notification is answered with 503, so PayFast sends it again after they are fixed.
+PayFast does not take payments below R5.
 
 Rotate credentials exposed in chat in the appropriate PayFast dashboard, then
 update the ECS secrets privately. Do not copy staging credentials or sandbox mode onto

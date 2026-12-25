@@ -48,3 +48,18 @@ test("students see the attendance, score and homework status their tutor recorde
   assert.match(confirmation, /Your class record/);
   for (const field of ["attendance", "score", "homework"]) assert.match(confirmation, new RegExp(`homework\\?*\\.${field}`));
 });
+
+test("an unpaid video request can be paid later without typing it again", async () => {
+  const confirmation = await read("../app/request-a-video/confirmation/page.tsx");
+  assert.match(confirmation, /payment_resumable_until/);
+  assert.match(confirmation, /\/request-a-video\/checkout\?reference=/);
+  const checkout = await read("../app/request-a-video/checkout/page.tsx");
+  assert.ok(checkout.indexOf("await requireVerifiedStudent(") < checkout.indexOf("await resumeStudentVideoRequestCheckout(reference)"));
+  assert.match(await read("../app/payments/cancelled/page.tsx"), /Return to my request/);
+});
+
+test("pages students return to from PayFast look for the confirmation themselves", async () => {
+  for (const page of ["payments/pending", "book-online-live-class/confirmation", "request-a-video/confirmation"]) {
+    assert.match(await read(`../app/${page}/page.tsx`), /<PaymentStatusRefresh \/>/);
+  }
+});

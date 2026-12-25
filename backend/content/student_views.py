@@ -519,7 +519,7 @@ class AcceptanceSeedView(StudentAPIView):
                 "description": "No real student, payment, or academic data is used.",
                 "curriculum": "CAPS",
                 "academic_level": "Grade 12",
-                "price": "1.00",
+                "price": "5.00",
                 "status": Course.Status.PUBLISHED,
                 "featured": False,
             },

@@ -40,7 +40,6 @@ from .math_tutor_presence import MathTutorPresenceView
 from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
 from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
 from .payfast_views import PayFastITNView
-from .paystack_views import paystack_webhook
 from .rum import collect_web_vitals
 from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
 from .student_views import (
@@ -77,6 +76,7 @@ from .tutor_views import (
     TutorSlotUpdateView,
 )
 from .video_request_views import (
+    VideoRequestCheckoutResumeView,
     VideoRequestCheckoutView,
     VideoRequestInvoiceDownloadView,
     VideoRequestListView,
@@ -194,7 +194,6 @@ urlpatterns = [
     path("tutor/slots/<int:slot_id>/", TutorSlotUpdateView.as_view(), name="tutor-slot-update"),
     path("video-requests/packages/", VideoRequestPackageView.as_view(), name="video-request-packages"),
     path("payfast/itn/", PayFastITNView.as_view(), name="payfast-itn"),
-    path("paystack/webhook/", paystack_webhook, name="paystack-webhook"),
     path("student/acceptance/seed/", AcceptanceSeedView.as_view(), name="student-acceptance-seed"),
     path(
         "student/acceptance/payments/<str:reference>/complete/",
@@ -271,6 +270,11 @@ urlpatterns = [
         "student/video-requests/<str:reference>/",
         VideoRequestStatusView.as_view(),
         name="video-request-status",
+    ),
+    path(
+        "student/video-requests/<str:reference>/checkout/",
+        VideoRequestCheckoutResumeView.as_view(),
+        name="video-request-checkout-resume",
     ),
     path(
         "student/video-requests/<str:reference>/invoice/",

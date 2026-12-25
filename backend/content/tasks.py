@@ -23,6 +23,7 @@ from content.services.live_class_recordings import (
     classes_missing_a_video,
 )
 from content.services.official_letterhead import official_letterhead_email
+from content.services.payment_alerts import send_payment_alert
 from content.services.reconciliation import reconcile_verified_payments
 from content.services.video_requests import video_request_eta, video_request_queue_position
 
@@ -645,6 +646,12 @@ def deliver_booking_admin_emails(_self) -> int:
     if failure is not None:
         raise failure
     return delivered
+
+
+@shared_task(bind=True, ignore_result=True)
+def alert_payfast_payments(_self) -> int:
+    """Tell the super admins about PayFast payments that need a person. A failed email waits for the next run."""
+    return send_payment_alert(_booking_admin_email)
 
 
 @shared_task(

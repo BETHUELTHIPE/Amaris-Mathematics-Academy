@@ -17,6 +17,7 @@ app.conf.task_routes = {
     "content.tasks.deliver_live_class_confirmation": {"queue": "notifications"},
     "content.tasks.deliver_live_class_requests": {"queue": "notifications"},
     "content.tasks.deliver_changed_zoom_links": {"queue": "notifications"},
+    "content.tasks.alert_payfast_payments": {"queue": "notifications"},
     "content.tasks.deliver_booking_admin_emails": {"queue": "notifications"},
     "content.tasks.remind_tutors_to_upload_recordings": {"queue": "notifications"},
     "content.tasks.deliver_live_class_reminder": {"queue": "notifications"},

@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlparse
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -15,22 +13,20 @@ from django.utils import timezone
 from amaris_cms.telemetry import trace_operation
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot, holding_booking_q
 
-from . import paystack
 from .live_class_recordings import AGREEMENT_NEEDED
 from .payments import (
-    DEFAULT_PUBLIC_SITE_URL,
-    PAYFAST_LIVE_URL,
     PAYFAST_SANDBOX_URL,
     NotificationResult,
     PayFastVerificationGateway,
     PaymentSecurityError,
-    _payfast_credentials,
-    _payfast_mode,
-    build_payfast_notify_url,
-    generate_payfast_signature,
+    payfast_checkout,
+    payfast_page_urls,
+    recorded_payfast_notification,
 )
 
 LIVE_CLASS_PRICE = Decimal("250.00")  # Per booked hour, not per session.
+
+PAID_BOOKING_STATUSES = (LiveClassBooking.Status.CONFIRMED, LiveClassBooking.Status.COMPLETED)
 
 # An unpaid booking may be paid under a new PayFast transaction. A charge that arrives
 # after the booking has ended goes to payment review and never claims the slot.
@@ -70,29 +66,7 @@ class LiveClassCheckoutSession:
     booking_reference: str
     gateway_url: str
     fields: dict[str, str]
-    payment_provider: str = LiveClassBooking.PaymentProvider.PAYFAST
     test_mode: bool = False
-
-
-def _public_urls() -> tuple[str, str, str]:
-    site_url = os.getenv(
-        "PUBLIC_SITE_URL",
-        DEFAULT_PUBLIC_SITE_URL,
-    ).rstrip("/")
-    api_url = os.getenv("PUBLIC_API_URL", "").rstrip("/")
-    return_url = os.getenv(
-        "PAYFAST_LIVE_CLASS_RETURN_URL",
-        f"{site_url}/book-online-live-class/confirmation",
-    ).strip()
-    cancel_url = os.getenv(
-        "PAYFAST_LIVE_CLASS_CANCEL_URL",
-        f"{site_url}/payments/cancelled",
-    ).strip()
-    notify_url = os.getenv(
-        "PAYFAST_NOTIFY_URL",
-        build_payfast_notify_url(api_url),
-    ).strip()
-    return return_url, cancel_url, notify_url
 
 
 def create_live_class_checkout(
@@ -101,7 +75,6 @@ def create_live_class_checkout(
     slot: TutorAvailabilitySlot,
     topic: str,
     idempotency_key: str,
-    payment_provider: str = LiveClassBooking.PaymentProvider.PAYFAST,
     recording_agreed: bool = False,
 ) -> LiveClassCheckoutSession:
     key = idempotency_key.strip()
@@ -121,14 +94,8 @@ def create_live_class_checkout(
         or (first_name.casefold(), last_name.casefold()) == ("student", "learner")
     ):
         raise PaymentSecurityError("Complete your registered first and last name before booking.")
-    if payment_provider not in LiveClassBooking.PaymentProvider.values:
-        raise PaymentSecurityError("Unknown payment provider.")
-    using_paystack = payment_provider == LiveClassBooking.PaymentProvider.PAYSTACK
-    if using_paystack and not paystack.checkout_enabled():
-        raise PaymentSecurityError("Paystack checkout is unavailable.")
-
     now = timezone.now()
-    reference = paystack.booking_reference(key) if using_paystack else f"LCB-{key}"
+    reference = f"LCB-{key}"
     with transaction.atomic():
         locked_slot = TutorAvailabilitySlot.objects.select_for_update().select_related("tutor").get(pk=slot.pk)
         if not locked_slot.is_active or locked_slot.starts_at <= now:
@@ -163,8 +130,8 @@ def create_live_class_checkout(
             )
             if not same_booking:
                 raise PaymentSecurityError("This booking key is already bound to another live class.")
-            if existing.payment_provider != payment_provider:
-                raise PaymentSecurityError("This booking attempt already has a payment provider.")
+            if existing.payment_provider != LiveClassBooking.PaymentProvider.PAYFAST:
+                raise PaymentSecurityError("This checkout attempt has ended. Choose an available tutor time again.")
             if existing.amount != amount:
                 raise PaymentSecurityError("The original booking duration or price has changed.")
             if existing.status == LiveClassBooking.Status.CONFIRMED:
@@ -198,78 +165,30 @@ def create_live_class_checkout(
                     topic=cleaned_topic,
                     amount=amount,
                     currency="ZAR",
-                    payment_provider=payment_provider,
-                    paystack_mode=paystack.mode() if using_paystack else "",
                     status=LiveClassBooking.Status.PENDING_PAYMENT,
                     recording_agreed_at=now if settings.LIVE_CLASS_RECORDING_ENABLED else None,
                 )
             except IntegrityError as exc:
                 raise PaymentSecurityError("This tutor slot has already been booked.") from exc
 
-    if using_paystack:
-        return _paystack_checkout(booking.pk)
-
-    merchant_id, merchant_key, passphrase = _payfast_credentials()
-    return_url, cancel_url, notify_url = _public_urls()
-    if _payfast_mode() == "live" and any(
-        urlparse(url).scheme != "https" or not urlparse(url).netloc for url in (return_url, cancel_url, notify_url)
-    ):
-        raise PaymentSecurityError("Live PayFast return, cancel, and notification URLs must be configured for HTTPS.")
-    fields = {
-        "merchant_id": merchant_id,
-        "merchant_key": merchant_key,
-        "return_url": f"{return_url}?reference={booking.reference}",
-        "cancel_url": f"{cancel_url}?reference={booking.reference}",
-        "notify_url": notify_url,
-        "name_first": student.first_name[:100],
-        "name_last": student.last_name[:100],
-        "email_address": student.email[:100],
-        "m_payment_id": booking.reference,
-        "amount": f"{booking.amount:.2f}",
-        "item_name": f"Amaris {locked_slot.duration_hours}-hour Zoom live class",
-        "custom_str1": str(student.supabase_user_id),
-        "custom_str2": booking.reference,
-    }
-    fields = {key: value for key, value in fields.items() if value != ""}
-    fields["signature"] = generate_payfast_signature(fields, passphrase)
+    return_url, cancel_url = payfast_page_urls(
+        "PAYFAST_LIVE_CLASS_RETURN_URL", "/book-online-live-class/confirmation", "PAYFAST_LIVE_CLASS_CANCEL_URL"
+    )
+    gateway_url, fields = payfast_checkout(
+        student=student,
+        reference=booking.reference,
+        amount=booking.amount,
+        item_name=f"Amaris {locked_slot.duration_hours}-hour Zoom live class",
+        service=booking.reference,
+        return_url=return_url,
+        cancel_url=cancel_url,
+    )
     return LiveClassCheckoutSession(
         booking_reference=booking.reference,
-        gateway_url=PAYFAST_SANDBOX_URL if _payfast_mode() == "sandbox" else PAYFAST_LIVE_URL,
+        gateway_url=gateway_url,
         fields=fields,
-        test_mode=_payfast_mode() == "sandbox",
+        test_mode=gateway_url == PAYFAST_SANDBOX_URL,
     )
-
-
-def _paystack_checkout(booking_id) -> LiveClassCheckoutSession:
-    # The slot transaction has committed. Lock only this booking while
-    # initializing to prevent parallel requests creating separate checkouts.
-    with transaction.atomic():
-        booking = (
-            LiveClassBooking.objects.select_for_update(of=("self",))
-            .select_related("student", "slot")
-            .get(pk=booking_id)
-        )
-        now = timezone.now()
-        if (
-            booking.status != LiveClassBooking.Status.PENDING_PAYMENT
-            or booking.hold_expires_at <= now
-            or booking.slot.starts_at <= now
-        ):
-            raise PaymentSecurityError("This checkout attempt has ended. Choose an available tutor time again.")
-        if booking.paystack_mode != paystack.mode():
-            raise PaymentSecurityError("The original Paystack payment mode has changed.")
-        if not booking.paystack_checkout_url:
-            booking.paystack_checkout_url = paystack.initialize(
-                email=booking.student.email, amount=booking.amount, reference=booking.reference
-            )
-            booking.save(update_fields=("paystack_checkout_url", "updated_at"))
-        return LiveClassCheckoutSession(
-            booking_reference=booking.reference,
-            gateway_url=booking.paystack_checkout_url,
-            fields={},
-            payment_provider=booking.payment_provider,
-            test_mode=paystack.mode() == "test",
-        )
 
 
 def _record_verified_charge(booking: LiveClassBooking, paid_at) -> None:
@@ -286,44 +205,6 @@ def _record_verified_charge(booking: LiveClassBooking, paid_at) -> None:
     booking.invoice_number = f"INV-LIVE-{paid_at:%Y%m%d}-{booking.pk.hex[:10].upper()}"
 
 
-def process_paystack_live_class_payment(reference: str) -> str:
-    provider = LiveClassBooking.PaymentProvider.PAYSTACK
-    bookings = LiveClassBooking.objects.filter(payment_provider=provider)
-    if not bookings.filter(reference=reference).exists():
-        return "ignored"
-
-    amount, provider_reference = paystack.verified_payment(reference)
-    with transaction.atomic():
-        booking = bookings.select_for_update(of=("self",)).select_related("slot").get(reference=reference)
-        if booking.paystack_mode != paystack.mode():
-            raise PaymentSecurityError("Paystack booking mode mismatch.")
-        if booking.currency != "ZAR" or amount != booking.amount * 100:
-            raise PaymentSecurityError("Paystack booking amount or currency mismatch.")
-        if booking.provider_reference == provider_reference:
-            return booking.status
-        if booking.provider_reference or bookings.filter(provider_reference=provider_reference).exists():
-            raise PaymentSecurityError("Paystack transaction is already linked to a booking.")
-
-        booking.provider_reference = provider_reference
-        booking.gateway_verified_at = timezone.now()
-        _record_verified_charge(booking, booking.gateway_verified_at)
-        booking.save(
-            update_fields=(
-                "provider_reference",
-                "gateway_verified_at",
-                "paid_at",
-                "status",
-                "invoice_number",
-                "updated_at",
-            )
-        )
-        if booking.status == LiveClassBooking.Status.CONFIRMED and booking.paystack_mode == "live":
-            from content.services.tutor_finance import record_live_class_sale
-
-            record_live_class_sale(booking)
-        return booking.status
-
-
 def _decimal(value: object) -> Decimal | None:
     try:
         return Decimal(str(value))
@@ -332,6 +213,7 @@ def _decimal(value: object) -> Decimal | None:
 
 
 @trace_operation("booking.payment_callback")
+@recorded_payfast_notification
 def process_live_class_notification(
     payload: Mapping[str, str],
     *,
@@ -351,20 +233,12 @@ def process_live_class_notification(
     if booking.payment_provider != LiveClassBooking.PaymentProvider.PAYFAST:
         return NotificationResult(False, booking.status, reason="wrong_payment_provider")
 
-    if booking.status == LiveClassBooking.Status.CONFIRMED:
+    if booking.status in PAID_BOOKING_STATUSES:
         if booking.provider_reference == provider_reference:
-            return NotificationResult(
-                True,
-                booking.status,
-                reason="duplicate_callback",
-                duplicate=True,
-            )
-        return NotificationResult(
-            False,
-            booking.status,
-            reason="provider_reference_replay",
-            duplicate=True,
-        )
+            return NotificationResult(True, booking.status, reason="duplicate_callback", duplicate=True)
+        if gateway_status != "COMPLETE":
+            return NotificationResult(False, booking.status, reason="provider_reference_replay", duplicate=True)
+        # A second charge is still verified below, so staff learn that the student paid twice.
 
     try:
         verified = gateway.verify_notification(payload)
@@ -385,16 +259,15 @@ def process_live_class_notification(
     if not verified:
         return NotificationResult(False, booking.status, reason="invalid_callback")
 
+    def reject(reason: str) -> NotificationResult:
+        return NotificationResult(False, booking.status, reason=reason, verified=True)
+
     if (
         booking.provider_reference
         and booking.provider_reference != provider_reference
         and not _may_replace_attempt(booking, gateway_status)
     ):
-        return NotificationResult(
-            False,
-            booking.status,
-            reason="provider_reference_replay",
-        )
+        return reject("already_paid" if booking.status in PAID_BOOKING_STATUSES else "provider_reference_replay")
     if (
         LiveClassBooking.objects.filter(
             payment_provider=LiveClassBooking.PaymentProvider.PAYFAST, provider_reference=provider_reference
@@ -402,32 +275,28 @@ def process_live_class_notification(
         .exclude(pk=booking.pk)
         .exists()
     ):
-        return NotificationResult(
-            False,
-            booking.status,
-            reason="provider_reference_replay",
-        )
+        return reject("provider_reference_replay")
 
     amount = _decimal(payload.get("amount_gross"))
     if amount is None or amount != booking.amount:
-        return NotificationResult(False, booking.status, reason="tampered_amount")
+        return reject("tampered_amount")
     if str(payload.get("custom_str1", "")).strip() != str(booking.student.supabase_user_id):
-        return NotificationResult(False, booking.status, reason="wrong_student")
+        return reject("wrong_student")
     if str(payload.get("custom_str2", "")).strip() != booking.reference:
-        return NotificationResult(False, booking.status, reason="wrong_service")
+        return reject("wrong_service")
 
     with transaction.atomic():
         booking = LiveClassBooking.objects.select_for_update().select_related("student", "slot").get(pk=booking.pk)
-        if booking.status == LiveClassBooking.Status.CONFIRMED:
+        if booking.status in PAID_BOOKING_STATUSES:
             if booking.provider_reference == provider_reference:
                 return NotificationResult(True, booking.status, reason="duplicate_callback", duplicate=True)
-            return NotificationResult(False, booking.status, reason="provider_reference_replay")
+            return reject("already_paid" if gateway_status == "COMPLETE" else "provider_reference_replay")
         if (
             booking.provider_reference
             and booking.provider_reference != provider_reference
             and not _may_replace_attempt(booking, gateway_status)
         ):
-            return NotificationResult(False, booking.status, reason="provider_reference_replay")
+            return reject("provider_reference_replay")
         if booking.status == LiveClassBooking.Status.PAYMENT_REVIEW:
             return NotificationResult(True, booking.status, reason="payment_requires_manual_resolution", duplicate=True)
 
@@ -459,4 +328,5 @@ def process_live_class_notification(
         True,
         booking.status,
         reason="payment_requires_manual_resolution" if booking.status == LiveClassBooking.Status.PAYMENT_REVIEW else "",
+        verified=True,
     )

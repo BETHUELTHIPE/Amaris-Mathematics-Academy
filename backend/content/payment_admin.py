@@ -2,6 +2,7 @@ from django.contrib import admin
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
 from .payment_models import Invoice, NotificationOutbox, PaymentWebhookEvent, ServiceTicket
+from .services.payment_alerts import payments_needing_attention, reason_in_words
 
 
 class ImmutablePaymentArtifactAdmin(admin.ModelAdmin):
@@ -17,6 +18,17 @@ class ImmutablePaymentArtifactAdmin(admin.ModelAdmin):
         return False
 
 
+class NeedsAttentionFilter(admin.SimpleListFilter):
+    title = "needs attention"
+    parameter_name = "attention"
+
+    def lookups(self, request, model_admin):
+        return [("yes", "Money may have been paid, but not matched to an order")]
+
+    def queryset(self, request, queryset):
+        return payments_needing_attention(queryset) if self.value() == "yes" else queryset
+
+
 @admin.register(PaymentWebhookEvent)
 class PaymentWebhookEventAdmin(ImmutablePaymentArtifactAdmin):
     list_display = (
@@ -24,11 +36,12 @@ class PaymentWebhookEventAdmin(ImmutablePaymentArtifactAdmin):
         "payment_status",
         "local_reference",
         "state",
+        "problem",
         "attempts",
         "verified_at",
         "processed_at",
     )
-    list_filter = ("provider", "payment_status", "state", "created_at")
+    list_filter = (NeedsAttentionFilter, "provider", "payment_status", "state", "created_at")
     search_fields = ("provider_reference", "local_reference", "payment__reference")
     readonly_fields = (
         "provider",
@@ -39,12 +52,18 @@ class PaymentWebhookEventAdmin(ImmutablePaymentArtifactAdmin):
         "payload_hash",
         "state",
         "attempts",
+        "problem",
         "last_error_code",
         "verified_at",
         "processed_at",
+        "alerted_at",
         "created_at",
         "updated_at",
     )
+
+    @admin.display(description="Problem")
+    def problem(self, obj):
+        return reason_in_words(obj.last_error_code) if obj.last_error_code else "None"
 
 
 @admin.register(Invoice)
