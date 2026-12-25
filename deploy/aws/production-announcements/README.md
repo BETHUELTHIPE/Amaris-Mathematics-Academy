@@ -1,0 +1,40 @@
+# Amaris production Announcements feed: approval candidate
+
+**Status:** Prepared for review. The public Announcements page loads, but is not connected to production Django. No AWS resources have been created or reconfigured by this preparation. No campaign has been published or scheduled. This is the feed release only, not a rollout of the full academy.
+
+## Verified baseline and resource ownership
+
+The [read-only Stockholm inventory](https://github.com/BETHUELTHIPE/Amaris-Mathematics-Academy/actions/runs/49145193115/job/151179109639) recorded:
+
+| Production component | Observed |
+|---|---|
+| Foundation | VPC, two private subnets, S3 endpoint and ECS cluster exist. Reuse them. |
+| Runtime | Existing NAT available; runtime stack owns security groups and target groups. Do not repurpose them blindly. |
+| Application | Cluster active, zero ECS hosts, zero services, zero tasks. |
+| Data and listener | No RDS DB instance or load balancer in this production VPC. This does not establish that no approved database exists elsewhere. |
+| Edge | Existing edge stack in ROLLBACK_FAILED. Do not delete, retry, import or modify it as part of this release. |
+| Identity | Application identity stack exists. Verify per-secret and bucket prefix permissions; existing role presence is not an access test. |
+
+Staging verified three encrypted S3 assets, unpublished Django records and date-gated access, but its temporary HTTPS address is not valid for use as a production feed. The [public board](https://amaris-mathematics-academy.bethuelthipe.chatgpt.site/announcements) currently displays an empty state. Its production-only server setting, `ANNOUNCEMENTS_CMS_API_URL`, is not set.
+
+## Recommended rollout
+
+1. **Set the budget and scope.** Estimate the full Stockholm production bill before approval. Reuse existing production networking, NAT and S3 endpoint. Keep staging hosts, the current frontend and student workflows unchanged. For this feed-only service, price two small Graviton EC2 hosts on-demand, one per zone, before choosing the size; start the estimate at two `t4g.medium` hosts. Prove the CPU/memory, health checks and capacity for a replacement before signing off. This is a separate backend service, not a reduction of the requested 8 GiB main backend / 4 GiB frontend limits. No Fargate, shared staging hosts, reserved commitment, or extra paid resources without explicit approval.
+2. **Prepare the private ECS origin.** Use the existing production cluster with an EC2 capacity provider only after it and its cost are approved. Run two deployment-identical, digest-pinned ARM64 Django/gateway tasks using private subnets and distinct hosts, with private CloudWatch logs, health checks and rollback. Approve a production-compatible, verified image; the staging image is evidence, not approval to deploy it. Run exactly one protected migration task using a separate DB role and test restore before allowing traffic. The eventual production deployment must have independent approval and a reviewed CloudFormation change set.
+3. **Prepare isolated production data.** Use a verified production PostgreSQL database/roles, or approve a small encrypted private PostgreSQL RDS instance if no suitable database exists. Define backup/restore and availability requirements before selecting Single-AZ or Multi-AZ. Do not point at staging or copy its database. Create or approve the private, encrypted, versioned production media bucket and scope the ECS task role to the announcement-only prefix; verify unsigned reads fail, media is accessible to the exact role, and all approved uploads match their hashes. Transfer only the three approved clips and minimal campaign records. Keep authoring/admin accessible only over an approved private operator route. Live payments, mailing, AI, and schedulers are not required for this release.
+4. **Add HTTPS without depending on the failed CloudFront stack.** Bring up a dedicated internal ALB listener and a dedicated target group for the production feed in the approved origin change set. The optional [edge template](announcements-edge.yml) then connects an API Gateway HTTP API VPC link to that listener. API Gateway supplies its AWS-managed HTTPS hostname; no custom DNS or CloudFront repair is required for this option. Only GET requests to the published announcements list and publication-checked media redirect are exposed. No default route, Django Admin, student APIs, uploads, or writes. Limit the listener's inbound access to the VPC-link security group, and the app to the ALB security group. The approved gateway must enforce the same method/path allowlist, validate its Host contract and replace forwarded HTTPS headers at its trust boundary; prove no redirect loops. Prefer TLS to the internal listener when an appropriate certificate is available. A private HTTP hop requires explicit review and an isolated network; browser-facing and S3 requests are always HTTPS. Test the two exact trailing-slash routes through the deployed gateway.
+5. **Test, then connect the page.** Test exact immutable production image and gateway with a disposable fixture and a known unpublished fixture. Check valid TLS without bypasses, signed-out lists, future/expired/draft denial, unpublish behavior with caching, validated S3 redirect, anonymous S3 denial and actual ranged playback with mobile and desktop browsers. Run [smoke.py](smoke.py) against the approved production origin (requires known fixture IDs). Prove alarms, service revision stability and recent backup/restore. Only after the checks pass, set the Site's server variable to the verified production HTTPS API base, redeploy the existing public Site as required, and verify an actual fixture is visible, plays and disappears on time. Do not use a staging backend as a fallback.
+6. **Publish only after acceptance.** Set one approved video per fortnight from the agreed first release, in SAST. If a gate misses the planned date, agree a new start date rather than publishing multiple videos together. Test repeat/retry behavior to avoid duplicate notices. Roll back by removing the Site binding and redeploying the last known-good Site version or restoring the previous production task definition; retain the bucket/database, and do not touch staging.
+
+Example smoke usage once a production canary exists:
+```sh
+python deploy/aws/production-announcements/smoke.py https://YOUR-VERIFIED-API-HOST \
+  --draft-asset-id 123 --public-asset-id 124 --media-bucket YOUR-PRODUCTION-S3-BUCKET
+```
+A passing smoke check is not a browser playback, permissions, load, availability or backup sign-off. Before apply, this candidate requires a separate ECS origin/compute/data change set and exact image validation. The supplied template intentionally does not create hosts, Django tasks, a listener, a database or a media bucket.
+
+## Approval and cost gate
+
+Use the existing **R3,500/month production ceiling** as a hard review gate on the forecast, not as authorization to start spending or as an AWS automatic shutoff. In the [AWS Pricing Calculator](https://calculator.aws/), cost two private EC2 hosts plus EBS, a private ALB and LCUs, private DB and backup storage, existing NAT and processing, any existing production Valkey, CloudWatch logs, HTTPS API requests, S3 storage/requests and video egress. Add currency conversion, taxes and a traffic reserve; compare with current account charges and obtain approval for both the total and the one-time replacement capacity. If the production budget does not leave room, return options rather than starting resources or weakening the release checks. Set a budget alert and in-service error/latency alerts after approval; an alert is not a cap.
+
+References: [AWS private HTTP API integrations](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-develop-integrations-private.html), [AWS API Gateway pricing](https://aws.amazon.com/api-gateway/pricing/), [AWS ECS VPC access](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/networking-connecting-vpc.html).

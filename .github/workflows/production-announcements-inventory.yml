@@ -1,0 +1,67 @@
+name: Inventory AWS production for the Announcements feed (read only)
+on:
+  push:
+    branches: [infra/production-announcements-feed-20261213]
+    paths: [.github/workflows/production-announcements-inventory.yml]
+permissions: {}
+jobs:
+  inventory:
+    if: github.repository == 'BETHUELTHIPE/Amaris-Mathematics-Academy'
+    environment: {name: production, deployment: false}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions: {id-token: write}
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE: ${{ vars.AWS_PRODUCTION_ROLE_TO_ASSUME || secrets.AWS_PRODUCTION_ROLE_TO_ASSUME || vars.AWS_ROLE_TO_ASSUME || secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE != ''
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        if: env.AWS_ROLE == ''
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: eu-north-1
+          allowed-account-ids: '110156539003'
+          mask-aws-account-id: true
+      - name: Count production resources without reading secrets or changing anything
+        run: |
+          python3 -m pip install -q boto3==1.44.22
+          python3 -u - <<'PY'
+          import boto3
+          from botocore.exceptions import ClientError
+          assert boto3.client('sts').get_caller_identity()['Account']=='110156539003'
+          def read(label, fn):
+              try: print(label, fn(), flush=True)
+              except ClientError as exc: print(label, 'UNVERIFIED', exc.response['Error']['Code'], flush=True)
+          cl='amaris-ecs-production'
+          def read_cluster():
+              rows=boto3.client('ecs').describe_clusters(clusters=[cl])['clusters']
+              return [(x['status'],x['registeredContainerInstancesCount'],x['activeServicesCount'],x['runningTasksCount']) for x in rows]
+          read('ECS_STATUS_HOSTS_SERVICES_TASKS', read_cluster)
+          cf=boto3.client('cloudformation')
+          for stack in ('amaris-production-foundation','amaris-production-runtime','amaris-production-edge','amaris-production-application-identity'):
+              read(stack, lambda: [(x['StackStatus'],[o['OutputKey'] for o in x.get('Outputs',[])]) for x in cf.describe_stacks(StackName=stack)['Stacks']])
+          def prod_vpc():
+              stack=cf.describe_stacks(StackName='amaris-production-foundation')['Stacks'][0]
+              return next(o['OutputValue'] for o in stack['Outputs'] if o['OutputValue'].startswith('vpc-'))
+          def rds():
+              vpc=prod_vpc()
+              return [(x['Engine'],x['DBInstanceStatus'],x['PubliclyAccessible']) for p in boto3.client('rds').get_paginator('describe_db_instances').paginate() for x in p['DBInstances'] if x.get('DBSubnetGroup',{}).get('VpcId')==vpc]
+          def elb():
+              vpc=prod_vpc()
+              return [(x['Type'],x['Scheme'],x['State']['Code']) for p in boto3.client('elbv2').get_paginator('describe_load_balancers').paginate() for x in p['LoadBalancers'] if x['VpcId']==vpc]
+          def nat():
+              vpc=prod_vpc()
+              return [x['State'] for p in boto3.client('ec2').get_paginator('describe_nat_gateways').paginate(Filter=[{'Name':'vpc-id','Values':[vpc]}]) for x in p['NatGateways'] if x['State']!='deleted']
+          read('PRODUCTION_VPC_RDS',rds)
+          read('PRODUCTION_VPC_LOAD_BALANCERS',elb)
+          read('PRODUCTION_VPC_NAT',nat)
+          PY
