@@ -46,6 +46,8 @@ export default async function VideoRequestConfirmationPage({
   const paid = Boolean(item?.ticket_number);
   const resumableUntil = item?.payment_resumable_until;
   const needsReview = item?.status === "payment_review";
+  const failed = item?.payment_failed === true;
+  const processing = item?.payment_processing === true;
   const ended = item?.status === "cancelled";
   const ready = item?.status === "ready" && item.video;
 
@@ -60,7 +62,9 @@ export default async function VideoRequestConfirmationPage({
           <h1 className="mt-3 text-4xl font-semibold tracking-[-.045em]">
             {ready ? "Your requested video is ready." : paid ? "Your paid request is being prepared."
               : needsReview ? "Your payment needs our support team."
+              : failed ? "Your payment did not go through."
               : ended ? "This request was not paid."
+              : processing ? "PayFast is processing your payment."
               : "Payment confirmation is being verified."}
           </h1>
 
@@ -73,7 +77,17 @@ export default async function VideoRequestConfirmationPage({
                   PayFast confirmed your payment after this request had closed. Do not pay again. Contact us with your reference and we will prepare your video or refund you.
                 </p>
               )}
-              {ended && (
+              {processing && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  Some payments, such as an EFT, take longer to clear. Do not pay again. We will email you when PayFast confirms it.
+                </p>
+              )}
+              {failed && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  PayFast did not complete your payment, so this request was closed. You can send it again. If money left your account, contact us with your reference first.
+                </p>
+              )}
+              {ended && !failed && (
                 <p className="mt-5 text-sm leading-7 text-[#60708a]">
                   No payment was confirmed for this request, so it was closed. You can send a new one. If money left your account, contact us with your reference.
                 </p>

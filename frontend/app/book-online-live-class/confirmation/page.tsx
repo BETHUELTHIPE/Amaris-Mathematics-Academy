@@ -81,6 +81,8 @@ export default async function LiveClassConfirmationPage({
   const waiting = booking?.status === "requested";
   const declined = booking?.status === "declined";
   const unanswered = booking?.tutor_unanswered === true;
+  const failed = booking?.payment_failed === true;
+  const processing = booking?.payment_processing === true;
   const ended = declined || booking?.status === "cancelled" || booking?.status === "expired";
   const resumableUntil = booking?.payment_resumable_until;
   const accepted = booking?.tutor_accepted === true && Boolean(resumableUntil);
@@ -89,7 +91,9 @@ export default async function LiveClassConfirmationPage({
     : waiting ? "Your booking has been sent to your tutor."
     : declined ? "Your tutor cannot take this class."
     : unanswered ? "Your tutor did not answer in time."
+    : failed ? "Your payment did not go through."
     : ended ? "This booking is no longer held."
+    : processing ? "PayFast is processing your payment."
     : accepted ? "Your tutor accepted. Pay to confirm your class."
     : "Payment confirmation is being verified.";
   const classRecord = [
@@ -142,7 +146,17 @@ export default async function LiveClassConfirmationPage({
                   You have not paid anything. You can book another tutor for the same time, or choose another time.
                 </p>
               )}
-              {ended && !declined && !unanswered && (
+              {processing && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  Some payments, such as an EFT, take longer to clear. Do not pay again. We will email you when PayFast confirms it.
+                </p>
+              )}
+              {failed && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  PayFast did not complete your payment, so this tutor slot was released. You can book again. If money left your account, contact us with your booking reference first.
+                </p>
+              )}
+              {ended && !declined && !unanswered && !failed && (
                 <p className="mt-5 text-sm leading-7 text-[#60708a]">
                   No payment was confirmed in time, so this tutor slot was released. If money left your account, contact us with your booking reference.
                 </p>
@@ -237,7 +251,7 @@ export default async function LiveClassConfirmationPage({
 
               {confirmed && (
                 <div className="mt-5 grid gap-3 text-sm leading-7 text-[#60708a]">
-                  <p className="flex items-start gap-2"><FileText className="mt-1 size-4 shrink-0 text-[#1f5bbd]" />A confirmation email and invoice are queued for your registered email address.</p>
+                  <p className="flex items-start gap-2"><FileText className="mt-1 size-4 shrink-0 text-[#1f5bbd]" />{booking.invoice_ready ? "We sent your confirmation email and invoice to your registered email address." : "Your confirmation email and invoice are on their way to your registered email address."}</p>
                   <p className="flex items-start gap-2"><Clock3 className="mt-1 size-4 shrink-0 text-[#1f5bbd]" />A reminder is sent approximately 30 minutes before the class starts.</p>
                 </div>
               )}

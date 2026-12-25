@@ -325,7 +325,7 @@ class PayFastPaymentAuthorityTests(TestCase):
             self.callback(pf_payment_id="PF-SANDBOX-TRANSACTION-002"), gateway=MockPayFastGateway(True)
         )
         self.assertFalse(result.accepted)
-        self.assertEqual(result.reason, "provider_reference_mismatch")
+        self.assertEqual(result.reason, "course_already_paid")
 
     def test_delayed_callback_within_replay_window_is_accepted(self):
         payment = Payment.objects.get(reference=self.checkout.payment_reference)

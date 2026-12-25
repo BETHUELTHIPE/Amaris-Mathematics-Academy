@@ -20,8 +20,13 @@ test("invoice downloads are plain links, never prefetched pages", async () => {
 
 test("returning from PayFast shows success only for a server-verified payment", async () => {
   const page = await read("../app/payments/pending/page.tsx");
-  assert.match(page, /getStudentPaymentStatus\(reference\)\)\.status === "paid"/);
-  assert.match(page, /experienceRecoveryDefinitions\["payment-pending"\]/);
+  assert.match(page, /await getStudentPaymentStatus\(reference\)/);
+  // The confirmation is the last thing returned, after every state that is not "paid".
+  const confirmed = page.indexOf("Your course is ready.");
+  for (const state of ['"signed-out"', "needs_review", '=== "failed"', '=== "cancelled"', '!== "paid"', '"payment-processing"', '"payment-pending"']) {
+    const at = page.lastIndexOf(state);
+    assert.ok(at > 0 && at < confirmed, state);
+  }
 });
 
 test("a course the student already has cannot be bought again", async () => {
@@ -62,4 +67,14 @@ test("pages students return to from PayFast look for the confirmation themselves
   for (const page of ["payments/pending", "book-online-live-class/confirmation", "request-a-video/confirmation"]) {
     assert.match(await read(`../app/${page}/page.tsx`), /<PaymentStatusRefresh \/>/);
   }
+});
+
+test("a payment that failed or is still processing is not shown as closed or unverified", async () => {
+  for (const page of ["book-online-live-class/confirmation", "request-a-video/confirmation"]) {
+    const source = await read(`../app/${page}/page.tsx`);
+    assert.match(source, /failed \? "Your payment did not go through\."/);
+    assert.match(source, /processing \? "PayFast is processing your payment\."/);
+  }
+  assert.match(await read("../app/dashboard/page.tsx"), /<StudentOrderAlerts orders=\{orders\} \/>/);
+  assert.match(await read("../components/site/payment-status-refresh.tsx"), /role="status"/);
 });

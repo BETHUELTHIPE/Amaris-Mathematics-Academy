@@ -428,6 +428,9 @@ class PaymentStatusResponseSerializer(serializers.Serializer):
     payment_reference = serializers.CharField()
     status = serializers.CharField()
     course_slug = serializers.SlugField()
+    course_title = serializers.CharField()
+    processing = serializers.BooleanField()
+    needs_review = serializers.BooleanField()
     paid_at = serializers.DateTimeField(allow_null=True)
     enrollment_status = serializers.CharField(allow_null=True)
 

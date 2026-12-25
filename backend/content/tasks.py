@@ -25,6 +25,7 @@ from content.services.live_class_recordings import (
 from content.services.official_letterhead import official_letterhead_email
 from content.services.payment_alerts import send_payment_alert
 from content.services.reconciliation import reconcile_verified_payments
+from content.services.student_alerts import add_waiting_alerts, alert_closed_unpaid, send_waiting_alerts
 from content.services.video_requests import video_request_eta, video_request_queue_position
 
 # Celery autodiscovery imports content.tasks; register the finance jobs.
@@ -101,19 +102,33 @@ def reconcile_payments(_self) -> None:
     retry_kwargs={"max_retries": 6},
 )
 def deliver_transactional_email(_self) -> int:
-    """Deliver one queued payment email.
+    """Deliver the queued payment emails.
 
-    The row remains queued if SMTP raises so Celery retry is safe. The
+    A row remains queued if SMTP raises so Celery retry is safe. The
     transaction lock prevents multiple notification workers from sending the
     same outbox record concurrently.
     """
 
+    delivered = 0
+    failure: Exception | None = None
+    queued = NotificationOutbox.objects.filter(status=NotificationOutbox.Status.QUEUED).order_by("created_at")
+    # Visit each email once per run, so one bad address does not hold back the other students' confirmations.
+    for outbox_id in list(queued.values_list("pk", flat=True)[:100]):
+        try:
+            delivered += _deliver_one_transactional_email(outbox_id)
+        except Exception as exc:  # An invoice that cannot be made must not hold them back either.
+            failure = failure or exc
+    if failure is not None:
+        raise failure
+    return delivered
+
+
+def _deliver_one_transactional_email(outbox_id: int) -> int:
     with transaction.atomic():
         outbox = (
             NotificationOutbox.objects.select_for_update(skip_locked=True)
             .select_related("payment", "payment__course")
-            .filter(status=NotificationOutbox.Status.QUEUED)
-            .order_by("created_at")
+            .filter(pk=outbox_id, status=NotificationOutbox.Status.QUEUED)
             .first()
         )
         if outbox is None:
@@ -352,15 +367,30 @@ def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool
     retry_kwargs={"max_retries": 6},
 )
 def deliver_live_class_reminder(_self) -> int:
+    return _deliver_each(_deliver_one_live_class_reminder)
+
+
+def _deliver_each(deliver_one: Callable[[set], bool]) -> int:
+    """Send every waiting message. One that fails is left for the next run and never stops the others."""
     delivered = 0
+    failed: set = set()
+    failure: Exception | None = None
     for _ in range(100):
-        if not _deliver_one_live_class_reminder():
-            break
-        delivered += 1
+        waiting_failures = len(failed)
+        try:
+            if not deliver_one(failed):
+                break
+            delivered += 1
+        except Exception as exc:
+            if len(failed) == waiting_failures:
+                raise  # Not about one message, such as a lost database.
+            failure = failure or exc
+    if failure is not None:
+        raise failure
     return delivered
 
 
-def _deliver_one_live_class_reminder() -> bool:
+def _deliver_one_live_class_reminder(failed: set) -> bool:
     now = timezone.now()
     with transaction.atomic():
         booking = (
@@ -373,12 +403,14 @@ def _deliver_one_live_class_reminder() -> bool:
                 slot__starts_at__gt=now,
                 slot__starts_at__lte=now + timedelta(minutes=30),
             )
+            .exclude(pk__in=failed)
             .order_by("slot__starts_at")
             .first()
         )
         if booking is None:
             return False
 
+        failed.add(booking.pk)  # Until it is sent.
         _send_live_class_message(
             booking,
             subject="Reminder: your Amaris Zoom class starts in 30 minutes",
@@ -395,6 +427,7 @@ def _deliver_one_live_class_reminder() -> bool:
         )
         booking.reminder_sent_at = timezone.now()
         booking.save(update_fields=("reminder_sent_at", "updated_at"))
+        failed.discard(booking.pk)
         return True
 
 
@@ -420,10 +453,18 @@ def expire_live_class_holds(_self) -> int:
         )
         for booking in unanswered:
             record_booking_event(booking, BookingAdminEmail.Event.UNANSWERED)
-    unpaid = LiveClassBooking.objects.filter(
-        status=LiveClassBooking.Status.PENDING_PAYMENT, hold_expires_at__lte=now
-    ).update(status=LiveClassBooking.Status.EXPIRED)
-    return len(unanswered) + unpaid
+    with transaction.atomic():
+        unpaid = list(
+            LiveClassBooking.objects.select_for_update(of=("self",), skip_locked=True)
+            .select_related("student")
+            .filter(status=LiveClassBooking.Status.PENDING_PAYMENT, hold_expires_at__lte=now)
+        )
+        LiveClassBooking.objects.filter(pk__in=[booking.pk for booking in unpaid]).update(
+            status=LiveClassBooking.Status.EXPIRED
+        )
+        for booking in unpaid:
+            alert_closed_unpaid(booking)
+    return len(unanswered) + len(unpaid)
 
 
 def _changed_zoom_links() -> QuerySet[LiveClassBooking]:
@@ -654,6 +695,13 @@ def alert_payfast_payments(_self) -> int:
     return send_payment_alert(_booking_admin_email)
 
 
+@shared_task(bind=True, ignore_result=True)
+def deliver_student_alerts(_self) -> int:
+    """Tell students about each step of an order. A failed email waits for the next run."""
+    add_waiting_alerts()
+    return send_waiting_alerts()
+
+
 @shared_task(
     bind=True,
     ignore_result=True,
@@ -741,20 +789,16 @@ def _send_video_request_message(
     retry_kwargs={"max_retries": 6},
 )
 def deliver_video_request_notifications(_self) -> int:
-    delivered = 0
-    for _ in range(100):
-        if not _deliver_one_video_request_notification():
-            break
-        delivered += 1
-    return delivered
+    return _deliver_each(_deliver_one_video_request_notification)
 
 
-def _deliver_one_video_request_notification() -> bool:
+def _deliver_one_video_request_notification(failed: set) -> bool:
     with transaction.atomic():
         item = (
             VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
             .select_related("student", "assigned_tutor")
             .filter(status=VideoRequest.Status.QUEUED, confirmation_sent_at__isnull=True)
+            .exclude(pk__in=failed)
             .order_by("queue_entered_at")
             .first()
         )
@@ -764,6 +808,7 @@ def _deliver_one_video_request_notification() -> bool:
                 VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
                 .select_related("student", "assigned_tutor")
                 .filter(status=VideoRequest.Status.QUEUED, position_one_sent_at__isnull=True)
+                .exclude(pk__in=failed)
                 .order_by("queue_entered_at")[:25]
             ):
                 if video_request_queue_position(candidate) == 1:
@@ -775,6 +820,7 @@ def _deliver_one_video_request_notification() -> bool:
                 VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
                 .select_related("student", "assigned_tutor")
                 .filter(status=VideoRequest.Status.RECORDING, recording_sent_at__isnull=True)
+                .exclude(pk__in=failed)
                 .order_by("updated_at")
                 .first()
             )
@@ -784,6 +830,7 @@ def _deliver_one_video_request_notification() -> bool:
                 VideoRequest.objects.select_for_update(skip_locked=True, of=("self",))
                 .select_related("student", "assigned_tutor")
                 .filter(status=VideoRequest.Status.READY, ready_notification_sent_at__isnull=True)
+                .exclude(pk__in=failed)
                 .order_by("video_ready_at", "updated_at")
                 .first()
             )
@@ -791,6 +838,7 @@ def _deliver_one_video_request_notification() -> bool:
         if item is None:
             return False
 
+        failed.add(item.pk)  # Until it is sent.
         if event == "confirmation":
             position = video_request_queue_position(item)
             eta_from, eta_to = video_request_eta(item)
@@ -852,6 +900,7 @@ def _deliver_one_video_request_notification() -> bool:
             )
             item.ready_notification_sent_at = timezone.now()
             item.save(update_fields=("ready_notification_sent_at", "updated_at"))
+        failed.discard(item.pk)
         return True
 
 
@@ -885,6 +934,7 @@ def expire_unpaid_video_requests(_self) -> int:
             locked.documents.all().delete()
             locked.status = VideoRequest.Status.CANCELLED
             locked.save(update_fields=("status", "updated_at"))
+            alert_closed_unpaid(locked)
             count += 1
     return count
 

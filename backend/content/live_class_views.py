@@ -158,6 +158,8 @@ class LiveClassBookingStatusSerializer(serializers.Serializer):
     invoice_ready = serializers.BooleanField()
     zoom_join_url = serializers.URLField(allow_blank=True)
     payment_resumable_until = serializers.DateTimeField(allow_null=True)
+    payment_processing = serializers.BooleanField()
+    payment_failed = serializers.BooleanField()
     programme_code = serializers.CharField()
     subject_code = serializers.CharField()
     tutor_accepted = serializers.BooleanField()
@@ -350,6 +352,15 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                 "invoice_ready": bool(booking.confirmation_sent_at),
                 "zoom_join_url": student_zoom_link(booking),
                 "payment_resumable_until": payment_resumable_until(booking),
+                "payment_processing": (
+                    booking.status == LiveClassBooking.Status.PENDING_PAYMENT
+                    and booking.gateway_verified_at is not None
+                ),
+                "payment_failed": (
+                    booking.status == LiveClassBooking.Status.CANCELLED
+                    and booking.gateway_verified_at is not None
+                    and booking.paid_at is None
+                ),
                 "programme_code": booking.programme,
                 "subject_code": booking.subject,
                 "tutor_accepted": bool(
