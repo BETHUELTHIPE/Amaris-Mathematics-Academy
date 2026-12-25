@@ -124,7 +124,8 @@ class CourseAdminNoticeTests(TestCase):
             self.add(slug=f"ncv-{level}", curriculum="NC(V)", academic_level=f"NCV Level {level}")
         self.assertEqual(Course.objects.filter(category=self.category).count(), 3)
         url = reverse("admin:content_course_add")
-        self.assertNotContains(self.client.get(url), "N4")
+        # "N4" alone also matches the page's random security token now and then.
+        self.assertNotContains(self.client.get(url), "TVET N4")
         for curriculum, level in (("NATED", "TVET N4"), ("CAPS", "NCV Level 2")):
             with self.assertRaises(AssertionError):
                 self.add(slug="refused", curriculum=curriculum, academic_level=level)
