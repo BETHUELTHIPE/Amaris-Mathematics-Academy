@@ -299,6 +299,10 @@ class YouTubeLessonCopy(TimeStampedModel):
     lease_until = models.DateTimeField(null=True)
     issue = models.CharField(max_length=240, blank=True)
 
+    class Meta:
+        verbose_name = "YouTube lesson copy"
+        verbose_name_plural = "YouTube lesson copies"
+
 
 class Lesson(PublishableModel):
     module = models.ForeignKey(CourseModule, related_name="lessons", on_delete=models.CASCADE)
@@ -441,6 +445,7 @@ class AnnouncementMedia(TimeStampedModel):
 
     class Meta:
         ordering = ("order", "id")
+        verbose_name_plural = "announcement media"
 
     def clean(self):
         super().clean()

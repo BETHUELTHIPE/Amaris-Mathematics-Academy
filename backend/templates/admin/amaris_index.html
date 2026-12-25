@@ -1,52 +1,99 @@
 {% extends "admin/index.html" %}
-{% load admin_workspace %}
+{% load admin_workspace log %}
+{% block content_title %}<span class="ama-untitled"></span>{% endblock %}
+{% block breadcrumbs %}{% endblock %}
 {% block content %}
-  <div class="ama-workspace">
-    <header class="ama-hero">
-      <div><p class="ama-eyebrow">AMARIS MATHEMATICS ACADEMY</p>
-        <h2>Admin workspace</h2>
-        <p>Manage learning, content, and academy operations in one place.</p>
-      </div>
-      {% if request.user.is_active and request.user.is_staff and request.user.is_superuser %}
-      <a class="ama-hero-action" href="{% url 'admin:amaris_monitoring_home' %}">Operations monitoring <span aria-hidden="true">→</span></a>
+<div class="ama-workspace">
+  <header class="ama-hero">
+    <div>
+      <h1>Welcome, {% firstof request.user.first_name request.user.get_username %}</h1>
+      <p>{% now "l, j F Y" %}</p>
+    </div>
+    <div class="ama-hero-actions">
+      {% if perms.content.add_course %}
+      <a class="ama-hero-action ama-hero-main" href="{% url 'admin:content_course_add' %}">Add a course</a>
+      <a class="ama-hero-action" href="{% url 'admin:content_course_upload' %}">Add many from a spreadsheet</a>
       {% endif %}
-    </header>
-    {% if perms.content.add_course %}
-    <section class="ama-card" aria-labelledby="ama-courses-title">
-      <h2 class="ama-section-title mt-0" id="ama-courses-title">Put courses on the website</h2>
-      <p>Add one course with its modules, lessons, files and videos, or add many from one spreadsheet.</p>
-      <p>
-        <a class="btn btn-primary text-white text-decoration-none" href="{% url 'admin:content_course_add' %}">Add a course</a>
-        <a class="btn btn-primary text-white text-decoration-none" href="{% url 'admin:content_course_upload' %}">Add many from a spreadsheet</a>
-        <a class="btn btn-outline-secondary text-decoration-none" href="{% url 'admin:content_course_changelist' %}">See all courses</a>
-      </p>
+      {% if request.user.is_active and request.user.is_staff and request.user.is_superuser %}
+      <a class="ama-hero-action" href="{% url 'admin:amaris_monitoring_home' %}">Check monitoring</a>
+      {% endif %}
+    </div>
+  </header>
+
+  {% attention_items as waiting %}
+  {% if waiting %}
+  <section aria-labelledby="ama-waiting-title">
+    <h2 class="ama-section-title" id="ama-waiting-title">Waiting for you</h2>
+    <div class="ama-waiting">
+      {% for item in waiting %}
+      <a class="ama-waiting-item{% if item.count %} ama-waiting-some{% endif %}" href="{{ item.url }}">
+        <strong>{{ item.count }}</strong><span>{{ item.title }}<small>{{ item.detail }}</small></span>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% next_live_classes as classes %}
+  {% latest_payments as payments %}
+  <div class="ama-columns">
+    {% if classes is not None %}
+    <section class="ama-card" aria-labelledby="ama-classes-title">
+      <div class="ama-section-head"><h2 id="ama-classes-title">Next live classes</h2><a href="{% url 'admin:content_liveclassbooking_changelist' %}">All bookings</a></div>
+      <ul class="ama-rows">
+        {% for booking in classes %}
+        <li><a href="{% url 'admin:content_liveclassbooking_change' booking.pk %}">{{ booking.topic }}</a>
+          <span>{{ booking.slot.starts_at|date:"D j M, H:i" }}</span>
+          <small>{{ booking.student.first_name }} {{ booking.student.last_name }} with {{ booking.slot.tutor_display_name }}</small></li>
+        {% empty %}<li class="ama-rows-none">No confirmed classes are coming up.</li>{% endfor %}
+      </ul>
     </section>
     {% endif %}
-    {% workspace_groups app_list as groups %}
-    {% if groups %}
-    <section aria-labelledby="ama-shortcuts-title">
-      <h2 class="ama-section-title" id="ama-shortcuts-title">Quick access</h2>
-      <div class="ama-grid">
-        {% for group in groups %}
-        <article class="ama-card"><h3>{{ group.title }}</h3><p>{{ group.description }}</p>
-          <ul class="ama-shortcuts">{% for item in group.links %}<li><a href="{{ item.admin_url }}">{{ item.name }}</a></li>{% endfor %}</ul>
-        </article>
-        {% endfor %}
-      </div>
+    {% if payments is not None %}
+    <section class="ama-card" aria-labelledby="ama-payments-title">
+      <div class="ama-section-head"><h2 id="ama-payments-title">Latest course payments</h2><a href="{% url 'admin:content_payment_changelist' %}">All payments</a></div>
+      <ul class="ama-rows">
+        {% for payment in payments %}
+        <li><a href="{% url 'admin:content_payment_change' payment.pk %}">{{ payment.student.first_name }} {{ payment.student.last_name }}</a>
+          <span>{% if payment.currency == "ZAR" %}R{% else %}{{ payment.currency }}{% endif %} {{ payment.amount }} <span data-status="{{ payment.get_status_display }}">{{ payment.get_status_display }}</span></span>
+          <small>{{ payment.course.title }}, {{ payment.created_at|date:"j M, H:i" }}</small></li>
+        {% empty %}<li class="ama-rows-none">No course payments yet.</li>{% endfor %}
+      </ul>
     </section>
     {% endif %}
-    {% if request.user.is_active and request.user.is_staff and request.user.is_superuser %}
-    <nav class="ama-pill-nav" aria-label="Live operations shortcuts">
-      <a href="{% url 'admin:amaris_student_workflows' %}">Student workflow trackers</a>
-      <a href="{% url 'admin:amaris_tutor_workflows' %}">Tutor Workflows</a>
-      <a href="{% url 'admin:amaris_airflow_runs' %}">Airflow workflow runs</a>
-      <a href="{% url 'admin:amaris_airflow_home' %}">Airflow workflow monitor</a>
-      <a href="{% url 'admin:ai_tutor_live' %}">AI Tutor live monitor</a>
-      <a href="{% url 'admin:amaris_automated_tasks' %}">Automated tasks</a>
-      <a href="{% url 'admin:amaris_video_workflow' %}">Video request tracker</a>
-    </nav>
-    {% endif %}
-    <h2 class="ama-section-title">All modules</h2>
   </div>
-  {{ block.super }}
+
+  {% admin_menu as menu %}
+  {% if menu %}
+  <section aria-labelledby="ama-all-title">
+    <h2 class="ama-section-title" id="ama-all-title">Everything you can manage</h2>
+    <div class="ama-groups">
+      {% for group in menu %}
+      <article class="ama-card">
+        <h3><i class="{{ group.icon }}" aria-hidden="true"></i>{{ group.name }}</h3>
+        <p>{{ group.description }}</p>
+        <ul class="ama-shortcuts">
+          {% for item in group.models %}
+          <li>{% if item.url %}<a href="{{ item.url }}">{{ item.name|capfirst }}</a>{% else %}<span>{{ item.name|capfirst }}</span>{% endif %}
+            {% if item.add_url %}<a class="ama-add" href="{{ item.add_url }}">Add<span class="sr-only"> to {{ item.name }}</span></a>{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% get_admin_log 6 as admin_log for_user user %}
+  <section class="ama-card ama-recent" aria-labelledby="ama-recent-title">
+    <h2 id="ama-recent-title">Your recent changes</h2>
+    <ul class="ama-rows">
+      {% for entry in admin_log %}
+      <li>{% if entry.is_deletion or not entry.get_admin_url %}<strong>{{ entry.object_repr }}</strong>{% else %}<a href="{{ entry.get_admin_url }}">{{ entry.object_repr }}</a>{% endif %}
+        <span>{{ entry.action_time|timesince }} ago</span>
+        <small>{% if entry.is_addition %}Added{% elif entry.is_deletion %}Deleted{% else %}Changed{% endif %}{% if entry.content_type %}, {{ entry.content_type.name }}{% endif %}</small></li>
+      {% empty %}<li class="ama-rows-none">You have not changed anything yet.</li>{% endfor %}
+    </ul>
+  </section>
+</div>
 {% endblock %}
