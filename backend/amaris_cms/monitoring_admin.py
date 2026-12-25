@@ -28,6 +28,7 @@ AWS_MONITORING_LINKS = (
 )
 
 PROXY_PREFIX = "/admin/monitoring/"
+HOME = "admin:amaris_monitoring_home"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_QUERY_BYTES = 256 * 1024
 MAX_TABLE_QUERY_BYTES = 16 * 1024
@@ -212,9 +213,10 @@ class AmarisAdminSite(AdminSite):
         if request.method != "GET":
             return HttpResponseNotAllowed(["GET"])
         configured = is_configured()
-        if not configured and settings.AIRFLOW_DASHBOARD_DATABASE_URL:
+        if not configured:
             # Without an API token, the read-only run charts are the page that has data.
-            return HttpResponseRedirect(reverse("admin:amaris_airflow_runs"))
+            has_charts = bool(settings.AIRFLOW_DASHBOARD_DATABASE_URL)
+            return HttpResponseRedirect(reverse("admin:amaris_airflow_runs" if has_charts else HOME))
         workflows = []
         unavailable = False
         if configured:
@@ -285,6 +287,8 @@ class AmarisAdminSite(AdminSite):
         self._require_superuser(request)
         if request.method not in {"GET", "HEAD"}:
             return HttpResponseNotAllowed(["GET", "HEAD"])
+        if not panel and not settings.AIRFLOW_DASHBOARD_DATABASE_URL:
+            return HttpResponseRedirect(reverse(HOME))
         from .airflow_runs import report, snapshot
 
         audience = "tutor" if request.GET.get("audience") == "tutor" else "student"

@@ -13,7 +13,7 @@
 {% block content %}
 <section class="card mb-3">
   <div class="card-body">
-    <p class="mb-2">Student activity comes directly from Django and refreshes about every {{ refresh_seconds }} seconds while this page is visible. Airflow job history is separate.</p>
+    <p class="mb-2">Student activity comes directly from Django and refreshes about every {{ refresh_seconds }} seconds while this page is visible.</p>
     <button type="button" class="btn btn-outline-secondary" data-workflow-toggle hidden>Pause live refresh</button>
     <a class="btn btn-outline-secondary" href="{{ request.path }}{% if detail %}?page={{ page_obj.number }}{% if student_query %}&amp;{{ student_query }}{% endif %}{% elif student_query %}?{{ student_query }}{% endif %}">Refresh now</a>
     <p class="mt-2 mb-0" role="status" data-workflow-status></p>
@@ -36,18 +36,16 @@
   </div>
 </section>
 {% if not detail %}
+{% if airflow_ui_url %}
 <section class="card mb-3" aria-labelledby="workflow-airflow-jobs">
   <div class="card-body">
     <h2 class="h5" id="workflow-airflow-jobs">Airflow jobs</h2>
     <p class="mb-2">Use Airflow for scheduled runs, task history and failures. The live records below don’t depend on Airflow.</p>
-    {% if airflow_ui_url %}
     <a class="btn btn-outline-primary" href="{{ airflow_ui_url }}" target="_blank" rel="noopener noreferrer">Open Airflow UI</a>
     <span>Sign in to Airflow with your own account.</span>
-    {% else %}
-    <p class="mb-0">Airflow UI is not connected. Student trackers are still available below.</p>
-    {% endif %}
   </div>
 </section>
+{% endif %}
 <p class="text-muted">Overview: up to {{ preview_limit }} latest records per tracker. Open a tracker for its full paginated history.</p>
 {% endif %}
 <div data-workflow-report data-poll-url="{{ poll_url }}" data-refresh-seconds="{{ refresh_seconds }}">

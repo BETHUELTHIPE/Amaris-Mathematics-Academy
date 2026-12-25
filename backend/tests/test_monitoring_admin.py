@@ -400,7 +400,7 @@ class RecordStatusTests(SimpleTestCase):
 
     def test_missing_connections_are_not_configured(self):
         with patch("amaris_cms.airflow_runs.snapshot", return_value={"state": "disabled"}):
-            self.assertEqual(self.statuses(), {"task-history": ("unconfigured", ""), "airflow": ("unconfigured", "")})
+            self.assertEqual(self.statuses(), {"task-history": ("unconfigured", "")})
 
     @patch("amaris_cms.airflow_runs.snapshot", return_value={"state": "unavailable"})
     @patch("amaris_cms.monitoring_status.connections", {"celery_history": None})

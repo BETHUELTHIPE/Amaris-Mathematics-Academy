@@ -21,19 +21,17 @@
       <article class="ama-card"><h3>Automated tasks</h3><p>View Celery task types, Beat schedules and live worker activity.</p>
         <a href="{% url 'admin:amaris_automated_tasks' %}">Open Automated tasks</a>
       </article>
+      {% if airflow_api_configured or airflow_reader_configured or airflow_ui_url %}
       <article class="ama-card"><h3>Apache Airflow</h3><p>Run charts for the scheduled workflow checks, and Airflow's own console.</p>
         <ul class="ama-shortcuts">
           {% if airflow_api_configured %}<li><a href="{% url 'admin:amaris_airflow_home' %}">Airflow workflow monitor</a></li>{% endif %}
-          <li><a href="{% url 'admin:amaris_airflow_runs' %}">Live Airflow workflow runs</a>
-            <span class="ama-status">{% if airflow_reader_configured %}Its live status is under Private monitoring consoles.{% else %}Data source not connected{% endif %}</span></li>
-          <li>{% if airflow_ui_url %}
-                <a href="{{ airflow_ui_url }}" target="_blank" rel="noopener noreferrer">Open Airflow UI</a>
-                <span class="ama-status">Sign in to Airflow with your own account.</span>
-              {% else %}
-                <strong>Native Airflow UI</strong><span class="ama-status ama-caution">Airflow UI is not connected</span>
-              {% endif %}</li>
+          {% if airflow_reader_configured %}<li><a href="{% url 'admin:amaris_airflow_runs' %}">Live Airflow workflow runs</a>
+            <span class="ama-status">Its live status is under Private monitoring consoles.</span></li>{% endif %}
+          {% if airflow_ui_url %}<li><a href="{{ airflow_ui_url }}" target="_blank" rel="noopener noreferrer">Open Airflow UI</a>
+            <span class="ama-status">Sign in to Airflow with your own account.</span></li>{% endif %}
         </ul>
       </article>
+      {% endif %}
     </div>
   </section>
   <section aria-labelledby="ama-private-consoles">

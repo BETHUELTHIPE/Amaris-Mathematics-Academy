@@ -220,6 +220,8 @@ def record_statuses():
     records = []
     for name, title, route, check in rows:
         status, note = check()
+        if name == "airflow" and status == "unconfigured":
+            continue  # Airflow is optional. Do not list it while it is switched off.
         records.append(
             {
                 "name": name,

@@ -6,10 +6,13 @@ or checks their permission first, so nothing is shown that they could not open.
 
 from django import template
 from django.apps import apps
+from django.conf import settings
 from django.contrib.auth import get_permission_codename
 from django.urls import reverse
 from django.utils import timezone
 from jazzmin.templatetags.jazzmin import get_side_menu
+
+from amaris_cms.airflow_client import is_configured as airflow_configured
 
 register = template.Library()
 
@@ -151,7 +154,13 @@ ATTENTION = (
 def _monitoring_group(app):
     models = list(app["models"])
     known = {model["url"] for model in models}
-    pages = [(name, reverse(f"admin:{route}"), icon) for name, route, icon in MONITORING_PAGES]
+    # Airflow is optional: offer only the pages it has data for.
+    hidden = set()
+    if not airflow_configured():
+        hidden.add("amaris_airflow_home")
+    if not settings.AIRFLOW_DASHBOARD_DATABASE_URL:
+        hidden.add("amaris_airflow_runs")
+    pages = [(name, reverse(f"admin:{route}"), icon) for name, route, icon in MONITORING_PAGES if route not in hidden]
     icons = {url: icon for _, url, icon in pages}
     for model in models:
         model["icon"] = icons.get(model["url"], model["icon"])
