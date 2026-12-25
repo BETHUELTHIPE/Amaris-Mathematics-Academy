@@ -1,4 +1,4 @@
-"""One paused, read-only DAG per implemented student and tutor workflow."""
+"""One read-only DAG per implemented student and tutor workflow. New ones start paused."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -15,7 +15,8 @@ SAMPLE_LIMIT = 100
 
 
 def read_snapshot(directory, interval_end):
-    slot = interval_end.astimezone(UTC) - timedelta(minutes=3)
+    # Airflow passes a pendulum time, which loses its zone in arithmetic after astimezone().
+    slot = datetime.fromtimestamp(interval_end.timestamp(), UTC) - timedelta(minutes=3)
     if slot.minute % 15 or slot.second or slot.microsecond:
         raise ValueError("The scheduled run did not resolve to a quarter-hour observation")
     path = directory / ("snapshot-" + slot.strftime("%Y%m%dT%H%MZ") + ".json")
@@ -68,6 +69,7 @@ def make_dag(role, key, labels):
     dag_id = f"amaris_{role}_{key.replace('-', '_')}_watch"
     with DAG(
         dag_id=dag_id,
+        dag_display_name=f"{role.capitalize()}: {key.replace('-', ' ')}",
         description=f"Read-only audit of recorded {role} workflow stages: {key}",
         schedule="3,18,33,48 * * * *",
         start_date=pendulum.datetime(2026, 12, 12, tz="UTC"),
@@ -78,7 +80,13 @@ def make_dag(role, key, labels):
         tags=["amaris", role, "read-only", "workflow-evidence"],
     ) as dag:
 
-        @task(task_id="validate_observation", do_xcom_push=False, retries=1, retry_delay=timedelta(minutes=1))
+        @task(
+            task_id="validate_observation",
+            task_display_name="Read the newest counts",
+            do_xcom_push=False,
+            retries=1,
+            retry_delay=timedelta(minutes=1),
+        )
         def observation(**context):
             read_snapshot(ROOT, context["data_interval_end"])
 

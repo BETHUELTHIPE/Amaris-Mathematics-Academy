@@ -131,6 +131,7 @@ GROUPS = (
 
 MONITORING_LABEL = "monitoring"
 MONITORING_PAGES = (
+    ("Live activity", "amaris_live_activity", "fas fa-chart-line"),
     ("Operations dashboard", "amaris_monitoring_home", "fas fa-heartbeat"),
     ("Student workflow trackers", "amaris_student_workflows", "fas fa-route"),
     ("Tutor Workflows", "amaris_tutor_workflows", "fas fa-chalkboard"),
@@ -165,6 +166,8 @@ def _monitoring_group(app):
     for model in models:
         model["icon"] = icons.get(model["url"], model["icon"])
     models += [{"name": name, "url": url, "icon": icon} for name, url, icon in pages if url not in known]
+    order = [url for _, url, _ in pages]
+    models.sort(key=lambda model: order.index(model["url"]) if model["url"] in order else len(order))
     return {
         "name": "Monitoring",
         "icon": "fas fa-chart-line",

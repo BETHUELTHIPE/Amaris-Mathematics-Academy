@@ -1,0 +1,32 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'content/live-activity.css' %}">{% endblock %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'content/live-activity.js' %}"></script>{% endblock %}
+{% block content %}
+<div class="ama-workspace la-page" id="la-page" data-url="{% url 'admin:amaris_live_activity_data' %}" data-range="{{ chosen }}" data-refresh="{{ refresh_seconds }}">
+  <header class="ama-hero"><div><p class="ama-eyebrow">Students, tutors and admins</p>
+    <h2>Live activity</h2>
+    <p id="la-state" role="status">Loading the latest activity…</p></div>
+    <div class="ama-hero-actions">
+      {% if airflow_reader_configured %}<a class="ama-hero-action" href="{% url 'admin:amaris_airflow_runs' %}">Airflow checks</a>{% endif %}
+      {% if airflow_ui_url %}<a class="ama-hero-action ama-hero-main" href="{{ airflow_ui_url }}" target="_blank" rel="noopener noreferrer">Open Airflow</a>{% endif %}
+      <button type="button" class="la-pause" id="la-pause" aria-pressed="false">Pause</button>
+    </div>
+  </header>
+  <noscript><p class="ama-card">This page needs JavaScript to draw its charts. The student and tutor workflow pages work without it.</p></noscript>
+  <nav class="la-ranges" aria-label="Period">
+    {% for key, name in ranges %}<a href="?range={{ key }}" data-range="{{ key }}"{% if key == chosen %} aria-current="true"{% endif %}>{{ name }}</a>{% endfor %}
+  </nav>
+  <div id="la-body" hidden>
+    <section aria-labelledby="la-now-title"><h2 class="ama-section-title" id="la-now-title">Right now</h2><div class="la-tiles" id="la-tiles"></div></section>
+    <div class="la-top">
+      <section class="ama-card" aria-labelledby="la-line-title"><h2 id="la-line-title">Activity over time</h2><p id="la-line-detail"></p><div id="la-line"></div></section>
+      <section class="ama-card la-feed-card" aria-labelledby="la-feed-title"><h2 id="la-feed-title">Latest activity</h2><ol id="la-feed" class="la-feed" tabindex="0" aria-label="Latest activity, newest first"></ol></section>
+    </div>
+    <h2 class="ama-section-title">Pie charts</h2><div class="la-pies" id="la-pies"></div>
+    <h2 class="ama-section-title">Histograms</h2><div class="la-histograms" id="la-histograms"></div>
+    <div id="la-stages"></div>
+    <p id="la-airflow" class="ama-card" hidden></p>
+  </div>
+</div>
+{% endblock %}

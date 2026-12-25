@@ -9,7 +9,7 @@ from urllib import request as urllib_request
 from django.conf import settings
 from django.contrib.admin import AdminSite
 from django.core.exceptions import PermissionDenied
-from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound, HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound, HttpResponseRedirect, JsonResponse
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.views.decorators.cache import never_cache
@@ -134,6 +134,12 @@ class AmarisAdminSite(AdminSite):
             path("airflow/<slug:dag_id>/", self.admin_view(self.airflow_detail), name="amaris_airflow_detail"),
             path("operations/ai-tutor-live/", self.admin_view(self.ai_tutor_live), name="ai_tutor_live"),
             path("operations/ai-tutor-live/data/", self.admin_view(self.ai_tutor_live_data), name="ai_tutor_live_data"),
+            path("monitoring/live-activity/", self.admin_view(self.live_activity), name="amaris_live_activity"),
+            path(
+                "monitoring/live-activity/data/",
+                self.admin_view(self.live_activity_data),
+                name="amaris_live_activity_data",
+            ),
             path(
                 "monitoring/tutor-workflows/",
                 self.admin_view(self.tutor_workflows),
@@ -299,6 +305,36 @@ class AmarisAdminSite(AdminSite):
         }
         name = "amaris_airflow_runs_panel" if panel else "amaris_airflow_runs"
         response = TemplateResponse(request, f"admin/{name}.html", context)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def live_activity(self, request):
+        self._require_superuser(request)
+        if request.method not in {"GET", "HEAD"}:
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        from content.live_activity import DEFAULT_RANGE, RANGES, REFRESH_SECONDS
+
+        chosen = request.GET.get("range")
+        context = {
+            **self.each_context(request),
+            "title": "Live activity",
+            "ranges": [(key, row[0]) for key, row in RANGES.items()],
+            "chosen": chosen if chosen in RANGES else DEFAULT_RANGE,
+            "refresh_seconds": REFRESH_SECONDS,
+            "airflow_reader_configured": bool(settings.AIRFLOW_DASHBOARD_DATABASE_URL),
+            "airflow_ui_url": _airflow_ui_url(),
+        }
+        response = TemplateResponse(request, "admin/amaris_live_activity.html", context)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def live_activity_data(self, request):
+        self._require_superuser(request)
+        if request.method != "GET":
+            return HttpResponseNotAllowed(["GET"])
+        from content.live_activity import live_activity
+
+        response = JsonResponse(live_activity(request.GET.get("range", "")))
         response["Cache-Control"] = "private, no-store"
         return response
 
