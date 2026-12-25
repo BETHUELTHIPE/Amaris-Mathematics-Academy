@@ -6,10 +6,12 @@ Only PayFast's own answer to "did you send this?" is simulated.
 import hashlib
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 from io import BytesIO
 from unittest.mock import patch
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core import mail
@@ -31,7 +33,7 @@ from content.models import (
     TutorAvailabilitySlot,
     VideoRequest,
 )
-from content.payment_models import NotificationOutbox, StudentAlert
+from content.payment_models import NotificationOutbox, PaymentWebhookEvent, StudentAlert
 from content.services.live_class_requests import answer_request
 from content.services.payments import (
     PAYFAST_SANDBOX_PASSPHRASE,
@@ -47,6 +49,7 @@ from content.tasks import (
     expire_live_class_holds,
     expire_unpaid_video_requests,
 )
+from content.tutor_finance_models import TutorEarning
 
 PAYFAST_IP = "197.97.145.145"
 KINDS = ("course", "live_class", "video_request")
@@ -61,6 +64,10 @@ def signed(payload):
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     PUBLIC_SITE_URL="https://academy.example.test",
     LIVE_CLASS_RECORDING_ENABLED=False,
+    STORAGES={
+        **settings.STORAGES,
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    },
 )
 class PaymentJourneyTests(TestCase):
     @classmethod
@@ -373,3 +380,113 @@ class PaymentJourneyTests(TestCase):
         self.assertEqual(deliver_student_alerts.run(), 0)  # Tried again after a few minutes, not at once.
         StudentAlert.objects.filter(pk=broken.pk).update(updated_at=timezone.now() - timedelta(minutes=6))
         self.assertEqual(deliver_student_alerts.run(), 1)
+
+    def refund(self, provider_reference, **changes):
+        """Record a refund the way a super admin does."""
+        self.client.force_login(get_user_model().objects.get(username="owner"))
+        event = PaymentWebhookEvent.objects.get(provider_reference=provider_reference)
+        page = self.client.get(reverse("admin:content_paymentwebhookevent_change", args=[event.pk]), secure=True)
+        self.assertContains(page, f"?event={event.pk}")
+        add = reverse("admin:content_refund_add")
+        page = self.client.get(f"{add}?event={event.pk}", secure=True)
+        self.assertContains(page, "This page does not send any money")
+        form = page.context["adminform"].form
+        self.assertEqual(int(form.initial["event"]), event.pk)
+        data = {
+            "event": event.pk,
+            "amount": form.initial["amount"],
+            "refunded_on": timezone.localdate().isoformat(),
+            "closes_order": "on",
+            **changes,
+        }
+        return self.client.post(add, {k: v for k, v in data.items() if v is not None}, secure=True)
+
+    def test_a_refund_closes_the_order_and_tells_the_student_once(self):
+        for kind in KINDS:
+            fields = self.checkout(kind)
+            self.payfast(fields, payment_id=kind)
+            self.emails()
+            TutorEarning.objects.filter(source_reference=self.order(kind).reference).update(state="ready")
+            self.assertEqual(self.refund(kind).status_code, 302, kind)
+            page = self.page(kind)
+            self.assertEqual(page["status"], "refunded" if kind == "course" else "cancelled")
+            self.assertGreater(Decimal(page["refunded_amount"]), 0)
+            self.assertFalse(page.get("payment_failed"))
+            subjects = self.emails()
+            self.assertEqual(subjects.count("We refunded you | Amaris"), 1)
+            # PayFast may repeat its notification, and a second record is refused.
+            self.payfast(fields, payment_id=kind)
+            self.assertEqual(self.page(kind)["status"], page["status"])
+            event = PaymentWebhookEvent.objects.get(provider_reference=kind)
+            again = self.client.post(
+                reverse("admin:content_refund_add"),
+                {"event": event.pk, "amount": "5", "refunded_on": timezone.localdate().isoformat()},
+                secure=True,
+            )
+            self.assertContains(again, "already refunded")
+            self.assertEqual(self.emails(), [])
+        self.assertEqual(set(Enrollment.objects.values_list("status", flat=True)), {"cancelled"})
+        self.assertFalse(TutorEarning.objects.exclude(state="reversed").exists())
+        self.assertEqual(self.dashboard().count("We refunded you"), 3)
+        orders = self.api.get(reverse("student-orders"), secure=True).json()
+        self.assertEqual({order["status_label"] for order in orders}, {"Refunded"})
+        self.assertEqual(alert_payfast_payments.run(), 0)
+        self.assertEqual(self.emails(), [])
+
+    def test_the_tutor_is_told_that_a_refunded_class_is_cancelled(self):
+        self.payfast(self.checkout("live_class"), payment_id="1")
+        self.emails()
+        self.refund("1")
+        self.assertEqual(self.emails(), ["We refunded you | Amaris"])
+        told = [message.subject for message in mail.outbox if message.to == ["tutor@example.test"]]
+        self.assertEqual(told, ["A class was cancelled | Amaris"])
+
+    def test_refunding_a_second_or_part_payment_keeps_the_order(self):
+        for kind in KINDS:
+            fields = self.checkout(kind)
+            self.payfast(fields, payment_id=f"{kind}-1")
+            self.payfast(fields, payment_id=f"{kind}-2")
+            status = self.page(kind)["status"]
+            self.emails()
+            self.refund(f"{kind}-2")
+            self.assertEqual(self.emails(), ["We refunded you | Amaris"])
+            self.assertIn("Your order is still paid", mail.outbox[0].body)
+            self.refund(f"{kind}-1", amount="10.00", closes_order=None)
+            self.assertEqual(self.emails(), ["We refunded you | Amaris"])
+            self.assertIn("Your order stays open", mail.outbox[0].body)
+            self.assertEqual(self.page(kind)["status"], status)
+        self.assertEqual(alert_payfast_payments.run(), 0)
+
+    def test_refunding_money_that_came_too_late_ends_the_check(self):
+        long_ago = timezone.now() - timedelta(days=30)
+        fields = {kind: self.checkout(kind) for kind in KINDS}
+        Payment.objects.update(created_at=long_ago)
+        LiveClassBooking.objects.update(hold_expires_at=long_ago)
+        VideoRequest.objects.update(payment_expires_at=long_ago)
+        expire_live_class_holds.run()
+        expire_unpaid_video_requests.run()
+        for kind in KINDS:
+            self.payfast(fields[kind], payment_id=kind)
+            self.emails()
+            self.refund(kind)
+            self.assertEqual(self.emails(), ["We refunded you | Amaris"])
+            self.assertIn("This order is closed", mail.outbox[0].body)
+            page = self.page(kind)
+            self.assertEqual(page["status"], "cancelled")
+            self.assertFalse(page.get("needs_review"))
+            self.assertIsNotNone(page["refunded_amount"])
+
+    def test_a_refund_must_match_a_real_payment(self):
+        self.payfast(self.checkout("course"), payment_id="1")
+        self.emails()
+        tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
+        for changes, error in (
+            ({"amount": "950.01"}, "cannot be more than that"),
+            ({"amount": "0"}, "above zero"),
+            ({"refunded_on": tomorrow}, "in PayFast first"),
+        ):
+            self.assertContains(self.refund("1", **changes), error)
+        self.assertEqual((self.page("course")["status"], self.emails()), ("paid", []))
+        staff = get_user_model().objects.create_user(username="staff", password=None, is_staff=True)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(reverse("admin:content_refund_add"), secure=True).status_code, 403)

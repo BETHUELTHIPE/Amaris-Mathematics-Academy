@@ -84,6 +84,7 @@ export default async function LiveClassConfirmationPage({
   const failed = booking?.payment_failed === true;
   const processing = booking?.payment_processing === true;
   const ended = declined || booking?.status === "cancelled" || booking?.status === "expired";
+  const refunded = ended && Boolean(booking?.refunded_amount);
   const resumableUntil = booking?.payment_resumable_until;
   const accepted = booking?.tutor_accepted === true && Boolean(resumableUntil);
   const heading = confirmed ? "Your Zoom class is confirmed."
@@ -91,6 +92,7 @@ export default async function LiveClassConfirmationPage({
     : waiting ? "Your booking has been sent to your tutor."
     : declined ? "Your tutor cannot take this class."
     : unanswered ? "Your tutor did not answer in time."
+    : refunded ? "Your payment was refunded."
     : failed ? "Your payment did not go through."
     : ended ? "This booking is no longer held."
     : processing ? "PayFast is processing your payment."
@@ -156,7 +158,12 @@ export default async function LiveClassConfirmationPage({
                   PayFast did not complete your payment, so this tutor slot was released. You can book again. If money left your account, contact us with your booking reference first.
                 </p>
               )}
-              {ended && !declined && !unanswered && !failed && (
+              {booking.refunded_amount && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  We refunded R{booking.refunded_amount} through PayFast. It can take a few days to show in your account.{refunded && " This class is closed and you can book again."}
+                </p>
+              )}
+              {ended && !declined && !unanswered && !failed && !refunded && (
                 <p className="mt-5 text-sm leading-7 text-[#60708a]">
                   No payment was confirmed in time, so this tutor slot was released. If money left your account, contact us with your booking reference.
                 </p>

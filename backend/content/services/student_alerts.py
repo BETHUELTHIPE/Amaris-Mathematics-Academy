@@ -17,7 +17,7 @@ from django.db.models.functions import Concat
 from django.utils import timezone
 
 from content.models import LiveClassBooking, Payment, VideoRequest
-from content.payment_models import PaymentWebhookEvent, StudentAlert
+from content.payment_models import PaymentWebhookEvent, Refund, StudentAlert
 
 from .official_letterhead import official_letterhead_email
 
@@ -62,7 +62,7 @@ def _describe(order: Order) -> tuple[str, str, str, str]:
     return "video_request", f"your video on {order.topic}", page, page
 
 
-def _alert(order: Order, step: str, title: str, message: str, *, pay_again: bool = False) -> bool:
+def _alert(order: Order, step: str, title: str, message: str, *, pay_again: bool = False, details=None) -> bool:
     """Save one message for this step. Repeating the step never repeats the message."""
     category, _, status_page, pay_page = _describe(order)
     _, created = StudentAlert.objects.get_or_create(
@@ -73,7 +73,7 @@ def _alert(order: Order, step: str, title: str, message: str, *, pay_again: bool
             "category": category,
             "title": title[:200],
             "message": message,
-            "details": [f"Amount: R{order.amount:.2f}", f"Reference: {order.reference}"],
+            "details": details or [f"Amount: R{order.amount:.2f}", f"Reference: {order.reference}"],
             "href": pay_page if pay_again else status_page,
         },
     )
@@ -183,7 +183,66 @@ def payment_needs_a_person(reference: str) -> bool:
         payment_status="COMPLETE",
         verified_at__isnull=False,
         last_error_code__in=NEEDS_A_PERSON,
+        refund=None,
     ).exists()
+
+
+def alert_refunded(order: Order, refund: Refund, *, extra: bool) -> None:
+    """Our team returned money in PayFast. An extra payment is one that did not pay for the order."""
+    _, name, _, _ = _describe(order)
+    paid = order.status not in {"pending", "cancelled", "failed", "refunded", "expired", "pending_payment"}
+    if order.status == "payment_review":
+        after = "We are still checking another payment for this order."
+    elif extra:
+        after = "Your order is still paid and nothing about it changes." if paid else "This order is closed."
+    elif not refund.closes_order:
+        after = "Your order stays open."
+    else:
+        after = {
+            Payment: "Your access to the course has ended.",
+            LiveClassBooking: "The class is cancelled.",
+            VideoRequest: "The video request is closed.",
+        }[type(order)]
+    what = "your extra payment for" if extra and paid else "your payment for"
+    _alert(
+        order,
+        f"refund:{refund.event_id}",
+        "We refunded you",
+        f"We refunded R{refund.amount:.2f} of {what} {name} through PayFast on {refund.refunded_on:%d %B %Y}. "
+        f"It can take a few days to show in your account. {after}",
+        details=[f"Refunded: R{refund.amount:.2f}", f"Reference: {order.reference}"],
+    )
+
+
+def alert_tutor_order_cancelled(order: LiveClassBooking | VideoRequest) -> None:
+    """Tell the tutor to stop, when there is still work to stop."""
+    tutor = order.slot.tutor if isinstance(order, LiveClassBooking) else order.assigned_tutor
+    if isinstance(order, LiveClassBooking):
+        if order.status != LiveClassBooking.Status.CONFIRMED or order.slot.starts_at <= timezone.now():
+            return
+        title = "A class was cancelled"
+        starts_at = timezone.localtime(order.slot.starts_at)
+        message = (
+            f"The academy refunded the student, so your class on {order.topic} on "
+            f"{starts_at:%A, %d %B %Y at %H:%M} SAST is cancelled."
+        )
+    else:
+        if order.status in {VideoRequest.Status.READY, VideoRequest.Status.CANCELLED}:
+            return
+        title = "A video request was cancelled"
+        message = f"The academy refunded the student, so please do not make the video on {order.topic}."
+    if tutor is None or not tutor.is_active or not tutor.email:
+        return
+    StudentAlert.objects.get_or_create(
+        key=f"{order.reference}:tutor-cancelled",
+        defaults={
+            "recipient": tutor.email,
+            "category": _describe(order)[0],
+            "title": title,
+            "message": message,
+            "details": [f"Reference: {order.reference}"],
+        },
+    )
 
 
 def _without_alert(rows, step: str):

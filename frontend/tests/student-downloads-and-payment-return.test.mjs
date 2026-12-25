@@ -78,3 +78,12 @@ test("a payment that failed or is still processing is not shown as closed or unv
   assert.match(await read("../app/dashboard/page.tsx"), /<StudentOrderAlerts orders=\{orders\} \/>/);
   assert.match(await read("../components/site/payment-status-refresh.tsx"), /role="status"/);
 });
+
+test("a refund is shown on every order page and in the order history", async () => {
+  for (const page of ["book-online-live-class/confirmation", "request-a-video/confirmation"]) {
+    assert.match(await read(`../app/${page}/page.tsx`), /refunded \? "Your payment was refunded\."/);
+  }
+  const pending = await read("../app/payments/pending/page.tsx");
+  assert.ok(pending.indexOf("refunded_amount") < pending.indexOf('status === "failed"'));
+  assert.match(await read("../app/dashboard/orders/page.tsx"), /order\.refunded_amount/);
+});

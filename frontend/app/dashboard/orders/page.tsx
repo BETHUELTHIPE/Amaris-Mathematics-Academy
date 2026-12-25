@@ -89,6 +89,7 @@ async function OrdersContent({ page }: { page?: string }) {
               </div>
               <div className="shrink-0 sm:text-right">
                 <p className="text-xl font-bold">{formatMoney(order.amount, order.currency)}</p>
+                {order.refunded_amount && <p className="mt-1 text-sm font-semibold text-[#13715f]">{formatMoney(order.refunded_amount, order.currency)} refunded</p>}
                 <time dateTime={order.created_at} className="mt-1 block text-xs text-[#60708a]">{formatDate(order.created_at)}</time>
               </div>
             </div>
