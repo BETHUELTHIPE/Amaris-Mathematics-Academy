@@ -4,16 +4,16 @@ import { useRef, useState } from "react";
 import { Copy, MessageCircle, Share2 } from "lucide-react";
 import { academyBrand } from "@/lib/brand";
 
-const publicWebsite = new URL("/", academyBrand.websiteHref).href;
-const registration = new URL("/register", publicWebsite).href;
-const invitation = [
-  "Know someone who could use a hand with maths? Amaris Mathematics Academy offers online maths tutoring, recorded lessons and exam revision support.",
-  `Explore the academy: ${publicWebsite}`,
-  `Register to get started: ${registration}`,
-  `Questions? WhatsApp Bethuel on ${academyBrand.whatsappDisplay}.`,
-].join("\n\n");
-const shareOnWhatsApp = new URL("https://wa.me/");
-shareOnWhatsApp.searchParams.set("text", invitation);
+function buildInvitation() {
+  // Shown only after a student uses the chat, so this always runs in the browser, on the website's own address.
+  const website = new URL("/", window.location.origin).href;
+  return [
+    "Know someone who could use a hand with maths? Amaris Mathematics Academy offers online maths tutoring, recorded lessons and exam revision support.",
+    `Explore the academy: ${website}`,
+    `Register to get started: ${new URL("/register", website).href}`,
+    `Questions? WhatsApp Bethuel on ${academyBrand.whatsappDisplay}.`,
+  ].join("\n\n");
+}
 
 const action = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold";
 const primary = `${action} bg-[#0b2a5b] text-white hover:bg-[#17467d]`;
@@ -26,7 +26,7 @@ export function StudentSupportReferral({ eligible }: { eligible: boolean }) {
 
   async function copyInvitation() {
     try {
-      await navigator.clipboard.writeText(invitation);
+      await navigator.clipboard.writeText(buildInvitation());
       setStatus("Invitation copied.");
     } catch {
       message.current?.focus();
@@ -36,6 +36,10 @@ export function StudentSupportReferral({ eligible }: { eligible: boolean }) {
   }
 
   if (!eligible || choice === "no") return null;
+
+  const invitation = buildInvitation();
+  const shareOnWhatsApp = new URL("https://wa.me/");
+  shareOnWhatsApp.searchParams.set("text", invitation);
 
   return (
     <aside aria-labelledby="support-referral-heading" className="mx-4 mb-4 rounded-xl border border-[#c8d9ef] bg-[#f3f7fc] p-4 text-[#183452] sm:mx-6">
