@@ -228,7 +228,11 @@ class VideoRequestCheckoutView(VideoRequestStudentAPIView):
 class VideoRequestCheckoutResumeView(VideoRequestStudentAPIView):
     """Reopen the student's own unpaid video request."""
 
-    @extend_schema(request=None, responses={201: VideoRequestCheckoutResponseSerializer})
+    @extend_schema(
+        operation_id="student_video_request_checkout_resume",
+        request=None,
+        responses={201: VideoRequestCheckoutResponseSerializer},
+    )
     def post(self, request, reference: str):
         item = VideoRequest.objects.select_related("student").filter(reference=reference, student=self.student).first()
         if item is None:
