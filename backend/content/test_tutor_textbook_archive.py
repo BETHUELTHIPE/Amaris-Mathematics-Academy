@@ -13,6 +13,7 @@ from rest_framework.test import APIClient
 from . import tutor_textbook_archive as archive
 from .authentication import SupabaseStudentAuthentication
 from .models import TutorTeachingScope
+from .testing import REGISTRATION
 
 
 @override_settings(ACADEMY_MEDIA_BUCKET=archive.BUCKET, ACADEMY_MEDIA_REGION=archive.REGION)
@@ -29,7 +30,12 @@ class TutorTextbookArchiveTests(TestCase):
         self.token_id = str(uuid4())
 
     def verified(self, route, email="tutor@example.test", method="get"):
-        payload = {"id": self.token_id, "email": email, "email_confirmed_at": "2026-12-14T00:00:00Z"}
+        payload = {
+            "id": self.token_id,
+            "email": email,
+            "email_confirmed_at": "2026-12-14T00:00:00Z",
+            "user_metadata": REGISTRATION,
+        }
         with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=payload):
             return getattr(self.client, method)(route, secure=True, HTTP_AUTHORIZATION="Bearer fixture-archive-token")
 

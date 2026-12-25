@@ -60,8 +60,9 @@ def student_sessions():
         email = f"{label}@example.test"
         uid = f"00000000-0000-4000-8000-00000000010{i}"
         meta = {"first_name": first, "last_name": "de la Cruz Fixture" if label == "owner" else "Fixture"}
-        if label != "other":
-            meta["mobile"] = "+27 71 000 0001" if label == "owner" else "+27 71 000 0003"
+        meta |= {"mobile": f"+27 71 000 000{i}", "country": "ZA", "province": "Gauteng", "city": "Pretoria",
+                 "institution": "Fixture School", "curriculum": "caps", "academic_level": "Grade 12",
+                 "terms_accepted_at": "2026-12-01T00:00:00Z"}
         # Simulate token metadata that predates a contact change.
         jwt_meta = {"first_name": first, "last_name": "Outdated", "mobile": "+27 71 000 0009"}
         user = {
@@ -129,6 +130,16 @@ class FixtureServer(BaseHTTPRequestHandler):
         if root == "/health/ready":
             return self.respond({"status": "ready"})
         return self.respond({}, 404)
+
+    def do_PUT(self):
+        """Supabase's own update call: merge the submitted details into the signed-in account."""
+        session = next((item for item in SESSIONS.values()
+                        if self.headers.get("Authorization") == "Bearer " + item["access_token"]), None)
+        if urlsplit(self.path).path != "/auth/v1/user" or session is None:
+            return self.respond({}, 401)
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        session["user"]["user_metadata"].update(body["data"])
+        return self.respond(session["user"])
 
     def private(self, path, who):
         if path == "/student/courses/":
@@ -320,7 +331,7 @@ def contact_details(browser, origin):
             page.goto(origin + route)
             if who == "other":
                 section = page.get_by_role("region", name="Your details")
-                for value in ("Casey Fixture", "other@example.test", "Not on file"):
+                for value in ("Casey Fixture", "other@example.test", "+27 71 000 0002"):
                     expect(section.get_by_text(value, exact=True)).to_be_visible()
             else:
                 page.wait_for_url("**/verify-email?email=**" if who == "unverified" else "**/login?next=**")

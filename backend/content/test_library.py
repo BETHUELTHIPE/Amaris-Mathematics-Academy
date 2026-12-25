@@ -20,6 +20,7 @@ from rest_framework.test import APIClient
 from .authentication import SupabaseStudentAuthentication
 from .library_models import LIBRARY_MAX_BYTES, LibraryResource, validate_library_file
 from .models import TutorTeachingScope
+from .testing import REGISTRATION
 
 
 @override_settings(
@@ -77,7 +78,7 @@ class LibraryTests(TestCase):
             "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, email)),
             "email": email,
             "email_confirmed_at": "2026-10-01T12:00:00Z" if verified else None,
-            "user_metadata": {"curriculum": "caps", "academic_level": "Grade 12"},
+            "user_metadata": REGISTRATION,
         }
         with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=payload):
             return getattr(self.client, method)(

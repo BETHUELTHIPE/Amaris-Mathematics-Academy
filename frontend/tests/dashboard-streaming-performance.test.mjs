@@ -56,10 +56,12 @@ test("request-local token deduplication never caches student or tutor API respon
     assert.match(api, /Authorization: `Bearer \$\{token\}`/);
     assert.doesNotMatch(api, /unstable_cache|force-cache|localStorage|sessionStorage/);
   }
-  assert.match(student, /requireVerifiedStudent\(\)/);
+  assert.match(student, /requireVerifiedAccount\(\)/);
   assert.match(tutor, /await getVerifiedStudentAccessToken\(\)/);
   const identity = await read("../lib/auth.ts");
   assert.match(identity, /supabase\.auth\.getUser\(\)/);
   assert.match(identity, /user\.email_confirmed_at/);
+  // Private pages open only once every registration detail is on the account.
+  assert.match(identity, /requireVerifiedStudent\([\s\S]*?await requireVerifiedAccount\(returnTo\)[\s\S]*?missingDetails\.length[\s\S]*?\/account\/complete-profile\?next=/);
   assert.match(tutor, /getTutorDashboard\(\)/);
 });

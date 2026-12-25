@@ -27,6 +27,7 @@ from content.models import (
     TutorApplicationDocument,
 )
 from content.services import direct_uploads
+from content.testing import REGISTRATION
 
 PDF = b"%PDF-1.7\nSynthetic\n%%EOF"
 
@@ -77,7 +78,12 @@ class DirectUploadTests(TestCase):
         client.start()
         self.addCleanup(client.stop)
         self.user_id = uuid.uuid4()
-        payload = {"id": str(self.user_id), "email": "person@example.test", "email_confirmed_at": "2026-10-01"}
+        payload = {
+            "id": str(self.user_id),
+            "email": "person@example.test",
+            "email_confirmed_at": "2026-10-01",
+            "user_metadata": REGISTRATION,
+        }
         token = patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=payload)
         token.start()
         self.addCleanup(token.stop)

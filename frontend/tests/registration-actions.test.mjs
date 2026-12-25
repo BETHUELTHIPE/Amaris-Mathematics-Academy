@@ -49,7 +49,7 @@ const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.p
   appType: "custom", configFile: false, root,
   plugins: [{
     name: "isolated-auth-dependencies", enforce: "pre",
-    resolveId(id) { if (id === "@/lib/google-sign-in" || id === "@/lib/student-curriculum" || id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/password-recovery" || id === "@/lib/password-recovery-proof") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubbed.has(id) || id === "test:auth-state") return "\0test:auth-state"; },
+    resolveId(id) { if (id === "@/lib/google-sign-in" || id === "@/lib/student-curriculum" || id === "@/lib/student-registration" || id === "@/lib/location-server" || id === "@/lib/location-data" || id === "@/lib/verified-account-email" || id === "@/lib/password-recovery" || id === "@/lib/password-recovery-proof") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url)); if (stubbed.has(id) || id === "test:auth-state") return "\0test:auth-state"; },
     load(id) { if (id === "\0test:auth-state") return mockModule; },
   }],
   server: { middlewareMode: true, hmr: false, ws: false },
@@ -248,6 +248,29 @@ test("invalid details never reach the auth provider", async () => {
     assert.equal(url.pathname, "/register");
     assert.ok(url.searchParams.get("error"));
     assert.equal(state.signup, undefined);
+  }
+});
+
+test("every field on the registration form is required, with a message that names it", async () => {
+  for (const [field, message] of [
+    ["firstName", /first name/], ["lastName", /last name/], ["email", /email address/], ["mobile", /cell number/],
+    ["country", /country/], ["province", /province/], ["city", /city/], ["curriculum", /curriculum/], ["academicLevel", /grade/],
+    ["institution", /school/], ["password", /password/], ["confirmPassword", /password/], ["terms", /Terms/],
+  ]) {
+    for (const drop of [false, true]) {
+      const form = registration({ [field]: "" });
+      if (drop) form.delete(field);
+      const url = await redirectUrl(registerAction, form);
+      assert.equal(url.pathname, "/register", field);
+      assert.match(url.searchParams.get("error"), message, field);
+      assert.equal(state.signup, undefined);
+    }
+  }
+  for (const mobile of ["-------", "123456", "0".repeat(16)]) {
+    assert.match((await redirectUrl(registerAction, registration({ mobile }))).searchParams.get("error"), /cell number/);
+  }
+  for (const mobile of ["(071) 234-5678", "+248 4 123 456", "0712345678"]) {
+    assert.equal((await redirectUrl(registerAction, registration({ mobile }))).pathname, "/verify-email");
   }
 });
 

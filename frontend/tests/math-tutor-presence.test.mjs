@@ -28,7 +28,7 @@ const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.p
       if (id.endsWith("/lib/auth") || id.endsWith("/lib/auth.ts")) {
         return "export const getVerifiedStudentAccessToken = async () => globalThis.__mathPresenceFixture.token;" +
           "export const getStudentIdentity = async () => ({ emailVerified: true });" +
-          "export const requireVerifiedStudent = getStudentIdentity;";
+          "export const requireVerifiedAccount = getStudentIdentity;";
       }
       return 'export const createSupabaseServerClient = async () => { throw new Error("Unexpected auth fixture call"); };';
     },

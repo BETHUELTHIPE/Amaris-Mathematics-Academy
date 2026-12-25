@@ -2,67 +2,88 @@
 
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { requireVerifiedStudent } from "@/lib/auth";
+import { requireVerifiedAccount, safeRelativePath } from "@/lib/auth";
+import { parseLocation } from "@/lib/location-server";
+import { getStudentCurriculum, saveStudentCurriculum } from "@/lib/student-api";
+import { studentCurriculum } from "@/lib/student-curriculum";
+import { missingRegistrationDetails, registeredBookingName, registrationDetails } from "@/lib/student-registration";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { registeredBookingName } from "@/lib/registered-booking-name";
 
-const component = z.string().trim().min(2).max(80)
+const actualName = (value: z.ZodString) => value
   .regex(/^[\p{L}\p{M}][\p{L}\p{M}\s'’-]*$/u, "Use your actual first or last name (letters only).");
-
-const profileSchema = z.object({
-  firstName: component,
-  lastName: component,
+const nameSchema = z.object({
+  firstName: actualName(registrationDetails.firstName),
+  lastName: actualName(registrationDetails.lastName),
 });
 
-function rejected(message: string): never {
-  redirect(`/account/complete-profile?error=${encodeURIComponent(message)}`);
-}
-
 /**
- * A verified student may complete their OWN verified Supabase Auth profile.
+ * A verified student completes their OWN Supabase account: their name, and
+ * only the registration details the account does not have yet.
  * Never accept a user ID, email, payment name, or role from a form.
- * Django's authenticated student record synchronizes legacy placeholder
- * names from this authoritative user record before any PayFast hold.
+ * Django reads the same account, so it registers a new student, or fills the
+ * gaps in an existing record, on the next request.
  */
-export async function completeStudentBookingProfile(form: FormData): Promise<never> {
-  const identity = await requireVerifiedStudent("/account/complete-profile");
-  const parsed = profileSchema.safeParse({
-    firstName: form.get("firstName"),
-    lastName: form.get("lastName"),
-  });
-  if (!parsed.success) rejected("Enter your actual first and last names, at least two letters each.");
+export async function completeStudentProfile(form: FormData): Promise<never> {
+  const next = safeRelativePath(String(form.get("next") ?? ""));
+  const rejected = (message: string): never =>
+    redirect(`/account/complete-profile?next=${encodeURIComponent(next)}&error=${encodeURIComponent(message)}`);
+
+  const identity = await requireVerifiedAccount("/account/complete-profile");
+  const missing = new Set(identity.missingDetails);
+  const parsed = nameSchema.safeParse({ firstName: form.get("firstName"), lastName: form.get("lastName") });
+  if (!parsed.success) return rejected(parsed.error.issues[0].message);
   const { firstName, lastName } = parsed.data;
-  if (!registeredBookingName({ first_name: firstName, last_name: lastName })) {
-    rejected("A generic or incomplete name cannot be used for a booking.");
+  const details: Record<string, string> = { first_name: firstName, last_name: lastName };
+  if (!registeredBookingName(details)) return rejected("Enter your actual name. A generic name cannot be used.");
+
+  for (const field of ["mobile", "institution"] as const) {
+    if (!missing.has(field)) continue;
+    const answer = registrationDetails[field].safeParse(form.get(field));
+    if (!answer.success) return rejected(answer.error.issues[0].message);
+    details[field] = answer.data;
+  }
+  if (missing.has("location")) {
+    const location = await parseLocation(Object.fromEntries(form));
+    if (!location.value) return rejected(Object.values(location.errors)[0] || "Please choose your location.");
+    Object.assign(details, location.value);
+  }
+  if (missing.has("curriculum")) {
+    // A grade the academy already saved is kept. Only staff can change it.
+    const scope = await getStudentCurriculum().catch(() => null)
+      ?? studentCurriculum(form.get("curriculum"), form.get("academicLevel"));
+    if (!scope) return rejected("Choose a curriculum and a grade or level that belongs to it.");
+    Object.assign(details, scope);
+  }
+  if (missing.has("terms")) {
+    if (form.get("terms") !== "on") return rejected("Accept the Terms and Privacy Policy to continue.");
+    details.terms_accepted_at = new Date().toISOString();
   }
 
-  let failed = false;
+  let saved = false;
   try {
     const supabase = await createSupabaseServerClient();
     const { data: original, error: readError } = await supabase.auth.getUser();
-    if (readError || !original.user || original.user.id !== identity.id ||
-        !original.user.email_confirmed_at) {
-      failed = true;
-    } else {
-      const { error: updateError } = await supabase.auth.updateUser({
-        data: { first_name: firstName, last_name: lastName },
-      });
-      if (updateError) {
-        failed = true;
-      } else {
+    if (!readError && original.user?.id === identity.id && original.user.email_confirmed_at) {
+      const { error: updateError } = await supabase.auth.updateUser({ data: details });
+      if (!updateError) {
         const { data: verified, error: verifyError } = await supabase.auth.getUser();
-        const updatedName = registeredBookingName(verified.user?.user_metadata);
-        if (verifyError || !verified.user || verified.user.id !== identity.id ||
-            !verified.user.email_confirmed_at ||
-            updatedName?.firstName !== firstName || updatedName.lastName !== lastName) {
-          failed = true;
-        }
+        const metadata = verified.user?.user_metadata;
+        const name = registeredBookingName(metadata);
+        saved = !verifyError && verified.user?.id === identity.id && Boolean(verified.user.email_confirmed_at) &&
+          name?.firstName === firstName && name.lastName === lastName &&
+          missingRegistrationDetails(metadata).length === 0;
       }
     }
   } catch {
-    failed = true;
+    saved = false;
   }
+  if (!saved) return rejected("Your details could not be saved. Please try again or contact Amaris support.");
 
-  if (failed) rejected("Unable to save your verified profile. Please try again or contact Amaris support.");
-  redirect("/book-online-live-class?profile=completed");
+  if (missing.has("curriculum")) {
+    // Registers a new student now, so their number is ready on the next page.
+    // If this fails, the next page does the same from the saved account.
+    const scope = studentCurriculum(details.curriculum, details.academic_level);
+    if (scope) await saveStudentCurriculum(scope).catch(() => undefined);
+  }
+  redirect(next);
 }

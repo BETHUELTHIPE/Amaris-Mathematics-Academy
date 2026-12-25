@@ -1,4 +1,5 @@
 import io
+import json
 import uuid
 from importlib import import_module
 from unittest.mock import patch
@@ -7,8 +8,9 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core import mail
+from django.core.cache import cache
 from django.db import DatabaseError, connection
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from openpyxl import load_workbook
 from rest_framework.test import APITestCase
@@ -17,6 +19,7 @@ from .authentication import SupabaseStudentAuthentication
 from .models import StudentRecord, TutorRecord
 from .payment_models import StudentAlert
 from .tasks import deliver_student_alerts
+from .testing import REGISTRATION
 
 
 def make_student(email, **fields):
@@ -36,11 +39,46 @@ class StudentNumberTests(APITestCase):
             "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, email)),
             "email": email,
             "email_confirmed_at": "2026-12-01T00:00:00Z" if verified else None,
-            "user_metadata": {"first_name": "Lerato", "last_name": "Mokoena", **metadata},
+            "user_metadata": {**REGISTRATION, **metadata},
         }
         self.client.credentials(HTTP_AUTHORIZATION="Bearer synthetic")
         with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=payload):
             return self.client.get(reverse("student-number"), secure=True)
+
+    def test_nobody_new_is_registered_until_every_detail_is_there(self):
+        for field in REGISTRATION:
+            with self.subTest(missing=field):
+                response = self.open_website(**{field: ""})
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.data["detail"].code, "registration_incomplete")
+        for number in ("-------", "12345", "07100000ab", "0" * 16):
+            with self.subTest(number=number):
+                self.assertEqual(self.open_website(mobile=number).status_code, 403)
+        self.assertEqual(self.open_website(academic_level="NCV Level 2").status_code, 403)
+        self.assertFalse(StudentRecord.objects.exists())
+        self.assertFalse(StudentAlert.objects.exists())
+
+        self.assertEqual(self.open_website().status_code, 200)
+        self.assertEqual(StudentRecord.objects.count(), 1)
+
+    def test_a_student_registered_before_the_rule_keeps_access_and_gains_missing_details(self):
+        self.open_website()
+        StudentRecord.objects.update(mobile="", institution="")
+        self.assertEqual(self.open_website(mobile="", city="").status_code, 200)
+        self.assertEqual(StudentRecord.objects.get().mobile, "")
+        self.open_website()
+        self.assertEqual(StudentRecord.objects.get().mobile, REGISTRATION["mobile"])
+
+    @override_settings(SUPABASE_URL="https://auth.example.test", SUPABASE_PUBLISHABLE_KEY="synthetic")
+    def test_completed_details_count_at_once_not_after_the_sign_in_cache_expires(self):
+        cache.clear()
+        account = {"id": str(uuid.uuid4()), "email": "google@example.test", "email_confirmed_at": "2026-12-01"}
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer synthetic-google")
+        for metadata, status in (({"full_name": "Lerato Mokoena"}, 403), (REGISTRATION, 200)):
+            answer = json.dumps({**account, "user_metadata": metadata}).encode()
+            with patch("content.authentication.urlopen") as auth_server:
+                auth_server.return_value.__enter__.return_value.read.return_value = answer
+                self.assertEqual(self.client.get(reverse("student-number"), secure=True).status_code, status)
 
     def test_a_new_student_gets_a_number_and_one_email_with_it(self):
         response = self.open_website(mobile="+27 82 000 0000", institution="Soweto High")
