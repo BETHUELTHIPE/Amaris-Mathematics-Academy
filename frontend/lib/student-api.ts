@@ -58,6 +58,9 @@ export type StudentPaymentStatus = {
   payment_reference: string;
   status: string;
   course_slug: string;
+  course_title: string;
+  processing: boolean;
+  needs_review: boolean;
   paid_at: string | null;
   enrollment_status: string | null;
 };
@@ -110,6 +113,8 @@ export type LiveClassBookingStatus = {
   invoice_ready: boolean;
   zoom_join_url: string;
   payment_resumable_until?: string | null;
+  payment_processing?: boolean;
+  payment_failed?: boolean;
   programme_code?: string;
   subject_code?: string;
   tutor_accepted?: boolean;
@@ -178,6 +183,8 @@ export type StudentVideoRequest = {
   invoice_ready: boolean;
   document_count: number;
   payment_resumable_until?: string | null;
+  payment_processing?: boolean;
+  payment_failed?: boolean;
   video: null | {
     provider: "youtube" | "direct" | "vimeo" | "s3";
     youtube_video_id: string;

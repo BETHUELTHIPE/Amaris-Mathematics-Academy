@@ -134,6 +134,42 @@ export const experienceRecoveryDefinitions = {
     secondaryAction: { label: "Return to courses", href: "/courses" },
     showSupport: true,
   },
+  "payment-processing": {
+    eyebrow: "Payment processing",
+    title: "PayFast is processing your payment.",
+    message:
+      "Your payment is not complete yet. Some payments, such as an EFT, take longer to clear.",
+    reassurance:
+      "Please do not pay again. We will email you as soon as PayFast confirms it, and your course will open by itself.",
+    kind: "payment",
+    primaryAction: { label: "View my orders", href: "/dashboard/orders" },
+    secondaryAction: { label: "Go to dashboard", href: "/dashboard" },
+    showSupport: true,
+  },
+  "payment-review": {
+    eyebrow: "Payment received",
+    title: "We are checking your payment.",
+    message:
+      "PayFast received your money, but we could not open your course automatically.",
+    reassurance:
+      "Please do not pay again. Our team has been told and will contact you to open the course or refund you.",
+    kind: "payment",
+    primaryAction: { label: "View my orders", href: "/dashboard/orders" },
+    secondaryAction: { label: "Contact us", href: "/contact" },
+    showSupport: true,
+  },
+  "payment-signed-out": {
+    eyebrow: "Payment status",
+    title: "Log in to see your payment.",
+    message:
+      "You are signed out, so we cannot show whether your payment was confirmed.",
+    reassurance:
+      "Please do not pay again before you have checked. We also email you when PayFast confirms a payment.",
+    kind: "payment",
+    primaryAction: { label: "Log in", href: "/login" },
+    secondaryAction: { label: "Return home", href: "/" },
+    showSupport: true,
+  },
   "payment-cancelled": {
     eyebrow: "Payment cancelled",
     title: "No payment was completed.",

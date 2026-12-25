@@ -101,3 +101,31 @@ class NotificationOutbox(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.event_type} — {self.payment.reference}"
+
+
+class StudentAlert(TimeStampedModel):
+    """One message about an order, shown on the student's dashboard and sent by email once.
+
+    It is saved together with the change it reports, so no step passes without telling the student.
+    """
+
+    # Empty for the few messages that go to a tutor by email only.
+    student = models.ForeignKey(StudentRecord, related_name="alerts", on_delete=models.PROTECT, blank=True, null=True)
+    key = models.CharField(max_length=300, unique=True, editable=False)
+    category = models.CharField(
+        max_length=16, choices=(("payment", "Course"), ("live_class", "Live class"), ("video_request", "Video request"))
+    )
+    title = models.CharField(max_length=200)
+    message = models.TextField()
+    details = models.JSONField(default=list, blank=True)
+    href = models.CharField("page", max_length=300, blank=True)
+    recipient = models.EmailField()
+    sent_at = models.DateTimeField("emailed at", blank=True, null=True, db_index=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    last_error = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    def __str__(self) -> str:
+        return self.title

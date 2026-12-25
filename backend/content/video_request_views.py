@@ -86,6 +86,8 @@ class VideoRequestStatusSerializer(serializers.Serializer):
     invoice_ready = serializers.BooleanField()
     document_count = serializers.IntegerField()
     payment_resumable_until = serializers.DateTimeField(allow_null=True)
+    payment_processing = serializers.BooleanField()
+    payment_failed = serializers.BooleanField()
     video = serializers.DictField(allow_null=True)
 
 
@@ -137,6 +139,14 @@ def _status_payload(request: VideoRequest) -> dict:
         "invoice_ready": bool(request.invoice_number and request.confirmation_sent_at),
         "document_count": request.documents.count(),
         "payment_resumable_until": video_payment_resumable_until(request),
+        "payment_processing": (
+            request.status == VideoRequest.Status.PENDING_PAYMENT and request.gateway_verified_at is not None
+        ),
+        "payment_failed": (
+            request.status == VideoRequest.Status.CANCELLED
+            and request.gateway_verified_at is not None
+            and request.paid_at is None
+        ),
         "video": video,
     }
 

@@ -15,6 +15,7 @@ import styles from "@/components/site/student-dashboard.module.css";
 import { StudentContactDetails } from "@/components/site/student-contact-details";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
+import { StudentOrderAlerts } from "@/components/site/student-order-alerts";
 import { StudentLiveClasses } from "@/components/site/student-live-classes";
 import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visuals";
 import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
@@ -154,6 +155,7 @@ async function StudentDashboardDetails({
 
 
   return <>
+        <StudentOrderAlerts orders={orders} />
         <section aria-label="Learning at a glance" className="mt-4 grid min-w-0 grid-cols-2 gap-3 xl:grid-cols-4">
           {[
             ["My courses", courseServiceAvailable ? String(enrolledCourses.length) : "—"],

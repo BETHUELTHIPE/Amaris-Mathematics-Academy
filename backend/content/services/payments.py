@@ -16,7 +16,7 @@ from typing import Protocol
 from urllib.parse import quote_plus, urlsplit
 from urllib.request import Request, urlopen
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -414,6 +414,30 @@ def recorded_payfast_notification(process):
             payfast_logger.warning("payfast_itn not_recorded check=%s", result.reason)
         else:
             record_payfast_event(payload, result)
+        _alert_student(payload, result)
+        return result
+
+    return wrapper
+
+
+def _alert_student(payload: Mapping[str, str], result: NotificationResult) -> None:
+    """A message that cannot be saved must not undo or repeat a payment that was processed."""
+    from content.services.student_alerts import alert_payfast_result
+
+    try:
+        with transaction.atomic():
+            alert_payfast_result(payload, result)
+    except DatabaseError:
+        payfast_logger.exception("payfast_itn student_alert_not_saved")
+
+
+def alerted_payfast_notification(process):
+    """Tell the student what became of a course payment."""
+
+    @wraps(process)
+    def wrapper(payload: Mapping[str, str], *, gateway: PayFastVerificationGateway) -> NotificationResult:
+        result = process(payload, gateway=gateway)
+        _alert_student(payload, result)
         return result
 
     return wrapper
@@ -495,6 +519,7 @@ def _fulfill_verified_payment(payment: Payment) -> None:
 
 
 @observe_payment_webhook("payfast")
+@alerted_payfast_notification
 def process_payfast_notification(
     payload: Mapping[str, str],
     *,
@@ -588,6 +613,12 @@ def process_payfast_notification(
         paid_elsewhere = any(item.pk != locked_payment.pk and item.status == Payment.Status.PAID for item in attempts)
         if paid_elsewhere and target_status == Payment.Status.PAID:
             # The course is already paid for. Keep the event for a refund, without a second invoice or earning.
+            return _reject_event(locked_event, "course_already_paid", verified=True)
+        if (
+            target_status == Payment.Status.PAID
+            and locked_payment.status == Payment.Status.PAID
+            and locked_payment.provider_reference != provider_reference
+        ):
             return _reject_event(locked_event, "course_already_paid", verified=True)
         # An unpaid attempt may be retried under a new PayFast transaction, but a late
         # failure of the earlier transaction must not undo the one now being processed.

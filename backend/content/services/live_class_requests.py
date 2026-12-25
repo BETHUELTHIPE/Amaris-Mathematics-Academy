@@ -29,6 +29,7 @@ from content.models import (
 from .booking_admin_emails import record_booking_event
 from .live_class_recordings import AGREEMENT_NEEDED
 from .live_classes import LIVE_CLASS_PRICE
+from .student_alerts import alert_booking_sent
 from .zoom_links import can_change_zoom_link
 
 TUTOR_GROUP = "Tutors"
@@ -148,6 +149,7 @@ def _reserve(tutor_id, *, student, details, agreed_at, starts_at, hours, topic, 
             **details,
         )
         record_booking_event(booking, BookingAdminEmail.Event.BOOKED)
+        alert_booking_sent(booking)
         return booking
 
 

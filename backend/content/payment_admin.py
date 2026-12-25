@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
-from .payment_models import Invoice, NotificationOutbox, PaymentWebhookEvent, ServiceTicket
+from .payment_models import Invoice, NotificationOutbox, PaymentWebhookEvent, ServiceTicket, StudentAlert
 from .services.payment_alerts import payments_needing_attention, reason_in_words
 
 
@@ -132,3 +132,23 @@ class NotificationOutboxAdmin(ImmutablePaymentArtifactAdmin):
         if obj and obj.status == NotificationOutbox.Status.SENT:
             return obj.updated_at
         return None
+
+
+@admin.register(StudentAlert)
+class StudentAlertAdmin(ImmutablePaymentArtifactAdmin):
+    list_display = ("title", "recipient", "category", "sent_at", "attempts", "last_error", "created_at")
+    list_filter = ("category", ("sent_at", admin.EmptyFieldListFilter), "title", "created_at")
+    search_fields = ("key", "recipient", "title", "message")
+    readonly_fields = (
+        "student",
+        "recipient",
+        "category",
+        "title",
+        "message",
+        "details",
+        "href",
+        "sent_at",
+        "attempts",
+        "last_error",
+        "created_at",
+    )

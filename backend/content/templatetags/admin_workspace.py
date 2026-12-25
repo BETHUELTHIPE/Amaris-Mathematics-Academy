@@ -17,7 +17,7 @@ GROUPS = (
     (
         "Payments & delivery",
         "Payments, invoices and notification records",
-        ("payment", "invoice", "notificationoutbox", "paymentreconciliationrun"),
+        ("payment", "invoice", "notificationoutbox", "studentalert", "paymentreconciliationrun"),
     ),
 )
 

@@ -31,7 +31,7 @@ from .models import (
     ResourceAsset,
     VideoRequest,
 )
-from .payment_models import Invoice, NotificationOutbox
+from .payment_models import Invoice, NotificationOutbox, StudentAlert
 from .serializers import (
     AcceptancePaymentCompleteResponseSerializer,
     AcceptanceSeedResponseSerializer,
@@ -46,6 +46,7 @@ from .services.course_entitlement import verified_course_purchase
 from .services.course_media import lesson_playback_url
 from .services.invoices import InvoiceArchiveError, archive_invoice_pdf, invoice_storage_path
 from .services.payments import PaymentSecurityError, _payfast_mode, create_checkout, process_payfast_notification
+from .services.student_alerts import payment_needs_a_person
 from .student_curriculum import CURRICULUM_CHOICES, matching_courses, pin_scope, student_scope, valid_scope
 
 
@@ -350,6 +351,19 @@ class StudentNotificationsView(StudentAPIView):
                             "href": f"/request-a-video/confirmation?reference={video_request.reference}",
                         }
                     )
+
+        for alert in StudentAlert.objects.filter(student=student)[:100]:
+            notifications.append(
+                {
+                    "id": f"alert-{alert.pk}",
+                    "category": alert.category,
+                    "title": alert.title,
+                    "message": alert.message,
+                    "delivery_status": "Sent" if alert.sent_at else "Queued",
+                    "occurred_at": alert.created_at,
+                    "href": alert.href or "/dashboard/orders",
+                }
+            )
 
         notifications.sort(key=lambda item: item["occurred_at"], reverse=True)
         return Response(notifications[:100])
@@ -673,6 +687,9 @@ class PaymentStatusView(StudentAPIView):
                 "payment_reference": payment.reference,
                 "status": payment.status,
                 "course_slug": payment.course.slug,
+                "course_title": payment.course.title,
+                "processing": payment.status == Payment.Status.PENDING and payment.gateway_verified_at is not None,
+                "needs_review": payment.status != Payment.Status.PAID and payment_needs_a_person(payment.reference),
                 "paid_at": payment.paid_at,
                 "enrollment_status": payment.enrollment.status if payment.enrollment else None,
             }

@@ -681,6 +681,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30.0,
         "options": {"queue": "notifications"},
     },
+    "deliver-student-alerts": {
+        "task": "content.tasks.deliver_student_alerts",
+        "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
     "alert-payfast-payments": {
         "task": "content.tasks.alert_payfast_payments",
         "schedule": 600.0,
@@ -785,6 +790,7 @@ JAZZMIN_SETTINGS = {
         "content.paymentwebhookevent",
         "content.invoice",
         "content.notificationoutbox",
+        "content.studentalert",
         "content.paymentreconciliationrun",
     ],
     "icons": {
@@ -812,6 +818,7 @@ JAZZMIN_SETTINGS = {
         "content.PaymentWebhookEvent": "fas fa-exchange-alt",
         "content.Invoice": "fas fa-file-invoice",
         "content.NotificationOutbox": "fas fa-envelope",
+        "content.StudentAlert": "fas fa-bell",
         "content.PaymentReconciliationRun": "fas fa-sync-alt",
     },
     "related_modal_active": True,
