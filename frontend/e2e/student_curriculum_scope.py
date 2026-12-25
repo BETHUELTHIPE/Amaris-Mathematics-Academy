@@ -41,7 +41,9 @@ def main():
     fixture.SESSIONS["other"]["user"]["user_metadata"].update(curriculum="ieb", academic_level="Grade 10")
     _, legacy = list(fixture.student_sessions())[-1]
     legacy["user"]["email_confirmed_at"] = "2026-12-01T00:00:00Z"
-    fixture.SESSIONS["legacy"] = legacy
+    # A Google account brings a name and nothing else.
+    legacy["user"]["user_metadata"] = {"full_name": "Morgan Fixture"}
+    fixture.SESSIONS["google"] = legacy
     del fixture.SESSIONS["unverified"]
     auth = ThreadingHTTPServer(("127.0.0.1", fixture.AUTH_PORT), fixture.FixtureServer)
     Thread(target=auth.serve_forever, daemon=True).start()
@@ -104,16 +106,33 @@ for key, level, uid, title in [
                 for who, title, allowed_end, denied_end in (
                     ("owner", "CAPS Grade 10 Algebra", "11", "12"),
                     ("other", "IEB Grade 10 Algebra", "12", "11"),
-                    ("legacy", "NCV Level 3 Algebra", "13", "14"),
+                    ("google", "NCV Level 3 Algebra", "13", "14"),
                 ):
                     ctx = fixture.signed_context(browser, ORIGIN, 390 if who != "other" else 1440, 844, who=who)
                     page = ctx.new_page()
-                    if who == "legacy":
-                        page.goto(ORIGIN + "/dashboard/learning-profile")
+                    if who == "google":
+                        page.goto(ORIGIN + "/dashboard/library")
+                        page.wait_for_url("**/account/complete-profile?next=**")
+                        page.wait_for_load_state("networkidle")
+                        for name in ("mobile", "province", "city", "curriculum", "institution", "terms"):
+                            expect(page.locator(f'[name="{name}"][required]')).to_have_count(1)
+                        fixture.layout_fits(page)
+                        if picture := os.getenv("REGISTRATION_PICTURE"):
+                            page.screenshot(path=picture, full_page=True)
+                        page.locator('[name="mobile"]').fill("-------")
+                        page.get_by_role("button", name="Save and continue").click()
+                        assert not page.locator('[name="mobile"]').evaluate("field => field.checkValidity()")
+                        page.locator('[name="mobile"]').fill("071 234 5678")
+                        page.locator('[name="province"]').select_option("Gauteng")
+                        page.locator('[name="city"]').select_option("Pretoria")
+                        page.locator('[name="institution"]').fill("Private learner")
+                        page.locator('[name="terms"]').check()
                         page.locator('select[name="curriculum"]').select_option("ncv")
                         page.locator('select[name="academicLevel"]').select_option("NCV Level 3")
-                        page.get_by_role("button", name="Save learning profile").click()
-                        page.wait_for_url("**/dashboard")
+                        page.get_by_role("button", name="Save and continue").click()
+                        page.wait_for_url("**/dashboard/library")
+                        # Saving renews the sign-in cookie as Secure, which ctx.request will not send over http.
+                        ctx.add_cookies([{**cookie, "secure": False} for cookie in ctx.cookies()])
                     page.goto(ORIGIN + "/dashboard/library")
                     expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
                     for other_title in ("CAPS Grade 10 Algebra", "IEB Grade 10 Algebra", "NCV Level 3 Algebra",

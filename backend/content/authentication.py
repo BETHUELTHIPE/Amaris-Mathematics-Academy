@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
@@ -18,7 +19,7 @@ from rest_framework.exceptions import APIException, AuthenticationFailed
 
 from .models import StudentRecord
 from .services.registration import register_student
-from .student_curriculum import pin_scope
+from .student_curriculum import pin_scope, valid_scope
 
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_OIDC_JWKS = "https://token.actions.githubusercontent.com/.well-known/jwks"
@@ -32,6 +33,17 @@ _GITHUB_JWK_CLIENT = PyJWKClient(
     lifespan=3600,
     timeout=5,
 )
+
+
+# A cell number: 7 to 15 digits, with an optional + and spaces, brackets or dashes between them.
+# The same rule is in frontend/lib/student-registration.ts.
+CELL_NUMBER = re.compile(r"\+?(?:[ ()-]*[0-9]){7,15}[ ()-]*")
+
+
+class RegistrationIncomplete(APIException):
+    status_code = 403
+    default_detail = "Complete your registration details before using student services."
+    default_code = "registration_incomplete"
 
 
 class AuthenticationServiceUnavailable(APIException):
@@ -68,6 +80,24 @@ def _registered_contact(payload: dict) -> dict[str, str]:
 def _complete_registered_names(names: tuple[str, str]) -> bool:
     first, last = names
     return len(first) >= 2 and len(last) >= 2 and (first.casefold(), last.casefold()) != ("student", "learner")
+
+
+def registration_complete(payload: dict) -> bool:
+    """Whether the account holds every detail that the registration form asks for."""
+    metadata = payload.get("user_metadata")
+    if not isinstance(metadata, dict):
+        return False
+
+    def filled(key: str) -> bool:
+        value = metadata.get(key)
+        return isinstance(value, str) and len(value.strip()) >= 2
+
+    return (
+        _complete_registered_names(_registered_names(payload))
+        and all(filled(key) for key in ("country", "province", "city", "institution", "terms_accepted_at"))
+        and CELL_NUMBER.fullmatch(_registered_contact(payload)["mobile"]) is not None
+        and valid_scope(metadata.get("curriculum"), metadata.get("academic_level"))
+    )
 
 
 @dataclass(frozen=True)
@@ -128,7 +158,12 @@ class SupabaseStudentAuthentication(BaseAuthentication):
         if not user_payload.get("email_confirmed_at"):
             raise AuthenticationFailed("Verify your email before using student services.")
 
-        student = self._get_or_create_student(user_payload, user_id, email)
+        try:
+            student = self._get_or_create_student(user_payload, user_id, email)
+        except RegistrationIncomplete:
+            # Look again on the next request, which may follow the missing details within seconds.
+            self._forget_token(token)
+            raise
         if not student.is_active:
             raise AuthenticationFailed("This student profile is inactive.")
 
@@ -223,14 +258,23 @@ class SupabaseStudentAuthentication(BaseAuthentication):
             "sha": claims.get("sha"),
         }
 
+    @staticmethod
+    def _cache_key(token: str) -> str:
+        return f"supabase-auth:{hashlib.sha256(token.encode('utf-8')).hexdigest()}"
+
+    def _forget_token(self, token: str) -> None:
+        try:
+            cache.delete(self._cache_key(token))
+        except Exception:
+            pass
+
     def _validate_token(self, token: str) -> dict:
         url = str(getattr(settings, "SUPABASE_URL", "") or "").rstrip("/")
         publishable_key = str(getattr(settings, "SUPABASE_PUBLISHABLE_KEY", "") or "")
         if not url or not publishable_key:
             raise AuthenticationServiceUnavailable("Supabase authentication is not configured.")
 
-        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        cache_key = f"supabase-auth:{digest}"
+        cache_key = self._cache_key(token)
         try:
             cached = cache.get(cache_key)
         except Exception:
@@ -269,6 +313,11 @@ class SupabaseStudentAuthentication(BaseAuthentication):
     def _get_or_create_student(payload: dict, user_id: str, email: str) -> StudentRecord:
         first_name, last_name = _registered_names(payload)
         contact = _registered_contact(payload)
+
+        # Nobody new is registered, numbered or emailed until every detail is there. Students who
+        # were registered before this rule keep their access, and the website asks for what is missing.
+        if not registration_complete(payload) and not StudentRecord.objects.filter(supabase_user_id=user_id).exists():
+            raise RegistrationIncomplete()
 
         try:
             # The number and its email are saved with the student, so neither can be missed.

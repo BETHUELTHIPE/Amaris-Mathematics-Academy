@@ -8,7 +8,7 @@ import type { LocationValues } from "@/lib/location-data";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Choose your location" };
-const allowed = new Set(["/register", "/tutor/register", "/tutor/apply", "/contact"]);
+const allowed = new Set(["/register", "/tutor/register", "/tutor/apply", "/contact", "/account/complete-profile"]);
 export default async function LocationPicker({ searchParams }: { searchParams: Promise<Partial<LocationValues> & { returnTo?: string; continue?: string }> }) {
   const params = await searchParams;
   const returnTo = params.returnTo && allowed.has(params.returnTo) ? params.returnTo : "/register";

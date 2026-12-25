@@ -112,6 +112,21 @@ class ResilientRedisCache(RedisCache):
             )
             return fallback_result
 
+    def delete(self, key, version=None):
+        with self._fallback_lock:
+            removed = self._fallback_store.pop(self._fallback_key(key, version=version), None) is not None
+        if not self._redis_available_for_attempt():
+            return removed
+
+        try:
+            result = super().delete(key, version=version)
+            self._close_redis_circuit()
+            return result
+        except self._cache_errors:
+            self._open_redis_circuit()
+            self._warn_once("delete", "Redis cache delete failed; only the local fallback entry was removed.")
+            return removed
+
     def clear(self):
         """Invalidate only this cache alias, never FLUSHDB a shared Redis database.
 

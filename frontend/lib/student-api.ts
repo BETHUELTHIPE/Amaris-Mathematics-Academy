@@ -3,7 +3,7 @@ import { fetchPrivateUpstream } from "@/lib/private-upstream";
 import { cache } from "react";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
-import { getVerifiedStudentAccessToken, requireVerifiedStudent } from "@/lib/auth";
+import { getVerifiedStudentAccessToken, requireVerifiedAccount } from "@/lib/auth";
 import { visualTestCourses, visualTestOrders } from "@/lib/student-workflow-e2e-fixtures";
 
 declare const __E2E_SYNTHETIC_STUDENT__: boolean;
@@ -232,7 +232,7 @@ function cmsBaseUrl(): string {
 // courses, orders and video-request reads. It does not cache HTTP responses
 // or share credentials between users or requests.
 const accessToken = cache(async function accessToken(): Promise<string> {
-  await requireVerifiedStudent();
+  await requireVerifiedAccount();
   const token = await getVerifiedStudentAccessToken();
   if (!token) throw new Error("Your student session has expired. Please log in again.");
   return token;
@@ -281,7 +281,7 @@ export async function saveStudentCurriculum(scope: StudentCurriculum): Promise<v
 }
 
 async function checkoutKey(courseSlug: string): Promise<string> {
-  const student = await requireVerifiedStudent();
+  const student = await requireVerifiedAccount();
   const bytes = new TextEncoder().encode(`${student.id}:${courseSlug}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return `checkout-${Array.from(new Uint8Array(digest)).slice(0, 20).map((value) => value.toString(16).padStart(2, "0")).join("")}`;
@@ -302,7 +302,7 @@ export async function createStudentCheckout(courseSlug: string): Promise<Checkou
 }
 
 async function liveClassCheckoutKey(slotId: string, topic: string, attempt: string): Promise<string> {
-  const student = await requireVerifiedStudent();
+  const student = await requireVerifiedAccount();
   const normalizedTopic = topic.trim().replace(/\s+/g, " ").toLowerCase();
   const bytes = new TextEncoder().encode(`${student.id}:${slotId}:${normalizedTopic}:${attempt}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);

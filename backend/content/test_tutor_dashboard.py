@@ -14,6 +14,7 @@ from rest_framework.test import APIClient
 
 from content.authentication import SupabaseStudentAuthentication
 from content.models import LiveClassBooking, StudentRecord, TutorApplication, TutorAvailabilitySlot
+from content.testing import REGISTRATION
 
 
 class TutorsGroupTests(TestCase):
@@ -560,7 +561,12 @@ class TutorSelfServiceTests(TestCase):
                 self.assertEqual(copied.read(), b"Algebra solution")
             with patch.object(primary, "_open", side_effect=OSError("Primary unavailable")):
                 self.assertEqual(homework_download(record).read(), b"Algebra solution")
-            unrelated = {**principal, "id": str(uuid.uuid4()), "email": "unrelated@example.test"}
+            unrelated = {
+                **principal,
+                "id": str(uuid.uuid4()),
+                "email": "unrelated@example.test",
+                "user_metadata": REGISTRATION,
+            }
             with patch.object(SupabaseStudentAuthentication, "_validate_token", return_value=unrelated):
                 self.assertEqual(
                     self.client.get(route, HTTP_AUTHORIZATION="Bearer unit-test", secure=True).status_code, 404

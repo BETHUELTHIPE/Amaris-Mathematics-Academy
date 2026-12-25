@@ -1,6 +1,7 @@
 "use server";
 
 import { studentCurriculum } from "@/lib/student-curriculum";
+import { registrationDetails } from "@/lib/student-registration";
 import { parseLocation } from "@/lib/location-server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -16,7 +17,7 @@ import { getDb } from "@/db";
 import { studentProfiles } from "@/db/schema";
 
 const passwordSchema = z
-  .string()
+  .string("Choose a password.")
   .min(12, "Use at least 12 characters for your password.")
   .max(72, "Your password must be 72 characters or fewer.")
   .regex(/[a-z]/, "Add at least one lowercase letter.")
@@ -26,19 +27,13 @@ const passwordSchema = z
 
 const registrationSchema = z
   .object({
-    firstName: z.string().trim().min(2).max(80),
-    lastName: z.string().trim().min(2).max(80),
-    email: z.string().trim().toLowerCase().email(),
-    mobile: z
-      .string()
-      .trim()
-      .regex(/^\+?[0-9 ()-]{7,24}$/, "Enter a valid mobile number."),
+    ...registrationDetails,
+    email: z.string("Enter a valid email address.").trim().toLowerCase().email("Enter a valid email address."),
     province: z.string().trim().min(2).max(160),
-    institution: z.string().trim().min(2).max(120),
-    curriculum: z.string(),
-    academicLevel: z.string(),
+    curriculum: z.string("Choose your curriculum."),
+    academicLevel: z.string("Choose your grade or level."),
     password: passwordSchema,
-    confirmPassword: z.string(),
+    confirmPassword: z.string("Confirm your password."),
     termsAccepted: z.literal(true, {
       message: "Accept the Terms and Privacy Policy to register.",
     }),

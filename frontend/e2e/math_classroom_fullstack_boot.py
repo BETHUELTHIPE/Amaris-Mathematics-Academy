@@ -45,7 +45,10 @@ for uid, first, last in OWNERS:
             "email": f"{first.lower()}-{last.lower()}@example.test",
             "email_confirmed_at": "2026-01-01T00:00:00Z", "created_at": "2026-01-01T00:00:00Z",
             "app_metadata": {"provider": "email", "providers": ["email"]},
-            "user_metadata": {"first_name": first, "last_name": last, "full_name": first + " " + last}}
+            "user_metadata": {"first_name": first, "last_name": last, "full_name": first + " " + last,
+                              "mobile": "+27 71 000 0001", "country": "ZA", "province": "Gauteng",
+                              "city": "Pretoria", "institution": "Fixture School", "curriculum": "caps",
+                              "academic_level": "Grade 12", "terms_accepted_at": "2026-01-01T00:00:00Z"}}
     token = jwt.encode({"sub":uid, "aud":"authenticated", "role":"authenticated", "email":user["email"],
                         "iss":AUTH+"/auth/v1", "iat":now, "exp":now+3600}, KEY, algorithm="HS256")
     sessions.append({"access_token":token,"refresh_token":"unused-loopback-fixture",

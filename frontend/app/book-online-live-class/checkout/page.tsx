@@ -46,7 +46,7 @@ export default async function LiveClassCheckoutPage({
     : `/book-online-live-class/checkout?slot=${encodeURIComponent(slotId)}&topic=${encodeURIComponent(topic)}&attempt=${encodeURIComponent(attempt)}${recordingAgreed ? "&recording=agreed" : ""}`;
   const student = await requireVerifiedStudent(returnTo);
   const registeredName = await getVerifiedStudentBookingName(student.id);
-  if (!registeredName) redirect("/account/complete-profile");
+  if (!registeredName) redirect(`/account/complete-profile?next=${encodeURIComponent(returnTo)}`);
 
   let checkout: Awaited<ReturnType<typeof createStudentLiveClassCheckout>>;
   try {

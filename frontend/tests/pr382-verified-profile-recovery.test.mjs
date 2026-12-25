@@ -5,11 +5,22 @@ import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
+const complete = {
+  mobile: "071 234 5678", country: "ZA", province: "Gauteng", city: "Pretoria", institution: "Synthetic School",
+  curriculum: "caps", academic_level: "Grade 12", terms_accepted_at: "2026-12-01T00:00:00Z",
+};
 const mock = `
+import { missingRegistrationDetails } from "@/lib/student-registration";
 export const state = {};
+const account = () => ({ ...(state.google ? {} : complete), ...(state.metadata || {first_name:"Student",last_name:"Learner"}) });
+const complete = ${JSON.stringify(complete)};
+export function safeRelativePath(path) { return typeof path === "string" && path.startsWith("/") && !path.startsWith("//") ? path : "/dashboard"; }
+export const requireVerifiedAccount = requireVerifiedStudent;
+export async function getStudentCurriculum() { if (state.scopeError) throw state.scopeError; return state.scope ?? null; }
+export async function saveStudentCurriculum(scope) { state.savedScope = scope; if (state.saveError) throw state.saveError; }
 export async function requireVerifiedStudent() {
   if (state.guest) throw Object.assign(new Error("NEXT_REDIRECT"), {digest:"NEXT_REDIRECT;replace;/login?next=%2Faccount%2Fcomplete-profile;307;"});
-  return { id: "verified-account", email: "verified@example.test" };
+  return { id: "verified-account", email: "verified@example.test", missingDetails: missingRegistrationDetails(account()) };
 }
 export async function createStudentLiveClassCheckout(slotId, topic, attempt) {
   state.checkout = {slotId, topic, attempt};
@@ -32,7 +43,7 @@ export async function createSupabaseServerClient() {
       getUser: async () => ({data: {user: {
         id: state.otherAccount ? "another-account" : "verified-account",
         email_confirmed_at: state.unverified ? null : "2026-10-26T10:00:00Z",
-        user_metadata: state.metadata || {first_name:"Student",last_name:"Learner"},
+        user_metadata: account(),
       }},error:state.readError || null}),
       updateUser: async input => {
         state.update = input;
@@ -57,7 +68,7 @@ const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.p
     name:"isolate-profile-account",
     enforce:"pre",
     resolveId(id) {
-      if (id === "@/lib/registered-booking-name") return root + "/lib/registered-booking-name.ts";
+      if (["registered-booking-name", "student-registration", "student-curriculum", "location-server"].some(name => id === "@/lib/" + name)) return root + id.slice(1) + ".ts";
       if (stubbed.has(id)) return "\0test:profile";
     },
     load(id){if(id==="\0test:profile")return mock;}
@@ -65,13 +76,13 @@ const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.p
   server:{middlewareMode:true,hmr:false,ws:false}
 });
 const {state} = await vite.ssrLoadModule("test:profile");
-const {completeStudentBookingProfile} = await vite.ssrLoadModule("/app/account/complete-profile/actions.ts");
+const {completeStudentProfile} = await vite.ssrLoadModule("/app/account/complete-profile/actions.ts");
 const {default: LiveClassCheckoutPage} = await vite.ssrLoadModule("/app/book-online-live-class/checkout/page.tsx");
 after(()=>vite.close());
 beforeEach(()=>{for(const key of Object.keys(state))delete state[key];});
 async function destination(form){
   let url;
-  await assert.rejects(completeStudentBookingProfile(form),error=>{
+  await assert.rejects(completeStudentProfile(form),error=>{
     assert.equal(error.message,"NEXT_REDIRECT");
     url=new URL(error.digest.split(";")[2],"https://academy.example.test");
     return true;
@@ -84,8 +95,41 @@ function form(firstName="Amara",lastName="Ndlovu"){
   data.set("lastName",lastName);
   return data;
 }
+test("a Google student gives every missing detail once, is registered, and returns to the page they wanted",async()=>{
+  state.google=true;
+  state.metadata={full_name:"Amara Ndlovu"};
+  const all={...complete,academicLevel:complete.academic_level,terms:"on",next:"/courses/algebra"};
+  const filled=(changes={})=>{const data=form();for(const [key,value] of Object.entries({...all,...changes}))data.set(key,value);return data;};
+  for(const [field,message] of [["mobile",/cell number/],["province",/province/],["city",/city/],["institution",/school/],["curriculum",/curriculum/],["academicLevel",/grade/],["terms",/Terms/]]){
+    const refused=await destination(filled({[field]:""}));
+    assert.equal(refused.pathname,"/account/complete-profile",field);
+    assert.match(refused.searchParams.get("error"),message);
+    assert.equal(refused.searchParams.get("next"),"/courses/algebra");
+    assert.equal(state.update,undefined);
+  }
+  for(const mobile of ["-------","12345","071 234 567x"])assert.match((await destination(filled({mobile}))).searchParams.get("error"),/cell number/);
+  const done=await destination(filled());
+  assert.equal(done.pathname,"/courses/algebra");
+  const {terms_accepted_at,...saved}=state.update.data;
+  assert.ok(Date.parse(terms_accepted_at)>Date.parse("2026-12-01"));
+  const expected={...complete};
+  delete expected.terms_accepted_at;
+  assert.deepEqual(saved,{first_name:"Amara",last_name:"Ndlovu",...expected});
+  assert.deepEqual(state.savedScope,{curriculum:"caps",academic_level:"Grade 12"});
+});
+test("an existing student is asked only for what is missing and keeps the grade the academy saved",async()=>{
+  state.metadata={first_name:"Amara",last_name:"Ndlovu",mobile:"",curriculum:""};
+  state.scope={curriculum:"ieb",academic_level:"Grade 9"};
+  state.saveError=new Error("API is away");
+  const data=form();
+  for(const [key,value] of Object.entries({mobile:"+27 71 234 5678",curriculum:"caps",academicLevel:"Grade 12",institution:"Another School",next:"/dashboard"}))data.set(key,value);
+  assert.equal((await destination(data)).pathname,"/dashboard");
+  assert.deepEqual(state.update,{data:{first_name:"Amara",last_name:"Ndlovu",mobile:"+27 71 234 5678",curriculum:"ieb",academic_level:"Grade 9"}});
+});
 test("verified student updates OWN registered Supabase metadata and returns to booking",async()=>{
-  const result=await destination(form());
+  const data=form();
+  data.set("next","/book-online-live-class");
+  const result=await destination(data);
   assert.equal(result.pathname,"/book-online-live-class");
   assert.deepEqual(state.update,{data:{first_name:"Amara",last_name:"Ndlovu"}});
 });
@@ -116,8 +160,8 @@ test("checkout still reads registration identity on the server, never form-provi
   const booking=readFileSync(new URL("../app/book-online-live-class/page.tsx",import.meta.url),"utf8");
   const checkout=readFileSync(new URL("../app/book-online-live-class/checkout/page.tsx",import.meta.url),"utf8");
   const update=readFileSync(new URL("../app/account/complete-profile/actions.ts",import.meta.url),"utf8");
-  assert.match(booking,/href="\/account\/complete-profile"/);
-  assert.match(readFileSync(new URL("../app/dashboard/account/page.tsx",import.meta.url),"utf8"),/href="\/account\/complete-profile"/);
+  assert.match(booking,/href="\/account\/complete-profile\?next=\/[a-z/-]+"/);
+  assert.match(readFileSync(new URL("../app/dashboard/account/page.tsx",import.meta.url),"utf8"),/href="\/account\/complete-profile\?next=\/[a-z/-]+"/);
   assert.match(checkout,/getVerifiedStudentBookingName\(student\.id\)/);
   assert.match(update,/supabase\.auth\.updateUser/);
   assert.doesNotMatch(update,/form\.get\("userId"\)|form\.get\("email"\)|form\.get\("role"\)/);
@@ -138,7 +182,7 @@ function checkoutPage(options = {}) {
 
 test("direct checkout requires the account name before asking Django to reserve a slot", async () => {
   await assert.rejects(checkoutPage(), error =>
-    error.message === "NEXT_REDIRECT" && error.digest.split(";")[2] === "/account/complete-profile",
+    error.message === "NEXT_REDIRECT" && error.digest.split(";")[2].startsWith("/account/complete-profile?next=%2Fbook-online-live-class%2Fcheckout"),
   );
   assert.equal(state.checkout, undefined);
 });
@@ -148,7 +192,7 @@ test("checkout blocks a mismatched or unverified account before creating a hold"
   for (const account of ["otherAccount", "unverified", "readError"]) {
     state[account] = true;
     await assert.rejects(checkoutPage(), error =>
-      error.message === "NEXT_REDIRECT" && error.digest.split(";")[2] === "/account/complete-profile",
+      error.message === "NEXT_REDIRECT" && error.digest.split(";")[2].startsWith("/account/complete-profile?next=%2Fbook-online-live-class%2Fcheckout"),
     );
     assert.equal(state.checkout, undefined);
     delete state[account];

@@ -3,6 +3,7 @@ import { cache } from "react";
 import { redirect } from "next/navigation";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isMobileNumber, missingRegistrationDetails, type RegistrationDetail } from "./student-registration";
 
 declare const __E2E_SYNTHETIC_STUDENT__: boolean;
 
@@ -15,6 +16,7 @@ export type StudentIdentity = {
   fullName: string | null;
   mobile: string | null;
   emailVerified: boolean;
+  missingDetails: RegistrationDetail[];
 };
 
 function getSyntheticE2EStudent(): StudentIdentity | null {
@@ -28,6 +30,7 @@ function getSyntheticE2EStudent(): StudentIdentity | null {
     fullName: "Responsive Student",
     mobile: "+12025550142",
     emailVerified: true,
+    missingDetails: [],
   };
 }
 
@@ -81,7 +84,8 @@ export async function getVerifiedStudentRequestToken(): Promise<string | null> {
   return session.access_token;
 }
 
-export async function requireVerifiedStudent(
+/** Someone signed in with a verified email, whether or not their registration is complete. */
+export async function requireVerifiedAccount(
   returnTo = "/dashboard",
 ): Promise<StudentIdentity> {
   const student = await getStudentIdentity();
@@ -90,6 +94,17 @@ export async function requireVerifiedStudent(
   }
   if (!student.emailVerified) {
     redirect(`/verify-email?email=${encodeURIComponent(student.email)}`);
+  }
+  return student;
+}
+
+/** A registered student. Anyone with details missing gives those first, then returns to `returnTo`. */
+export async function requireVerifiedStudent(
+  returnTo = "/dashboard",
+): Promise<StudentIdentity> {
+  const student = await requireVerifiedAccount(returnTo);
+  if (student.missingDetails.length) {
+    redirect(`/account/complete-profile?next=${encodeURIComponent(safeRelativePath(returnTo))}`);
   }
   return student;
 }
@@ -139,7 +154,6 @@ function mapUser(user: User): StudentIdentity {
     cleanName(metadata.family_name) ||
     fullRest.join(" ");
   const registeredName = [firstName, lastName].filter(Boolean).join(" ");
-  const mobile = typeof metadata.mobile === "string" ? metadata.mobile.trim() : "";
   return {
     id: user.id,
     email: user.email ?? "",
@@ -147,8 +161,9 @@ function mapUser(user: User): StudentIdentity {
     lastName,
     displayName: registeredName || "Student",
     fullName: registeredName || null,
-    mobile: /^\+?[0-9 ()-]{7,24}$/.test(mobile) && /\d/.test(mobile) ? mobile : null,
+    mobile: isMobileNumber(metadata.mobile) ? metadata.mobile.trim() : null,
     emailVerified: Boolean(user.email_confirmed_at),
+    missingDetails: missingRegistrationDetails(metadata),
   };
 }
 

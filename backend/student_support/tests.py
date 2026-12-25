@@ -5,6 +5,8 @@ from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from content.testing import REGISTRATION
+
 from .models import StudentSupportTurn
 
 
@@ -19,6 +21,8 @@ class StudentSupportTests(TestCase):
             "other": {"id": str(uuid4()), "email": "other@example.test", "email_confirmed_at": "confirmed"},
             "unverified": {"id": str(uuid4()), "email": "new@example.test"},
         }
+        for account in self.accounts.values():
+            account["user_metadata"] = REGISTRATION
         auth = patch("content.authentication.SupabaseStudentAuthentication._validate_token", self.accounts.__getitem__)
         auth.start()
         self.addCleanup(auth.stop)

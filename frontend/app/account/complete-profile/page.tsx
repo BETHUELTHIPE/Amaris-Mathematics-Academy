@@ -1,67 +1,84 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { requireVerifiedStudent } from "@/lib/auth";
-import { getVerifiedStudentBookingName } from "@/lib/registered-booking-name";
-import { completeStudentBookingProfile } from "./actions";
-import { Header } from "@/components/site/header";
+import { completeStudentProfile } from "./actions";
 import { Footer } from "@/components/site/footer";
+import { Header } from "@/components/site/header";
+import { LocationFields } from "@/components/site/location-fields";
+import { SafeFormDraft } from "@/components/site/safe-form-draft";
+import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
+import { StudentDetailField } from "@/components/site/student-detail-field";
+import { requireVerifiedAccount, safeRelativePath } from "@/lib/auth";
+import type { LocationValues } from "@/lib/location-data";
+import { initialLocation } from "@/lib/location-server";
+import { getVerifiedStudentBookingName } from "@/lib/registered-booking-name";
+import { getStudentCurriculum } from "@/lib/student-api";
+import { institutionHint, mobileMessage, mobilePattern } from "@/lib/student-registration";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
-  title: "Complete your verified student profile",
+  title: "Your student details",
   robots: { index: false, follow: false },
 };
+
+const draftKey = "student-details-v1";
 
 export default async function CompleteProfilePage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; next?: string } & Partial<LocationValues>>;
 }) {
-  const student = await requireVerifiedStudent("/account/complete-profile");
-  const currentName = await getVerifiedStudentBookingName(student.id);
-  const { error } = await searchParams;
+  const student = await requireVerifiedAccount("/account/complete-profile");
+  const params = await searchParams;
+  const { error } = params;
+  const next = safeRelativePath(params.next);
+  const missing = new Set(student.missingDetails);
+  const [currentName, location, savedCurriculum] = await Promise.all([
+    getVerifiedStudentBookingName(student.id),
+    missing.has("location") ? initialLocation(params) : null,
+    missing.has("curriculum") ? getStudentCurriculum().catch(() => null) : null,
+  ]);
+  const completing = missing.size > 0;
 
   return (
-    <main className="graph-page min-h-screen bg-[#f5f7fb]">
+    <main className="min-h-screen bg-[#f5f7fb]">
       <Header />
-      <section className="mx-auto max-w-xl px-5 py-16">
+      <section className="mx-auto max-w-2xl px-5 py-16">
         <div className="rounded-3xl border border-[#dce4ef] bg-white p-7 shadow-sm sm:p-10">
-          <p className="eyebrow">Private verified account</p>
-          <h1 className="mt-4 text-3xl font-semibold text-[#07152d]">Complete your student profile</h1>
+          <p className="eyebrow">Student registration</p>
+          <h1 className="mt-4 text-3xl font-semibold text-[#07152d]">{completing ? "Complete your registration" : "Change your name"}</h1>
           <p className="mt-4 text-sm leading-7 text-[#526781]">
-            Amaris needs your actual registered first and last name before reserving a tutor or
-            starting PayFast checkout. This updates your own verified account only,
-            never a payment form, tutor account, or another student record.
+            {completing
+              ? "We need a few more details before you continue. All fields below are required."
+              : "Use your actual first and last name. It appears on your bookings and invoices."}
           </p>
-          <p className="mt-4 rounded-xl bg-[#f1f5fb] p-4 text-sm text-[#263852]">
+          <p className="mt-4 rounded-xl bg-[#f1f5fb] p-4 text-sm text-[#263852] [overflow-wrap:anywhere]">
             Verified email: <strong>{student.email}</strong>
           </p>
           {error && <p role="alert" className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">{error}</p>}
-          {currentName && <p className="mt-5 text-sm text-[#526781]">Current registered name: <strong>{currentName.fullName}</strong></p>}
-          <form action={completeStudentBookingProfile} className="mt-7 grid gap-5">
-            <label className="grid gap-2 text-sm font-semibold text-[#263852]">
-              Actual first name
-              <input name="firstName" type="text" autoComplete="given-name" minLength={2} maxLength={80} required
-                defaultValue={currentName?.firstName || ""}
-                className="min-h-12 rounded-xl border border-[#cbd6e5] px-4 font-normal" />
-            </label>
-            <label className="grid gap-2 text-sm font-semibold text-[#263852]">
-              Actual last name
-              <input name="lastName" type="text" autoComplete="family-name" minLength={2} maxLength={80} required
-                defaultValue={currentName?.lastName || ""}
-                className="min-h-12 rounded-xl border border-[#cbd6e5] px-4 font-normal" />
-            </label>
-            <p className="text-sm leading-6 text-[#526781]">
-              Use the same name you registered with. Generic values such as Student Learner are not accepted.
-              Your email verification and access permissions do not change.
-            </p>
-            <button type="submit" className="min-h-12 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white">
-              Save registered name and return to booking
+          <form action={completeStudentProfile} className="mt-7 grid gap-5">
+            <input type="hidden" name="next" value={next} />
+            <SafeFormDraft draftKey={draftKey} allowedFields={["mobile", "institution"]} />
+            <div className="grid gap-5 sm:grid-cols-2">
+              <StudentDetailField label="First name" name="firstName" autoComplete="given-name" minLength={2} maxLength={80} defaultValue={currentName?.firstName || ""} />
+              <StudentDetailField label="Last name" name="lastName" autoComplete="family-name" minLength={2} maxLength={80} defaultValue={currentName?.lastName || ""} />
+            </div>
+            {missing.has("mobile") && <StudentDetailField label="Cell number" name="mobile" type="tel" autoComplete="tel" maxLength={24} pattern={mobilePattern} title={mobileMessage} placeholder="071 234 5678" />}
+            {location && <LocationFields initial={location} draftKey={draftKey} returnTo="/account/complete-profile" />}
+            {missing.has("curriculum") && !savedCurriculum && <StudentCurriculumFields />}
+            {missing.has("institution") && <StudentDetailField label="School, college or university" name="institution" autoComplete="organization" minLength={2} maxLength={120} hint={institutionHint} />}
+            {missing.has("terms") && <label className="flex items-start gap-3 rounded-xl bg-[#f5f7fb] p-4 text-sm leading-6 text-[#52617a]">
+              <input name="terms" type="checkbox" required className="mt-1 size-4 accent-[#1f5bbd]" />
+              <span>I accept the <Link href="/terms" className="font-semibold text-[#1f5bbd] underline">Terms</Link> and <Link href="/privacy" className="font-semibold text-[#1f5bbd] underline">Privacy Policy</Link>.</span>
+            </label>}
+            <button type="submit" className="min-h-12 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white transition hover:bg-[#123d79]">
+              {completing ? "Save and continue" : "Save name"}
             </button>
           </form>
-          <Link href="/book-online-live-class" className="mt-6 inline-block text-sm font-semibold text-[#1f5bbd]">
-            Back to booking
-          </Link>
+          <p className="mt-6 text-sm text-[#526781]">
+            {completing
+              ? <>Are you a tutor? <Link href="/tutor/dashboard" className="font-semibold text-[#1f5bbd]">Go to the tutor pages</Link>.</>
+              : <Link href={next} className="font-semibold text-[#1f5bbd]">Go back</Link>}
+          </p>
         </div>
       </section>
       <Footer />
