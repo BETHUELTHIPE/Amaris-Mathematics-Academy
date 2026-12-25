@@ -9,7 +9,7 @@ import { Footer } from "@/components/site/footer";
 import { CurveBackdrop } from "@/components/site/hero-curve";
 import { WorkedExample } from "@/components/site/worked-example";
 import { AmarisAssistantLauncher } from "@/components/site/amaris-assistant-launcher";
-import { formatRand } from "@/lib/courses";
+import { formatRand, lessonCount } from "@/lib/courses";
 import { academyBrand } from "@/lib/brand";
 import { defaultHeaderNavigation, getManagedCourses } from "@/lib/cms";
 
@@ -41,7 +41,7 @@ async function FeaturedCourses() {
           <div className="mt-auto pt-7"><div className="flex items-end justify-between border-t border-[#e6ecf4] pt-6">
             <div>
               <p className="text-2xl font-bold tabular-nums">{formatRand(course.price)}</p>
-              <p className="mt-1 text-sm text-[#526280]">{course.lessons} lessons · {course.hours} hours</p>
+              <p className="mt-1 text-sm text-[#526280]">{lessonCount(course.lessons)} · {course.hours} hours</p>
             </div>
             {/* The link covers the whole card, so any part of it can be tapped. */}
             <a href={`/courses/${course.slug}`} className="grid size-12 place-items-center rounded-full bg-[#0b2a5b] text-white transition after:absolute after:inset-0 after:rounded-3xl group-hover:bg-[#2767d8]" aria-label={`View ${course.title}`}><ArrowRight className="size-5" /></a>

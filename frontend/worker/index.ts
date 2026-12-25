@@ -25,8 +25,6 @@ interface ExecutionContext {
 }
 
 const protectedPrefixes = ["/tutor", "/api/tutor-applications", "/api/tutor-videos", "/dashboard", "/learn", "/documents", "/checkout", "/book-online-live-class", "/request-a-video", "/api/video-requests", "/api/auth-state"];
-// These pages send files straight to private AWS storage.
-const directUploadPages = new Set(["/request-a-video", "/tutor/apply", "/tutor/dashboard/library", "/book-online-live-class/confirmation"]);
 const mutatingMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const csp = [
   "default-src 'self'",
@@ -38,7 +36,9 @@ const csp = [
   "font-src 'self' data:",
   "style-src 'self' 'unsafe-inline'",
   "script-src 'self' 'unsafe-inline'",
-  "connect-src 'self' https://*.supabase.co",
+  // Uploads go straight to private storage. A page opened from a link keeps the policy of the page before it,
+  // so the upload addresses must be allowed on every page, not only on those with an upload form.
+  "connect-src 'self' https://*.supabase.co https://*.s3.eu-north-1.amazonaws.com https://*.vimeo.com",
   "media-src 'self' https: blob:",
   "frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com",
   "upgrade-insecure-requests",
@@ -89,18 +89,10 @@ function secureResponse(response: Response, pathname: string, env: Env): Respons
   secured.headers.set("Cross-Origin-Opener-Policy", "same-origin");
   secured.headers.set("Cross-Origin-Resource-Policy", "same-site");
 
-  const page = pathname.replace(/\/$/, "");
-  const policy = page === "/tutor/dashboard"
-    ? csp.replace("connect-src 'self' https://*.supabase.co",
-      "connect-src 'self' https://*.supabase.co https://*.s3.eu-north-1.amazonaws.com https://*.vimeo.com")
-    : directUploadPages.has(page)
-      ? csp.replace("connect-src 'self' https://*.supabase.co",
-        "connect-src 'self' https://*.supabase.co https://*.s3.eu-north-1.amazonaws.com")
-      : csp;
   if (env.CSP_REPORT_ONLY?.toLowerCase() === "true") {
-    secured.headers.set("Content-Security-Policy-Report-Only", policy);
+    secured.headers.set("Content-Security-Policy-Report-Only", csp);
   } else {
-    secured.headers.set("Content-Security-Policy", policy);
+    secured.headers.set("Content-Security-Policy", csp);
   }
 
   if (pathname === "/") {

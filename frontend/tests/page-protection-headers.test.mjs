@@ -12,3 +12,9 @@ test("no page can be framed by another site, and student pages keep their strict
   assert.equal(config.routeRules["/**"].headers["x-content-type-options"], "nosniff");
   assert.match(config.routeRules["/dashboard/**"].headers["content-security-policy"], /frame-ancestors 'none'/);
 });
+
+test("uploads to private storage are allowed on every page, because a link keeps the first page's policy", async () => {
+  const worker = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
+  assert.match(worker, /"connect-src 'self' [^"]*https:\/\/\*\.s3\.eu-north-1\.amazonaws\.com[^"]*"/);
+  assert.doesNotMatch(worker, /csp\.replace\(/);
+});

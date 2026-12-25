@@ -40,9 +40,10 @@ test("video milestones never imply processing completed before the corresponding
 test("unpaid or disputed activities do not appear as completed", () => {
   for (const kind of ["course", "live_class", "video_request"]) {
     const review = studentWorkflow(order(kind, "payment_review"));
-    assert.equal(review.confirmedCount, 1);
+    const beforePayment = kind === "live_class" ? 2 : 1;
+    assert.equal(review.confirmedCount, beforePayment);
     assert.equal(review.attention, true);
-    assert.equal(review.milestones[1].state, "attention");
+    assert.equal(review.milestones[beforePayment].state, "attention");
     const cancelled = studentWorkflow(order(kind, "cancelled"));
     assert.equal(cancelled.confirmedCount, 1);
     assert.equal(cancelled.attention, true);
@@ -50,10 +51,19 @@ test("unpaid or disputed activities do not appear as completed", () => {
 });
 
 test("confirmed and completed live classes are distinct states", () => {
-  assert.equal(studentWorkflow(order("live_class", "pending_payment")).confirmedCount, 1);
-  assert.equal(studentWorkflow(order("live_class", "confirmed")).confirmedCount, 3);
-  assert.equal(studentWorkflow(order("live_class", "completed")).confirmedCount, 4);
+  assert.equal(studentWorkflow(order("live_class", "requested")).confirmedCount, 1);
+  assert.equal(studentWorkflow(order("live_class", "pending_payment")).confirmedCount, 2);
+  assert.equal(studentWorkflow(order("live_class", "confirmed")).confirmedCount, 4);
+  assert.equal(studentWorkflow(order("live_class", "completed")).confirmedCount, 5);
   assert.equal(studentWorkflow(order("live_class", "expired")).milestones[1].state, "attention");
+});
+
+test("a declined class stops at the tutor's answer, not at the payment", () => {
+  const declined = studentWorkflow(order("live_class", "declined"));
+  assert.equal(declined.attention, true);
+  assert.deepEqual(declined.milestones[1], { label: "Tutor accepted", state: "attention" });
+  const waiting = studentWorkflow(order("live_class", "requested"));
+  assert.deepEqual(waiting.milestones[1], { label: "Tutor accepted", state: "current" });
 });
 
 test("course unlock is not claimed without enrollment from the student's own account", () => {

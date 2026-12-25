@@ -89,6 +89,9 @@ class TutorCourseAssignment(TimeStampedModel):
     class Meta:
         constraints = [models.UniqueConstraint(fields=("course", "tutor"), name="tutor_course_unique")]
 
+    def __str__(self) -> str:
+        return f"{self.tutor} • {self.course}"
+
 
 class TutorEarning(TimeStampedModel):
     class State(models.TextChoices):

@@ -97,6 +97,15 @@ test("protected lesson content fits narrow screens without losing the video, bod
   assert.match(page, /min-h-12 w-full items-center justify-center/);
 });
 
+test("finishing lessons moves the course on, up to 100%", async () => {
+  const page = await source("../app/learn/[courseSlug]/[lessonSlug]/page.tsx");
+  assert.match(page, /\(position \+ 1\) \/ lessons\.length/);
+  assert.match(page, /name="done" value="1"/);
+  const action = await source("../app/learn/actions.ts");
+  assert.match(action, /lessonSlug: nextLessonSlug \|\| lessonSlug/);
+  assert.match(action, /done \? "progressWhenDone" : "progressPercent"/);
+});
+
 test("a student can reach every lesson of a course and download its files", async () => {
   const page = await source("../app/learn/[courseSlug]/[lessonSlug]/page.tsx");
   assert.match(page, /All lessons in this course/);
