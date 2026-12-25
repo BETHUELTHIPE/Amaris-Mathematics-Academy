@@ -1,0 +1,26 @@
+name: Stockholm staging idle stop tests
+on:
+  pull_request:
+    paths:
+      - 'infra/staging-idle-stop/**'
+      - '.github/workflows/staging-idle-stop-tests.yml'
+  push:
+    branches: ['ops/staging-ec2-idle-stop-20261215']
+    paths:
+      - 'infra/staging-idle-stop/**'
+      - '.github/workflows/staging-idle-stop-tests.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Test the exact Lambda in the template
+        run: python3 -m unittest discover -s infra/staging-idle-stop -p 'test_*.py' -v
+      - name: Lint CloudFormation
+        run: |
+          python3 -m venv /tmp/amaris-cfn-lint
+          /tmp/amaris-cfn-lint/bin/pip install 'cfn-lint==1.42.0'
+          /tmp/amaris-cfn-lint/bin/cfn-lint -r eu-north-1 -t infra/staging-idle-stop/template.yml

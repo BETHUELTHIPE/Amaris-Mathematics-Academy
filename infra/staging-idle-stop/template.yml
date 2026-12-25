@@ -1,0 +1,239 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Opt-in, 30-minute idle stop for standalone Amaris Stockholm staging EC2
+Parameters:
+  InstanceAllowlist:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(i-[0-9a-f]{17}(,i-[0-9a-f]{17}){0,9})?$'
+    Description: Comma-separated approved standalone staging instance IDs (up to 10)
+  ScheduleEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  StopMode:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+Conditions:
+  StockholmStaging: !And
+    - !Equals [!Ref 'AWS::AccountId', '110156539003']
+    - !Equals [!Ref 'AWS::Region', eu-north-1]
+  Armed: !And
+    - !Equals [!Ref StopMode, 'true']
+    - !Not [!Equals [!Ref InstanceAllowlist, '']]
+  Scheduled: !Equals [!Ref ScheduleEnabled, 'true']
+Resources:
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Condition: StockholmStaging
+    Properties:
+      LogGroupName: /aws/lambda/amaris-staging-idle-stop
+      RetentionInDays: 14
+  IdleRole:
+    Type: AWS::IAM::Role
+    Condition: StockholmStaging
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ObserveIdleInstances
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - autoscaling:DescribeAutoScalingInstances
+                  - ecs:ListClusters
+                  - ecs:ListContainerInstances
+                  - cloudwatch:GetMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: eu-north-1
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/amaris-staging-idle-stop:log-stream:*'
+        - !If
+          - Armed
+          - PolicyName: StopOptedInStagingOnly
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: ec2:StopInstances
+                  Resource:
+                    Fn::Split:
+                      - ','
+                      - Fn::Sub:
+                          - 'arn:aws:ec2:eu-north-1:110156539003:instance/${Ids}'
+                          - Ids: !Join [',arn:aws:ec2:eu-north-1:110156539003:instance/', !Split [',', !Ref InstanceAllowlist]]
+                  Condition:
+                    StringEquals:
+                      'ec2:ResourceTag/Environment': staging
+                      'ec2:ResourceTag/AmarisIdleStop': enabled
+                    'Null':
+                      'ec2:ResourceTag/AmarisKeepRunning': 'true'
+          - !Ref 'AWS::NoValue'
+  IdleFunction:
+    Type: AWS::Lambda::Function
+    Condition: StockholmStaging
+    DependsOn: Logs
+    Properties:
+      FunctionName: amaris-staging-idle-stop
+      Handler: index.lambda_handler
+      Runtime: python3.13
+      Role: !GetAtt IdleRole.Arn
+      Timeout: 120
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          INSTANCE_ALLOWLIST: !Ref InstanceAllowlist
+          STOP_MODE: !If [Armed, 'true', 'false']
+      Code:
+        ZipFile: |
+          """Stop at most one explicitly opted-in, drained Stockholm staging EC2 host."""
+          from datetime import datetime, timedelta, timezone
+          import json
+          import os
+          
+          ACCOUNT = "110156539003"
+          REGION = "eu-north-1"
+          NAMESPACE = "Amaris/Staging/IdleStop"
+          ECS_STATES = ("ACTIVE", "DRAINING", "REGISTERING", "DEREGISTERING", "REGISTRATION_FAILED")
+          
+          
+          def tags_for(row):
+              return {tag["Key"]: tag["Value"] for tag in row.get("Tags", [])}
+          
+          
+          def eligible(row, now):
+              tags = tags_for(row)
+              return (
+                  row["State"]["Name"] == "running"
+                  and row["RootDeviceType"] == "ebs"
+                  and not row.get("InstanceLifecycle")
+                  and row["LaunchTime"] <= now - timedelta(minutes=32)
+                  and tags.get("Environment") == "staging"
+                  and tags.get("AmarisIdleStop") == "enabled"
+                  and "AmarisKeepRunning" not in tags
+                  and not any(key.startswith(("aws:autoscaling:", "aws:ecs:", "aws:eks:", "kubernetes.io/cluster/"))
+                              for key in tags)
+              )
+          
+          
+          def managed_ecs(ecs, instance):
+              for response in ecs.get_paginator("list_clusters").paginate():
+                  for cluster in response["clusterArns"]:
+                      for status in ECS_STATES:
+                          pages = ecs.get_paginator("list_container_instances").paginate(
+                              cluster=cluster, status=status, filter="ec2InstanceId == " + instance)
+                          if any(page["containerInstanceArns"] for page in pages):
+                              return True
+              return False
+          
+          
+          def idle(cloudwatch, instance, now):
+              # Exclude the two most recent minutes to allow metrics to reach CloudWatch.
+              until = now.replace(second=0, microsecond=0) - timedelta(minutes=2)
+              since = until - timedelta(minutes=30)
+              response = cloudwatch.get_metric_data(
+                  StartTime=since, EndTime=until,
+                  MetricDataQueries=[{
+                      "Id": "idle",
+                      "MetricStat": {
+                          "Metric": {"Namespace": NAMESPACE, "MetricName": "DrainedAndIdle",
+                                     "Dimensions": [{"Name": "InstanceId", "Value": instance}]},
+                          "Period": 60, "Stat": "Minimum",
+                      },
+                      "ReturnData": True,
+                  }],
+              )
+              rows = response["MetricDataResults"]
+              if response.get("NextToken") or len(rows) != 1:
+                  return False
+              row = rows[0]
+              if row["Id"] != "idle" or row["StatusCode"] != "Complete":
+                  return False
+              times, values = row["Timestamps"], row["Values"]
+              expected = {since + timedelta(minutes=i) for i in range(30)}
+              return len(times) == len(values) == 30 and set(times) == expected and all(v == 1 for v in values)
+          
+          
+          def run(ec2, autoscaling, ecs, cloudwatch, instances, apply_stop, now):
+              results = []
+              for instance in sorted(instances):
+                  # Describe again immediately before applying. An explicit KeepRunning tag
+                  # is also enforced by IAM on the stop request itself.
+                  def current():
+                      response = ec2.describe_instances(InstanceIds=[instance])
+                      rows = [row for group in response["Reservations"] for row in group["Instances"]]
+                      if len(rows) != 1 or rows[0]["InstanceId"] != instance:
+                          raise RuntimeError("Unexpected instance readback")
+                      return rows[0]
+          
+                  if not eligible(current(), now):
+                      results.append((instance, "not_eligible"))
+                  elif autoscaling.describe_auto_scaling_instances(InstanceIds=[instance])["AutoScalingInstances"]:
+                      results.append((instance, "autoscaling_protected"))
+                  elif managed_ecs(ecs, instance):
+                      results.append((instance, "ecs_protected"))
+                  elif not idle(cloudwatch, instance, now):
+                      results.append((instance, "idle_not_proven"))
+                  elif not apply_stop:
+                      results.append((instance, "would_stop"))
+                  elif eligible(current(), now):
+                      result = ec2.stop_instances(InstanceIds=[instance])
+                      transitions = result.get("StoppingInstances", [])
+                      if not any(row["InstanceId"] == instance and
+                                 row["CurrentState"]["Name"] in ("stopping", "stopped") for row in transitions):
+                          raise RuntimeError("AWS did not confirm stop transition")
+                      results.append((instance, "stop_accepted"))
+                      break
+                  else:
+                      results.append((instance, "eligibility_changed"))
+              return results
+          
+          
+          def lambda_handler(event, context):
+              _, partition, _, region, account, *_ = context.invoked_function_arn.split(":")
+              if (partition, region, account) != ("aws", REGION, ACCOUNT):
+                  raise RuntimeError("This function is confined to Amaris Stockholm staging")
+              instances = set(filter(None, os.environ["INSTANCE_ALLOWLIST"].split(",")))
+              now = datetime.now(timezone.utc)
+              import boto3
+
+              clients = [boto3.client(name, region_name=REGION)
+                         for name in ("ec2", "autoscaling", "ecs", "cloudwatch")]
+              results = run(*clients, instances, os.environ["STOP_MODE"] == "true", now)
+              print(json.dumps({"mode": os.environ["STOP_MODE"], "results": results}))
+              return results
+  IdleRule:
+    Type: AWS::Events::Rule
+    Condition: StockholmStaging
+    Properties:
+      Description: Check every five minutes for a proven continuous 30-minute idle window
+      ScheduleExpression: rate(5 minutes)
+      State: !If [Scheduled, ENABLED, DISABLED]
+      Targets:
+        - Arn: !GetAtt IdleFunction.Arn
+          Id: AmarisStagingIdleStop
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 60
+            MaximumRetryAttempts: 0
+  IdleInvoke:
+    Type: AWS::Lambda::Permission
+    Condition: StockholmStaging
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref IdleFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt IdleRule.Arn
+Outputs:
+  IdleFunctionName:
+    Condition: StockholmStaging
+    Value: !Ref IdleFunction
