@@ -1,7 +1,7 @@
 {% extends "admin/base_site.html" %}
 {% load static %}
 {% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'content/live-activity.css' %}">{% endblock %}
-{% block extrahead %}{{ block.super }}<script defer src="{% static 'content/live-activity.js' %}"></script>{% endblock %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'content/live-activity.js' %}"></script><script defer src="{% static 'content/live-students.js' %}"></script>{% endblock %}
 {% block content %}
 <div class="ama-workspace la-page" id="la-page" data-url="{% url 'admin:amaris_live_activity_data' %}" data-range="{{ chosen }}" data-refresh="{{ refresh_seconds }}">
   <header class="ama-hero"><div><p class="ama-eyebrow">Students, tutors and admins</p>
@@ -19,6 +19,17 @@
   </nav>
   <div id="la-body" hidden>
     <section aria-labelledby="la-now-title"><h2 class="ama-section-title" id="la-now-title">Right now</h2><div class="la-tiles" id="la-tiles"></div></section>
+    <section class="ama-card ls-list" id="ls-list" aria-labelledby="ls-title" data-url="{% url 'admin:amaris_live_students_data' %}" data-refresh="{{ refresh_seconds }}">
+      <div class="ama-section-head"><div><h2 id="ls-title">Students</h2><p id="ls-state" role="status">Loading the students…</p></div>
+        <form class="ls-find" id="ls-form" role="search">{% csrf_token %}
+          <input type="search" name="search" id="ls-search" maxlength="120" autocomplete="off" aria-label="Find a student" placeholder="Name, number, email, cell or grade">
+          <label><input type="checkbox" name="online" id="ls-online"> Here now only</label>
+        </form></div>
+      <div class="ls-table" tabindex="0" role="region" aria-label="Students and what they are doing now">
+        <table><thead><tr><th scope="col">Student</th><th scope="col">Doing now</th><th scope="col">Contact</th><th scope="col">Grade</th><th scope="col">Last activity</th><th scope="col">Marks</th></tr></thead><tbody id="ls-rows"></tbody></table>
+      </div>
+      <nav class="ls-pages" id="ls-pages" aria-label="Pages of students" hidden><button type="button" id="ls-back">Previous</button><span id="ls-page"></span><button type="button" id="ls-next">Next</button></nav>
+    </section>
     <div class="la-top">
       <section class="ama-card" aria-labelledby="la-line-title"><h2 id="la-line-title">Activity over time</h2><p id="la-line-detail"></p><div id="la-line"></div></section>
       <section class="ama-card la-feed-card" aria-labelledby="la-feed-title"><h2 id="la-feed-title">Latest activity</h2><ol id="la-feed" class="la-feed" tabindex="0" aria-label="Latest activity, newest first"></ol></section>

@@ -82,3 +82,56 @@
 @media (max-width:991px) { .la-top { grid-template-columns:minmax(0,1fr); } }
 @media (max-width:420px) { .la-pie { grid-template-columns:7rem minmax(0,1fr); gap:.8rem; } }
 @media (forced-colors:active) { .la-page svg :is(.la-line,.la-bar,.la-slice),.la-meter i,.la-legend li::before { forced-color-adjust:none; } }
+/* Students by name */
+.ls-list { margin-top:1rem; }
+.ls-find { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem 1rem; }
+.ls-find input[type="search"] { width:19rem; max-width:100%; min-height:44px; padding:.45rem .9rem; border:1px solid var(--ama-line); border-radius:100px; }
+.ls-find label { display:flex; align-items:center; gap:.45rem; min-height:44px; margin:0; font-weight:600; }
+.ls-table { overflow-x:auto; margin-top:.6rem; }
+.ls-table table { width:100%; min-width:58rem; }
+.ls-table :is(th,td) { padding:.65rem .8rem .65rem 0; border-top:1px solid var(--la-grid); vertical-align:top; font-weight:400; overflow-wrap:anywhere; }
+.ls-table thead th { border-top:0; color:var(--ama-dim); font-size:.84rem; white-space:nowrap; }
+.ls-table tbody th a { font-weight:650; }
+.ls-table :is(th small,td:nth-child(4)) { white-space:nowrap; }
+.la-page :is(.ls-list,.ls-facts,.ls-events,.ls-classes,.ls-course) small { display:block; color:var(--ama-dim); font-size:.84rem; }
+.ls-now { padding-left:1.1rem; position:relative; }
+.ls-now::before { content:""; position:absolute; left:0; top:.45rem; width:.6rem; height:.6rem; border-radius:50%; background:#b7c5da; }
+.ls-now > span { color:var(--ama-dim); }
+.ls-now strong { font-weight:650; }
+.ls-now.ls-online::before { background:#1fa971; }
+.ls-now.ls-class::before { background:var(--la-2); }
+.ls-pages { display:flex; align-items:center; justify-content:flex-end; gap:.9rem; margin-top:.8rem; }
+:is(.ls-pages button,.ls-more) { min-height:44px; padding:.45rem 1.1rem; border:1px solid var(--ama-line); border-radius:100px; background:#fff; color:var(--ama-primary); font-weight:600; }
+:is(.ls-pages button,.ls-more):hover:enabled { border-color:var(--ama-blue); }
+:is(.ls-pages button,.ls-more):disabled { opacity:.5; }
+.ls-facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr)); gap:1rem; margin-top:1rem; }
+.ls-details { margin:0; }
+.ls-details div { display:grid; grid-template-columns:8.5rem minmax(0,1fr); gap:.6rem; padding:.3rem 0; }
+.ls-details dt { color:var(--ama-dim); font-weight:400; }
+.ls-details dd { margin:0; font-weight:600; }
+.ls-course { padding:.4rem 0; }
+.ls-course span { display:flex; justify-content:space-between; gap:.8rem; }
+.ls-course progress { display:block; width:100%; height:8px; margin:.2rem 0; accent-color:var(--la-1); }
+.ls-events h3 { margin:1.2rem 0 .3rem; font-size:1rem; font-weight:700; }
+.ls-events ol,.ls-classes { margin:0; padding:0; list-style:none; }
+.ls-events li { --la-tone:#8296b3; display:grid; grid-template-columns:.6rem 3rem minmax(0,1fr); gap:0 .7rem; padding:.45rem 0; border-top:1px solid var(--la-grid); }
+.ls-events li::before { content:""; width:.6rem; height:.6rem; margin-top:.45rem; border-radius:50%; background:var(--la-tone); }
+.ls-events li[data-kind="class"] { --la-tone:var(--la-2); }
+.ls-events li[data-kind="work"] { --la-tone:var(--la-1); }
+.ls-events li[data-kind="money"] { --la-tone:var(--la-3); }
+.ls-events li[data-kind="video"] { --la-tone:var(--la-4); }
+.ls-events li[data-kind="message"] { --la-tone:var(--la-5); }
+.ls-events time { color:var(--ama-dim); font-variant-numeric:tabular-nums; }
+.ls-events li small { grid-column:3; }
+.ls-more { margin-top:1rem; }
+.ls-classes li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 .8rem; padding:.5rem 0; border-top:1px solid var(--la-grid); }
+.ls-classes li small { grid-column:1/-1; }
+@media (max-width:700px) {
+  .ls-table table { min-width:0; }
+  .ls-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .ls-table :is(table,tbody,tr,tbody th,td) { display:block; }
+  .ls-table tr { padding:.8rem 0; border-top:1px solid var(--la-grid); }
+  .ls-table :is(tbody th,td) { padding:.2rem 0; border:0; }
+  .ls-table td[data-label]::before { content:attr(data-label) ": "; color:var(--ama-dim); }
+  .ls-table td[data-label] small { display:inline; margin-left:.4rem; }
+}

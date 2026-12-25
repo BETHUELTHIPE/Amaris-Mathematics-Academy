@@ -67,6 +67,7 @@ export function StudentDashboardShell({
 }: StudentDashboardShellProps) {
   return (
     <main className="min-h-screen min-w-0 bg-[#f5f7fb]">
+      <script src="/student-presence.js" async />
       <a className={styles.skipLink} href="#student-dashboard-content">Skip to dashboard content</a>
       <WorkspaceHeader />
       <section className={styles.banner} aria-labelledby="student-dashboard-title">

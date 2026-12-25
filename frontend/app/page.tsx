@@ -112,8 +112,11 @@ export default function Home() {
       <Suspense fallback={<InitialHeaderShell />}><Header /></Suspense>
       <section className="relative isolate overflow-hidden bg-[#07152d] text-white">
         {/* Direct delivery avoids the Vinext image optimizer path while keeping the LCP image discoverable in the initial HTML. */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/amaris-math-hero.webp" alt="A student working through mathematics in a focused study environment" width={1600} height={900} fetchPriority="high" loading="eager" decoding="async" className="hero-settle absolute inset-0 hidden h-full w-full object-cover object-[62%_center] sm:block" />
+        <picture>
+          {/* A hidden image is still downloaded, so phones are given an empty one. */}
+          <source media="(max-width: 639.98px)" srcSet="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" />
+          <img src="/amaris-math-hero.webp" alt="A student working through mathematics in a focused study environment" width={1600} height={900} fetchPriority="high" loading="eager" decoding="async" className="hero-settle absolute inset-0 hidden h-full w-full object-cover object-[62%_center] sm:block" />
+        </picture>
         <div className="hero-panel absolute inset-y-0 left-0 hidden w-full sm:block lg:w-[calc(max(50vw-40rem,0px)+61rem)]" />
         {/* Phones do not download the photograph; they get a drawn curve instead. */}
         <CurveBackdrop only="phone" />

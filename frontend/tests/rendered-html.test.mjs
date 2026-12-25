@@ -106,6 +106,15 @@ test("keeps the homepage LCP hero eagerly loaded without blocking on decode", as
   assert.match(homepageSource, /decoding="async"/);
 });
 
+test("phones are never told to download the homepage photograph they do not show", async () => {
+  const [page, worker] = await Promise.all([
+    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../worker/index.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(page, /<source media="\(max-width: 639\.98px\)" srcSet="data:image\/gif;base64,/);
+  assert.match(worker, /amaris-math-hero\.webp>; rel=preload;[^']*media="\(min-width: 640px\)"/);
+});
+
 test("protected application responses are never publicly cacheable", async () => {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("cache-test", `${process.pid}-${Date.now()}`);

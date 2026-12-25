@@ -1,0 +1,35 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'content/live-activity.css' %}">{% endblock %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'content/live-students.js' %}"></script>{% endblock %}
+{% block content %}
+<div class="ama-workspace la-page" id="ls-student" data-url="{% url 'admin:amaris_live_student_data' student.pk %}" data-refresh="{{ refresh_seconds }}">
+  <header class="ama-hero"><div><p class="ama-eyebrow">Student activity</p>
+    <h2>{{ student.first_name }} {{ student.last_name }}</h2>
+    <p id="la-state" role="status">Loading the latest activity…</p></div>
+    <div class="ama-hero-actions">
+      <a class="ama-hero-action" href="{% url 'admin:amaris_live_activity' %}">All students</a>
+      <a class="ama-hero-action ama-hero-main" href="{% url 'admin:content_studentrecord_change' student.pk %}">Open full record</a>
+    </div>
+  </header>
+  <noscript><p class="ama-card">This page needs JavaScript to show the activity.</p></noscript>
+  <div class="ls-facts">
+    <section class="ama-card" aria-labelledby="ls-now-title"><h2 id="ls-now-title">Doing now</h2><div id="ls-now"></div></section>
+    <section class="ama-card" aria-labelledby="ls-details-title"><h2 id="ls-details-title">Details</h2>
+      <dl class="ls-details">
+        <div><dt>Student number</dt><dd>{{ student.student_number|default:"Not given yet" }}</dd></div>
+        <div><dt>Email</dt><dd><a href="mailto:{{ student.email }}">{{ student.email }}</a></dd></div>
+        <div><dt>Cell number</dt><dd>{% if student.mobile %}<a href="tel:{{ student.mobile|cut:' ' }}">{{ student.mobile }}</a>{% else %}Not given{% endif %}</dd></div>
+        <div><dt>Grade</dt><dd>{{ student.academic_level|default:"Not given" }}{% if student.curriculum %}, {{ student.get_curriculum_display }}{% endif %}</dd></div>
+        <div><dt>School</dt><dd>{{ student.institution|default:"Not given" }}</dd></div>
+        <div><dt>Registered</dt><dd>{{ student.created_at|date:"j F Y" }}</dd></div>
+      </dl></section>
+    <section class="ama-card" aria-labelledby="ls-courses-title"><h2 id="ls-courses-title">Courses</h2><div id="ls-courses"></div></section>
+  </div>
+  <div class="la-top">
+    <section class="ama-card" aria-labelledby="ls-events-title"><h2 id="ls-events-title">Everything they did</h2><p>Newest first. Pages and files are kept for 90 days, everything else for good. Messages are listed without their text.</p>
+      <div id="ls-events" class="ls-events"></div><button type="button" class="ls-more" id="ls-more" hidden>Show earlier activity</button></section>
+    <section class="ama-card" aria-labelledby="ls-classes-title"><h2 id="ls-classes-title">Live classes and marks</h2><div id="ls-classes"></div></section>
+  </div>
+</div>
+{% endblock %}

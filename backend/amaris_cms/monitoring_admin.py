@@ -10,8 +10,10 @@ from django.conf import settings
 from django.contrib.admin import AdminSite
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound, HttpResponseRedirect, JsonResponse
+from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
@@ -141,6 +143,21 @@ class AmarisAdminSite(AdminSite):
                 "monitoring/live-activity/data/",
                 self.admin_view(self.live_activity_data),
                 name="amaris_live_activity_data",
+            ),
+            path(
+                "monitoring/live-activity/students/",
+                self.admin_view(self.live_students_data),
+                name="amaris_live_students_data",
+            ),
+            path(
+                "monitoring/live-activity/students/<int:pk>/",
+                self.admin_view(self.live_student),
+                name="amaris_live_student",
+            ),
+            path(
+                "monitoring/live-activity/students/<int:pk>/data/",
+                self.admin_view(self.live_student_data),
+                name="amaris_live_student_data",
             ),
             path(
                 "monitoring/tutor-workflows/",
@@ -337,6 +354,58 @@ class AmarisAdminSite(AdminSite):
         from content.live_activity import live_activity
 
         response = JsonResponse(live_activity(request.GET.get("range", "")))
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def live_students_data(self, request):
+        """The list of students. A search is sent in the body, because addresses are written to logs."""
+        self._require_superuser(request)
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        from content.live_students import SHOWS, live_students
+
+        show, page = request.POST.get("show"), request.POST.get("page", "")
+        response = JsonResponse(
+            live_students(
+                request.POST.get("search", "")[:120],
+                show if show in SHOWS else "all",
+                int(page) if page.isdecimal() and len(page) < 7 else 1,
+            )
+        )
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def live_student(self, request, pk):
+        self._require_superuser(request)
+        if request.method not in {"GET", "HEAD"}:
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        from content.live_activity import REFRESH_SECONDS
+        from content.models import StudentRecord
+
+        student = get_object_or_404(StudentRecord, pk=pk)
+        context = {
+            **self.each_context(request),
+            "title": "Student activity",
+            "student": student,
+            "refresh_seconds": REFRESH_SECONDS,
+        }
+        response = TemplateResponse(request, "admin/amaris_live_student.html", context)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def live_student_data(self, request, pk):
+        self._require_superuser(request)
+        if request.method != "GET":
+            return HttpResponseNotAllowed(["GET"])
+        from content.live_students import live_student
+        from content.models import StudentRecord
+
+        try:
+            before = parse_datetime(request.GET.get("before", ""))
+        except ValueError:
+            before = None
+        student = get_object_or_404(StudentRecord, pk=pk)
+        response = JsonResponse(live_student(student, before if before and before.tzinfo else None))
         response["Cache-Control"] = "private, no-store"
         return response
 
