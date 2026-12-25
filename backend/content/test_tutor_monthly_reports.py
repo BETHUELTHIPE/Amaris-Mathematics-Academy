@@ -15,6 +15,7 @@ from rest_framework.test import APIClient
 
 from content.authentication import SupabaseStudentAuthentication
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
+from content.services.tutor_finance import record_live_class_sale
 from content.services.tutor_monthly_reports import create_due_reports, report_figures, report_pdf
 from content.tutor_finance_models import TutorContract, TutorEarning, TutorMonthlyReport, TutorPayout
 from content.tutor_finance_tasks import deliver_tutor_monthly_reports
@@ -28,8 +29,7 @@ def at(year, month, day, hour=12, minute=0):
     return datetime(year, month, day, hour, minute, tzinfo=SAST)
 
 
-@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-class TutorMonthlyReportTests(TestCase):
+class TutorFixture(TestCase):
     def setUp(self):
         self.group = Group.objects.get_or_create(name="Tutors")[0]
         self.tutor = self.make_tutor("thandi")
@@ -106,6 +106,9 @@ class TutorMonthlyReportTests(TestCase):
             paid_at=starts - timedelta(days=1),
         )
 
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class TutorMonthlyReportTests(TutorFixture):
     def totals(self, month):
         figures = report_figures(self.tutor, month)
         return {key: figures[key] for key in ("opening", "earned", "reversed", "paid", "closing")}
@@ -259,3 +262,31 @@ class TutorMonthlyReportTests(TestCase):
             self.assertEqual(self.client.get(page, secure=True).status_code, 403)
             self.client.force_login(boss)
             self.assertEqual(self.client.get(page, secure=True).status_code, 200)
+
+
+class StandardTutorShareTests(TutorFixture):
+    """Bethuel's rule: every tutor gets 30% of every sale, unless their own agreement says otherwise."""
+
+    def sell_class(self, tutor, paid, reference="LC-9"):
+        booking = self.book(reference, paid + timedelta(days=1), LiveClassBooking.Status.CONFIRMED)
+        TutorAvailabilitySlot.objects.filter(pk=booking.slot_id).update(tutor=tutor)
+        booking.refresh_from_db()
+        return record_live_class_sale(booking)
+
+    def test_a_new_tutor_gets_thirty_percent_without_any_set_up(self):
+        tutor = self.make_tutor("sipho")
+        earning = self.sell_class(tutor, at(2026, 12, 5))
+        self.assertEqual((earning.tutor_amount, earning.academy_amount), (Decimal("30.00"), Decimal("70.00")))
+        self.sell_class(tutor, at(2026, 12, 6), "LC-10")
+        self.assertEqual(TutorContract.objects.get(tutor=tutor).contract_reference, "STANDARD-SHARE")
+
+    def test_a_tutors_own_agreement_wins_even_after_it_ended(self):
+        self.assertEqual(self.sell_class(self.tutor, at(2026, 12, 5)).tutor_amount, Decimal("60.00"))
+        TutorContract.objects.filter(pk=self.contract.pk).update(is_active=False)
+        self.assertIsNone(self.sell_class(self.tutor, at(2026, 12, 6), "LC-10"))
+
+    def test_no_standard_share_before_december_or_for_someone_who_is_not_a_tutor(self):
+        tutor = self.make_tutor("sipho")
+        self.assertIsNone(self.sell_class(tutor, at(2026, 11, 29)))
+        tutor.groups.clear()
+        self.assertIsNone(self.sell_class(tutor, at(2026, 12, 5), "LC-10"))

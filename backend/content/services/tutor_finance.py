@@ -1,8 +1,10 @@
 """Server-owned tutor earnings: verified income, immutable contract snapshots, no student PII on tutor views."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from zoneinfo import ZoneInfo
 
+from django.contrib.auth import get_user_model
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Q, Sum
@@ -18,6 +20,8 @@ from content.tutor_finance_models import (
 
 CENT = Decimal("0.01")
 SETTLEMENT_HOLD_DAYS = 7
+STANDARD_TUTOR_PERCENT = Decimal("30.00")
+STANDARD_SHARE_FROM = datetime(2026, 12, 1, tzinfo=ZoneInfo("Africa/Johannesburg"))
 
 
 class TutorRevenueError(ValueError):
@@ -35,9 +39,27 @@ def _contract_for(tutor_id, service, when):
         .filter(Q(effective_until__isnull=True) | Q(effective_until__gt=when))
         .order_by("-effective_from")[:2]
     )
-    if len(matching) != 1:
+    if not matching:
+        return _standard_contract(tutor_id, service, when)
+    return matching[0] if len(matching) == 1 else None
+
+
+def _standard_contract(tutor_id, service, when):
+    """Every approved tutor earns the standard share, unless an admin ever set their own terms for the service.
+
+    It is saved as a normal agreement, so an admin can see it, end it or replace it.
+    """
+    if when < STANDARD_SHARE_FROM or TutorContract.objects.filter(tutor_id=tutor_id, service=service).exists():
         return None
-    return matching[0]
+    if not get_user_model().objects.filter(pk=tutor_id, is_active=True, groups__name="Tutors").exists():
+        return None
+    contract, _ = TutorContract.objects.get_or_create(
+        tutor_id=tutor_id,
+        service=service,
+        effective_from=STANDARD_SHARE_FROM,
+        defaults={"tutor_percent": STANDARD_TUTOR_PERCENT, "contract_reference": "STANDARD-SHARE"},
+    )
+    return contract
 
 
 def _record(tutor_id, service, source_reference, label, amount, paid_at, *, delivered_at=None):
@@ -50,7 +72,7 @@ def _record(tutor_id, service, source_reference, label, amount, paid_at, *, deli
         return TutorEarning.objects.get(service=service, source_reference=source_reference)
     contract = _contract_for(tutor_id, service, paid_at)
     if not contract:
-        return None  # No guessed contract; admin must resolve this sale.
+        return None  # The tutor's own terms do not cover this sale; an admin must resolve it.
     tutor_amount = (amount * contract.tutor_percent / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
     earning, _ = TutorEarning.objects.get_or_create(
         service=service,
