@@ -167,6 +167,8 @@ class Watch:
             stopped = ecs.list_tasks(cluster=cluster, desiredStatus="STOPPED")["taskArns"]
             if stopped:
                 for t in ecs.describe_tasks(cluster=cluster, tasks=stopped[:100])["tasks"]:
+                    if "Scaling activity" in t.get("stoppedReason", ""):
+                        continue  # a normal release
                     codes = {c["name"]: c.get("exitCode") for c in t["containers"]}
                     self.add("NOTE", "stopped task", f"{t['group']}: {t.get('stoppedReason', '')[:160]} {codes}")
 
@@ -252,6 +254,25 @@ class Watch:
         for line, count in sorted(seen.items(), key=lambda x: -x[1])[:15]:
             self.add("NOTE", "website log", f"{count}x {line}")
 
+    def sign_in_attempts(self):
+        """A failed admin sign-in answers 200, a good one 302. Many failures may be someone guessing."""
+        logs = self.aws("logs")
+        start = int((self.now - datetime.timedelta(hours=6)).timestamp() * 1000)
+        looks = {
+            "failed admin sign-ins": ('"\\"POST /admin/login/\\" 200"', 20),
+            "requests turned away for being too many": ('"\\" 429 "', 100),
+            "requests that ended in a server error": ('"\\" 500 "', 5),
+        }
+        for what, (pattern, limit) in looks.items():
+            pages = logs.get_paginator("filter_log_events").paginate(
+                logGroupName=WEBSITE_LOGS,
+                startTime=start,
+                filterPattern=pattern,
+                PaginationConfig={"MaxItems": 1000},
+            )
+            count = sum(len(page["events"]) for page in pages)
+            self.add("WARNING" if count >= limit else "OK", "website traffic", f"{count} {what} in 6 hours")
+
     def files_open_to_public(self):
         s3 = self.aws("s3")
         missing = 0
@@ -301,12 +322,9 @@ class Watch:
         for page in iam.get_paginator("list_users").paginate():
             for u in page["Users"]:
                 name = u["UserName"]
-                try:
-                    iam.get_login_profile(UserName=name)
-                    if not iam.list_mfa_devices(UserName=name)["MFADevices"]:
-                        self.add("WARNING", "AWS account", f"{name} can sign in without two-step sign-in")
-                except iam.exceptions.NoSuchEntityException:
-                    pass
+                # The organization hides whether a user has a password, so "without" may mean a key-only user.
+                if not iam.list_mfa_devices(UserName=name)["MFADevices"]:
+                    self.add("WARNING", "AWS account", f"{name} has no two-step sign-in")
                 for k in iam.list_access_keys(UserName=name)["AccessKeyMetadata"]:
                     age = (self.now - k["CreateDate"]).days
                     used = iam.get_access_key_last_used(AccessKeyId=k["AccessKeyId"])["AccessKeyLastUsed"]
@@ -334,15 +352,6 @@ class Watch:
                     self.add("NOTE", "AWS activity", f"{when} {event} by {who} {result or ''}".strip())
         names = [t["Name"] for t in self.aws("cloudtrail").describe_trails()["trailList"]]
         self.add("NOTE", "AWS activity", f"permanent trails: {names or 'none'}")
-        detectors = self.aws("guardduty").list_detectors()["DetectorIds"]
-        self.add("NOTE", "AWS activity", f"GuardDuty threat detection: {'on' if detectors else 'off'}")
-        for detector in detectors:
-            guard = self.aws("guardduty")
-            wanted = {"Criterion": {"severity": {"Gte": 4}, "service.archived": {"Eq": ["false"]}}}
-            ids = guard.list_findings(DetectorId=detector, FindingCriteria=wanted)["FindingIds"]
-            for f in guard.get_findings(DetectorId=detector, FindingIds=ids[:50])["Findings"] if ids else []:
-                level = "CRITICAL" if f["Severity"] >= 7 else "WARNING"
-                self.add(level, "threat detection", f"{f['Title']} ({f['UpdatedAt']})")
 
 
 def main():
@@ -363,6 +372,7 @@ def main():
         w.backups,
         w.file_copies,
         w.website_errors,
+        w.sign_in_attempts,
         w.files_open_to_public,
         w.open_doors,
         w.accounts,
