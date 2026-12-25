@@ -248,7 +248,10 @@ class PayFastOrderTests(TestCase):
         self.assertEqual(PaymentWebhookEvent.objects.get().state, "processed")
 
     @override_settings(
-        STORAGES={**settings.STORAGES, "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}}
+        STORAGES={
+            **settings.STORAGES,
+            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+        }
     )
     def test_admin_lists_payments_that_need_attention_in_plain_words(self):
         booking = self.booking()
