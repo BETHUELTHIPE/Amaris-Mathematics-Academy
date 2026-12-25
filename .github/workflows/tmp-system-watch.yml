@@ -27,20 +27,20 @@ jobs:
       - run: python scripts/watch/system_watch.py "$RUNNER_TEMP/report.txt"
       - run: |
           python - >> "$RUNNER_TEMP/report.txt" <<'PY'
-          import boto3, json, datetime
-          now=datetime.datetime.now(datetime.UTC)
-          t=boto3.client("cloudtrail",region_name="us-east-1")
-          def show(r,attr,val,days,n):
-              c=boto3.client("cloudtrail",region_name=r)
-              for e in c.lookup_events(LookupAttributes=[{"AttributeKey":attr,"AttributeValue":val}],StartTime=now-datetime.timedelta(days=days),MaxResults=n)["Events"]:
-                  d=json.loads(e["CloudTrailEvent"]); print("LOOK",r,e["EventTime"],e["EventName"],e.get("Username"),d["userIdentity"]["type"],d.get("sourceIPAddress"),d.get("userAgent","")[:60],(d.get("responseElements") or {}).get("ConsoleLogin"),d.get("errorCode"))
-          for ev in ("CreateAccessKey","DeleteAccessKey","CreateUser","ConsoleLogin"):
-              for r in ("us-east-1","eu-north-1"): show(r,"EventName",ev,40,30)
-          i=boto3.client("iam")
-          for k in i.list_access_keys(UserName="Bethuel")["AccessKeyMetadata"]:
-              print("KEY",k["AccessKeyId"][-4:],k["CreateDate"],i.get_access_key_last_used(AccessKeyId=k["AccessKeyId"])["AccessKeyLastUsed"])
-              if k["AccessKeyId"].endswith("A53B"):
-                  for r in ("us-east-1","eu-north-1"): show(r,"AccessKeyId",k["AccessKeyId"],10,50)
+          import boto3, sys, time
+          sys.path.insert(0,"scripts/watch"); from system_watch import tidy
+          m=boto3.client("iam").get_account_summary()["SummaryMap"]
+          print("LOOK",{k:v for k,v in m.items() if k.startswith("Account")})
+          l=boto3.client("logs",region_name="eu-north-1"); now=int(time.time()*1000)
+          for g in l.describe_log_groups()["logGroups"]:
+              n=g["logGroupName"]
+              ss=l.describe_log_streams(logGroupName=n,orderBy="LastEventTime",descending=True,limit=6)["logStreams"]
+              ss=[x for x in ss if x.get("lastEventTimestamp",0)>now-3*3600e3]
+              print("GROUP",n,len(ss))
+              for x in ss:
+                  print("  STREAM",x["logStreamName"][:80])
+                  if "rds" in n.lower() or "lambda" in n: continue
+                  for e in l.get_log_events(logGroupName=n,logStreamName=x["logStreamName"],limit=4)["events"]: print("     ",tidy(e["message"])[:200])
           PY
       - name: Look for known holes in the software the website uses
         run: |
