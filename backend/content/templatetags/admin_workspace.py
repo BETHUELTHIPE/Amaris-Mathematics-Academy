@@ -78,6 +78,7 @@ GROUPS = (
         "fas fa-chalkboard-teacher",
         "Applications, records and what each tutor may teach",
         (
+            "content.tutorrecord",
             "content.tutorapplication",
             "content.tutorapplicationdocument",
             "content.tutorpersonnelrecord",

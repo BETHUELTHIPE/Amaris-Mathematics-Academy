@@ -537,7 +537,13 @@ class ContactEnquiry(TimeStampedModel):
         return f"{self.subject} — {self.name}"
 
 
+def register_number(prefix, joined_at, pk):
+    """STU-2026-00042: unique because the database never gives two rows, or a deleted one, the same id."""
+    return f"{prefix}-{timezone.localtime(joined_at).year}-{pk:05d}"
+
+
 class StudentRecord(TimeStampedModel):
+    student_number = models.CharField(max_length=20, unique=True, null=True, editable=False)
     supabase_user_id = models.UUIDField(unique=True, db_index=True)
     email = models.EmailField(unique=True)
     first_name = models.CharField(max_length=80)
@@ -550,6 +556,19 @@ class StudentRecord(TimeStampedModel):
 
     class Meta:
         ordering = ["last_name", "first_name"]
+        verbose_name_plural = "registered students"
+
+    def save(self, *args, **kwargs):
+        adding = self._state.adding
+        super().save(*args, **kwargs)
+        if adding:
+            self.assign_number()
+
+    def assign_number(self):
+        """Give this student their number once. It never changes afterwards."""
+        if not self.student_number:
+            self.student_number = register_number("STU", self.created_at, self.pk)
+            type(self).objects.filter(pk=self.pk).update(student_number=self.student_number)
 
     def clean(self):
         super().clean()
@@ -1144,3 +1163,4 @@ from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
 from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
 from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
+from .tutor_record_models import TutorRecord  # noqa: E402,F401

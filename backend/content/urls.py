@@ -55,6 +55,7 @@ from .student_views import (
     StudentCurriculumView,
     StudentLessonView,
     StudentNotificationsView,
+    StudentNumberView,
     StudentOrdersView,
 )
 from .tutor_application_views import (
@@ -250,6 +251,7 @@ urlpatterns = [
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
     path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
+    path("student/number/", StudentNumberView.as_view(), name="student-number"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),
     path("student/support/", StudentSupportView.as_view(), name="student-support"),

@@ -108,16 +108,22 @@ class NotificationOutbox(TimeStampedModel):
 
 
 class StudentAlert(TimeStampedModel):
-    """One message about an order, shown on the student's dashboard and sent by email once.
+    """One message about an order or registration, sent by email once and, for an order, shown to the student.
 
     It is saved together with the change it reports, so no step passes without telling the student.
     """
 
-    # Empty for the few messages that go to a tutor by email only.
+    # Empty for messages that go by email only: those to a tutor, and student and tutor numbers.
     student = models.ForeignKey(StudentRecord, related_name="alerts", on_delete=models.PROTECT, blank=True, null=True)
     key = models.CharField(max_length=300, unique=True, editable=False)
     category = models.CharField(
-        max_length=16, choices=(("payment", "Course"), ("live_class", "Live class"), ("video_request", "Video request"))
+        max_length=16,
+        choices=(
+            ("payment", "Course"),
+            ("live_class", "Live class"),
+            ("video_request", "Video request"),
+            ("registration", "Registration"),
+        ),
     )
     title = models.CharField(max_length=200)
     message = models.TextField()

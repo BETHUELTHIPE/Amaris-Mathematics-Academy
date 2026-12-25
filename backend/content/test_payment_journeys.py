@@ -31,6 +31,7 @@ from content.models import (
     Payment,
     StudentRecord,
     TutorAvailabilitySlot,
+    TutorRecord,
     VideoRequest,
 )
 from content.payment_models import NotificationOutbox, PaymentWebhookEvent, StudentAlert
@@ -76,6 +77,8 @@ class PaymentJourneyTests(TestCase):
         users.create_superuser(username="owner", email="owner@example.test", password=None)
         cls.tutor = users.create_user(username="tutor", email="tutor@example.test", first_name="Thandi")
         cls.tutor.groups.add(Group.objects.get_or_create(name="Tutors")[0])
+        # Already in the register, so no email about a tutor number joins the ones counted here.
+        TutorRecord.objects.create(tutor=cls.tutor, name="tutor", email=cls.tutor.email)
         starts_at = (timezone.now() + timedelta(days=2)).replace(minute=0, second=0, microsecond=0)
         cls.slot = TutorAvailabilitySlot.objects.create(
             tutor=cls.tutor,

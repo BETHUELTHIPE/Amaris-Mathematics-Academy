@@ -1,3 +1,4 @@
+import logging
 import os
 from collections.abc import Callable
 from datetime import timedelta
@@ -8,7 +9,7 @@ from celery import shared_task
 from django.apps import apps
 from django.conf import settings
 from django.core.cache import caches
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import F, Q, QuerySet
 from django.db.utils import InterfaceError, OperationalError
 from django.utils import timezone
@@ -25,12 +26,15 @@ from content.services.live_class_recordings import (
 from content.services.official_letterhead import official_letterhead_email
 from content.services.payment_alerts import send_payment_alert
 from content.services.reconciliation import reconcile_verified_payments
+from content.services.registration import update_register
 from content.services.student_alerts import add_waiting_alerts, alert_closed_unpaid, send_waiting_alerts
 from content.services.video_requests import video_request_eta, video_request_queue_position
 
 # Celery autodiscovery imports content.tasks; register the finance jobs.
 from . import math_correction_notifications, math_correction_tasks, math_topic_tasks, tutor_finance_tasks  # noqa: F401
 from .services.youtube_copy import perform_youtube_copy
+
+logger = logging.getLogger(__name__)
 
 
 @shared_task(ignore_result=True)
@@ -697,7 +701,12 @@ def alert_payfast_payments(_self) -> int:
 
 @shared_task(bind=True, ignore_result=True)
 def deliver_student_alerts(_self) -> int:
-    """Tell students about each step of an order. A failed email waits for the next run."""
+    """Tell people their number and each step of an order. A failed email waits for the next run."""
+    try:
+        update_register()
+    except DatabaseError:
+        # A fault in the register must not hold back messages about payments. The next run tries again.
+        logger.exception("register_update_failed")
     add_waiting_alerts()
     return send_waiting_alerts()
 

@@ -34,7 +34,7 @@ from .class_recording_views import (
     TutorRecordingUploadMixin,
     recording_rows,
 )
-from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorApplication, TutorAvailabilitySlot
+from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorApplication, TutorAvailabilitySlot, TutorRecord
 from .services.live_class_recordings import can_upload, watchable_recordings
 from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
 from .services.zoom_links import can_change_zoom_link, zoom_link_problem
@@ -207,6 +207,7 @@ class TutorIdentitySerializer(serializers.Serializer):
     name = serializers.CharField()
     email = serializers.EmailField()
     cell = serializers.CharField(allow_blank=True)
+    number = serializers.CharField(allow_null=True)
 
 
 class TutorSummarySerializer(serializers.Serializer):
@@ -589,6 +590,9 @@ class TutorDashboardView(TutorOnlyAPIView):
                     "name": request.user.get_full_name().strip() or request.user.username,
                     "email": request.user.email,
                     "cell": tutor_contact_cell(request),
+                    "number": TutorRecord.objects.filter(tutor=request.user)
+                    .values_list("tutor_number", flat=True)
+                    .first(),
                 },
                 "rate_per_hour": f"{LIVE_CLASS_PRICE:.2f}",
                 "max_hours": LIVE_CLASS_MAX_HOURS,
