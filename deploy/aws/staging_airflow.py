@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from staging_monitoring import CLUSTER, HOST_NAME, REGION, Refused, check, differs, shell
@@ -129,13 +130,17 @@ def presence_setting(settings):
     return "true" if re.search(r"^ZOOM_TUTOR_PRESENCE_ENABLED=[\"']?true", settings, re.M | re.I) else "false"
 
 
-def finished_round(output, expected):
-    """Did every expected check pass in one and the same quarter hour?"""
+def finished_round(output, expected, since):
+    """Did every expected check pass in one and the same quarter hour, which began after `since`?
+
+    A round from before the start proves nothing: its steps are skipped when no counts were taken.
+    """
+    first = since + timedelta(minutes=3)  # Checks run three minutes into their quarter hour.
     rounds: dict[str, set[str]] = {}
     for name, moment, state in re.findall(
         r'"dag_id":"([^"]+)","logical_date"\s+"run_after":"([^"]+)"\s+"state":"([^"]+)"', output
     ):
-        if name in expected and state == "success":
+        if name in expected and state == "success" and datetime.fromisoformat(moment) >= first:
             rounds.setdefault(moment, set()).add(name)
     return any(names == expected for names in rounds.values())
 
@@ -283,10 +288,11 @@ def run(aws, apply):
         check(wait(lambda: service(REPLACED)["runningCount"] == 0, 180), "The old Airflow task did not stop")
         ecs.update_service(cluster=CLUSTER, service=SERVICE, taskDefinition=candidate)
         check(wait(lambda: settled(SERVICE, candidate), 480), "The new Airflow did not start")
+        started = datetime.now(UTC)
         check(wait(lambda: visit("/")[0], 240), "The admin cannot open Airflow")
         print("AIRFLOW opens through the admin's relay", flush=True)
         names = check_names()
-        passed = wait(lambda: finished_round(visit(recent, fields_only)[1], names), 2100, 30)
+        passed = wait(lambda: finished_round(visit(recent, fields_only)[1], names, started), 2100, 30)
         check(passed, "The checks did not all pass")
     except BaseException:
         ecs.update_service(cluster=CLUSTER, service=SERVICE, taskDefinition=old)

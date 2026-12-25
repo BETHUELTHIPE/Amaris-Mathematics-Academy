@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -83,13 +84,16 @@ class RoundTests(unittest.TestCase):
     def test_every_check_must_pass_in_the_same_quarter_hour(self):
         names = airflow.check_names()
         self.assertEqual(len(names), 20)
+        since = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
         first, *rest = sorted(names)
-        self.assertTrue(airflow.finished_round(self.output(names), names))
-        self.assertFalse(airflow.finished_round(self.output(names, "running"), names))
+        self.assertTrue(airflow.finished_round(self.output(names), names, since))
+        self.assertFalse(airflow.finished_round(self.output(names, "running"), names, since))
         split = self.output(rest) + self.output([first], moment="2026-12-25T12:18:00Z")
-        self.assertFalse(airflow.finished_round(split, names))
-        self.assertTrue(airflow.finished_round(split + self.output([first]), names))
-        self.assertFalse(airflow.finished_round("", names))
+        self.assertFalse(airflow.finished_round(split, names, since))
+        self.assertTrue(airflow.finished_round(split + self.output([first]), names, since))
+        self.assertFalse(airflow.finished_round("", names, since))
+        late = datetime(2026, 12, 25, 12, 1, tzinfo=UTC)
+        self.assertFalse(airflow.finished_round(self.output(names), names, late), "a round from before the start")
 
 
 class ImageTests(unittest.TestCase):

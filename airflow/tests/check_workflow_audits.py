@@ -49,6 +49,13 @@ def main():
             except ValueError:
                 continue
             raise SystemExit("A snapshot from another time was accepted")
+        file.unlink()
+        before, after = (SLOT - timedelta(minutes=1)).isoformat(), (SLOT + timedelta(minutes=1)).isoformat()
+        assert audits.missed_while_off(folder, due, after), "A round missed while Airflow was off must be skipped"
+        assert not audits.missed_while_off(folder, due, before), "Missing counts must fail while Airflow is on"
+        assert not audits.missed_while_off(folder, due, None)
+        file.write_text("{}")
+        assert not audits.missed_while_off(folder, due, after), "Counts that exist must be checked"
     checks = [value for value in vars(audits).values() if isinstance(value, audits.DAG)]
     assert len({check.dag_id for check in checks}) == sum(len(streams) for streams in CATALOG.values())
     print(f"{done} steps in {sum(map(len, CATALOG.values()))} checks passed")
