@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, BookOpen, Clock3, Search } from "lucide-react";
 import { courseProgrammes, filterCourses, sorted } from "@/lib/course-search";
-import { formatRand, type Course } from "@/lib/courses";
+import { formatRand, lessonCount, type Course } from "@/lib/courses";
 
 const COURSES_PER_STEP = 24;
 
@@ -33,7 +33,7 @@ export function CourseBrowser({ courses }: { courses: Course[] }) {
             <p className="text-sm font-semibold text-[#526280]"><span className="text-[#1f5bbd]">{course.curriculum}</span> · {course.level}</p>
             <h2 className="mt-4 text-2xl font-bold leading-tight tracking-[-0.025em] text-[#0a1b36]">{course.title}</h2>
             <p className="mt-3 text-base leading-7 text-[#526280]">{course.description}</p>
-            <div className="mt-5 flex gap-4 text-sm font-medium text-[#526280]"><span className="flex items-center gap-1.5"><BookOpen className="size-4" />{course.lessons} lessons</span><span className="flex items-center gap-1.5"><Clock3 className="size-4" />{course.hours} hours</span></div>
+            <div className="mt-5 flex gap-4 text-sm font-medium text-[#526280]"><span className="flex items-center gap-1.5"><BookOpen className="size-4" />{lessonCount(course.lessons)}</span><span className="flex items-center gap-1.5"><Clock3 className="size-4" />{course.hours} hours</span></div>
             <div className="mt-auto pt-7">
               <div className="flex items-end justify-between gap-4 border-t border-[#e6ecf4] pt-5">
                 <div><p className="text-2xl font-bold tabular-nums text-[#0a1b36]">{formatRand(course.price)}</p><span className="text-sm text-[#526280]">Once-off access</span></div>
