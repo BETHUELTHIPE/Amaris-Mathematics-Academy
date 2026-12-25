@@ -282,6 +282,20 @@ class Watch:
         text = f"{requests} requests in 6 hours: {refused} refused, {failed} failed, {unreachable} not answered"
         self.add(level, "website traffic", text)
 
+    def admin_sign_ins(self):
+        """The website writes these two lines itself, in backend/amaris_cms/admin_sign_in.py."""
+        logs = self.aws("logs")
+        start = int((self.now - datetime.timedelta(hours=6)).timestamp() * 1000)
+        for event, limit in (("admin_sign_in_failed", 10), ("admin_sign_in_blocked", 1)):
+            pages = logs.get_paginator("filter_log_events").paginate(
+                logGroupName=WEBSITE_LOGS,
+                startTime=start,
+                filterPattern=f'"{event}"',
+                PaginationConfig={"MaxItems": 1000},
+            )
+            count = sum(len(page["events"]) for page in pages)
+            self.add("WARNING" if count >= limit else "OK", "admin sign-in", f"{count} {event} in 6 hours")
+
     def files_open_to_public(self):
         s3 = self.aws("s3")
         missing = 0
@@ -383,6 +397,7 @@ def main():
         w.file_copies,
         w.website_errors,
         w.website_traffic,
+        w.admin_sign_ins,
         w.files_open_to_public,
         w.open_doors,
         w.accounts,
