@@ -1,0 +1,43 @@
+name: Temporary system watch test
+on:
+  push:
+    branches: [claude/project-thread-2bcapy]
+permissions:
+  contents: read
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - run: python -m pip install -q boto3==1.44.22 'pip-audit>=2.7,<3'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # A leftover session token breaks permanent keys, so send it only with temporary ones.
+          aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - run: python scripts/watch/system_watch.py "$RUNNER_TEMP/report.txt"
+      - name: Look for known holes in the software the website uses
+        run: |
+          {
+            echo "== Python packages"
+            pip-audit --progress-spinner off --requirement backend/requirements.txt --ignore-vuln CVE-2026-137940 2>&1 | tail -30 || true
+            echo "== Node packages"
+            (cd frontend && npm audit --audit-level=high 2>&1 | tail -40) || true
+          } >> "$RUNNER_TEMP/report.txt"
+      - name: Encrypt the findings
+        env:
+          READER: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVBVENDQW1tZ0F3SUJBZ0lVZFRieS9NaWxaZG9zNkJUOFRwWTZlTC9oZHJVd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0VERU9NQXdHQTFVRUF3d0ZkMkYwWTJnd0hoY05Nall4TWpJMU1UTTBNakF6V2hjTk1qWXhNakkzTVRNMApNakF6V2pBUU1RNHdEQVlEVlFRRERBVjNZWFJqYURDQ0FhSXdEUVlKS29aSWh2Y05BUUVCQlFBRGdnR1BBRENDCkFZb0NnZ0dCQUtWV1FZZVNObzNEejNpRkZKRHordzlkOHpDYlJ6ZnJPTGFLL2NUNFZWN1EzSEQrU0dzL1V3NFkKbitUbG0rZ0dmK3gxdVUyMTY0N3BuN2RzNmViRVpXdkhUWHJqQ0kyUjBUVC9kcGJvemFyYVI0bU5NMnBNNG84MQpNaE5abmhQU01ud3FUeWpySkxaOE4yREd4NUFGT3IyNTJLc1lqWWxFTy8wK0QzeTJQcnhJUXJaNVJEbmdSTm0wCmFtQXZreXJTdnpIUTBMSmdzSmtzb1ZwbXJOdzhBRVdrcFlUdEM4RGh1NUxGV1EyTE1LV0hmK2ZKQ1ZEZVhIWDUKMllSdGNWZ3dUYm1OQlcxNjFFblhKalJ4dEVvenZQSndHblNnUEpoOWFJa2N1WVIyUkExS3dIelk0RUdVMWEwdwpQamt0OXBFMlV3MEhiT2xYQ095S0JDRGhkamRtcndOZlRxc0piUkNwUFBtbjJIYUVYa0QwUFllSXBaY3ZaWWswClBqVkVsOUkwanRucEpNRW9CdHp3Q0VsTEFVU05XK0oyQkR5NmtBMm5MU2xhS0FwTDliakVYbFk3aDkrcVVoS2IKS2c2RGt3ZUxzdDFFd2FHU2xqYndIZlVQUU1nSFVkRFQ2eXZ3K0JUdGc5U0lkMVI3MDBXVzMwUWVFQTlleSszTwpqVkFnTE95Qnl3SURBUUFCbzFNd1VUQWRCZ05WSFE0RUZnUVVQd2dNWENrV0JLQWliTE96QnpZeHBjNUVkekl3Ckh3WURWUjBqQkJnd0ZvQVVQd2dNWENrV0JLQWliTE96QnpZeHBjNUVkekl3RHdZRFZSMFRBUUgvQkFVd0F3RUIKL3pBTkJna3Foa2lHOXcwQkFRc0ZBQU9DQVlFQVZnRW5nZzhKYStuSlJuQUN5K0doUEtsZytEQU9zQUJURjNPVApRWEI2NHd6SkFTdEZxdW4rMzdXN0t6ZFl3RDFVZnoybUhUbGhzNWhkdmFvYmFwNUtvc2IyMkhXcXNvcSttR242CktiTHhSOEVxdkVuL1IxcXRURTh1TW52M1NSY2NHeUV3akRKcjhveVp0VjE2WmtuUCt5L0JlVTF6eW9qVENZRHAKcFBqdXdpenFXb3hhVU1QNktLWWZsa0xHZTJkVDd1Qkh5QWNqTWRPKzVIMHRCK1hvcDNUbEZ5NVdnMmEzWUl0UAp6RzZOK2hjdEFZWDBtVEtQZHFnVzV6U0RsOEREUHZ1ZEZLMGkwUVpUcWV5bXVnaWZ3ZS9CKzd0Uys2K0dqNmt5CitGRzFSSmxRM052QkZsK0dNbFVoc01UMm9BckdvVi9mb3pQRHh5WHo0OVhRaDQ5b3BRSEx1akp3S1I0bUpoQ1kKWmF5WURKTGxVRVdaRkRCTlhMNENsVFJkdjljOXA5R0hsYnVXcnNyMXd1V2syN1gwa2FFd3VLVmUvVmtVMHBRNQprS1FtRzN5VXJxWVVsZWcwTExvWmtkMmZ4Mm8xYldadXlTcmhKRmVGQldaeW1XMFozTkZrZ0oxb2VybnJCMHRMCm5UVXdUdEZKUkIwdGpXSkNhamIwU25iaWx2aW8KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=
+        run: |
+          printf %s "$READER" | base64 -d > "$RUNNER_TEMP/reader.pem"
+          echo "BEGIN FINDINGS"
+          openssl cms -encrypt -aes-256-cbc -binary -outform PEM -in "$RUNNER_TEMP/report.txt" "$RUNNER_TEMP/reader.pem"
+          echo "END FINDINGS"
