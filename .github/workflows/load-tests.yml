@@ -7,8 +7,8 @@ on:
         description: Staging traffic profile
         required: true
         type: choice
-        options: [normal, elevated, peak, spike]
-        default: normal
+        options: [smoke, small, normal, elevated, peak, spike]
+        default: small
       full_journey:
         description: Include protected and write operations using staging fixtures
         required: true
@@ -27,16 +27,17 @@ concurrency:
 jobs:
   staging-load-test:
     name: Staging load test
-    # Scheduled smoke runs stay on GitHub-hosted capacity. Representative manual
+    # Scheduled smoke runs and the small profile stay on GitHub-hosted capacity. Larger
     # profiles use the dedicated generator so CI runner limits cannot masquerade
     # as application capacity.
-    runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-latest' || 'capacity-load-generator' }}
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.profile == 'smoke' || inputs.profile == 'small') && 'ubuntu-latest' || 'capacity-load-generator' }}
     timeout-minutes: 90
     environment: staging
     env:
       LOADTEST_ENVIRONMENT: staging
-      LOADTEST_TARGET_URL: ${{ vars.LOADTEST_TARGET_URL }}
-      LOADTEST_ALLOWED_HOSTS: ${{ vars.LOADTEST_ALLOWED_HOSTS }}
+      LOADTEST_TARGET_URL: ${{ vars.LOADTEST_TARGET_URL || 'https://16.171.164.5' }}
+      LOADTEST_ALLOWED_HOSTS: ${{ vars.LOADTEST_ALLOWED_HOSTS || '16.171.164.5' }}
+      LOCUST_BIN: locust
       LOADTEST_PROFILE: ${{ github.event_name == 'schedule' && 'smoke' || inputs.profile }}
       LOADTEST_REQUIRE_FULL_JOURNEY: ${{ github.event_name == 'workflow_dispatch' && inputs.full_journey || false }}
       LOADTEST_ALLOW_WRITES: ${{ github.event_name == 'workflow_dispatch' && inputs.full_journey || false }}

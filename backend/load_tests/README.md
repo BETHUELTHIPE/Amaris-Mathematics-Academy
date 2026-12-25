@@ -11,6 +11,7 @@ These limits are release requirements, not targets to relax after a poor result.
 | Traffic profile | Users and duration | Maximum failure rate | Overall p95 | Overall p99 |
 |---|---:|---:|---:|---:|
 | Smoke | 5 users, 35 seconds | 1% | 1,000 ms | 2,000 ms |
+| Small | 25, 50, then 100 users, 4 minutes | 1% | 1,000 ms | 2,000 ms |
 | Normal | 20 users, 12 minutes | 1% | 1,000 ms | 2,000 ms |
 | Peak | 100 users, 20 minutes | 2% | 1,500 ms | 3,000 ms |
 | Sudden spike | 20 → 200 users, 5 minutes | 3% | 2,000 ms | 4,000 ms |

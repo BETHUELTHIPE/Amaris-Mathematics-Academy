@@ -71,6 +71,7 @@ class Thresholds:
 # p95 <=1 s, normal errors strictly below 1%, and peak errors strictly below 2%.
 THRESHOLDS: dict[str, Thresholds] = {
     "smoke": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
+    "small": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
     "normal": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
     "elevated": Thresholds(0.019, 1000, 2000, 500, 1000, 750, 1000),
     "peak": Thresholds(0.019, 1000, 2000, 500, 1000, 750, 1000),
@@ -82,6 +83,8 @@ THRESHOLDS: dict[str, Thresholds] = {
 # Manual normal/elevated/peak/spike runs must use the dedicated load generator.
 TRAFFIC_STAGES: dict[str, tuple[tuple[int, int, int], ...]] = {
     "smoke": ((5, 5, 2), (35, 5, 2)),
+    # About what a small academy sees at its busiest. A GitHub-hosted runner can produce it.
+    "small": ((60, 25, 2), (120, 50, 2), (240, 100, 2)),
     "normal": ((300, 2500, 50), (600, 5000, 100), (1200, 5000, 100), (1320, 0, 100)),
     "elevated": ((300, 5000, 100), (600, 7500, 150), (1200, 10000, 200), (1320, 0, 200)),
     "peak": ((300, 10000, 200), (600, 15000, 300), (1200, 25000, 500), (1320, 0, 500)),

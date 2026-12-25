@@ -2,9 +2,20 @@
 
 Stockholm staging runs the website in an ECS service and uses a separate singleton ECS service for the Celery worker and Beat scheduler. The services use shared private Valkey, the staging Supabase project, and task secrets from AWS Systems Manager Parameter Store.
 
-Use the protected AWS staging release workflow to publish tested ARM64 image digests to ECR. Verify the ECS deployment, PostgreSQL and Valkey health, the worker and Beat, and CloudWatch alarms before promotion. Keep each environment's connection settings and payment credentials separate.
+Release with the `AWS release` workflow, described below. Keep each environment's connection settings and payment credentials separate.
 
-Production deployments require the protected production release process and its database, rollback and acceptance checks.
+## Releasing a new version
+
+Run the `AWS release` workflow on `main`. The website stays up.
+
+- `check` shows the running versions and whether a release can start now. It changes nothing.
+- `release` builds `main`, checks that the running version still works on the upgraded database, starts two new copies beside the running ones, tests them in private, and then moves visitors over. If a test fails, ECS keeps the running copies. The background jobs follow, and go back by themselves if they fail.
+- Tick `migrate` when the release has database changes. A change that would break the running version, such as removing a column, is refused. Release the code that no longer needs the column first.
+- To go back, run `release` with the two image digests that the earlier run printed under `RUNNING`. Database changes stay.
+
+It needs a database backup from the last 30 hours, two free places on the servers, and image digests in the registry. The work is in `deploy/aws/release.py`, and `deploy/aws/release_probe.py` holds the private tests.
+
+The live website is refused until its servers exist. To switch it on, fill in `production` in `SITES` in `deploy/aws/release.py`, add the AWS keys to the GitHub environment `production`, and require a reviewer there. The ECS service must use blue-green deployments with a pause at `POST_TEST_TRAFFIC_SHIFT` that rolls back when nobody answers.
 
 ## Staging server costs
 
@@ -31,7 +42,7 @@ Both website copies run on the two 16 GiB servers. Each container keeps its hard
 
 Each server has room for three tasks with their own network address. A release needs two free places, and Airflow, the upload worker and the two live copies use the other four.
 
-A release pauses at `POST_TEST_TRAFFIC_SHIFT`. Check the new copies on the test route, then continue the deployment. If nobody answers, ECS rolls it back.
+ECS places both new copies on the server that the old ones were not on. The release then runs a third copy for a moment, so that each server ends up with one.
 
 ## Production cache and NAT gateway
 
