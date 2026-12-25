@@ -1,3 +1,5 @@
+import { PUBLIC_SITE_ORIGIN } from "./public-site";
+
 export type AcademyBrand = {
   name: string;
   shortName: string;
@@ -31,7 +33,7 @@ export const academyBrand: AcademyBrand = {
   addressShort: "27 Tshivhase Street, Atteridgeville, Pretoria",
   addressHref: "https://maps.google.com/?q=27+Tshivhase+Street,+Atteridgeville,+Pretoria,+Gauteng,+0008",
   hours: "Mon–Sun, 07:00–20:00",
-  website: "amaris-mathematics-academy.bethuelthipe.chatgpt.site",
-  websiteHref: "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site",
+  website: new URL(PUBLIC_SITE_ORIGIN).hostname,
+  websiteHref: PUBLIC_SITE_ORIGIN,
   logoPath: "/brand/amaris-academy-icon-192.webp",
 };
