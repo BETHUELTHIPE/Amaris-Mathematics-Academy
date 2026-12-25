@@ -15,6 +15,7 @@ from django.urls import path, reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
+from .admin_sign_in import AmarisAdminSignInForm
 from .airflow_client import AirflowUnavailable, get_workflow, get_workflow_tasks, is_configured, monitored_dags
 from .celery_admin import task_inventory
 from .celery_history import recent_runs
@@ -96,6 +97,7 @@ def _airflow_ui_url():
 
 class AmarisAdminSite(AdminSite):
     index_template = "admin/amaris_index.html"
+    login_form = AmarisAdminSignInForm
 
     def get_app_list(self, request, app_label=None):
         apps = list(super().get_app_list(request, app_label))
