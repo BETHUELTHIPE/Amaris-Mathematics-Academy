@@ -54,6 +54,13 @@ class AdminWorkspaceTests(TestCase):
                 self.assertTrue(f'href="{url}"' in menu)
         self.assertIn(f'href="{reverse("admin:amaris_student_workflows")}"', menu)
 
+    def test_the_menu_offers_airflow_only_while_it_is_connected(self):
+        self.sign_in(superuser=True)
+        link = f'href="{reverse("admin:amaris_airflow_runs")}"'
+        for database, shown in (("", False), ("postgresql://reader@db/airflow", True)):
+            with override_settings(AIRFLOW_DASHBOARD_DATABASE_URL=database):
+                self.assertEqual(link in self.menu(self.client.get(self.home, secure=True)), shown)
+
     def test_a_limited_staff_member_sees_only_their_own_work(self):
         self.enquiry("new")
         self.sign_in("view_contactenquiry")

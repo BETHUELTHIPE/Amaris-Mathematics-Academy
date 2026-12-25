@@ -37,8 +37,7 @@ class AirflowAdminLaunchTests(TestCase):
             self.client.force_login(self.superuser)
             response = self.client.get(reverse("admin:amaris_monitoring_home"), secure=True)
             self.assertEqual(response.context_data["airflow_ui_url"], "")
-            self.assertContains(response, "Airflow UI is not connected")
-            self.assertNotContains(response, "Open Airflow UI")
+            self.assertNotContains(response, "Airflow")
 
     def test_safe_https_link_opens_separately_for_superuser(self):
         self.client.force_login(self.superuser)

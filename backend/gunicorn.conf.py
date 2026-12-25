@@ -1,4 +1,16 @@
+import atexit
 import os
+import shutil
+import tempfile
+
+if "PROMETHEUS_MULTIPROC_DIR" not in os.environ:
+    # Each worker counts its own requests. This folder adds the workers up, so monitoring does not see
+    # a different worker's numbers at every check. It must be set before Django is imported.
+    os.environ["PROMETHEUS_MULTIPROC_DIR"] = tempfile.mkdtemp(prefix="amaris-metrics-")
+    _owner = os.getpid()
+    atexit.register(
+        lambda: os.getpid() == _owner and shutil.rmtree(os.environ["PROMETHEUS_MULTIPROC_DIR"], ignore_errors=True)
+    )
 
 
 def env_int(name: str, default: int) -> int:
@@ -27,6 +39,12 @@ def when_ready(server):
     from amaris_cms.colocated_notifications import start_notifications
 
     start_notifications(server.log)
+
+
+def child_exit(server, worker):
+    from prometheus_client import multiprocess
+
+    multiprocess.mark_process_dead(worker.pid)
 
 
 def on_exit(server):

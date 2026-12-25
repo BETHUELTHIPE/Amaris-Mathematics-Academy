@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: Staging
+    disableDeletion: false
+    allowUiUpdates: false
+    options: {path: /amaris-monitor/config/dashboards}

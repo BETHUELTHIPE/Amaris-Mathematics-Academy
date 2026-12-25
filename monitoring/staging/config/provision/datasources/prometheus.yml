@@ -1,0 +1,10 @@
+apiVersion: 1
+datasources:
+  - name: Amaris Staging Prometheus
+    type: prometheus
+    uid: amaris-prometheus
+    url: http://10.86.0.35:9090/admin/monitoring/prometheus/
+    access: proxy
+    isDefault: true
+    editable: false
+    jsonData: {timeInterval: 15s}

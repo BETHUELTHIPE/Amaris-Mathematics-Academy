@@ -3,16 +3,21 @@
   {% for tool in monitoring_services %}
   <article class="ama-card">
     <div class="ama-section-head"><h3>{{ tool.title }}</h3>
-      {% if tool.status == "reachable" %}<span class="ama-status ama-good">Reachable</span>
-      {% elif tool.status == "degraded" %}<span class="ama-status ama-caution">Degraded</span>
-      {% elif tool.status == "unavailable" or tool.status == "invalid_config" %}<span class="ama-status ama-bad">Unavailable</span>
+      {% if tool.status == "reachable" %}<span class="ama-status ama-good">Working</span>
+      {% elif tool.status == "degraded" %}<span class="ama-status ama-caution">Needs attention</span>
+      {% elif tool.status == "unavailable" or tool.status == "invalid_config" %}<span class="ama-status ama-bad">Not answering</span>
       {% elif tool.status == "checking" %}<span class="ama-status">Checking</span>
       {% else %}<span class="ama-status">Not configured</span>{% endif %}
     </div>
-    {% if tool.name == "grafana" %}<p>Service, host, and application metrics.</p>
-    {% elif tool.name == "prometheus" %}<p>Metric queries, scrape targets, and alert rules.</p>
-    {% else %}<p>Celery jobs and worker health.{% if tool.status == "degraded" %} No active worker heartbeat verified.{% endif %}</p>{% endif %}
-    {% if tool.configured and tool.status != "invalid_config" %}
+    <p>{% if tool.name == "grafana" %}Charts of website traffic, errors, speed and background jobs.
+    {% elif tool.name == "prometheus" %}The measurements behind the charts, and the alert rules.
+    {% elif tool.name == "flower" %}Background jobs as they run, and whether the worker is alive.
+    {% elif tool.name == "task-history" %}A lasting record of every background job, kept after restarts.
+    {% else %}Scheduled checks of the student and tutor workflows.{% endif %}</p>
+    {% if tool.note %}<p><strong>{{ tool.note }}</strong></p>{% endif %}
+    {% if tool.route %}
+    <a class="ama-tool-link" data-tool="{{ tool.name }}" href="{% url tool.route %}">Open {{ tool.title }} <span aria-hidden="true">→</span></a>
+    {% elif tool.configured and tool.status != "invalid_config" %}
     <a class="ama-tool-link" data-tool="{{ tool.name }}" href="{% url 'admin:amaris_monitoring_console' tool=tool.name %}">Open {{ tool.title }} (read-only) <span aria-hidden="true">→</span></a>
     {% endif %}
   </article>

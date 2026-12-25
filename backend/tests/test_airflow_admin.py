@@ -134,10 +134,9 @@ class AirflowMonitorTests(SimpleTestCase):
             get_workflow("internal_payroll")
         read.assert_not_called()
 
-    @override_settings(AIRFLOW_MONITORING_ENABLED=False)
-    def test_disabled_status_is_honest(self):
+    @override_settings(AIRFLOW_MONITORING_ENABLED=False, AIRFLOW_DASHBOARD_DATABASE_URL="")
+    def test_switched_off_airflow_returns_to_monitoring(self):
         request = self.factory.get("/admin/airflow/")
         request.user = self.superuser
-        response = self.site.airflow_home(request)
-        self.assertFalse(response.context_data["airflow_configured"])
-        self.assertEqual(response.context_data["workflows"], [])
+        for page in (self.site.airflow_home, self.site.airflow_runs):
+            self.assertEqual(page(request).url, "/admin/monitoring/")

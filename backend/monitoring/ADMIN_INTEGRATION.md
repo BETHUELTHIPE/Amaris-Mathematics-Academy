@@ -1,5 +1,7 @@
 # Amaris monitoring inside Django Admin
 
+How staging is set up: `monitoring/staging/README.md`.
+
 Django Admin entry: **/admin/monitoring/**. Only active Django superusers can see or proxy dashboards. No direct public dashboard port should be published.
 
 ## Connecting private monitoring services (AWS ECS)

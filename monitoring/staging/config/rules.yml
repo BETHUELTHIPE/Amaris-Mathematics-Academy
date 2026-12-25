@@ -1,0 +1,32 @@
+# These show in the admin (Prometheus card) and in Prometheus. E-mails come from CloudWatch: deploy/aws/staging_monitoring.py.
+groups:
+  - name: amaris-staging
+    rules:
+      - alert: WebsiteCopyMissing
+        expr: (count(up{job="amaris-staging-django"} == 1) or vector(0)) < 2
+        for: 10m
+        annotations: {summary: Fewer than the two expected website copies are answering}
+
+      - alert: WebsitePagesCrashing
+        expr: sum(increase(django_http_responses_total_by_status_total{status="500"}[10m])) >= 3
+        annotations: {summary: Three or more pages crashed in ten minutes}
+
+      - alert: WebsiteSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(django_http_requests_latency_seconds_by_view_method_bucket{view!~"health.*|prometheus.*"}[10m]))) > 2
+        for: 10m
+        annotations: {summary: One request in twenty takes longer than two seconds}
+
+      - alert: BackgroundWorkerOffline
+        expr: (max(flower_worker_online) or vector(0)) < 1
+        for: 5m
+        annotations: {summary: No background worker is alive, so e-mails and reminders are not sent}
+
+      - alert: BackgroundJobsFailing
+        # A job that never failed before has no count yet, and increase() would miss its first failure.
+        expr: sum(flower_events_total{type="task-failed"}) - (sum(flower_events_total{type="task-failed"} offset 15m) or vector(0)) > 0
+        annotations: {summary: A background job failed in the last fifteen minutes}
+
+      - alert: PayFastNotificationsFailing
+        expr: sum(increase(amaris_payment_webhook_events_total{provider="payfast",outcome=~"rejected|retryable|exception"}[15m])) > 0
+        annotations: {summary: A PayFast payment notification was not accepted}

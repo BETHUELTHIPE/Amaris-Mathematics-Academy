@@ -236,7 +236,7 @@ class StudentWorkflowAdminTests(TestCase):
         self.assertNotContains(response, "<iframe")
         with override_settings(AIRFLOW_UI_ENABLED=False):
             response = self.client.get(home, secure=True)
-            self.assertContains(response, "Airflow UI is not connected")
+            self.assertNotContains(response, "Open Airflow UI")
             self.assertNotContains(response, "https://ops.example.test/airflow/")
 
     def test_numbered_stages_distinguish_verified_payment_from_waiting(self):
