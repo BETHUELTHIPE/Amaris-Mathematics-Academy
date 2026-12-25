@@ -1,4 +1,4 @@
-"""Replace only the backend and frontend on existing Stockholm staging capacity."""
+"""Replace only the website pages (frontend) on existing Stockholm staging capacity."""
 import base64
 import concurrent.futures
 import os
@@ -18,14 +18,14 @@ CLUSTER = "amaris-ecs-staging"
 SERVICE = "amaris-web-staging-stateless"
 ECR = "amaris-staging-frontend"
 REGISTRY = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
-OLD_REVISION = "amaris-staging-admin-native-monitoring-full-candidate:42"
+OLD_REVISION = "amaris-staging-admin-native-monitoring-full-candidate:44"
 DIGESTS = {
-    "backend": "sha256:340b2d54147f6f7190b96b0a0ae2f01ca5873243d0479f3325f90804c01305e9",
-    "frontend": "sha256:29fb44c5acc166083c879be30bfc82a296eeaf3c2dd5962b5bda63fea0f02c29",
+    "backend": "sha256:9a13a6ab62abaa9bb92518da433deec6422d50f618a03417ec4e976a3251084f",
+    "frontend": "sha256:c6cadc508c2e195941cfeada3a11421e685749a8957396a615bfe35bc5c27118",
     "cms": "sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3",
     "voice": "sha256:ae516ac0fcb70d82e4a050b7ed7de9eec775e8329852e32c25bfc7b4e4fa6d19",
 }
-NEW_DIGESTS = {"backend": os.environ["NEW_BACKEND"], "frontend": os.environ["NEW_FRONTEND"]}
+NEW_DIGESTS = {"frontend": os.environ["NEW_FRONTEND"]}
 SITE = "https://16.171.164.5"
 VOICE_URL = "http://127.0.0.1:8090"
 # The hard limits stay. Real use is about 3% of them, so reserve less to fit beside the current copies.
@@ -209,7 +209,7 @@ def main():
         check(all(any(x["name"] == component and x.get("imageDigest") == digest
                       for x in task["containers"]) for component, digest in {**DIGESTS, **NEW_DIGESTS}.items()),
               "Candidate digests differ from the verified release")
-        check(c.get("imageDigest") == NEW_DIGESTS["backend"] and re.fullmatch(r"[a-f0-9]{64}", c["runtimeId"]),
+        check(c.get("imageDigest") == DIGESTS["backend"] and re.fullmatch(r"[a-f0-9]{64}", c["runtimeId"]),
               "Candidate container identity proof failed")
         voice, = [x for x in task["containers"] if x["name"] == "voice"]
         check(voice["lastStatus"] == "RUNNING" and re.fullmatch(r"[a-f0-9]{64}", voice["runtimeId"]), "George is not running")
@@ -290,6 +290,7 @@ def main():
             print("PAST_PAPERS signed out", status(origin, "/dashboard/exam-papers"), flush=True)
             check(status(origin, "/dashboard") in {200, 302, 303, 307, 308}, "Student dashboard bridge failed")
             check(status(origin, "/ai-guide") == 200 and status(origin, "/ai-guide/welcome.mp3") == 200, "The AI Guide failed")
+            check(status(origin, "/motion.js") == 200 and status(origin, "/fonts/red-hat-display.woff2") == 200, "The new design files are missing")
         return state["status"] == "SUCCESSFUL" and stable(candidate)
 
     def interrupt(*_):
