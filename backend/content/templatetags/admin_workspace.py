@@ -69,6 +69,7 @@ GROUPS = (
             "content.serviceticket",
             "content.notificationoutbox",
             "content.paymentwebhookevent",
+            "content.refund",
             "content.paymentreconciliationrun",
         ),
     ),

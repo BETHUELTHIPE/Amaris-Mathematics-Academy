@@ -28,6 +28,7 @@ from .payments import (
     PaymentSecurityError,
     payfast_checkout,
     payfast_page_urls,
+    payment_was_refunded,
     recorded_payfast_notification,
 )
 
@@ -383,6 +384,9 @@ def process_video_request_notification(
             and not _may_replace_attempt(request, gateway_status)
         ):
             return reject("provider_reference_replay")
+        if payment_was_refunded(provider_reference):
+            # PayFast repeated an old notification. The refund already settled this payment.
+            return NotificationResult(True, request.status, duplicate=True, verified=True)
         if request.status == VideoRequest.Status.PAYMENT_REVIEW:
             return NotificationResult(True, request.status, reason="payment_requires_manual_resolution", duplicate=True)
         request.provider_reference = provider_reference

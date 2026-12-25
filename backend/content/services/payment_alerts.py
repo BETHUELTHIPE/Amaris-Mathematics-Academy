@@ -51,7 +51,7 @@ def reason_in_words(code: str) -> str:
 def payments_needing_attention(events: QuerySet[PaymentWebhookEvent]) -> QuerySet[PaymentWebhookEvent]:
     """Completed payments that did not give the student what they paid for."""
     states = PaymentWebhookEvent.State
-    return events.filter(payment_status="COMPLETE").filter(
+    return events.filter(payment_status="COMPLETE", refund=None).filter(
         (Q(state__in=(states.REJECTED, states.PROCESSED)) & ~Q(last_error_code=""))
         | Q(state__in=(states.RECEIVED, states.RETRYABLE), created_at__lte=timezone.now() - RETRY_GRACE)
     )

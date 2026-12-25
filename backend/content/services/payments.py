@@ -22,7 +22,7 @@ from django.utils import timezone
 
 from content.metrics import observe_payment_webhook
 from content.models import Course, Enrollment, Payment, StudentRecord
-from content.payment_models import Invoice, NotificationOutbox, PaymentWebhookEvent, ServiceTicket
+from content.payment_models import Invoice, NotificationOutbox, PaymentWebhookEvent, Refund, ServiceTicket
 
 PAYFAST_SANDBOX_URL = "https://sandbox.payfast.co.za/eng/process"
 PAYFAST_LIVE_URL = "https://www.payfast.co.za/eng/process"
@@ -418,6 +418,10 @@ def recorded_payfast_notification(process):
         return result
 
     return wrapper
+
+
+def payment_was_refunded(provider_reference: str) -> bool:
+    return Refund.objects.filter(event__provider_reference=provider_reference).exists()
 
 
 def _alert_student(payload: Mapping[str, str], result: NotificationResult) -> None:

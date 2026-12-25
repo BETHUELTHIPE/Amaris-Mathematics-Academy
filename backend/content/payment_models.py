@@ -1,4 +1,6 @@
+from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from .models import Course, Enrollment, Payment, StudentRecord, TimeStampedModel
 
@@ -44,7 +46,7 @@ class PaymentWebhookEvent(TimeStampedModel):
         ]
 
     def __str__(self) -> str:
-        return f"{self.provider_reference} — {self.payment_status}"
+        return f"{self.local_reference} — PayFast {self.provider_reference} — {self.payment_status}"
 
 
 class Invoice(TimeStampedModel):
@@ -131,3 +133,34 @@ class StudentAlert(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.title
+
+
+class Refund(TimeStampedModel):
+    """Money already returned by hand in PayFast. Recording it here never moves money."""
+
+    event = models.OneToOneField(
+        PaymentWebhookEvent, related_name="refund", on_delete=models.PROTECT, verbose_name="PayFast payment"
+    )
+    student = models.ForeignKey(StudentRecord, related_name="refunds", on_delete=models.PROTECT, editable=False)
+    order_reference = models.CharField(max_length=100, db_index=True, editable=False)
+    amount = models.DecimalField("amount refunded", max_digits=10, decimal_places=2)
+    refunded_on = models.DateField("refunded in PayFast on", default=timezone.localdate)
+    closes_order = models.BooleanField(
+        "close the order",
+        default=True,
+        help_text=(
+            "The course closes, or the class or video is cancelled, and the tutor does not earn from it. "
+            "Untick this to refund part of the price and keep the order. "
+            "A second payment for the same order never closes it."
+        ),
+    )
+    note = models.CharField("private note", max_length=300, blank=True, help_text="The student does not see this.")
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, related_name="+", on_delete=models.PROTECT, blank=True, null=True, editable=False
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"R{self.amount} for {self.order_reference}"

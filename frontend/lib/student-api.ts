@@ -41,6 +41,7 @@ export type StudentOrder = {
   paid_at: string | null;
   invoice_number: string | null;
   invoice_ready: boolean;
+  refunded_amount?: string | null;
   href: string;
 };
 
@@ -61,6 +62,7 @@ export type StudentPaymentStatus = {
   course_title: string;
   processing: boolean;
   needs_review: boolean;
+  refunded_amount?: string | null;
   paid_at: string | null;
   enrollment_status: string | null;
 };
@@ -115,6 +117,7 @@ export type LiveClassBookingStatus = {
   payment_resumable_until?: string | null;
   payment_processing?: boolean;
   payment_failed?: boolean;
+  refunded_amount?: string | null;
   programme_code?: string;
   subject_code?: string;
   tutor_accepted?: boolean;
@@ -185,6 +188,7 @@ export type StudentVideoRequest = {
   payment_resumable_until?: string | null;
   payment_processing?: boolean;
   payment_failed?: boolean;
+  refunded_amount?: string | null;
   video: null | {
     provider: "youtube" | "direct" | "vimeo" | "s3";
     youtube_video_id: string;

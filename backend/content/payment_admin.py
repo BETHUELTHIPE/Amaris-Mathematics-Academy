@@ -1,8 +1,14 @@
-from django.contrib import admin
+from django import forms
+from django.contrib import admin, messages
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.html import format_html
 
 from .admin_invoices import ArchivedInvoiceAdminMixin
-from .payment_models import Invoice, NotificationOutbox, PaymentWebhookEvent, ServiceTicket, StudentAlert
+from .payment_models import Invoice, NotificationOutbox, PaymentWebhookEvent, Refund, ServiceTicket, StudentAlert
 from .services.payment_alerts import payments_needing_attention, reason_in_words
+from .services.refunds import RefundError, check_refund, record_refund, refundable_events, tutor_already_paid
+from .services.student_alerts import find_order
 
 
 class ImmutablePaymentArtifactAdmin(admin.ModelAdmin):
@@ -49,6 +55,7 @@ class PaymentWebhookEventAdmin(ImmutablePaymentArtifactAdmin):
         "payment_status",
         "local_reference",
         "payment",
+        "refund_link",
         "payload_hash",
         "state",
         "attempts",
@@ -64,6 +71,28 @@ class PaymentWebhookEventAdmin(ImmutablePaymentArtifactAdmin):
     @admin.display(description="Problem")
     def problem(self, obj):
         return reason_in_words(obj.last_error_code) if obj.last_error_code else "None"
+
+    @admin.display(description="Refund")
+    def refund_link(self, obj):
+        refund = Refund.objects.filter(event=obj).first()
+        if refund:
+            return format_html(
+                '<a href="{}">R{} refunded on {}</a>',
+                reverse("admin:content_refund_change", args=[refund.pk]),
+                refund.amount,
+                f"{refund.refunded_on:%d %B %Y}",
+            )
+        if not refundable_events().filter(pk=obj.pk).exists():
+            return "PayFast has not confirmed that this was paid."
+        return format_html(
+            '<a href="{}?event={}">Record a refund made in PayFast</a>', reverse("admin:content_refund_add"), obj.pk
+        )
+
+    def get_search_results(self, request, queryset, search_term):
+        queryset, distinct = super().get_search_results(request, queryset, search_term)
+        if request.GET.get("model_name") == "refund":
+            queryset = queryset.filter(pk__in=refundable_events().values("pk"))
+        return queryset, distinct
 
 
 @admin.register(Invoice)
@@ -152,3 +181,92 @@ class StudentAlertAdmin(ImmutablePaymentArtifactAdmin):
         "last_error",
         "created_at",
     )
+
+
+class RefundForm(forms.ModelForm):
+    class Meta:
+        model = Refund
+        fields = ("event", "amount", "refunded_on", "closes_order", "note")
+        help_texts = {
+            "event": (
+                "Refund the student in your PayFast account first. This page does not send any money. "
+                "Saving tells the student by email and on their dashboard, and cannot be undone."
+            )
+        }
+
+    def clean_refunded_on(self):
+        day = self.cleaned_data["refunded_on"]
+        if day > timezone.localdate():
+            raise forms.ValidationError("Refund the student in PayFast first, then record it here.")
+        return day
+
+    def clean(self):
+        cleaned = super().clean()
+        event, amount = cleaned.get("event"), cleaned.get("amount")
+        if event and not refundable_events().filter(pk=event.pk).exists():
+            self.add_error("event", "This payment was already refunded, or PayFast never confirmed it.")
+        elif event and amount is not None:
+            try:
+                check_refund(event, amount)
+            except RefundError as exc:
+                self.add_error("amount", str(exc))
+        return cleaned
+
+
+@admin.register(Refund)
+class RefundAdmin(admin.ModelAdmin):
+    """Refunds are recorded once and never edited, because the student is told straight away."""
+
+    form = RefundForm
+    list_display = ("order_reference", "student", "amount", "refunded_on", "closes_order", "recorded_by")
+    list_filter = ("refunded_on", "closes_order")
+    search_fields = ("order_reference", "event__provider_reference", "student__email", "note")
+    autocomplete_fields = ("event",)
+    list_per_page = 30
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": ("event", "amount", "refunded_on", "closes_order", "note"),
+            },
+        ),
+    )
+
+    def get_fieldsets(self, request, obj=None):
+        if obj is None:
+            return self.fieldsets
+        return ((None, {"fields": ("order_reference", "student", *self.fieldsets[0][1]["fields"], "recorded_by")}),)
+
+    def get_changeform_initial_data(self, request):
+        initial = super().get_changeform_initial_data(request)
+        event = str(initial.get("event", ""))
+        payment = refundable_events().filter(pk=event).first() if event.isdecimal() else None
+        order = find_order(payment.local_reference) if payment else None
+        if order:
+            initial["amount"] = order.amount
+        return initial
+
+    def save_model(self, request, obj, form, change):
+        obj.recorded_by = request.user
+        record_refund(obj)
+        if tutor_already_paid(obj):
+            self.message_user(
+                request,
+                "The tutor was already paid for this order. The website does not take that money back.",
+                messages.WARNING,
+            )
+
+    def has_module_permission(self, request):
+        return bool(request.user.is_active and request.user.is_superuser)
+
+    def has_view_permission(self, request, obj=None):
+        return self.has_module_permission(request)
+
+    def has_add_permission(self, request):
+        return self.has_module_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

@@ -21,6 +21,7 @@ from .payments import (
     PaymentSecurityError,
     payfast_checkout,
     payfast_page_urls,
+    payment_was_refunded,
     recorded_payfast_notification,
 )
 
@@ -297,6 +298,9 @@ def process_live_class_notification(
             and not _may_replace_attempt(booking, gateway_status)
         ):
             return reject("provider_reference_replay")
+        if payment_was_refunded(provider_reference):
+            # PayFast repeated an old notification. The refund already settled this payment.
+            return NotificationResult(True, booking.status, duplicate=True, verified=True)
         if booking.status == LiveClassBooking.Status.PAYMENT_REVIEW:
             return NotificationResult(True, booking.status, reason="payment_requires_manual_resolution", duplicate=True)
 
