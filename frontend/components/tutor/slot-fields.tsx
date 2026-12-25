@@ -17,11 +17,11 @@ export function TutorSlotFields({ slot }: { slot?: TutorSlot }) {
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <CurriculumFields initialProgramme={slot?.programme ?? "caps"} initialSubject={slot?.subject ?? "mathematics"} initialLevel={slot?.level ?? ""} offeredLevels={slot ? [slot.level] : []} includeTopic={false} />
-      <label className="grid gap-2 text-sm font-semibold text-[#263852]">
+      <label className="grid content-start gap-2 text-sm font-semibold text-[#263852]">
         Session start (South Africa time)
         <input name="starts_at" type="datetime-local" required defaultValue={slot ? localDateTime(slot.starts_at) : undefined} className="min-h-12 rounded-xl border border-[#dce4ef] px-3 font-normal" />
       </label>
-      <label className="grid gap-2 text-sm font-semibold text-[#263852]">
+      <label className="grid content-start gap-2 text-sm font-semibold text-[#263852]">
         Number of hours
         <input name="duration_hours" type="number" required min={1} max={24} step={1} defaultValue={slot?.duration_hours ?? 1} className="min-h-12 rounded-xl border border-[#dce4ef] px-3 font-normal" />
         <span className="text-xs font-normal text-[#60708a]">R250 per whole hour; the end time is calculated automatically.</span>

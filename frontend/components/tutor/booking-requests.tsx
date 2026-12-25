@@ -32,7 +32,7 @@ export function TutorBookingRequests({ bookings, recorded }: { bookings: TutorBo
             <h3 className="text-xl font-semibold">{booking.student_first_name} · {booking.level}</h3>
             <p className="mt-1 text-sm text-[#60708a]">{booking.programme.toUpperCase()} {booking.subject === "mathematics" ? "Mathematics" : "Mathematical Literacy"} · {booking.topic}</p>
             <p className="mt-3 flex items-start gap-2 font-semibold text-[#0b2a5b]"><CalendarDays aria-hidden="true" className="mt-1 size-4 shrink-0" />{when(booking.starts_at)}</p>
-            <p className="mt-2 flex items-start gap-2 text-sm text-[#60708a]"><Clock3 aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{booking.duration_hours} hour(s) · R{booking.amount} · answer by {when(booking.answer_due ?? booking.starts_at)}</p>
+            <p className="mt-2 flex items-start gap-2 text-sm text-[#60708a]"><Clock3 aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{booking.duration_hours} {booking.duration_hours === 1 ? "hour" : "hours"} · R{booking.amount} · answer by {when(booking.answer_due ?? booking.starts_at)}</p>
             <form action={answerBookingAction} className="mt-5 grid gap-3">
               <input type="hidden" name="reference" value={booking.reference} />
               <ZoomLinkField />

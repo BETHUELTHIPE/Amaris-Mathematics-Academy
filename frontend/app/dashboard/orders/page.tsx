@@ -46,14 +46,14 @@ async function OrdersContent({ page }: { page?: string }) {
 
 
   return <>
-   <div className="grid gap-4 sm:grid-cols-3">
+   <div className="grid grid-cols-3 gap-2 sm:gap-4">
       {[
         ["All orders", orders.length],
         ["Payments received", paidOrders],
         ["Awaiting payment", awaitingPayment],
-      ].map(([label, value]) => <div key={label} className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-6">
-        <p className="text-sm text-[#60708a]">{label}</p>
-        <p className="mt-3 text-3xl font-bold tracking-tight">{serviceAvailable ? value : "—"}</p>
+      ].map(([label, value]) => <div key={label} className="flex min-w-0 flex-col justify-between rounded-2xl border border-[#dce4ef] bg-white p-3 sm:p-6">
+        <p className="text-xs text-[#60708a] sm:text-sm">{label}</p>
+        <p className="mt-2 text-2xl sm:mt-3 sm:text-3xl font-bold tracking-tight">{serviceAvailable ? value : "—"}</p>
       </div>)}
     </div>
 

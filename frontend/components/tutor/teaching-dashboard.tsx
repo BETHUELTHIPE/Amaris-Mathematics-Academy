@@ -22,13 +22,13 @@ export function TutorTeachingDashboard({ activity, academic, mode = "teaching" }
     <h2 id={`tutor-${mode}-title`} className="text-3xl font-semibold tracking-tight">{mode === "teaching" ? "Teaching activity" : "Student performance"}</h2>
     {!activity ? <p role="status" className="mt-3">Teaching analytics are temporarily unavailable.</p> : <>
       <p className="mt-2 text-sm text-[#60708a]">Last eight calendar weeks · {activity.start} to {activity.as_of} · South African time. Current week is partial.</p>
-      <dl className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <dl className="mt-6 grid grid-cols-2 gap-3 xl:grid-cols-4">
         {(mode === "teaching" ? [
           ["Sessions taught", String(activity.sessions)],
           ["Active students", String(activity.active_students)],
           ["Scheduled teaching hours", String(activity.hours)],
           ["Weekly target", "28 hrs"],
-        ] : [["Average score", academic?.totals.average_score == null ? "Not recorded" : `${academic.totals.average_score}%`], ["Attendance rate", academic?.totals.attendance_rate == null ? "Not recorded" : `${academic.totals.attendance_rate}%`]]).map(([label, value]) => <div key={label} className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5"><dt className="text-sm text-[#60708a]">{label}</dt><dd className="mt-3 break-words text-2xl font-bold text-[#0b2a5b]">{value}</dd></div>)}
+        ] : [["Average score", academic?.totals.average_score == null ? "Not recorded" : `${academic.totals.average_score}%`], ["Attendance rate", academic?.totals.attendance_rate == null ? "Not recorded" : `${academic.totals.attendance_rate}%`]]).map(([label, value]) => <div key={label} className="flex min-w-0 flex-col justify-between rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-5"><dt className="text-sm text-[#60708a]">{label}</dt><dd className="mt-3 break-words text-2xl font-bold text-[#0b2a5b]">{value}</dd></div>)}
       </dl>
       <p className="mt-3 text-xs leading-6 text-[#60708a]">Sessions and active students are based on completed, gateway-verified bookings. Scheduled hours are not measured Zoom attendance.</p>
       {mode === "teaching" ? <>
@@ -48,7 +48,7 @@ export function TutorTeachingDashboard({ activity, academic, mode = "teaching" }
         <Missing title="Homework completion" detail="Percentage of assigned work handed in" />
       </div>}
       <div className="mt-4"><Panel title="Students" detail={`Showing ${students.length} of ${studentRows} student/course rows`}>
-        <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[32rem] text-left text-sm"><thead><tr>{["Student", "Course", "Sessions", "Average score", "Change"].map(label => <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead><tbody>{students.map((row, index) => <tr key={index} className="border-t border-[#dce4ef]"><th scope="row" className="p-2 font-medium">{row.student}</th><td className="p-2">{row.course}</td><td className="p-2">{row.sessions}</td><td className="p-2">{row.average_score == null ? "Not recorded" : `${row.average_score}%`}</td><td className="p-2">{row.change == null ? "—" : `${row.change > 0 ? "+" : ""}${row.change} pts`}</td></tr>)}</tbody></table></div>
+        <div role="region" aria-label="Student list" tabIndex={0} className="mt-4 overflow-x-auto"><table className="w-full min-w-[32rem] text-left text-sm"><thead><tr>{["Student", "Course", "Sessions", "Average score", "Change"].map(label => <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead><tbody>{students.map((row, index) => <tr key={index} className="border-t border-[#dce4ef]"><th scope="row" className="p-2 font-medium">{row.student}</th><td className="p-2">{row.course}</td><td className="p-2">{row.sessions}</td><td className="p-2">{row.average_score == null ? "Not recorded" : `${row.average_score}%`}</td><td className="p-2">{row.change == null ? "—" : `${row.change > 0 ? "+" : ""}${row.change} pts`}</td></tr>)}</tbody></table></div>
         {!students.length && <p className="mt-3 text-sm">No active students in this period.</p>}
       </Panel></div>
       {!academic && <div className="mt-4 grid gap-4 lg:grid-cols-2">

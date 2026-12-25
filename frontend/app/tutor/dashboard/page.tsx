@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { BookOpen, CalendarDays, CheckCircle2, Clock3, LibraryBig, Plus, ShieldCheck, Video } from "lucide-react";
+import { BookOpen, CalendarDays, CheckCircle2, Clock3, FileText, LibraryBig, Plus, ShieldCheck, Video } from "lucide-react";
 import { getStudentIdentity } from "@/lib/auth";
 import { TutorBookingRequests } from "@/components/tutor/booking-requests";
 import { ZoomLinkField } from "@/components/tutor/zoom-link-field";
@@ -19,12 +19,19 @@ import { TutorLoading, TutorWorkspace } from "@/components/tutor/workspace";
 import { TutorDashboardTabs, tutorSection } from "@/components/tutor/dashboard-tabs";
 import { paginatePrivateRows, PrivatePagination } from "@/components/site/private-pagination";
 
+const tools = [
+  { id: undefined, href: "/tutor/dashboard/library", title: "Library", detail: "Upload textbooks and worksheets for your students to download.", icon: LibraryBig },
+  { id: undefined, href: "/tutor/dashboard/personnel", title: "Employment and personnel forms", detail: "Read your agreement, ask for leave and download your private records.", icon: FileText },
+  { id: "lesson-videos", href: "/tutor/dashboard/videos", title: "Lesson videos", detail: "Upload recordings and check their review status.", icon: Video },
+];
+
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Tutor Dashboard — Amaris Mathematics Academy", robots: { index: false, follow: false } };
 
 const sessionFormatter = new Intl.DateTimeFormat("en-ZA", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Johannesburg",
 });
+const hours = (count: number) => `${count} ${count === 1 ? "hour" : "hours"}`;
 function formatSessionTime(value: string): string {
   return sessionFormatter.format(new Date(value));
 }
@@ -92,7 +99,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
             <h1 className="mt-5 text-3xl font-semibold">{denied ? "Tutor access requires approval" : "Tutor service unavailable"}</h1>
             <p className="mt-4 leading-7 text-[#60708a]">
               {denied
-                ? "Your email must be verified and an academy administrator must approve your matching Django user in the Tutors group. Student login alone cannot grant tutor access."
+                ? "Your email must be verified and the academy must approve you as a tutor. A student account alone does not open this page."
                 : "We could not reach your private tutor dashboard. Please try again shortly."}
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
@@ -110,7 +117,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
   return (
     <>
       <section className="relative overflow-hidden bg-[#07152d] text-white">
-        <CurveBackdrop />
+        <div aria-hidden="true" className="absolute inset-0 [mask-image:linear-gradient(to_right,transparent_45%,#000_80%)]"><CurveBackdrop only="wide" /></div>
         <div className="relative mx-auto max-w-7xl px-5 py-10 lg:px-8 lg:py-14">
           <p className="text-sm font-bold text-[#ffcc66]">Private tutor workspace</p>
           <div className="mt-3 flex flex-wrap items-start justify-between gap-5">
@@ -119,14 +126,14 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
               <p className="mt-3 max-w-2xl text-sm leading-7 text-white/70">Manage your Zoom class timetable, booking details and teaching hours from one secure dashboard.</p>
             </div>
           </div>
-          <div className="mt-8 grid gap-4 sm:grid-cols-3">
+          <div className="mt-8 grid grid-cols-3 gap-2 sm:gap-4">
             {[
               ["Published upcoming slots", String(dashboard.summary.upcoming_slots), CalendarDays],
               ["Confirmed classes", String(dashboard.summary.confirmed_classes), BookOpen],
-              ["Lesson rate", `R${dashboard.rate_per_hour}/hour`, Clock3],
+              ["Rate per hour", `R${dashboard.rate_per_hour}`, Clock3],
             ].map(([label, value, Icon]) => {
               const Graphic = Icon as typeof CalendarDays;
-              return <div key={String(label)} className="rounded-2xl border border-white/15 bg-white/10 p-5"><Graphic className="size-5 text-[#ffcc66]" /><p className="mt-4 text-2xl font-bold">{String(value)}</p><p className="mt-1 text-sm text-white/65">{String(label)}</p></div>;
+              return <div key={String(label)} className="min-w-0 rounded-2xl border border-white/15 bg-[#1c2a42] p-3 sm:p-5"><Graphic aria-hidden="true" className="size-5 text-[#ffcc66]" /><p className="mt-3 text-base font-bold sm:mt-4 sm:text-2xl">{String(value)}</p><p className="mt-1 text-xs text-white/75 sm:text-sm">{String(label)}</p></div>;
             })}
           </div>
         </div>
@@ -136,15 +143,19 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
         {notices.success && <div role="status" className="flex items-center gap-3 rounded-xl border border-[#a7ddcb] bg-[#ebfbf4] p-4 text-sm text-[#136950] [overflow-wrap:anywhere]"><CheckCircle2 className="size-5 shrink-0" />{notices.success.slice(0, 180)}</div>}
         {notices.error && <div role="alert" className="rounded-xl border border-[#f5c2bf] bg-[#fff3f3] p-4 text-sm text-[#9b2525] [overflow-wrap:anywhere]">{notices.error.slice(0, 180)}</div>}
         <TutorBookingRequests bookings={dashboard.bookings.filter((booking) => booking.answer_due)} recorded={dashboard.recording_enabled === true} />
-        <Link href="/tutor/dashboard/library" prefetch={false} className="flex min-h-20 items-center gap-4 rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><LibraryBig aria-hidden="true" className="size-8 shrink-0" /><div><h2 className="text-xl font-semibold">Library</h2><p className="mt-1 text-sm text-[#60708a]">Upload textbooks and worksheets for your students to download.</p></div></Link>
-        <Link href="/tutor/dashboard/personnel" prefetch={false} className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Employment and personnel forms</h2><p className="mt-2 text-sm text-[#60708a]">Review your agreement, submit leave or resignation notices, and download your private records.</p></Link>
-        <Link id="lesson-videos" href="/tutor/dashboard/videos" prefetch={false} className="block rounded-2xl border border-[#dce4ef] bg-white p-6 text-[#0b2a5b] hover:bg-[#edf3ff]"><h2 className="text-xl font-semibold">Lesson videos</h2><p className="mt-2 text-sm text-[#60708a]">Upload recordings and check their review status.</p></Link>
+        <nav aria-label="Tutor tools" className="grid gap-3 md:grid-cols-3 md:gap-4">
+          {tools.map(({ id, href, title, detail, icon: Icon }) => <Link key={href} id={id} href={href} prefetch={false} className="flex min-w-0 items-start gap-4 rounded-2xl border border-[#dce4ef] bg-white p-5 text-[#0b2a5b] hover:border-[#b7d0f0] hover:bg-[#edf3ff]">
+            <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#edf3ff] text-[#1f5bbd]"><Icon aria-hidden="true" className="size-5" /></span>
+            <div className="min-w-0"><h2 className="text-lg font-semibold">{title}</h2><p className="mt-1 text-sm leading-6 text-[#60708a]">{detail}</p></div>
+          </Link>)}
+        </nav>
         <div id="dashboard-section" className="min-w-0 space-y-4 scroll-mt-8">
           <TutorDashboardTabs active={active} />
           {active === "teaching" && <TutorTeachingDashboard activity={dashboard.teaching_activity} />}
           {active === "performance" && <TutorTeachingDashboard activity={dashboard.teaching_activity} academic={dashboard.academic_activity} mode="performance" />}
           {pendingEarnings && <div className="space-y-6"><Suspense fallback={<TutorEarningsSkeleton />}><TutorEarningsDetails pending={pendingEarnings} /></Suspense>{pendingReports && <Suspense fallback={<p role="status" className="rounded-3xl border border-[#dce4ef] bg-white p-5 text-sm sm:p-8">Loading your monthly reports…</p>}><TutorMonthlyReportsDetails pending={pendingReports} /></Suspense>}<TutorHistoryPanel history={dashboard.analytics} /></div>}
         </div>
+        {active === "teaching" && <>
         <section className="rounded-[2rem] border border-[#dce4ef] bg-white p-6 sm:p-9" aria-labelledby="new-tutor-slot">
           <div className="flex items-start gap-4">
             <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-[#edf3ff] text-[#1f5bbd]"><Plus className="size-6" /></span>
@@ -178,8 +189,8 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
                       <span className="shrink-0 rounded-full bg-[#f1f5fb] px-3 py-1 text-xs font-bold text-[#263852]">{slot.reserved ? "Reserved" : slot.is_active ? "Published" : "Paused"}</span>
                     </div>
                     <h3 className="mt-3 text-xl font-semibold">{slot.subject === "mathematics" ? "Mathematics" : "Mathematical Literacy"}</h3>
-                    <p className="mt-3 flex items-center gap-2 text-sm text-[#60708a]"><CalendarDays className="size-4" />{formatSessionTime(slot.starts_at)}–{formatSessionTime(slot.ends_at)}</p>
-                    <p className="mt-2 flex items-center gap-2 text-sm text-[#60708a]"><Clock3 className="size-4" />{slot.duration_hours} hour(s) · R{slot.price}</p>
+                    <p className="mt-3 flex items-center gap-2 text-sm text-[#60708a]"><CalendarDays className="size-4" />{sessionFormatter.formatRange(new Date(slot.starts_at), new Date(slot.ends_at))}</p>
+                    <p className="mt-2 flex items-center gap-2 text-sm text-[#60708a]"><Clock3 className="size-4" />{hours(slot.duration_hours)} · R{slot.price}</p>
                     {editable ? (
                       <div className="mt-5">
                         <details className="rounded-xl border border-[#dce4ef] p-4">
@@ -211,7 +222,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
               {bookingHistory.rows.map((booking) => (
                 <article key={booking.reference} className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-6 [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0"><p className="text-sm font-bold text-[#1f5bbd]">{booking.level} · {booking.topic}</p><h3 className="mt-2 text-xl font-semibold">{booking.duration_hours} hour Zoom lesson</h3></div>
+                    <div className="min-w-0"><p className="text-sm font-bold text-[#1f5bbd]">{booking.level} · {booking.topic}</p><h3 className="mt-2 text-xl font-semibold">{booking.duration_hours}-hour Zoom lesson</h3></div>
                     <span className="rounded-full bg-[#edf3ff] px-3 py-1 text-xs font-bold capitalize text-[#1f5bbd]">{booking.status.replaceAll("_", " ")}</span>
                   </div>
                   <p className="mt-3 flex items-center gap-2 text-sm text-[#60708a]"><CalendarDays className="size-4" />{formatSessionTime(booking.starts_at)}</p>
@@ -255,6 +266,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
           )}
           <PrivatePagination basePath="/tutor/dashboard" anchor="bookings-list" queryKey="bookings_page" current={bookingHistory.current} totalPages={bookingHistory.totalPages} preserve={{ slots_page: slotHistory.current }} />
         </section>
+        </>}
       </div>
     </>
   );

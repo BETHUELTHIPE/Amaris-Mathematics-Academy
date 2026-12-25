@@ -39,9 +39,9 @@ export default async function StudentLibraryPage({ searchParams }: { searchParam
   const [query, scope] = await Promise.all([searchParams, getStudentCurriculum().catch(() => undefined)]);
   return <StudentDashboardShell active="library" title="Library" description="Find textbooks, past exam papers, memorandums and study documents.">
     <StudentCurriculumContext scope={scope} />
-    {scope && <><CurriculumTextbookShelf scope={scope} /><Suspense fallback={<LibrarySkeleton />}>
+    {scope && <div className="space-y-6"><CurriculumTextbookShelf scope={scope} /><Suspense fallback={<LibrarySkeleton />}>
       <StudentLibraryContent query={query} />
     </Suspense>
-    <OfficialLibrarySources scope={scope} /></>}
+    <OfficialLibrarySources scope={scope} /></div>}
   </StudentDashboardShell>;
 }
