@@ -61,8 +61,9 @@ def write_snapshot(directory, now=None):
     target = directory / ("snapshot-" + slot.strftime("%Y%m%dT%H%MZ") + ".json")
     if target.exists():
         return None
+    own_transaction = not connection.in_atomic_block
     with transaction.atomic():
-        if connection.vendor == "postgresql":
+        if own_transaction and connection.vendor == "postgresql":
             with connection.cursor() as cursor:  # One moment in time, and nothing here may change data.
                 cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         data = json.dumps(collect(now), sort_keys=True, separators=(",", ":"))

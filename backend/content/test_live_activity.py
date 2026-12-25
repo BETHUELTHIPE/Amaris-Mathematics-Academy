@@ -1,24 +1,26 @@
 """The admin's live activity page counts only what the academy recorded, and shows it to superusers only."""
 
+import json
 import tempfile
 import uuid
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from pathlib import Path
+from unittest import skipUnless
 from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.cache import cache
-from django.db import DatabaseError
-from django.test import TestCase, override_settings
+from django.db import DatabaseError, connection
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from content.live_activity import RANGES, _pie, live_activity
-from content.management.commands.export_workflow_snapshot import watch
+from content.management.commands.export_workflow_snapshot import watch, write_snapshot
 from content.models import LiveClassBooking, StudentRecord, TutorAvailabilitySlot
 
 
@@ -160,3 +162,19 @@ class WorkflowSnapshotWatchTests(TestCase):
             self.assertEqual(collect.call_count, 2)
             self.assertIn("failed: DatabaseError", output.getvalue())
             self.assertTrue((directory / "alive").exists())
+
+
+@skipUnless(connection.vendor == "postgresql", "Only PostgreSQL has read-only transactions")
+class WorkflowSnapshotReadOnlyTests(TransactionTestCase):
+    def test_the_counts_come_from_a_transaction_that_cannot_change_data(self):
+        def collect(now):
+            with connection.cursor() as cursor:
+                cursor.execute("SHOW transaction_read_only")
+                return {"read_only": cursor.fetchone()[0]}
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("content.management.commands.export_workflow_snapshot.collect", side_effect=collect),
+        ):
+            path = write_snapshot(Path(folder))
+            self.assertEqual(json.loads(path.read_text()), {"read_only": "on"})
