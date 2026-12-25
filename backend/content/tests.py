@@ -34,6 +34,7 @@ class AdminRegistrationTests(TestCase):
             "MathLessonWatch",
             "DirectUpload",
             "StudentActivity",
+            "StudentPageView",  # Shown to super admins on the live activity page.
         }
         unregistered = {
             model.__name__ for model in apps.get_app_config("content").get_models() if model not in admin.site._registry
