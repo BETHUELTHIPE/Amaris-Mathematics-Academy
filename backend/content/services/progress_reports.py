@@ -91,7 +91,9 @@ def _payments(student: StudentRecord, start: datetime, end: datetime) -> list[di
     ]
     return [
         {"date": _day(moment), "label": label, "amount": str(amount)}
-        for moment, label, amount in sorted(rows, key=lambda row: row[0])
+        for moment, label, amount in sorted(
+            ((moment, label, amount) for moment, label, amount in rows if moment), key=lambda row: row[0]
+        )
     ]
 
 
