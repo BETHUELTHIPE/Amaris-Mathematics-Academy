@@ -6,6 +6,9 @@ container and share its existing CPU/RAM. Docker-in-Docker, another VPS, paid
 Airflow services, new disks and new database instances are not required by it.
 Airflow and Django use different Python dependency environments.
 
+Staging does not use this variant. It runs `ecs_task.py` from `staging.Dockerfile`, described in
+`monitoring/staging/README.md`.
+
 ## What this changes
 
 - Existing default Docker builds remain Django-only.
@@ -68,7 +71,7 @@ preflight failure leaves Django running with the monitor unavailable; a
 runtime Airflow process exit is logged while Django stays up. The whole
 container remains a shared failure domain: an OOM kill can affect the website.
 Local Airflow logs are ephemeral. Certificate trust is container-local and
-the certificate lasts 30 days; deployments/restarts rotate it. Restart or
+the certificate lasts two years; deployments/restarts rotate it. Restart or
 renew before expiry. Remote retention and automated token renewal must be
 configured before treating this as production orchestration.
 

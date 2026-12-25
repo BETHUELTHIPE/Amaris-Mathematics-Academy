@@ -117,7 +117,7 @@ body .select2-container--default .select2-selection--single { height:calc(2.25re
 #jazzy-actions .form-group { margin-bottom:.55rem; }
 #jazzy-actions .btn { height:auto; padding:.5rem 1rem; }
 #jazzy-actions .object-tools .btn { width:100%; margin-bottom:.4rem; }
-.content-wrapper #jazzy-tabs { flex-wrap:nowrap; gap:.25rem; overflow-x:auto; border-bottom:1px solid var(--ama-line); scrollbar-width:thin; }
+.content-wrapper #jazzy-tabs { flex-wrap:nowrap; gap:.25rem; overflow-x:auto; overflow-y:hidden; border-bottom:1px solid var(--ama-line); scrollbar-width:thin; }
 .content-wrapper #jazzy-tabs .nav-link { padding:.65rem .85rem; border:0; border-bottom:3px solid transparent; border-radius:0; background:none; color:var(--ama-dim); font-weight:600; white-space:nowrap; }
 .content-wrapper #jazzy-tabs .nav-link:hover { color:var(--ama-primary); }
 .content-wrapper #jazzy-tabs .nav-link.active { border-bottom-color:var(--ama-gold); color:var(--ama-ink); }
