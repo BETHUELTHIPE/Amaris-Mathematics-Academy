@@ -8,8 +8,9 @@ SPEC = importlib.util.spec_from_file_location("staging_servers", PATH)
 servers = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(servers)
 
-QUEUE_HOST = "amaris-ecs-staging-second-host"
-OLD_HOST = "amaris-ecs-staging-private-8gib"
+QUEUE_HOST = "amaris-ecs-staging-private-16gib"
+OLD_HOST = "amaris-ecs-staging-replaced-example"
+servers.REPLACED = {OLD_HOST}
 
 
 def clients(state="running", busy=(), public=(), names=None):

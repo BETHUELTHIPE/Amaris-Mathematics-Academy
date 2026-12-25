@@ -25,7 +25,7 @@ Every model in the `content` application is registered in Django Admin. Jazzmin 
 
 The stack also starts encrypted backup, payment-reconciliation and isolated restore-testing services. Configure the Restic repository and placeholder recovery credentials in `.env` before treating local health as production evidence. Production must set `MIGRATION_BACKUP_REQUIRED=true` so schema changes cannot begin until a pre-migration recovery point succeeds.
 
-The public content API is available under `/api/v1/`, with interactive documentation at `/api/docs/`.
+The public content API is available under `/api/v1/`, with interactive documentation at `/api/docs/` for signed-in admin staff.
 
 Load and resilience tests are in [`load_tests/`](load_tests/README.md). The suite covers public browsing, authentication entry points, protected student activity, progress, checkout creation and payment polling, with normal, peak, spike and controlled dependency-failure profiles. It blocks the live Amaris and PayFast hosts by default.
 

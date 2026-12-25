@@ -45,6 +45,7 @@
   "Resources": {
     "EgressAddress": {
       "Type": "AWS::EC2::EIP",
+      "Condition": "PaidRuntimeEnabled",
       "Properties": {
         "Domain": "vpc"
       }

@@ -17,7 +17,7 @@ Turn staging on and off with the `AWS staging servers` workflow on `main`, not b
 
 The live cache and job queue run on `amaris-ecs-staging-private-16gib` as the ECS service `amaris-staging-valkey-recovery`. `amaris-staging-singleton-jobs` runs the worker and the scheduler. Keep both services at one task, so ECS starts them again after the servers are stopped and started. After a `start`, check that both are running.
 
-`amaris-ecs-staging-second-host` shows no ECS tasks but was set up with an older Valkey outside ECS. Check that nothing uses it before removing it.
+`amaris-ecs-staging-second-host` and the four replaced servers were removed on 25 December 2026. A snapshot of each disk, named `<server>-last-copy`, is kept until 25 January 2027.
 
 Before replacing either 16 GiB server, move what is stored only on its disk. `amaris-ecs-staging-private-16gib` holds the live queue data and its settings, and `amaris-ecs-staging-public-16gib` holds the Airflow relay and monitoring settings. Several services are also tied to one server by its ID.
 
@@ -35,7 +35,7 @@ A release pauses at `POST_TEST_TRAFFIC_SHIFT`. Check the new copies on the test 
 
 ## Production cache and NAT gateway
 
-The production Valkey and NAT gateway were deleted on 23 December 2026 because production runs nothing on ECS yet and both were empty. The rest of the `amaris-production-runtime` stack is unchanged, including the reserved outgoing address. Before a production launch, update that stack from `deploy/aws/production/runtime-dependencies.json` with `EnablePaidRuntime=true`. The cache gets the same name and password but starts empty.
+The production Valkey and NAT gateway were deleted on 23 December 2026 because production runs nothing on ECS yet and both were empty. The reserved outgoing address was released on 25 December 2026; the update below creates a new one. The rest of the `amaris-production-runtime` stack is unchanged. Before a production launch, update that stack from `deploy/aws/production/runtime-dependencies.json` with `EnablePaidRuntime=true`. The cache gets the same name and password but starts empty.
 
 ## Databases on Amazon RDS
 
