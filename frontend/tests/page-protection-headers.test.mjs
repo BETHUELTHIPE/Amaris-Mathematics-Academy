@@ -10,6 +10,8 @@ const { default: config } = await import(`data:text/javascript;base64,${code}`);
 test("no page can be framed by another site, and student pages keep their stricter policy", () => {
   assert.equal(config.routeRules["/**"].headers["x-frame-options"], "DENY");
   assert.equal(config.routeRules["/**"].headers["x-content-type-options"], "nosniff");
+  assert.match(config.routeRules["/**"].headers["content-security-policy"], /frame-ancestors 'none'/);
+  assert.match(config.routeRules["/**"].headers["strict-transport-security"], /max-age=31536000/);
   assert.match(config.routeRules["/dashboard/**"].headers["content-security-policy"], /frame-ancestors 'none'/);
 });
 

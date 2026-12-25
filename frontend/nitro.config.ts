@@ -16,11 +16,14 @@ const studentHeaders = {
   "x-frame-options": "DENY",
 };
 
-// Every page, sign-in included: no other site may show it in a frame, and files keep their stated type.
+// Every page, sign-in included: no other site may show it in a frame, files keep their stated type,
+// and browsers that have seen the site once always use https (ignored on a bare IP address and on http).
 const everyPageHeaders = {
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "strict-origin-when-cross-origin",
+  "content-security-policy": "base-uri 'self'; object-src 'none'; frame-ancestors 'none';",
+  "strict-transport-security": "max-age=31536000",
 };
 
 const studentProtected = [

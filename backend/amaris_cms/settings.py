@@ -508,6 +508,8 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Published website, course and learning-content API.",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    # The list of every API address is for staff only.
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAdminUser"],
     "ENUM_NAME_OVERRIDES": {
         "UploadProviderEnum": "content.tutor_media_views.UPLOAD_PROVIDERS",
         "RegisteredCurriculumEnum": "content.models.CURRICULUM_CHOICES",

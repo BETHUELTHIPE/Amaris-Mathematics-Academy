@@ -52,3 +52,12 @@ class AdminSignInLimitTests(TestCase):
             self.client.logout()
             self.assertContains(self.attempt("wrong"), "Please enter the correct username")
             self.assertEqual(self.attempt(self.password).status_code, 302)
+
+
+class ApiDescriptionAccessTests(TestCase):
+    def test_only_staff_see_the_list_of_api_addresses(self):
+        for name in ("schema", "api-docs"):
+            self.assertIn(self.client.get(reverse(name), secure=True).status_code, (401, 403))
+        self.client.force_login(get_user_model().objects.create_superuser("reader", password="x"))
+        for name in ("schema", "api-docs"):
+            self.assertEqual(self.client.get(reverse(name), secure=True).status_code, 200)

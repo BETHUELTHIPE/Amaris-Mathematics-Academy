@@ -9,21 +9,16 @@ import sys
 REGION = "eu-north-1"
 CLUSTER = "amaris-ecs-staging"
 
-# Servers staging needs. A server can look empty in ECS and still matter: the second host was
-# set up with an older Valkey as a plain container that ECS does not know about.
+# Servers staging needs. A server can look empty in ECS and still matter, because a plain
+# container is not known to ECS.
 NEEDED = {
     "amaris-aws-staging": "website address and background jobs",
-    "amaris-ecs-staging-second-host": "older Valkey, outside ECS; check it is unused before removing",
     "amaris-ecs-staging-public-16gib": "website, Airflow relay and monitoring",
     "amaris-ecs-staging-private-16gib": "website, live job queue, Airflow and upload worker",
 }
 # Replaced servers that may be stopped. Anything not listed in either group is left alone.
-REPLACED = {
-    "amaris-ecs-staging-public-8gib",
-    "amaris-ecs-staging-private-8gib",
-    "amaris-ecs-staging-my-library-temporary-a",
-    "amaris-ecs-staging-my-library-temporary-c",
-}
+# The last ones were removed on 25 December 2026.
+REPLACED = set()
 # Linux on-demand prices in Stockholm, USD per hour, December 2026.
 HOURLY = {"t4g.small": 0.0172, "t4g.medium": 0.0344, "t4g.large": 0.0688, "t4g.xlarge": 0.1376, "r7g.large": 0.1139}
 HOURS_PER_MONTH = 730
