@@ -33,7 +33,11 @@ CRASHES = (
     "Traceback (most recent call last):",
     "TypeError: x is not a function",
 )
-PATTERN = r'%ERROR|CRITICAL|FATAL|Traceback|Exception:|Error:|\x5bcrit\x5d|\x5bemerg\x5d|panic:% -"was sent SIGTERM"'
+# A regular expression cannot be combined with an exclusion. So this looks for the website's own "ERROR" with its
+# quotes, which Gunicorn's normal line lacks, and spells out the characters AWS may read as syntax.
+PATTERN = (
+    r"%\x22ERROR\x22|SIGKILL|CRITICAL|FATAL|Traceback|Exception\x3a|Error\x3a|\x5bcrit\x5d|\x5bemerg\x5d|panic\x3a%"
+)
 
 
 class Refused(Exception):

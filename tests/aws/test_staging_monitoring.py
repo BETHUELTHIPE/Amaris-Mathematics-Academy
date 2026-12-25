@@ -120,5 +120,15 @@ class StagingMonitoringTest(unittest.TestCase):
         self.assertTrue(all(p["datasource"]["uid"] == "amaris-prometheus" for p in dashboard["panels"]))
 
 
+class WebsiteErrorPatternTests(unittest.TestCase):
+    def test_it_catches_crashes_but_not_a_normal_release(self):
+        pattern = monitoring.PATTERN
+        # AWS refuses anything after the closing sign.
+        self.assertEqual((pattern[0], pattern[-1], pattern.count("%")), ("%", "%", 2))
+        for line in monitoring.CRASHES:
+            self.assertRegex(line, pattern.strip("%"))
+        self.assertNotRegex(monitoring.NORMAL, pattern.strip("%"))
+
+
 if __name__ == "__main__":
     unittest.main()
