@@ -6,7 +6,7 @@ import { requireVerifiedAccount, safeRelativePath } from "@/lib/auth";
 import { parseLocation } from "@/lib/location-server";
 import { getStudentCurriculum, saveStudentCurriculum } from "@/lib/student-api";
 import { studentCurriculum } from "@/lib/student-curriculum";
-import { missingRegistrationDetails, registeredBookingName, registrationDetails } from "@/lib/student-registration";
+import { missingRegistrationDetails, parentDetailsFromForm, registeredBookingName, registrationDetails } from "@/lib/student-registration";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 const actualName = (value: z.ZodString) => value
@@ -33,7 +33,7 @@ export async function completeStudentProfile(form: FormData): Promise<never> {
   const parsed = nameSchema.safeParse({ firstName: form.get("firstName"), lastName: form.get("lastName") });
   if (!parsed.success) return rejected(parsed.error.issues[0].message);
   const { firstName, lastName } = parsed.data;
-  const details: Record<string, string> = { first_name: firstName, last_name: lastName };
+  const details: Record<string, string | boolean> = { first_name: firstName, last_name: lastName };
   if (!registeredBookingName(details)) return rejected("Enter your actual name. A generic name cannot be used.");
 
   for (const field of ["mobile", "institution"] as const) {
@@ -54,6 +54,11 @@ export async function completeStudentProfile(form: FormData): Promise<never> {
     if (!scope) return rejected("Choose a curriculum and a grade or level that belongs to it.");
     Object.assign(details, scope);
   }
+  if (missing.has("parent")) {
+    const parent = parentDetailsFromForm(form, identity.email);
+    if ("error" in parent) return rejected(parent.error);
+    Object.assign(details, parent.value);
+  }
   if (missing.has("terms")) {
     if (form.get("terms") !== "on") return rejected("Accept the Terms and Privacy Policy to continue.");
     details.terms_accepted_at = new Date().toISOString();
@@ -71,7 +76,7 @@ export async function completeStudentProfile(form: FormData): Promise<never> {
         const name = registeredBookingName(metadata);
         saved = !verifyError && verified.user?.id === identity.id && Boolean(verified.user.email_confirmed_at) &&
           name?.firstName === firstName && name.lastName === lastName &&
-          missingRegistrationDetails(metadata).length === 0;
+          missingRegistrationDetails(metadata, identity.email).length === 0;
       }
     }
   } catch {

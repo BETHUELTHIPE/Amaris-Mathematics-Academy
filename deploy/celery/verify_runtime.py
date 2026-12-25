@@ -32,6 +32,7 @@ expected_notifications = {
     "content.tasks.archive_missing_invoice_pdfs",
     "content.tutor_finance_tasks.email_tutor_payout_receipt",
     "content.tutor_finance_tasks.deliver_tutor_monthly_reports",
+    "content.parent_report_tasks.deliver_parent_reports",
 }
 scheduled = set()
 for entry in app.conf.beat_schedule.values():

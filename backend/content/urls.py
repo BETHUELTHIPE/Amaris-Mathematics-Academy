@@ -39,6 +39,7 @@ from .math_tutor_guardians import GuardianContactView
 from .math_tutor_presence import MathTutorPresenceView
 from .math_tutor_vault import MathVaultFinishView, MathVaultPartView, MathVaultPlaybackView, MathVaultView
 from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, MathTutorView
+from .parent_report_views import ParentPageView, StudentParentView
 from .payfast_views import PayFastITNView
 from .rum import collect_web_vitals
 from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
@@ -251,6 +252,8 @@ urlpatterns = [
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
     path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
+    path("student/parent/", StudentParentView.as_view(), name="student-parent"),
+    path("parent-reports/<str:token>/", ParentPageView.as_view(), name="parent-page"),
     path("student/number/", StudentNumberView.as_view(), name="student-number"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
     path("student/notifications/", StudentNotificationsView.as_view(), name="student-notifications"),

@@ -1405,5 +1405,6 @@ class TutorTeachingScopeAdmin(admin.ModelAdmin):
 from . import (  # noqa: E402
     math_activity_review_admin,  # noqa: F401
     math_correction_notification_admin,  # noqa: F401
+    parent_report_admin,  # noqa: F401
     register_admin,  # noqa: F401
 )

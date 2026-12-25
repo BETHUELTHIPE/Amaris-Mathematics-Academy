@@ -68,7 +68,7 @@ function registration(overrides = {}) {
   for (const [key, value] of Object.entries({
     firstName: " Synthetic ", lastName: " Student ", email: " Student@Example.test ",
     mobile: "0710000000", country: "ZA", city: "Pretoria", province: "Gauteng", institution: "Synthetic School",
-    curriculum: "caps", academicLevel: "Grade 12", password: "Synthetic-Only-729!", confirmPassword: "Synthetic-Only-729!", terms: "on", ...overrides,
+    curriculum: "caps", academicLevel: "Grade 12", adult: "no", parentName: " Synthetic Parent ", parentEmail: " Parent@Example.test ", password: "Synthetic-Only-729!", confirmPassword: "Synthetic-Only-729!", terms: "on", ...overrides,
   })) form.set(key, value);
   return form;
 }
@@ -217,11 +217,27 @@ test("valid registration passes all profile fields and waits for email verificat
   assert.equal(url.searchParams.get("email"), "student@example.test");
   assert.deepEqual(state.signup.options.data, {
     first_name: "Synthetic", last_name: "Student", mobile: "0710000000", country: "ZA", city: "Pretoria", province: "Gauteng",
-    institution: "Synthetic School", curriculum: "caps", academic_level: "Grade 12", terms_accepted_at: state.signup.options.data.terms_accepted_at,
+    institution: "Synthetic School", curriculum: "caps", academic_level: "Grade 12",
+    is_adult: false, parent_name: "Synthetic Parent", parent_email: "parent@example.test", terms_accepted_at: state.signup.options.data.terms_accepted_at,
   });
   assert.ok(Number.isFinite(Date.parse(state.signup.options.data.terms_accepted_at)));
   assert.equal(state.signup.options.emailRedirectTo, "https://academy.example.test/auth/confirm?next=/dashboard");
   assert.equal(state.mirrorCalls, undefined);
+});
+
+test("a student under 18 names a parent who is not themselves, and an adult may", async () => {
+  for (const [changes, message] of [
+    [{ adult: "" }, /18 or older/], [{ parentName: "" }, /full name/], [{ parentEmail: "nowhere" }, /email address/],
+    [{ parentEmail: "STUDENT@example.test" }, /not yours/], [{ adult: "yes", parentEmail: "" }, /email address/],
+  ]) {
+    const url = await redirectUrl(registerAction, registration(changes));
+    assert.equal(url.pathname, "/register");
+    assert.match(url.searchParams.get("error"), message);
+    assert.equal(state.signup, undefined);
+  }
+  assert.equal((await redirectUrl(registerAction, registration({ adult: "yes", parentName: "", parentEmail: "" }))).pathname, "/verify-email");
+  assert.equal(state.signup.options.data.is_adult, true);
+  assert.equal(state.signup.options.data.parent_email, "");
 });
 
 test("registration keeps CAPS, IEB and NC(V) selections distinct", async () => {

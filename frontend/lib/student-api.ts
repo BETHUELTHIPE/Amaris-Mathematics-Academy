@@ -272,6 +272,36 @@ export const getStudentNumber = cache(async (): Promise<string | null> => {
   return typeof payload.student_number === "string" ? payload.student_number : null;
 });
 
+/** Who gets this student's progress reports. */
+export type StudentParent = {
+  is_adult: boolean | null;
+  status: "none" | "waiting" | "confirmed" | "stopped";
+  name: string;
+  email: string;
+  can_change: boolean;
+};
+
+export async function getStudentParent(): Promise<StudentParent> {
+  return studentFetch<StudentParent>("/student/parent/", { redirect: "manual" });
+}
+
+/** Save or remove the parent. Returns a sentence for the student when the academy does not allow it. */
+export async function changeStudentParent(parent: { name: string; email: string } | null): Promise<string | null> {
+  const token = await accessToken();
+  const response = await fetch(`${cmsBaseUrl()}/student/parent/`, {
+    method: parent ? "PUT" : "DELETE",
+    headers: { Accept: "application/json", Authorization: `Bearer ${token}`, ...(parent ? { "Content-Type": "application/json" } : {}) },
+    ...(parent ? { body: JSON.stringify(parent) } : {}),
+    cache: "no-store",
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (response.ok) return null;
+  const body = (await response.json().catch(() => ({}))) as { detail?: unknown };
+  return response.status === 409 && typeof body.detail === "string"
+    ? body.detail
+    : "Your change could not be saved. Check the details and try again.";
+}
+
 export async function saveStudentCurriculum(scope: StudentCurriculum): Promise<void> {
   await studentFetch("/student/curriculum/", {
     method: "POST",

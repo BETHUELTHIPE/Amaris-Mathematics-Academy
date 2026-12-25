@@ -553,6 +553,8 @@ class StudentRecord(TimeStampedModel):
     curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="", db_default="")
     academic_level = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
+    # Empty until the student has answered. A learner under 18 must give a parent's address.
+    is_adult = models.BooleanField("18 or older", blank=True, null=True)
 
     class Meta:
         ordering = ["last_name", "first_name"]
@@ -1161,6 +1163,7 @@ from .math_correction_notification_models import MathCorrectionReadyNotice  # no
 from .math_guardian_models import MathTutorGuardianAuthorization  # noqa: E402,F401
 from .math_lesson_watch_models import MathLessonWatch  # noqa: E402,F401
 from .math_tutor_presence_models import MathTutorPresence  # noqa: E402,F401
+from .parent_report_models import ParentContact, ProgressReport, StudentActivity  # noqa: E402,F401
 from .tutor_application_models import TutorApplication, TutorApplicationDocument  # noqa: E402,F401
 from .tutor_personnel_models import TutorPersonnelRecord  # noqa: E402,F401
 from .tutor_record_models import TutorRecord  # noqa: E402,F401

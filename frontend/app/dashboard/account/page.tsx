@@ -1,17 +1,20 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CircleCheck, LockKeyhole } from "lucide-react";
+import { ParentReportsPanel } from "@/components/site/parent-reports-panel";
 import { StudentContactDetails } from "@/components/site/student-contact-details";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { requireVerifiedStudent } from "@/lib/auth";
-import { getStudentNumber } from "@/lib/student-api";
+import { getStudentNumber, getStudentParent } from "@/lib/student-api";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Profile & Security — Student Dashboard", robots: { index: false, follow: false } };
 
-export default async function StudentAccountPage() {
+export default async function StudentAccountPage({ searchParams }: { searchParams: Promise<{ parent?: string; parentError?: string }> }) {
   const student = await requireVerifiedStudent("/dashboard/account");
-  const number = await getStudentNumber().catch(() => null);
+  const [number, parent, params] = await Promise.all([
+    getStudentNumber().catch(() => null), getStudentParent().catch(() => null), searchParams,
+  ]);
   return <StudentDashboardShell active="profile" title="Profile & security" description="Check your contact details and manage how you sign in.">
     <div className="grid min-w-0 gap-4 xl:grid-cols-2">
       <section className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-7" aria-labelledby="account-personal">
@@ -25,6 +28,7 @@ export default async function StudentAccountPage() {
         <p className="mt-4 max-w-prose text-sm leading-6 text-[#455775]">Request a secure link to change your password. Amaris will only send a link after you submit the request.</p>
         <Link href="/forgot-password" prefetch={false} className="mt-5 inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-[#0b2a5b] px-4 py-3 text-center text-sm font-semibold text-white hover:bg-[#123d79] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd] sm:w-auto">Request a password reset</Link>
       </section>
+      <ParentReportsPanel parent={parent} saved={params.parent === "saved"} error={params.parentError} />
     </div>
   </StudentDashboardShell>;
 }

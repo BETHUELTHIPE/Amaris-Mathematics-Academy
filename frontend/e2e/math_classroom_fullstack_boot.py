@@ -48,7 +48,7 @@ for uid, first, last in OWNERS:
             "user_metadata": {"first_name": first, "last_name": last, "full_name": first + " " + last,
                               "mobile": "+27 71 000 0001", "country": "ZA", "province": "Gauteng",
                               "city": "Pretoria", "institution": "Fixture School", "curriculum": "caps",
-                              "academic_level": "Grade 12", "terms_accepted_at": "2026-01-01T00:00:00Z"}}
+                              "academic_level": "Grade 12", "is_adult": True, "terms_accepted_at": "2026-01-01T00:00:00Z"}}
     token = jwt.encode({"sub":uid, "aud":"authenticated", "role":"authenticated", "email":user["email"],
                         "iss":AUTH+"/auth/v1", "iat":now, "exp":now+3600}, KEY, algorithm="HS256")
     sessions.append({"access_token":token,"refresh_token":"unused-loopback-fixture",

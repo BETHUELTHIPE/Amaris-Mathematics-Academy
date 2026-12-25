@@ -7,7 +7,7 @@ import { createServer } from "vite";
 
 const complete = {
   mobile: "071 234 5678", country: "ZA", province: "Gauteng", city: "Pretoria", institution: "Synthetic School",
-  curriculum: "caps", academic_level: "Grade 12", terms_accepted_at: "2026-12-01T00:00:00Z",
+  curriculum: "caps", academic_level: "Grade 12", is_adult: false, parent_name: "Synthetic Parent", parent_email: "parent@example.test", terms_accepted_at: "2026-12-01T00:00:00Z",
 };
 const mock = `
 import { missingRegistrationDetails } from "@/lib/student-registration";
@@ -98,9 +98,9 @@ function form(firstName="Amara",lastName="Ndlovu"){
 test("a Google student gives every missing detail once, is registered, and returns to the page they wanted",async()=>{
   state.google=true;
   state.metadata={full_name:"Amara Ndlovu"};
-  const all={...complete,academicLevel:complete.academic_level,terms:"on",next:"/courses/algebra"};
+  const all={...complete,academicLevel:complete.academic_level,adult:"no",parentName:complete.parent_name,parentEmail:complete.parent_email,terms:"on",next:"/courses/algebra"};
   const filled=(changes={})=>{const data=form();for(const [key,value] of Object.entries({...all,...changes}))data.set(key,value);return data;};
-  for(const [field,message] of [["mobile",/cell number/],["province",/province/],["city",/city/],["institution",/school/],["curriculum",/curriculum/],["academicLevel",/grade/],["terms",/Terms/]]){
+  for(const [field,message] of [["mobile",/cell number/],["province",/province/],["city",/city/],["institution",/school/],["curriculum",/curriculum/],["academicLevel",/grade/],["adult",/18 or older/],["parentName",/full name/],["parentEmail",/email address/],["terms",/Terms/]]){
     const refused=await destination(filled({[field]:""}));
     assert.equal(refused.pathname,"/account/complete-profile",field);
     assert.match(refused.searchParams.get("error"),message);

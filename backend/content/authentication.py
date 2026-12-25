@@ -18,6 +18,7 @@ from rest_framework.authentication import BaseAuthentication, get_authorization_
 from rest_framework.exceptions import APIException, AuthenticationFailed
 
 from .models import StudentRecord
+from .services.parent_contacts import parent_details_complete, save_registered_parent
 from .services.registration import register_student
 from .student_curriculum import pin_scope, valid_scope
 
@@ -97,6 +98,7 @@ def registration_complete(payload: dict) -> bool:
         and all(filled(key) for key in ("country", "province", "city", "institution", "terms_accepted_at"))
         and CELL_NUMBER.fullmatch(_registered_contact(payload)["mobile"]) is not None
         and valid_scope(metadata.get("curriculum"), metadata.get("academic_level"))
+        and parent_details_complete(metadata, str(payload.get("email") or ""))
     )
 
 
@@ -170,6 +172,7 @@ class SupabaseStudentAuthentication(BaseAuthentication):
         metadata = user_payload.get("user_metadata")
         if isinstance(metadata, dict):
             pin_scope(student, metadata.get("curriculum"), metadata.get("academic_level"))
+            save_registered_parent(student, metadata)
 
         principal = SupabaseStudentPrincipal(
             student=student,
