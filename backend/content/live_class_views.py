@@ -398,7 +398,7 @@ class LiveClassInvoiceDownloadView(LiveClassStudentAPIView):
         booking = LiveClassBooking.objects.filter(
             reference=reference,
             student=request.user.student,
-            status=LiveClassBooking.Status.CONFIRMED,
+            # The invoice was sent with the confirmation, and stays the student's after the class or a refund.
             confirmation_sent_at__isnull=False,
         ).first()
         if booking is None or not booking.invoice_number:
