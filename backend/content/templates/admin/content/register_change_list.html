@@ -1,0 +1,6 @@
+{% extends "admin/change_list.html" %}
+{% load admin_urls %}
+{% block object-tools-items %}
+  <a href="{% url opts|admin_urlname:'export' %}{% if request.GET %}?{{ request.GET.urlencode }}{% endif %}" class="btn btn-outline-primary float-right ml-2"><i class="fas fa-file-excel"></i> &nbsp; Download this list for Excel</a>
+  {{ block.super }}
+{% endblock %}

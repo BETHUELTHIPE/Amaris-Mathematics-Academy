@@ -104,6 +104,16 @@ class StudentAPIView(APIView):
         return response
 
 
+class StudentNumberSerializer(serializers.Serializer):
+    student_number = serializers.CharField(allow_null=True)
+
+
+class StudentNumberView(StudentAPIView):
+    @extend_schema(responses=StudentNumberSerializer)
+    def get(self, request):
+        return Response({"student_number": self.student.student_number})
+
+
 class StudentCurriculumSerializer(serializers.Serializer):
     curriculum = serializers.ChoiceField(choices=CURRICULUM_CHOICES)
     academic_level = serializers.CharField(max_length=100)

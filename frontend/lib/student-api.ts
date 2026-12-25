@@ -266,6 +266,12 @@ export const getStudentCurriculum = cache(async (): Promise<StudentCurriculum | 
   return scope;
 });
 
+/** The unique number the academy gave this student when they registered. */
+export const getStudentNumber = cache(async (): Promise<string | null> => {
+  const payload = await studentFetch<{ student_number?: unknown }>("/student/number/", { redirect: "manual" });
+  return typeof payload.student_number === "string" ? payload.student_number : null;
+});
+
 export async function saveStudentCurriculum(scope: StudentCurriculum): Promise<void> {
   await studentFetch("/student/curriculum/", {
     method: "POST",

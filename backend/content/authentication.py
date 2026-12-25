@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from jwt import PyJWKClient
 from jwt import decode as decode_jwt
 from jwt.exceptions import PyJWTError
@@ -17,6 +17,7 @@ from rest_framework.authentication import BaseAuthentication, get_authorization_
 from rest_framework.exceptions import APIException, AuthenticationFailed
 
 from .models import StudentRecord
+from .services.registration import register_student
 from .student_curriculum import pin_scope
 
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
@@ -52,6 +53,16 @@ def _registered_names(payload: dict) -> tuple[str, str]:
     first_name = clean("first_name") or clean("given_name") or (names[0] if names else "")
     last_name = clean("last_name") or clean("family_name") or " ".join(names[1:])
     return first_name, last_name
+
+
+def _registered_contact(payload: dict) -> dict[str, str]:
+    """The cell number and school typed on the registration form."""
+    metadata = payload.get("user_metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    return {
+        field: " ".join(value.split())[:length] if isinstance(value := metadata.get(field), str) else ""
+        for field, length in (("mobile", 30), ("institution", 160))
+    }
 
 
 def _complete_registered_names(names: tuple[str, str]) -> bool:
@@ -257,16 +268,22 @@ class SupabaseStudentAuthentication(BaseAuthentication):
     @staticmethod
     def _get_or_create_student(payload: dict, user_id: str, email: str) -> StudentRecord:
         first_name, last_name = _registered_names(payload)
+        contact = _registered_contact(payload)
 
         try:
-            student, created = StudentRecord.objects.get_or_create(
-                supabase_user_id=user_id,
-                defaults={
-                    "email": email,
-                    "first_name": first_name or "Student",
-                    "last_name": last_name or "Learner",
-                },
-            )
+            # The number and its email are saved with the student, so neither can be missed.
+            with transaction.atomic():
+                student, created = StudentRecord.objects.get_or_create(
+                    supabase_user_id=user_id,
+                    defaults={
+                        "email": email,
+                        "first_name": first_name or "Student",
+                        "last_name": last_name or "Learner",
+                        **contact,
+                    },
+                )
+                if created:
+                    register_student(student)
         except (IntegrityError, ValueError) as exc:
             raise AuthenticationFailed("The authenticated account could not be linked to a student profile.") from exc
 
@@ -287,6 +304,11 @@ class SupabaseStudentAuthentication(BaseAuthentication):
         ):
             student.first_name, student.last_name = first_name, last_name
             updated.extend(("first_name", "last_name"))
+        for field, value in contact.items():
+            # Never replace what the academy already has on file.
+            if value and not getattr(student, field):
+                setattr(student, field, value)
+                updated.append(field)
         if updated:
             student.save(update_fields=[*updated, "updated_at"])
         return student

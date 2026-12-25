@@ -4,17 +4,19 @@ import { CircleCheck, LockKeyhole } from "lucide-react";
 import { StudentContactDetails } from "@/components/site/student-contact-details";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
 import { requireVerifiedStudent } from "@/lib/auth";
+import { getStudentNumber } from "@/lib/student-api";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Profile & Security — Student Dashboard", robots: { index: false, follow: false } };
 
 export default async function StudentAccountPage() {
   const student = await requireVerifiedStudent("/dashboard/account");
+  const number = await getStudentNumber().catch(() => null);
   return <StudentDashboardShell active="profile" title="Profile & security" description="Check your contact details and manage how you sign in.">
     <div className="grid min-w-0 gap-4 xl:grid-cols-2">
       <section className="min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-5 sm:p-7" aria-labelledby="account-personal">
         <h2 id="account-personal" className="text-xl font-semibold text-[#0b2a5b]">Your details</h2>
-        <StudentContactDetails student={student} />
+        <StudentContactDetails student={student} number={number} />
         <Link href="/account/complete-profile" prefetch={false} className="mt-3 inline-flex min-h-11 items-center text-sm font-semibold text-[#1f5bbd] underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f5bbd]">{student.fullName ? "Change your name" : "Add your name"}</Link>
         <p className="mt-3 flex w-fit items-center gap-2 rounded-full bg-[#ecf7f2] px-3 py-2 text-sm font-semibold text-[#166752]"><CircleCheck className="size-4" aria-hidden="true" />Email verified</p>
       </section>

@@ -19,7 +19,7 @@ import { StudentOrderAlerts } from "@/components/site/student-order-alerts";
 import { StudentLiveClasses } from "@/components/site/student-live-classes";
 import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visuals";
 import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
-import { getStudentCurriculum } from "@/lib/student-api";
+import { getStudentCurriculum, getStudentNumber } from "@/lib/student-api";
 import { getStudentCourses, getStudentOrders, getStudentVideoRequests } from "@/lib/student-api";
 
 export const dynamic = "force-dynamic";
@@ -240,14 +240,16 @@ export default async function DashboardPage({ searchParams }: {
   const user = await requireVerifiedStudent("/dashboard");
   const firstName = user.firstName;
   const profileSaved = user.emailVerified;
-  const [{ courses_page, videos_page }, scope] = await Promise.all([searchParams, getStudentCurriculum().catch(() => undefined)]);
+  const [{ courses_page, videos_page }, scope, studentNumber] = await Promise.all([
+    searchParams, getStudentCurriculum().catch(() => undefined), getStudentNumber().catch(() => null),
+  ]);
   return <StudentDashboardShell
     active="overview"
     title={`Welcome, ${firstName}.`}
     description="Pick up a lesson, explore a course, and keep your work in one place."
     headerDetails={
       <section aria-label="Your contact details" className="mt-4 min-w-0 rounded-xl bg-white px-4 pb-4 pt-1">
-        <StudentContactDetails student={user} columns />
+        <StudentContactDetails student={user} number={studentNumber} columns />
       </section>
     }
     headerAside={

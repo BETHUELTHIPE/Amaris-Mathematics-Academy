@@ -53,7 +53,6 @@ from .models import (
     PricingPlan,
     ResourceAsset,
     SiteSettings,
-    StudentRecord,
     Testimonial,
     TutorAvailabilitySlot,
     TutorTeachingScope,
@@ -582,19 +581,6 @@ class PaymentInline(admin.TabularInline):
     fields = ("reference", "course", "provider", "amount", "currency", "status", "paid_at")
     readonly_fields = ("reference", "course", "provider", "amount", "currency", "status", "paid_at")
     can_delete = False
-
-
-@admin.register(StudentRecord)
-class StudentRecordAdmin(TimeStampedAdmin):
-    list_display = ("email", "first_name", "last_name", "curriculum", "academic_level", "institution", "is_active")
-    list_filter = ("is_active", "curriculum", "academic_level", "institution")
-    list_editable = ("is_active",)
-    search_fields = ("email", "first_name", "last_name", "mobile", "institution", "supabase_user_id")
-    readonly_fields = ("supabase_user_id", "email", "created_at", "updated_at")
-    inlines = (EnrollmentInline, PaymentInline)
-
-    def has_add_permission(self, request):
-        return False
 
 
 @admin.register(Enrollment)
@@ -1419,4 +1405,5 @@ class TutorTeachingScopeAdmin(admin.ModelAdmin):
 from . import (  # noqa: E402
     math_activity_review_admin,  # noqa: F401
     math_correction_notification_admin,  # noqa: F401
+    register_admin,  # noqa: F401
 )

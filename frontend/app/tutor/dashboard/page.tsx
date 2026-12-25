@@ -123,6 +123,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
           <div className="mt-3 flex flex-wrap items-start justify-between gap-5">
             <div className="min-w-0 [overflow-wrap:anywhere]">
               <h1 className="text-4xl font-semibold tracking-tight">Welcome, {dashboard.tutor.name}.</h1>
+              {dashboard.tutor.number && <p className="mt-3 text-sm font-bold text-[#ffcc66]">Tutor number: {dashboard.tutor.number}</p>}
               <p className="mt-3 max-w-2xl text-sm leading-7 text-white/70">Manage your Zoom class timetable, booking details and teaching hours from one secure dashboard.</p>
             </div>
           </div>
