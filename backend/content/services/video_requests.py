@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -24,16 +23,12 @@ from content.models import StudentRecord, VideoRequest, VideoRequestDocument
 
 from .direct_uploads import DirectUploadedFile, is_direct
 from .payments import (
-    DEFAULT_PUBLIC_SITE_URL,
-    PAYFAST_LIVE_URL,
-    PAYFAST_SANDBOX_URL,
     NotificationResult,
     PayFastVerificationGateway,
     PaymentSecurityError,
-    _payfast_credentials,
-    _payfast_mode,
-    build_payfast_notify_url,
-    generate_payfast_signature,
+    payfast_checkout,
+    payfast_page_urls,
+    recorded_payfast_notification,
 )
 
 VIDEO_REQUEST_PRICES: dict[str, Decimal] = {
@@ -57,6 +52,24 @@ ACTIVE_QUEUE_STATUSES = (
     VideoRequest.Status.PROCESSING,
     VideoRequest.Status.REVIEW,
 )
+PAID_STATUSES = (*ACTIVE_QUEUE_STATUSES, VideoRequest.Status.READY)
+RETRYABLE_STATUSES = (VideoRequest.Status.PENDING_PAYMENT, VideoRequest.Status.CANCELLED)
+
+
+def _may_replace_attempt(request: VideoRequest, gateway_status: str) -> bool:
+    """Paying again after a failed or cancelled attempt is a new PayFast transaction for the same request."""
+    return request.status in RETRYABLE_STATUSES and gateway_status in {"PENDING", "COMPLETE"}
+
+
+def video_payment_resumable_until(request: VideoRequest):
+    """When the student may reopen this unpaid checkout until, or None."""
+    if (
+        request.status != VideoRequest.Status.PENDING_PAYMENT
+        or request.gateway_verified_at is not None  # PayFast is already processing a payment.
+        or request.payment_expires_at <= timezone.now()
+    ):
+        return None
+    return request.payment_expires_at
 
 
 @dataclass(frozen=True)
@@ -163,47 +176,19 @@ def video_request_document_key(request: VideoRequest, document: ValidatedDocumen
     )
 
 
-def _checkout_urls() -> tuple[str, str, str]:
-    site_url = os.getenv("PUBLIC_SITE_URL", DEFAULT_PUBLIC_SITE_URL).rstrip("/")
-    api_url = os.getenv("PUBLIC_API_URL", "").rstrip("/")
-    return_url = os.getenv(
-        "PAYFAST_VIDEO_REQUEST_RETURN_URL",
-        f"{site_url}/request-a-video/confirmation",
-    ).strip()
-    cancel_url = os.getenv(
-        "PAYFAST_VIDEO_REQUEST_CANCEL_URL",
-        f"{site_url}/payments/cancelled",
-    ).strip()
-    notify_url = os.getenv("PAYFAST_NOTIFY_URL", build_payfast_notify_url(api_url)).strip()
-    return return_url, cancel_url, notify_url
-
-
 def _checkout_fields(request: VideoRequest) -> tuple[str, dict[str, str]]:
-    merchant_id, merchant_key, passphrase = _payfast_credentials()
-    return_url, cancel_url, notify_url = _checkout_urls()
-    if _payfast_mode() == "live" and any(
-        urlparse(url).scheme != "https" or not urlparse(url).netloc for url in (return_url, cancel_url, notify_url)
-    ):
-        raise PaymentSecurityError("Live PayFast video-request URLs must use HTTPS.")
-    fields = {
-        "merchant_id": merchant_id,
-        "merchant_key": merchant_key,
-        "return_url": f"{return_url}?reference={request.reference}",
-        "cancel_url": f"{cancel_url}?reference={request.reference}",
-        "notify_url": notify_url,
-        "name_first": request.student.first_name[:100],
-        "name_last": request.student.last_name[:100],
-        "email_address": request.student.email[:100],
-        "m_payment_id": request.reference,
-        "amount": f"{request.amount:.2f}",
-        "item_name": request.get_request_type_display()[:100],
-        "custom_str1": str(request.student.supabase_user_id),
-        "custom_str2": request.reference,
-    }
-    fields = {key: value for key, value in fields.items() if value != ""}
-    fields["signature"] = generate_payfast_signature(fields, passphrase)
-    gateway_url = PAYFAST_SANDBOX_URL if _payfast_mode() == "sandbox" else PAYFAST_LIVE_URL
-    return gateway_url, fields
+    return_url, cancel_url = payfast_page_urls(
+        "PAYFAST_VIDEO_REQUEST_RETURN_URL", "/request-a-video/confirmation", "PAYFAST_VIDEO_REQUEST_CANCEL_URL"
+    )
+    return payfast_checkout(
+        student=request.student,
+        reference=request.reference,
+        amount=request.amount,
+        item_name=request.get_request_type_display(),
+        service=request.reference,
+        return_url=return_url,
+        cancel_url=cancel_url,
+    )
 
 
 def create_video_request_checkout(
@@ -312,6 +297,14 @@ def create_video_request_checkout(
     return VideoRequestCheckoutSession(request_reference=request.reference, gateway_url=gateway_url, fields=fields)
 
 
+def resume_video_request_checkout(request: VideoRequest) -> VideoRequestCheckoutSession:
+    """Reopen the student's own unpaid request, keeping the details and documents already sent."""
+    if video_payment_resumable_until(request) is None:
+        raise PaymentSecurityError("This checkout can no longer be continued.")
+    gateway_url, fields = _checkout_fields(request)
+    return VideoRequestCheckoutSession(request_reference=request.reference, gateway_url=gateway_url, fields=fields)
+
+
 class TutorProgramme:
     values = {"caps", "ieb", "tvet", "university"}
 
@@ -327,6 +320,7 @@ def _decimal(value: object) -> Decimal | None:
         return None
 
 
+@recorded_payfast_notification
 def process_video_request_notification(
     payload: Mapping[str, str],
     *,
@@ -342,10 +336,12 @@ def process_video_request_notification(
     except VideoRequest.DoesNotExist:
         return NotificationResult(False, "pending_payment", reason="unknown_video_request")
 
-    if request.status in ACTIVE_QUEUE_STATUSES or request.status == VideoRequest.Status.READY:
+    if request.status in PAID_STATUSES:
         if request.provider_reference == provider_reference:
             return NotificationResult(True, request.status, reason="duplicate_callback", duplicate=True)
-        return NotificationResult(False, request.status, reason="provider_reference_replay", duplicate=True)
+        if gateway_status != "COMPLETE":
+            return NotificationResult(False, request.status, reason="provider_reference_replay", duplicate=True)
+        # A second charge is still verified below, so staff learn that the student paid twice.
 
     try:
         verified = gateway.verify_notification(payload)
@@ -355,24 +351,40 @@ def process_video_request_notification(
         return NotificationResult(False, request.status, reason="verification_network_failure", retryable=True)
     if not verified:
         return NotificationResult(False, request.status, reason="invalid_callback")
-    if request.provider_reference and request.provider_reference != provider_reference:
-        return NotificationResult(False, request.status, reason="provider_reference_replay")
+
+    def reject(reason: str) -> NotificationResult:
+        return NotificationResult(False, request.status, reason=reason, verified=True)
+
+    if (
+        request.provider_reference
+        and request.provider_reference != provider_reference
+        and not _may_replace_attempt(request, gateway_status)
+    ):
+        return reject("already_paid" if request.status in PAID_STATUSES else "provider_reference_replay")
     if VideoRequest.objects.filter(provider_reference=provider_reference).exclude(pk=request.pk).exists():
-        return NotificationResult(False, request.status, reason="provider_reference_replay")
+        return reject("provider_reference_replay")
     if _decimal(payload.get("amount_gross")) != request.amount:
-        return NotificationResult(False, request.status, reason="tampered_amount")
+        return reject("tampered_amount")
     if str(payload.get("custom_str1", "")).strip() != str(request.student.supabase_user_id):
-        return NotificationResult(False, request.status, reason="wrong_student")
+        return reject("wrong_student")
     if str(payload.get("custom_str2", "")).strip() != request.reference:
-        return NotificationResult(False, request.status, reason="wrong_service")
+        return reject("wrong_service")
 
     now = timezone.now()
     with transaction.atomic():
         request = VideoRequest.objects.select_for_update().select_related("student").get(pk=request.pk)
-        if request.status in ACTIVE_QUEUE_STATUSES or request.status == VideoRequest.Status.READY:
+        if request.status in PAID_STATUSES:
             if request.provider_reference == provider_reference:
                 return NotificationResult(True, request.status, reason="duplicate_callback", duplicate=True)
-            return NotificationResult(False, request.status, reason="provider_reference_replay")
+            return reject("already_paid" if gateway_status == "COMPLETE" else "provider_reference_replay")
+        if (
+            request.provider_reference
+            and request.provider_reference != provider_reference
+            and not _may_replace_attempt(request, gateway_status)
+        ):
+            return reject("provider_reference_replay")
+        if request.status == VideoRequest.Status.PAYMENT_REVIEW:
+            return NotificationResult(True, request.status, reason="payment_requires_manual_resolution", duplicate=True)
         request.provider_reference = provider_reference
         request.gateway_verified_at = now
         request.paid_at = now if gateway_status == "COMPLETE" else request.paid_at
@@ -409,6 +421,7 @@ def process_video_request_notification(
         True,
         request.status,
         reason="payment_requires_manual_resolution" if request.status == VideoRequest.Status.PAYMENT_REVIEW else "",
+        verified=True,
     )
 
 

@@ -80,7 +80,7 @@ function InitialHeaderShell() {
 
 const journey = [
   ["Choose your level", "Find the pathway that matches your curriculum, grade and goal."],
-  ["Enrol securely", "Create your profile, then pay through PayFast or Google Pay."],
+  ["Enrol securely", "Create your profile, then pay securely through PayFast."],
   ["Learn and measure", "Continue from where you stopped and see your progress grow."],
 ];
 

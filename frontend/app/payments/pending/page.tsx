@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CheckCircle2 } from "lucide-react";
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
+import { PaymentStatusRefresh } from "@/components/site/payment-status-refresh";
 import { RecoveryPage } from "@/components/site/recovery-page";
 import { getStudentIdentity } from "@/lib/auth";
 import { experienceRecoveryDefinitions } from "@/lib/recovery";
@@ -27,8 +28,12 @@ async function isPaid(reference: string | string[] | undefined): Promise<boolean
 export default async function PaymentPendingPage({ searchParams }: {
   searchParams: Promise<{ reference?: string | string[] }>;
 }) {
-  if (!(await isPaid((await searchParams).reference))) {
-    return <RecoveryPage definition={experienceRecoveryDefinitions["payment-pending"]} />;
+  const { reference } = await searchParams;
+  if (!(await isPaid(reference))) {
+    return <>
+      {reference && <PaymentStatusRefresh />}
+      <RecoveryPage definition={experienceRecoveryDefinitions["payment-pending"]} />
+    </>;
   }
   return <main className="graph-page min-h-screen bg-[#f5f7fb]">
     <Header />

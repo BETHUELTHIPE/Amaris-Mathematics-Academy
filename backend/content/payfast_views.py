@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 
 from drf_spectacular.utils import extend_schema
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -12,6 +14,8 @@ from .serializers import ErrorDetailSerializer, PayFastITNRequestSerializer, Pay
 from .services.live_classes import process_live_class_notification
 from .services.payments import HttpPayFastVerificationGateway, process_payfast_notification
 from .services.video_requests import process_video_request_notification
+
+logger = logging.getLogger("amaris.payfast")
 
 DEFAULT_PAYFAST_NETWORKS = (
     "197.97.145.144/28",
@@ -42,6 +46,10 @@ def _request_ip(request) -> str:
 class PayFastITNView(APIView):
     authentication_classes = ()
     permission_classes = (AllowAny,)
+    # PayFast sends every student's notification from a few shared addresses, so a
+    # per-address limit would refuse real payments at busy times.
+    throttle_classes = ()
+    parser_classes = (FormParser, MultiPartParser)
 
     @extend_schema(
         request=PayFastITNRequestSerializer,
@@ -58,9 +66,11 @@ class PayFastITNView(APIView):
         try:
             source = ipaddress.ip_address(remote_ip)
         except ValueError:
+            logger.warning("payfast_itn refused check=source_address")
             return Response({"detail": "Invalid payment notification source."}, status=403)
 
         if not any(source in network for network in _allowed_networks()):
+            logger.warning("payfast_itn refused check=source_network")
             return Response({"detail": "Payment notification source is not trusted."}, status=403)
 
         payload = {str(key): str(value) for key, value in request.data.items()}

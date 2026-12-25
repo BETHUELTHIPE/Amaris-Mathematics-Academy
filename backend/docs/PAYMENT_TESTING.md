@@ -37,6 +37,12 @@ Checkout references are unique. Enrollment already has a unique student/course c
 
 The existing reconciliation tests remain separate: reconciliation may repair service linkage only for records that were already marked paid by a server-verified gateway path; reconciliation never decides that a payment succeeded.
 
+`content.test_payfast_robustness` covers what courses, live classes and requested videos share: complete settings before live payments, exact signed fields, paying again after a failed attempt, a second charge for a paid order, notifications PayFast must resend, and the staff alert below.
+
+## Payments that need a person
+
+Every PayFast notification for a known order is kept under **Payment webhook events** in the admin. When PayFast reports a completed payment that could not be matched to an order, or could not be checked within an hour, `content.tasks.alert_payfast_payments` emails the super admins once. The "needs attention" filter lists the same payments. Refunds are made in PayFast by a person.
+
 ## CI enforcement
 
 The `Payment tests` quality gate runs both `content.tests.PaymentReconciliationTests` and `content.test_payments` against the CI PostgreSQL database. The full Django regression suite runs afterward as an additional guard against cross-feature regressions. A payment gate failure blocks downstream image build and release jobs.

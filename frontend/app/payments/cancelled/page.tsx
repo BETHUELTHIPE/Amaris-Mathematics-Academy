@@ -19,5 +19,16 @@ export default async function PaymentCancelledPage({ searchParams }: {
       },
     }} />;
   }
+  // A video request keeps its details and documents until it expires, so nothing has to be typed again.
+  if (typeof reference === "string" && /^VRQ-[A-Za-z0-9_-]{8,64}$/.test(reference)) {
+    return <RecoveryPage definition={{
+      ...experienceRecoveryDefinitions["payment-cancelled"],
+      reassurance: "Your video request and documents are kept for 24 hours. You can still pay for it.",
+      primaryAction: {
+        label: "Return to my request",
+        href: `/request-a-video/confirmation?reference=${encodeURIComponent(reference)}`,
+      },
+    }} />;
+  }
   return <RecoveryPage definition={experienceRecoveryDefinitions["payment-cancelled"]} />;
 }

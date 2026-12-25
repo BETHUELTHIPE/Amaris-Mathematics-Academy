@@ -63,11 +63,8 @@ from .models import (
     WebVitalBucket,
     YouTubeLessonCopy,
 )
-from .services import paystack
 from .services.announcement_storage import readable, upload_ready
 from .services.live_class_recordings import saved_recordings, watch_url
-from .services.live_classes import process_paystack_live_class_payment
-from .services.payments import PaymentSecurityError
 from .services.youtube_copy import eligible_source, youtube_copy_enabled
 from .services.zoom_links import zoom_link_problem
 from .student_curriculum import course_enrolment_open
@@ -1073,41 +1070,7 @@ class LiveClassBookingAdmin(ArchivedInvoiceAdminMixin, TimeStampedAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
-    actions = ("verify_paystack_payment", "mark_verified_class_completed")
-
-    def has_verify_payment_permission(self, request):
-        return self.has_view_permission(request) and request.user.has_perm("content.verify_liveclassbooking")
-
-    @admin.action(permissions=("verify_payment",), description="Recheck one booking payment with Paystack")
-    def verify_paystack_payment(self, request, queryset):
-        bookings = list(queryset[:2])
-        if len(bookings) != 1:
-            self.message_user(request, "Select one booking to recheck.", messages.WARNING)
-            return
-        booking = bookings[0]
-        if booking.payment_provider != LiveClassBooking.PaymentProvider.PAYSTACK:
-            self.message_user(
-                request, "PayFast verification is recorded by its server payment notification.", messages.INFO
-            )
-            return
-        if booking.gateway_verified_at:
-            self.message_user(request, "Gateway verification is already recorded for this booking.", messages.INFO)
-            return
-        try:
-            result = process_paystack_live_class_payment(booking.reference)
-        except paystack.PaystackUnavailable:
-            self.message_user(request, "Paystack verification is temporarily unavailable.", messages.WARNING)
-        except PaymentSecurityError:
-            self.message_user(request, "Paystack has not verified this booking payment.", messages.WARNING)
-        else:
-            if result == LiveClassBooking.Status.CONFIRMED:
-                self.log_change(request, booking, "Rechecked and verified payment with Paystack.")
-                self.message_user(request, "Paystack payment verified and booking confirmed.", messages.SUCCESS)
-            elif result == LiveClassBooking.Status.PAYMENT_REVIEW:
-                self.log_change(request, booking, "Rechecked Paystack payment. Booking requires review.")
-                self.message_user(request, "Paystack payment verified. This booking requires review.", messages.WARNING)
-            else:
-                self.message_user(request, "The booking payment status could not be confirmed.", messages.WARNING)
+    actions = ("mark_verified_class_completed",)
 
     @admin.action(permissions=("change",), description="Confirm completed class after payment and attendance review")
     def mark_verified_class_completed(self, request, queryset):

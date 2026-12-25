@@ -10,9 +10,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
-from functools import partial
+from functools import partial, wraps
+from http.client import HTTPException
 from typing import Protocol
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 from urllib.request import Request, urlopen
 
 from django.db import transaction
@@ -32,6 +33,7 @@ PAYFAST_SANDBOX_MERCHANT_KEY = "46f0cd694581a"
 PAYFAST_SANDBOX_PASSPHRASE = "jt7NOE43FZPn"
 # Local-development fallback only; deployed environments must set PUBLIC_SITE_URL.
 DEFAULT_PUBLIC_SITE_URL = "http://localhost:3000"
+PAYFAST_MINIMUM_AMOUNT = Decimal("5.00")  # PayFast refuses smaller payments.
 PAYMENT_CANCELLED = "cancelled"
 PAYMENT_WEBHOOK_MAX_AGE_HOURS = int(os.getenv("PAYMENT_WEBHOOK_MAX_AGE_HOURS", "168"))
 # Restart an unpaid checkout well before its callback window closes.
@@ -65,6 +67,8 @@ class NotificationResult:
     reason: str = ""
     retryable: bool = False
     duplicate: bool = False
+    # True once PayFast itself confirmed the notification, even when it could not be matched to an order.
+    verified: bool = False
 
 
 def _payfast_mode() -> str:
@@ -83,15 +87,24 @@ def _payfast_mode() -> str:
 def _payfast_credentials() -> tuple[str, str, str]:
     mode = _payfast_mode()
     if mode == "sandbox":
-        merchant_id = os.getenv("PAYFAST_MERCHANT_ID", PAYFAST_SANDBOX_MERCHANT_ID).strip()
-        merchant_key = os.getenv("PAYFAST_MERCHANT_KEY", PAYFAST_SANDBOX_MERCHANT_KEY).strip()
+        merchant_id = os.getenv("PAYFAST_MERCHANT_ID", "").strip()
+        merchant_key = os.getenv("PAYFAST_MERCHANT_KEY", "").strip()
         passphrase = os.getenv("PAYFAST_PASSPHRASE", PAYFAST_SANDBOX_PASSPHRASE).strip()
+        if not merchant_id and not merchant_key:
+            merchant_id, merchant_key = PAYFAST_SANDBOX_MERCHANT_ID, PAYFAST_SANDBOX_MERCHANT_KEY
+            passphrase = passphrase or PAYFAST_SANDBOX_PASSPHRASE
+        elif not merchant_id or not merchant_key:
+            raise PaymentSecurityError("Set both the PayFast merchant ID and merchant key, or neither.")
     else:
         merchant_id = os.getenv("PAYFAST_MERCHANT_ID", "").strip()
         merchant_key = os.getenv("PAYFAST_MERCHANT_KEY", "").strip()
         passphrase = os.getenv("PAYFAST_PASSPHRASE", "").strip()
         if not merchant_id or not merchant_key:
             raise PaymentSecurityError("Live PayFast merchant credentials are not configured.")
+        if not passphrase:
+            raise PaymentSecurityError("Live PayFast payments need a passphrase.")
+        if merchant_id == PAYFAST_SANDBOX_MERCHANT_ID:
+            raise PaymentSecurityError("The PayFast sandbox merchant cannot take live payments.")
     return merchant_id, merchant_key, passphrase
 
 
@@ -105,6 +118,11 @@ def build_payfast_notify_url(api_url: str) -> str:
     return f"{normalized}/api/v1/payfast/itn/"
 
 
+def _php_urlencode(value: str) -> str:
+    """PayFast signs with PHP's urlencode, which also encodes '~', unlike quote_plus."""
+    return quote_plus(value, safe="").replace("~", "%7E")
+
+
 def _signature_parameter_string(fields: Mapping[str, str], passphrase: str = "") -> str:
     pairs: list[str] = []
     for key, raw_value in fields.items():
@@ -112,9 +130,9 @@ def _signature_parameter_string(fields: Mapping[str, str], passphrase: str = "")
             continue
         value = str(raw_value).strip()
         if value:
-            pairs.append(f"{key}={quote_plus(value)}")
+            pairs.append(f"{key}={_php_urlencode(value)}")
     if passphrase:
-        pairs.append(f"passphrase={quote_plus(passphrase.strip())}")
+        pairs.append(f"passphrase={_php_urlencode(passphrase.strip())}")
     return "&".join(pairs)
 
 
@@ -126,12 +144,66 @@ def _notification_parameter_string(payload: Mapping[str, str]) -> str:
     """Preserve PayFast's posted order, empty fields and exact ITN values.
 
     Checkout deliberately omits empty values; notification validation must
-    include them. PHP's urlencode also encodes '~', unlike quote_plus.
+    include them.
     """
-    return "&".join(
-        f"{key}={quote_plus(str(value), safe='').replace('~', '%7E')}"
-        for key, value in payload.items()
-        if key != "signature"
+    return "&".join(f"{key}={_php_urlencode(str(value))}" for key, value in payload.items() if key != "signature")
+
+
+def payfast_checkout(
+    *,
+    student: StudentRecord,
+    reference: str,
+    amount: Decimal,
+    item_name: str,
+    service: str,
+    return_url: str,
+    cancel_url: str,
+) -> tuple[str, dict[str, str]]:
+    """Return the PayFast address and signed fields for one server-priced order.
+
+    Courses, live classes and requested videos all pay through here.
+    """
+    merchant_id, merchant_key, passphrase = _payfast_credentials()
+    mode = _payfast_mode()
+    if amount < PAYFAST_MINIMUM_AMOUNT:
+        raise PaymentSecurityError(f"PayFast cannot take payments below R{PAYFAST_MINIMUM_AMOUNT}.")
+    notify_url = os.getenv("PAYFAST_NOTIFY_URL", "").strip() or build_payfast_notify_url(
+        os.getenv("PUBLIC_API_URL", "")
+    )
+    if mode == "live":
+        for url in (return_url, cancel_url, notify_url):
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or not parsed.netloc:
+                raise PaymentSecurityError(
+                    "Live PayFast return, cancel, and notification URLs must be configured for HTTPS."
+                )
+    values = {
+        "merchant_id": merchant_id,
+        "merchant_key": merchant_key,
+        "return_url": f"{return_url}?reference={reference}",
+        "cancel_url": f"{cancel_url}?reference={reference}",
+        "notify_url": notify_url,
+        "name_first": student.first_name[:100],
+        "name_last": student.last_name[:100],
+        "email_address": student.email[:100],
+        "m_payment_id": reference,
+        "amount": f"{amount:.2f}",
+        "item_name": item_name[:100],
+        "custom_str1": str(student.supabase_user_id),
+        "custom_str2": service,
+    }
+    # The signature is made over trimmed values, so exactly those must be posted.
+    fields = {key: value.strip() for key, value in values.items() if value.strip()}
+    fields["signature"] = generate_payfast_signature(fields, passphrase)
+    return PAYFAST_SANDBOX_URL if mode == "sandbox" else PAYFAST_LIVE_URL, fields
+
+
+def payfast_page_urls(return_setting: str, return_path: str, cancel_setting: str) -> tuple[str, str]:
+    """Pages PayFast sends the student back to; blank settings mean this website's own pages."""
+    site_url = (os.getenv("PUBLIC_SITE_URL", "").strip() or DEFAULT_PUBLIC_SITE_URL).rstrip("/")
+    return (
+        os.getenv(return_setting, "").strip() or f"{site_url}{return_path}",
+        os.getenv(cancel_setting, "").strip() or f"{site_url}/payments/cancelled",
     )
 
 
@@ -216,44 +288,29 @@ def create_checkout(*, student: StudentRecord, course: Course, idempotency_key: 
                     status=Payment.Status.PENDING,
                 )
 
-    merchant_id, merchant_key, passphrase = _payfast_credentials()
-    mode = _payfast_mode()
-    site_url = os.getenv("PUBLIC_SITE_URL", DEFAULT_PUBLIC_SITE_URL).rstrip("/")
-    api_url = os.getenv("PUBLIC_API_URL", "").rstrip("/")
-    return_url = os.getenv("PAYFAST_RETURN_URL", f"{site_url}/payments/pending").strip()
-    cancel_url = os.getenv("PAYFAST_CANCEL_URL", f"{site_url}/payments/cancelled").strip()
-    notify_url = os.getenv("PAYFAST_NOTIFY_URL", build_payfast_notify_url(api_url)).strip()
-
-    fields = {
-        "merchant_id": merchant_id,
-        "merchant_key": merchant_key,
-        "return_url": f"{return_url}?reference={payment.reference}",
-        "cancel_url": f"{cancel_url}?reference={payment.reference}",
-        "notify_url": notify_url,
-        "name_first": student.first_name[:100],
-        "name_last": student.last_name[:100],
-        "email_address": student.email[:100],
-        "m_payment_id": payment.reference,
-        "amount": f"{payment.amount:.2f}",
-        "item_name": course.title[:100],
-        "custom_str1": str(student.supabase_user_id),
-        "custom_str2": course.slug,
-    }
-    fields = {key: value for key, value in fields.items() if value != ""}
-    fields["signature"] = generate_payfast_signature(fields, passphrase)
-
-    return CheckoutSession(
-        payment_reference=payment.reference,
-        gateway_url=PAYFAST_SANDBOX_URL if mode == "sandbox" else PAYFAST_LIVE_URL,
-        fields=fields,
+    return_url, cancel_url = payfast_page_urls("PAYFAST_RETURN_URL", "/payments/pending", "PAYFAST_CANCEL_URL")
+    gateway_url, fields = payfast_checkout(
+        student=student,
+        reference=payment.reference,
+        amount=payment.amount,
+        item_name=course.title,
+        service=course.slug,
+        return_url=return_url,
+        cancel_url=cancel_url,
     )
+    return CheckoutSession(payment_reference=payment.reference, gateway_url=gateway_url, fields=fields)
 
 
 class HttpPayFastVerificationGateway:
     """Validate PayFast ITN signatures and confirm the payload with PayFast."""
 
     def verify_notification(self, payload: Mapping[str, str]) -> bool:
-        merchant_id, _, passphrase = _payfast_credentials()
+        try:
+            merchant_id, _, passphrase = _payfast_credentials()
+        except PaymentSecurityError as exc:
+            # A settings mistake must not lose the payment: PayFast sends it again after a 503.
+            payfast_logger.error("payfast_itn verification_failed check=configuration")
+            raise ConnectionError("PayFast is not configured correctly.") from exc
         if str(payload.get("merchant_id", "")).strip() != merchant_id:
             payfast_logger.warning("payfast_itn verification_failed check=merchant")
             return False
@@ -264,7 +321,7 @@ class HttpPayFastVerificationGateway:
         parameter_string = _notification_parameter_string(payload)
         signature_material = parameter_string
         if passphrase:
-            signature_material += "&passphrase=" + quote_plus(passphrase, safe="").replace("~", "%7E")
+            signature_material += "&passphrase=" + _php_urlencode(passphrase)
         expected_signature = hashlib.md5(signature_material.encode("utf-8")).hexdigest()
         if not hmac.compare_digest(supplied_signature, expected_signature):
             payfast_logger.warning("payfast_itn verification_failed check=signature")
@@ -287,7 +344,7 @@ class HttpPayFastVerificationGateway:
         except TimeoutError:
             payfast_logger.warning("payfast_itn verification_failed check=provider_timeout")
             raise
-        except OSError as exc:
+        except (OSError, HTTPException, UnicodeDecodeError) as exc:
             payfast_logger.warning("payfast_itn verification_failed check=provider_network")
             raise ConnectionError("PayFast validation request failed.") from exc
 
@@ -315,7 +372,51 @@ def _reject_event(event: PaymentWebhookEvent, code: str, *, verified: bool = Fal
     if verified:
         event.verified_at = timezone.now()
     event.save(update_fields=["state", "last_error_code", "verified_at", "updated_at"])
-    return NotificationResult(False, Payment.Status.PENDING, reason=code)
+    return NotificationResult(False, Payment.Status.PENDING, reason=code, verified=verified)
+
+
+def record_payfast_event(payload: Mapping[str, str], result: NotificationResult) -> None:
+    """Keep what PayFast sent about a live class or video, and what was done with it."""
+    provider_reference = str(payload.get("pf_payment_id", "")).strip()
+    local_reference = str(payload.get("m_payment_id", "")).strip()
+    gateway_status = str(payload.get("payment_status", "")).strip().upper()
+    states = PaymentWebhookEvent.State
+    with transaction.atomic():
+        event, created = PaymentWebhookEvent.objects.select_for_update().get_or_create(
+            provider=Payment.Provider.PAYFAST,
+            provider_reference=provider_reference,
+            payment_status=gateway_status,
+            defaults={"local_reference": local_reference},
+        )
+        event.attempts += 1
+        if event.state != states.PROCESSED and not (result.duplicate and not created):
+            now = timezone.now()
+            event.local_reference = local_reference
+            event.payload_hash = _payload_hash(payload)
+            event.last_error_code = "" if result.reason == "duplicate_callback" else result.reason[:80]
+            if result.verified:
+                event.verified_at = now
+            if result.accepted:
+                event.state = states.PROCESSED
+                event.processed_at = now
+            else:
+                event.state = states.RETRYABLE if result.retryable else states.REJECTED
+        event.save()
+
+
+def recorded_payfast_notification(process):
+    """Record every notification about a known order, so no payment goes missing without a trace."""
+
+    @wraps(process)
+    def wrapper(payload: Mapping[str, str], *, gateway: PayFastVerificationGateway) -> NotificationResult:
+        result = process(payload, gateway=gateway)
+        if result.reason in {"missing_required_fields", "unknown_booking", "unknown_video_request"}:
+            payfast_logger.warning("payfast_itn not_recorded check=%s", result.reason)
+        else:
+            record_payfast_event(payload, result)
+        return result
+
+    return wrapper
 
 
 def _mark_retryable(event: PaymentWebhookEvent, code: str) -> NotificationResult:
@@ -434,11 +535,6 @@ def process_payfast_notification(
             return NotificationResult(True, payment.status, reason="duplicate_callback", duplicate=True)
         return NotificationResult(False, payment.status, reason="provider_reference_replay", duplicate=True)
 
-    if payment.status != Payment.Status.PAID:
-        callback_age_seconds = max(0.0, (timezone.now() - payment.created_at).total_seconds())
-        if callback_age_seconds > PAYMENT_WEBHOOK_MAX_AGE_HOURS * 3600:
-            return _reject_event(event, "callback_window_expired")
-
     try:
         verified = gateway.verify_notification(payload)
     except TimeoutError:
@@ -448,6 +544,12 @@ def process_payfast_notification(
 
     if not verified:
         return _reject_event(event, "invalid_callback")
+
+    if payment.status != Payment.Status.PAID:
+        callback_age_seconds = max(0.0, (timezone.now() - payment.created_at).total_seconds())
+        if callback_age_seconds > PAYMENT_WEBHOOK_MAX_AGE_HOURS * 3600:
+            # Never opens the course, but PayFast confirmed the money, so staff are told about it.
+            return _reject_event(event, "callback_window_expired", verified=True)
 
     try:
         callback_amount = Decimal(str(payload.get("amount_gross", "")))

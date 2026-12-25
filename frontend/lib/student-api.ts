@@ -70,13 +70,10 @@ export type CheckoutSession = {
   course: { slug: string; title: string };
 };
 
-export type LiveClassPaymentProvider = "payfast" | "paystack";
-
 export type LiveClassCheckoutSession = {
   booking_reference: string;
   status: string;
   gateway_url: string;
-  payment_provider?: LiveClassPaymentProvider;
   test_mode?: boolean;
   fields: Record<string, string>;
   booking: {
@@ -180,6 +177,7 @@ export type StudentVideoRequest = {
   invoice_number: string | null;
   invoice_ready: boolean;
   document_count: number;
+  payment_resumable_until?: string | null;
   video: null | {
     provider: "youtube" | "direct" | "vimeo" | "s3";
     youtube_video_id: string;
@@ -298,17 +296,8 @@ async function liveClassCheckoutKey(slotId: string, topic: string, attempt: stri
   return `liveclass-${hex}`;
 }
 
-async function liveClassOptions(): Promise<{ paystack_enabled?: boolean; recording_enabled?: boolean }> {
+async function liveClassOptions(): Promise<{ recording_enabled?: boolean }> {
   return studentFetch("/student/live-classes/checkout/");
-}
-
-export async function supportsPaystackLiveClassCheckout(): Promise<boolean> {
-  try {
-    return (await liveClassOptions()).paystack_enabled === true;
-  } catch {
-    // Older AWS backend revisions and a disabled provider retain PayFast checkout.
-    return false;
-  }
 }
 
 /** Whether live classes are recorded, so the student has to agree before booking. */
@@ -320,7 +309,6 @@ export async function createStudentLiveClassCheckout(
   slotId: string,
   topic: string,
   attempt: string,
-  paymentProvider: LiveClassPaymentProvider = "payfast",
   recordingAgreed = false,
 ): Promise<LiveClassCheckoutSession> {
   return studentFetch<LiveClassCheckoutSession>("/student/live-classes/checkout/", {
@@ -328,7 +316,6 @@ export async function createStudentLiveClassCheckout(
     body: JSON.stringify({
       slot_id: slotId,
       topic: topic.trim(),
-      payment_provider: paymentProvider,
       recording_agreed: recordingAgreed,
       idempotency_key: await liveClassCheckoutKey(slotId, topic, attempt),
     }),
@@ -413,6 +400,14 @@ export async function createStudentVideoRequestCheckout(
     throw new Error(`Video request failed (${response.status}): ${body.slice(0, 240)}`);
   }
   return response.json() as Promise<VideoRequestCheckoutSession>;
+}
+
+/** Reopen the student's own unpaid video request, with the details and documents already sent. */
+export async function resumeStudentVideoRequestCheckout(reference: string): Promise<VideoRequestCheckoutSession> {
+  return studentFetch<VideoRequestCheckoutSession>(
+    `/student/video-requests/${encodeURIComponent(reference)}/checkout/`,
+    { method: "POST" },
+  );
 }
 
 export async function getStudentVideoRequests(): Promise<StudentVideoRequest[]> {

@@ -77,7 +77,7 @@ def record_booking_event(booking: LiveClassBooking, event: str) -> BookingAdminE
     return email
 
 
-def _super_admins(fallback: Callable[[], str]) -> list[str]:
+def super_admin_addresses(fallback: Callable[[], str]) -> list[str]:
     addresses = {
         address.strip().lower()
         for address in get_user_model()
@@ -99,7 +99,7 @@ def _message(email: BookingAdminEmail, to: list[str]):
 
 
 def send_booking_email(email: BookingAdminEmail, fallback: Callable[[], str]) -> None:
-    recipients = _super_admins(fallback)
+    recipients = super_admin_addresses(fallback)
     if not recipients:
         raise OSError("No super admin email address.")
     if _message(email, recipients).send(fail_silently=False) != 1:

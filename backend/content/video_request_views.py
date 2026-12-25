@@ -22,7 +22,10 @@ from .services.payments import PaymentSecurityError
 from .services.video_request_access import playback_is_enabled
 from .services.video_requests import (
     VIDEO_REQUEST_PRICES,
+    VideoRequestCheckoutSession,
     create_video_request_checkout,
+    resume_video_request_checkout,
+    video_payment_resumable_until,
     video_request_eta,
     video_request_queue_position,
 )
@@ -82,6 +85,7 @@ class VideoRequestStatusSerializer(serializers.Serializer):
     invoice_number = serializers.CharField(allow_blank=True, allow_null=True)
     invoice_ready = serializers.BooleanField()
     document_count = serializers.IntegerField()
+    payment_resumable_until = serializers.DateTimeField(allow_null=True)
     video = serializers.DictField(allow_null=True)
 
 
@@ -132,15 +136,42 @@ def _status_payload(request: VideoRequest) -> dict:
         "invoice_number": request.invoice_number,
         "invoice_ready": bool(request.invoice_number and request.confirmation_sent_at),
         "document_count": request.documents.count(),
+        "payment_resumable_until": video_payment_resumable_until(request),
         "video": video,
     }
+
+
+def _checkout_response(checkout: VideoRequestCheckoutSession) -> Response:
+    video_request = VideoRequest.objects.get(reference=checkout.request_reference)
+    return Response(
+        {
+            "request_reference": video_request.reference,
+            "status": video_request.status,
+            "gateway_url": checkout.gateway_url,
+            "fields": checkout.fields,
+            "request": {
+                "request_type": video_request.get_request_type_display(),
+                "programme": video_request.get_programme_display(),
+                "subject": video_request.get_subject_display(),
+                "level": video_request.level,
+                "topic": video_request.topic,
+                "preferred_duration_minutes": video_request.preferred_duration_minutes,
+                "amount": f"{video_request.amount:.2f}",
+                "currency": video_request.currency,
+            },
+        },
+        status=status.HTTP_201_CREATED,
+    )
 
 
 class VideoRequestStudentAPIView(APIView):
     authentication_classes = (SupabaseStudentAuthentication,)
     permission_classes = (IsAuthenticated,)
-    throttle_classes = (ScopedRateThrottle,)
     throttle_scope = "video_requests"
+
+    def get_throttles(self):
+        # The strict limit is for sending requests. Students may look at their own status as often as other pages.
+        return [ScopedRateThrottle()] if self.request.method == "POST" else super().get_throttles()
 
     @property
     def student(self):
@@ -191,26 +222,21 @@ class VideoRequestCheckoutView(VideoRequestStudentAPIView):
                 {"detail": "Private document storage is temporarily unavailable."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        video_request = VideoRequest.objects.get(reference=checkout.request_reference)
-        return Response(
-            {
-                "request_reference": video_request.reference,
-                "status": video_request.status,
-                "gateway_url": checkout.gateway_url,
-                "fields": checkout.fields,
-                "request": {
-                    "request_type": video_request.get_request_type_display(),
-                    "programme": video_request.get_programme_display(),
-                    "subject": video_request.get_subject_display(),
-                    "level": video_request.level,
-                    "topic": video_request.topic,
-                    "preferred_duration_minutes": video_request.preferred_duration_minutes,
-                    "amount": f"{video_request.amount:.2f}",
-                    "currency": video_request.currency,
-                },
-            },
-            status=status.HTTP_201_CREATED,
-        )
+        return _checkout_response(checkout)
+
+
+class VideoRequestCheckoutResumeView(VideoRequestStudentAPIView):
+    """Reopen the student's own unpaid video request."""
+
+    @extend_schema(request=None, responses={201: VideoRequestCheckoutResponseSerializer})
+    def post(self, request, reference: str):
+        item = VideoRequest.objects.select_related("student").filter(reference=reference, student=self.student).first()
+        if item is None:
+            return Response({"detail": "Video request not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            return _checkout_response(resume_video_request_checkout(item))
+        except PaymentSecurityError as exc:
+            raise serializers.ValidationError({"detail": str(exc)}) from exc
 
 
 class VideoRequestListView(VideoRequestStudentAPIView):

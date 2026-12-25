@@ -27,6 +27,8 @@ class PaymentWebhookEvent(TimeStampedModel):
     last_error_code = models.CharField(max_length=80, blank=True, editable=False)
     verified_at = models.DateTimeField(blank=True, null=True)
     processed_at = models.DateTimeField(blank=True, null=True)
+    # When the super admins were emailed that this payment needs a person to look at it.
+    alerted_at = models.DateTimeField(blank=True, null=True, editable=False)
 
     class Meta:
         ordering = ["-created_at"]

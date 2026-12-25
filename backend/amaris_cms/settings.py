@@ -681,6 +681,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30.0,
         "options": {"queue": "notifications"},
     },
+    "alert-payfast-payments": {
+        "task": "content.tasks.alert_payfast_payments",
+        "schedule": 600.0,
+        "options": {"queue": "notifications"},
+    },
     "deliver-booking-admin-emails": {
         "task": "content.tasks.deliver_booking_admin_emails",
         "schedule": 30.0,

@@ -3,9 +3,8 @@ from decimal import Decimal
 from unittest import mock
 
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
-from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Group, Permission
+from django.contrib.auth.models import Group
 from django.core.cache import caches
 from django.core.files.base import ContentFile
 from django.core.files.storage import InMemoryStorage
@@ -15,7 +14,6 @@ from django.utils import timezone
 
 from content.models import Course, CourseCategory, LiveClassBooking, Page, Payment, StudentRecord, TutorAvailabilitySlot
 from content.payment_models import Invoice, NotificationOutbox
-from content.services import paystack
 from content.services.invoices import invoice_storage_path, student_invoice_key
 from content.tasks import publish_scheduled_content
 
@@ -28,10 +26,6 @@ class AcademyStaffAdminTests(TestCase):
         cls.publisher.groups.add(Group.objects.get(name="Academy Content Publishers"))
         cls.reviewer = users.create_user(username="billing", is_staff=True)
         cls.reviewer.groups.add(Group.objects.get(name="Academy Booking and Billing Reviewers"))
-        cls.observer = users.create_user(username="observer", is_staff=True)
-        cls.observer.user_permissions.add(
-            Permission.objects.get(content_type__app_label="content", codename="view_liveclassbooking")
-        )
         cls.student_user = users.create_user(username="student")
         cls.student_user.groups.add(Group.objects.get(name="Academy Booking and Billing Reviewers"))
         cls.student = StudentRecord.objects.create(
@@ -52,8 +46,8 @@ class AcademyStaffAdminTests(TestCase):
             zoom_join_url="https://zoom.example.test/j/synthetic",
         )
         cls.booking = LiveClassBooking.objects.create(
-            reference=paystack.booking_reference("synthetic-admin-recheck"),
-            idempotency_key="synthetic-admin-recheck",
+            reference="LCB-synthetic-admin-booking",
+            idempotency_key="synthetic-admin-booking",
             student=cls.student,
             slot=cls.slot,
             programme=cls.slot.programme,
@@ -61,8 +55,6 @@ class AcademyStaffAdminTests(TestCase):
             level=cls.slot.level,
             topic="Algebra",
             amount=Decimal("250.00"),
-            payment_provider=LiveClassBooking.PaymentProvider.PAYSTACK,
-            paystack_mode="test",
         )
         cls.category = CourseCategory.objects.create(name="Synthetic courses", slug="synthetic-courses")
         cls.course = Course.objects.create(category=cls.category, title="Algebra", slug="algebra", price="950.00")
@@ -113,36 +105,7 @@ class AcademyStaffAdminTests(TestCase):
         self.assertEqual(self.client.get(reverse("admin:content_invoice_changelist"), secure=True).status_code, 403)
         self.assertEqual(self.client.get(reverse("admin:content_sitesettings_add"), secure=True).status_code, 403)
 
-    def test_paystack_recheck_uses_gateway_result_and_preserves_idempotency(self):
-        self.client.force_login(self.reviewer)
-        with mock.patch.dict("os.environ", {"PAYSTACK_MODE": "test"}):
-            with mock.patch.object(paystack, "verified_payment", return_value=(100, "1234")) as gateway:
-                self.assertEqual(
-                    self.action("liveclassbooking", "verify_paystack_payment", self.booking.pk).status_code, 302
-                )
-            gateway.assert_called_once_with(self.booking.reference)
-            self.booking.refresh_from_db()
-            self.assertIsNone(self.booking.gateway_verified_at)
-            self.assertEqual(self.booking.status, LiveClassBooking.Status.PENDING_PAYMENT)
-
-            with mock.patch.object(paystack, "verified_payment", return_value=(25000, "1234")) as gateway:
-                for _ in range(2):
-                    self.assertEqual(
-                        self.action("liveclassbooking", "verify_paystack_payment", self.booking.pk).status_code, 302
-                    )
-            gateway.assert_called_once_with(self.booking.reference)
-
-        self.booking.refresh_from_db()
-        self.assertEqual(self.booking.status, LiveClassBooking.Status.CONFIRMED)
-        self.assertIsNotNone(self.booking.gateway_verified_at)
-        self.assertIsNotNone(self.booking.invoice_number)
-        self.assertEqual(LogEntry.objects.filter(user=self.reviewer, object_id=str(self.booking.pk)).count(), 1)
-
-    @mock.patch.object(paystack, "verified_payment")
-    def test_view_only_staff_cannot_recheck_or_use_forged_booking_changes(self, gateway):
-        self.client.force_login(self.observer)
-        self.action("liveclassbooking", "verify_paystack_payment", self.booking.pk)
-        gateway.assert_not_called()
+    def test_billing_reviewer_cannot_use_forged_booking_changes(self):
         self.client.force_login(self.reviewer)
         response = self.client.post(
             reverse("admin:content_liveclassbooking_change", args=(self.booking.pk,)),

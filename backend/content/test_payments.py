@@ -337,7 +337,7 @@ class PayFastPaymentAuthorityTests(TestCase):
         self.assertEqual(Payment.objects.get(pk=payment.pk).status, Payment.Status.PAID)
         self.assertEqual(Enrollment.objects.filter(student=self.student, course=self.course).count(), 1)
 
-    def test_callback_outside_replay_window_is_rejected_without_gateway_call(self):
+    def test_verified_payment_outside_the_window_is_kept_for_staff_and_opens_nothing(self):
         payment = Payment.objects.get(reference=self.checkout.payment_reference)
         Payment.objects.filter(pk=payment.pk).update(created_at=timezone.now() - timedelta(days=8))
         gateway = MockPayFastGateway(True)
@@ -346,7 +346,8 @@ class PayFastPaymentAuthorityTests(TestCase):
 
         self.assertFalse(result.accepted)
         self.assertEqual(result.reason, "callback_window_expired")
-        self.assertEqual(gateway.calls, 0)
+        self.assertEqual(gateway.calls, 1)
+        self.assertIsNotNone(PaymentWebhookEvent.objects.get().verified_at)
         self.assertEqual(Payment.objects.get(pk=payment.pk).status, Payment.Status.PENDING)
         self.assert_no_fulfilment()
 

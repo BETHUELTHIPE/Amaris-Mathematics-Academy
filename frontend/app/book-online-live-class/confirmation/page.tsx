@@ -4,6 +4,7 @@ import Link from "next/link";
 import { CheckCircle2, Clock3, FileText, RefreshCw, Video } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
+import { PaymentStatusRefresh } from "@/components/site/payment-status-refresh";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { getStudentLiveClassBooking, getStudentHomework, type LiveClassBookingStatus } from "@/lib/student-api";
 
@@ -100,6 +101,7 @@ export default async function LiveClassConfirmationPage({
   return (
     <main className="min-h-screen bg-[#f5f7fb]">
       <Header />
+      {booking?.status === "pending_payment" && !accepted && <PaymentStatusRefresh />}
       <section className="mx-auto max-w-2xl px-5 py-14 lg:px-8 lg:py-20">
         <div className="rounded-[2rem] border border-[#dce4ef] bg-white p-7 shadow-[0_25px_75px_rgba(7,21,45,.1)] sm:p-10">
           {confirmed ? (

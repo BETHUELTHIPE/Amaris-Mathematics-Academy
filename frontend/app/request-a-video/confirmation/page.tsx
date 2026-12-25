@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CheckCircle2, Clock3, FileText, RefreshCw, Video } from "lucide-react";
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
+import { PaymentStatusRefresh } from "@/components/site/payment-status-refresh";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { getStudentVideoRequest } from "@/lib/student-api";
 
@@ -16,12 +17,19 @@ function value(input: string | string[] | undefined): string {
   return Array.isArray(input) ? input[0] ?? "" : input ?? "";
 }
 
+function formatTime(input: string): string {
+  return new Intl.DateTimeFormat("en-ZA", {
+    dateStyle: "full", timeStyle: "short", timeZone: "Africa/Johannesburg",
+  }).format(new Date(input));
+}
+
 export default async function VideoRequestConfirmationPage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const reference = value((await searchParams).reference).trim();
+  const params = await searchParams;
+  const reference = value(params.reference).trim();
   await requireVerifiedStudent(
     reference
       ? `/request-a-video/confirmation?reference=${encodeURIComponent(reference)}`
@@ -36,23 +44,60 @@ export default async function VideoRequestConfirmationPage({
     }
   }
   const paid = Boolean(item?.ticket_number);
+  const resumableUntil = item?.payment_resumable_until;
+  const needsReview = item?.status === "payment_review";
+  const ended = item?.status === "cancelled";
   const ready = item?.status === "ready" && item.video;
 
   return (
     <main className="min-h-screen bg-[#f5f7fb]">
       <Header />
+      {item?.status === "pending_payment" && <PaymentStatusRefresh />}
       <section className="mx-auto max-w-3xl px-5 py-14 lg:px-8 lg:py-20">
         <div className="rounded-[2rem] border border-[#dce4ef] bg-white p-7 shadow-[0_25px_75px_rgba(7,21,45,.1)] sm:p-10">
           {paid ? <CheckCircle2 className="size-14 text-[#13715f]" /> : <Clock3 className="size-14 text-[#b37a10]" />}
           <p className="eyebrow mt-7">Requested video</p>
           <h1 className="mt-3 text-4xl font-semibold tracking-[-.045em]">
-            {ready ? "Your requested video is ready." : paid ? "Your paid request is being prepared." : "Payment confirmation is being verified."}
+            {ready ? "Your requested video is ready." : paid ? "Your paid request is being prepared."
+              : needsReview ? "Your payment needs our support team."
+              : ended ? "This request was not paid."
+              : "Payment confirmation is being verified."}
           </h1>
 
           {!item ? (
             <p className="mt-5 text-sm leading-7 text-[#60708a]">We could not retrieve this request yet. If you have just returned from PayFast, wait a moment and refresh. A browser redirect alone never places a request in the paid queue.</p>
           ) : (
             <>
+              {needsReview && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  PayFast confirmed your payment after this request had closed. Do not pay again. Contact us with your reference and we will prepare your video or refund you.
+                </p>
+              )}
+              {ended && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  No payment was confirmed for this request, so it was closed. You can send a new one. If money left your account, contact us with your reference.
+                </p>
+              )}
+              {resumableUntil && value(params.checkout) === "unavailable" && (
+                <p role="alert" className="mt-6 rounded-2xl bg-red-50 p-4 text-sm leading-7 text-red-800">
+                  The payment page could not be opened just now and nothing was charged. Try again in a moment, or contact us with your reference.
+                </p>
+              )}
+              {resumableUntil && (
+                <div className="mt-6 rounded-2xl border border-[#f2d28d] bg-[#fff8e7] p-5 text-sm leading-7 text-[#765314]">
+                  <p>
+                    <strong>Left before paying?</strong> Your request and documents are kept until {formatTime(resumableUntil)}.
+                    If you have already paid, do not pay again. This page updates by itself.
+                  </p>
+                  <Link
+                    href={`/request-a-video/checkout?reference=${encodeURIComponent(reference)}`}
+                    prefetch={false}
+                    className="mt-4 flex min-h-12 w-full items-center justify-center rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white"
+                  >
+                    Continue to payment
+                  </Link>
+                </div>
+              )}
               <dl className="mt-7 grid gap-4 rounded-2xl bg-[#f7f9fc] p-5 text-sm [overflow-wrap:anywhere] sm:grid-cols-2">
                 <div><dt className="font-semibold">Reference</dt><dd className="mt-1 break-all font-mono text-[#60708a]">{item.request_reference}</dd></div>
                 <div><dt className="font-semibold">Ticket</dt><dd className="mt-1 font-mono text-[#60708a]">{item.ticket_number ?? "Issued after verification"}</dd></div>
@@ -113,7 +158,7 @@ export default async function VideoRequestConfirmationPage({
             </>
           )}
 
-          {!ready && reference && (
+          {!ready && !ended && reference && (
             <Link href={`/request-a-video/confirmation?reference=${encodeURIComponent(reference)}`} className="mt-6 flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white">
               <RefreshCw className="size-4" /> Refresh request status
             </Link>

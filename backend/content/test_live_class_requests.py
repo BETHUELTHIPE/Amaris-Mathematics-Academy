@@ -198,7 +198,7 @@ class LiveClassRequestTests(BookingTestCase):
         page = self.as_student("get", route).data
         self.assertEqual(page["payment_resumable_until"], booking.hold_expires_at)
         self.assertEqual(page["zoom_join_url"], "")
-        with patch("content.services.live_classes._payfast_credentials", return_value=("1", "2", "3")):
+        with patch("content.services.payments._payfast_credentials", return_value=("1", "2", "3")):
             paid = self.as_student("post", reverse("live-class-checkout-resume", args=[booking.reference]))
             self.assertEqual(paid.status_code, 201, paid.data)
             # Someone else cannot take the accepted time, even after its hold ends.
