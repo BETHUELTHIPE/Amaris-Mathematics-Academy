@@ -33,7 +33,7 @@ export function StudentWorkflowVisuals({
           Follow the verified stages of your purchases, live classes and requested videos. Only your own academy records appear here.
         </p>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
       <StudentWorkflowRefresh />
       <Link href="/dashboard/orders" className="inline-flex min-h-11 shrink-0 items-center gap-2 self-start rounded-full border border-[#bfd0e8] px-4 text-sm font-bold text-[#194f95]">
         All activity <ArrowUpRight aria-hidden="true" className="size-4" />
@@ -62,32 +62,34 @@ export function StudentWorkflowVisuals({
             View details <ArrowUpRight aria-hidden="true" className="size-4" />
           </Link>
         </div>
-        <ol className="mt-4 grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-3" aria-label={"Progress for " + workflow.title}>
+        <ol className="mt-4 grid min-w-0 auto-cols-fr grid-flow-col gap-1 sm:grid-flow-row sm:auto-cols-auto sm:grid-cols-2 sm:gap-2 xl:grid-cols-4" aria-label={"Progress for " + workflow.title}>
           {workflow.milestones.map((milestone, index) => {
             const complete = milestone.state === "complete";
             const attention = milestone.state === "attention";
             const current = milestone.state === "current";
             const Icon = complete ? Check : attention ? AlertCircle : current ? Clock3 : CircleDot;
-            const colors = complete ? "border-[#bee7d9] bg-[#effbf6] text-[#116544]"
-              : attention ? "border-[#f3b7b7] bg-[#fff2f2] text-[#a52828]"
-              : current ? "border-[#b4cff4] bg-[#edf4ff] text-[#20559d]"
-              : "border-[#e2e7ef] bg-white text-[#65748c]";
-            return <li key={index} aria-current={current && !workflow.attention ? "step" : undefined} className={"flex min-w-0 items-center gap-2 rounded-xl border p-3 text-xs font-semibold " + colors}>
-              <Icon aria-hidden="true" className="size-4 shrink-0" />
-              <span className="min-w-0 break-words">{milestone.label}</span>
+            const colors = complete ? "border-[#bee7d9] bg-[#1c8a63] text-[#116544] sm:bg-[#effbf6]"
+              : attention ? "border-[#f3b7b7] bg-[#a52828] text-[#a52828] sm:bg-[#fff2f2]"
+              : current ? "border-[#b4cff4] bg-[#6ea3ea] text-[#20559d] sm:bg-[#edf4ff]"
+              : "border-[#e2e7ef] bg-[#dce4ef] text-[#65748c] sm:bg-white";
+            return <li key={index} aria-current={current && !workflow.attention ? "step" : undefined} className={"flex h-2 min-w-0 items-center gap-2 rounded-full text-xs font-semibold sm:h-auto sm:rounded-xl sm:border sm:p-3 " + colors}>
+              <Icon aria-hidden="true" className="hidden size-4 shrink-0 sm:block" />
+              <span className="sr-only min-w-0 break-words sm:not-sr-only">{milestone.label}</span>
               <span className="sr-only">
                 {complete ? "Completed" : attention ? "Needs attention" : current ? "Awaiting confirmation" : "Not yet reached"}
               </span>
             </li>;
           })}
         </ol>
+        {/* Phones show the stages as one short bar, so name the stage that comes next. */}
+        {workflow.confirmedCount < workflow.totalCount && !workflow.attention && <p aria-hidden="true" className="mt-2 text-xs text-[#60708a] sm:hidden">Next: {workflow.milestones[workflow.confirmedCount]?.label}</p>}
       </article>)}
     </div>}
 
     {coursesAvailable && courses.length > 0 && <div className="mt-6 border-t border-[#e2eaf3] pt-5">
       <h3 className="text-lg font-semibold">Your course learning progress</h3>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        {courses.slice(0, 2).map(({ course, resume }) => {
+        {courses.slice(0, 4).map(({ course, resume }) => {
           const percent = Math.max(0, Math.min(100, Number.isFinite(resume.progress_percent) ? resume.progress_percent : 0));
           return <div key={course.slug} className="min-w-0 rounded-xl border border-[#dce4ef] p-4">
             <p className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{course.title}</p>
@@ -103,7 +105,7 @@ export function StudentWorkflowVisuals({
     </div>}
 
     <p className="mt-5 text-xs leading-5 text-[#60708a]">
-      These stages reflect your private Django student records when the dashboard loads or you refresh. They are not the internal Apache Airflow task graph, and updates may appear after processing is confirmed.
+      Your progress updates when you open this page or choose Refresh progress. A new stage appears once the academy has confirmed it.
     </p>
   </section>;
 }

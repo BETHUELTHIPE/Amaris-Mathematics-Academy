@@ -53,9 +53,9 @@ export function TutorEarningsPanel({ earnings }: { earnings: TutorEarnings | nul
     <p className="eyebrow">Your earnings, clearly explained</p>
     <h2 id="tutor-earnings-title" className="mt-2 text-3xl font-semibold tracking-tight">Payments &amp; service activity</h2>
     <p className="mt-3 max-w-3xl text-sm leading-7 text-[#60708a]">See verified sales and your agreed share for each service. Student identities are kept private in this financial summary.</p>
-    {!earnings ? <div role="status" className="mt-6 rounded-2xl bg-[#f1f5fb] p-5 text-sm leading-7 text-[#263852]">Your earnings could not be loaded. <Link href="/tutor/dashboard?payments_page=1#earnings" className="font-bold text-[#1f5bbd] underline">Refresh this summary</Link> or contact the academy. Your timetable remains available below.</div> : <>
-      <dl className="mt-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[["Your total earnings", money(earnings.total)], ["Confirmed paid", money(earnings.paid_out)], ["Awaiting settlement", money(earnings.outstanding)], ["Students who paid", String(earnings.unique_students)]].map(([label, value]) => <div key={label} className="min-w-0 rounded-2xl bg-[#f1f5fb] p-5"><dt className="text-sm text-[#60708a]">{label}</dt><dd className="mt-3 break-words text-2xl font-bold text-[#0b2a5b]">{value}</dd></div>)}
+    {!earnings ? <div role="status" className="mt-6 rounded-2xl bg-[#f1f5fb] p-5 text-sm leading-7 text-[#263852]">Your earnings could not be loaded. <Link href="/tutor/dashboard?payments_page=1#earnings" className="font-bold text-[#1f5bbd] underline">Refresh this summary</Link> or contact the academy. Your timetable is still on the Teaching tab.</div> : <>
+      <dl className="mt-7 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        {[["Your total earnings", money(earnings.total)], ["Confirmed paid", money(earnings.paid_out)], ["Awaiting settlement", money(earnings.outstanding)], ["Students who paid", String(earnings.unique_students)]].map(([label, value]) => <div key={label} className="flex min-w-0 flex-col justify-between rounded-2xl bg-[#f1f5fb] p-4 sm:p-5"><dt className="text-sm text-[#60708a]">{label}</dt><dd className="mt-3 break-words text-xl sm:text-2xl font-bold text-[#0b2a5b]">{value}</dd></div>)}
       </dl>
       <div className="mt-5 grid gap-4 lg:grid-cols-3">
         {([["course", "Courses sold"], ["live_class", "Online class bookings"], ["video", "Video requests"]] as const).map(([key, label]) => {

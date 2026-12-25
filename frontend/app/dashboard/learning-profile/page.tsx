@@ -15,7 +15,7 @@ export default async function LearningProfile({ searchParams }: { searchParams: 
   const scope = await getStudentCurriculum().catch(() => undefined);
   const { error } = await searchParams;
 
-  return <StudentDashboardShell active="overview" title="Learning profile" description="Your saved curriculum and level determine the learning materials you can access.">
+  return <StudentDashboardShell active="profile" title="Learning profile" description="Your saved curriculum and level determine the learning materials you can access.">
     <section className="grid gap-4 rounded-2xl border border-[#dce4ef] bg-white p-5">
       {scope === undefined ? <p role="alert">Your learning profile is temporarily unavailable. Refresh this page to check again.</p>
         : scope ? <>

@@ -70,7 +70,7 @@ export function StudentDashboardShell({
       <a className={styles.skipLink} href="#student-dashboard-content">Skip to dashboard content</a>
       <WorkspaceHeader />
       <section className={styles.banner} aria-labelledby="student-dashboard-title">
-        <div className={styles.bannerAccent} data-dashboard-decor aria-hidden="true"><CurveBackdrop /></div>
+        <div className={`${styles.bannerAccent} [mask-image:linear-gradient(to_right,transparent_45%,#000_80%)]`} data-dashboard-decor aria-hidden="true"><CurveBackdrop only="wide" /></div>
         <div className="mx-auto flex max-w-7xl min-w-0 flex-col justify-between gap-4 px-4 py-6 sm:px-6 sm:py-9 md:flex-row md:items-center lg:px-8">
           <div className="min-w-0 flex-1">
             <p className="text-sm font-bold text-[#ffda8b]">Student workspace</p>

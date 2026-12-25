@@ -32,7 +32,7 @@ const items = [
 
 export function DashboardNavigation({ active }: { active: DashboardSection }) {
   return (
-    <aside className="h-fit min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-2.5 lg:sticky lg:top-32 lg:p-3">
+    <aside className="h-fit min-w-0 rounded-2xl border border-[#dce4ef] bg-white p-2.5 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:overflow-y-auto lg:p-3">
       <p className="mb-1 px-2 text-sm font-bold text-[#475b76]">Workspace links</p>
       <nav className="grid grid-cols-2 gap-1 sm:grid-cols-4 lg:grid-cols-1" aria-label="Dashboard navigation">
         {items.map(({ key, label, href, icon: Icon }) => {

@@ -31,19 +31,19 @@ export function CurriculumFields({ initialProgramme = "", initialSubject = "", i
   function clearLevel() { setLevel(""); setCustomLevel(""); clearTopic(); }
 
   return <>
-    <label className="grid min-w-0 gap-2 text-sm font-semibold">Programme
+    <label className="grid min-w-0 content-start gap-2 text-sm font-semibold">Programme
       <select name="programme" required value={programme} onChange={event => { setProgramme(event.target.value); clearLevel(); }} className={inputClass}>
         <option value="">Choose programme</option>
         {programmes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
     </label>
-    <label className="grid min-w-0 gap-2 text-sm font-semibold">Subject
+    <label className="grid min-w-0 content-start gap-2 text-sm font-semibold">Subject
       <select name="subject" required value={subject} onChange={event => { setSubject(event.target.value); clearLevel(); }} className={inputClass}>
         <option value="">Choose subject</option>
         {subjects.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
     </label>
-    <label className="grid min-w-0 gap-2 text-sm font-semibold">Grade / level
+    <label className="grid min-w-0 content-start gap-2 text-sm font-semibold">Grade / level
       <select name="level" aria-label="Grade / level" required value={level} onChange={event => { setLevel(event.target.value); clearTopic(); }} aria-describedby={`${id}-level-help`} className={inputClass}>
         <option value="">Choose grade / level</option>
         {programme ? levels.map(item => <option key={item} value={item}>{item}</option>) : Object.entries(gradeLevelsByProgramme).map(([key, items]) => <optgroup key={key} label={programmes.find(([value]) => value === key)?.[1] ?? key}>{items.map(item => <option key={item} value={item}>{item}</option>)}</optgroup>)}
@@ -51,11 +51,11 @@ export function CurriculumFields({ initialProgramme = "", initialSubject = "", i
       </select>
       <span id={`${id}-level-help`} className="text-xs font-normal leading-5 text-[#60708a]">CAPS and IEB Mathematics: Grades 7–12. Mathematical Literacy: Grades 10–12.</span>
     </label>
-    {level === CUSTOM_CHOICE && <label className="grid min-w-0 gap-2 text-sm font-semibold">Academic level or module
+    {level === CUSTOM_CHOICE && <label className="grid min-w-0 content-start gap-2 text-sm font-semibold">Academic level or module
       <input name="customLevel" required minLength={1} maxLength={80} value={customLevel} onChange={event => { setCustomLevel(event.target.value); clearTopic(); }} className={inputClass} />
     </label>}
     {level !== CUSTOM_CHOICE && !isSchoolProgramme(programme) && <noscript><label>Other academic level or module<input name="customLevel" maxLength={80} className={inputClass} /></label></noscript>}
-    {includeTopic && <label className="grid min-w-0 gap-2 text-sm font-semibold">Topic / chapter
+    {includeTopic && <label className="grid min-w-0 content-start gap-2 text-sm font-semibold">Topic / chapter
       <select name="topic" required value={topic} onChange={event => { setTopic(event.target.value); setCustomTopic(""); }} className={inputClass}>
         <option value="">Choose topic / chapter</option>
         {groups.map(group => <optgroup key={group.title} label={group.title}>{group.chapters.map(chapter => <option key={chapter} value={chapter}>{chapter}</option>)}</optgroup>)}
@@ -63,7 +63,7 @@ export function CurriculumFields({ initialProgramme = "", initialSubject = "", i
         <option value={CUSTOM_CHOICE}>Another chapter / assignment / exam question</option>
       </select>
     </label>}
-    {includeTopic && topic === CUSTOM_CHOICE && <label className="grid min-w-0 gap-2 text-sm font-semibold sm:col-span-2">Your topic, chapter or question
+    {includeTopic && topic === CUSTOM_CHOICE && <label className="grid min-w-0 content-start gap-2 text-sm font-semibold sm:col-span-2">Your topic, chapter or question
       <input name="customTopic" required minLength={2} maxLength={180} value={customTopic} onChange={event => setCustomTopic(event.target.value)} placeholder="Enter your school chapter, assignment or past-paper question" className={inputClass} />
     </label>}
     {includeTopic && topic !== CUSTOM_CHOICE && <noscript><label>Your topic, chapter or question<input name="customTopic" maxLength={180} className={inputClass} /></label></noscript>}

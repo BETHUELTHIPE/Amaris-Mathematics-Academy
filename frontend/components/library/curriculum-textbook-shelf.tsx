@@ -39,7 +39,7 @@ export function CurriculumTextbookShelf({ scope }: { scope: StudentCurriculum })
   return <section aria-labelledby="open-textbooks" className="space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-4 sm:p-6 text-[#0b2347]">
     <h2 id="open-textbooks" className="flex items-center gap-2 text-xl font-bold"><FolderOpen aria-hidden="true" className="size-6"/> My textbooks</h2>
     <p className="text-sm">{curriculumDisplay(scope)}. Read approved textbooks online or download a copy for offline learning.</p>
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <label className={label}>Subject<select className={input} value={subject} onChange={e=>setSubject(e.target.value)}><option value="all">All subjects</option><option value="mathematics">Mathematics</option><option value="mathematical-literacy">Mathematical Literacy</option></select></label>
       <label className={label}>Language<select className={input} value={language} onChange={e=>setLanguage(e.target.value)}><option value="all">All languages</option><option value="en">English</option><option value="af">Afrikaans</option></select></label>
       <label className={label}>Format<select className={input} value={format} onChange={e=>setFormat(e.target.value)}><option value="all">PDF and EPUB</option><option value="pdf">PDF</option><option value="epub">EPUB</option></select></label>

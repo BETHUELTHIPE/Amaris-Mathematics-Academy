@@ -51,5 +51,5 @@ test("private pages authenticate and bound rendered lists with server-only links
   assert.match(tutor, /createTutorSlotAction|updateTutorSlotAction|pauseTutorSlotAction/);
   assert.match(orders, /invoiceLink\(order\)/);
   assert.match(notifications, /notification\.href/);
-  assert.match(tutor, /formatSessionTime\(slot\.starts_at\)/);
+  assert.match(tutor, /sessionFormatter\.formatRange\(new Date\(slot\.starts_at\), new Date\(slot\.ends_at\)\)/);
 });
