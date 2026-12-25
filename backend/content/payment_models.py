@@ -97,6 +97,8 @@ class NotificationOutbox(TimeStampedModel):
 
     class Meta:
         ordering = ["created_at"]
+        verbose_name = "payment email"
+        verbose_name_plural = "payment emails"
         indexes = [models.Index(fields=("status", "created_at"), name="notify_outbox_status_idx")]
 
     def __str__(self) -> str:
