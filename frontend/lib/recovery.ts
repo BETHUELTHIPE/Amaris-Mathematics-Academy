@@ -158,6 +158,17 @@ export const experienceRecoveryDefinitions = {
     secondaryAction: { label: "Contact us", href: "/contact" },
     showSupport: true,
   },
+  "payment-refunded": {
+    eyebrow: "Payment refunded",
+    title: "Your payment was refunded.",
+    message: "We returned your money through PayFast, so this course order is closed.",
+    reassurance:
+      "The refund can take a few days to show in your account. Contact us if it does not, or if you want to buy the course again.",
+    kind: "payment",
+    primaryAction: { label: "View my orders", href: "/dashboard/orders" },
+    secondaryAction: { label: "Contact us", href: "/contact" },
+    showSupport: true,
+  },
   "payment-signed-out": {
     eyebrow: "Payment status",
     title: "Log in to see your payment.",

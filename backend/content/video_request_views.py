@@ -19,6 +19,7 @@ from .services.course_media import lesson_playback_url
 from .services.direct_uploads import form_data
 from .services.invoices import archive_invoice_pdf, student_invoice_key
 from .services.payments import PaymentSecurityError
+from .services.refunds import refunded_amount
 from .services.video_request_access import playback_is_enabled
 from .services.video_requests import (
     VIDEO_REQUEST_PRICES,
@@ -88,6 +89,7 @@ class VideoRequestStatusSerializer(serializers.Serializer):
     payment_resumable_until = serializers.DateTimeField(allow_null=True)
     payment_processing = serializers.BooleanField()
     payment_failed = serializers.BooleanField()
+    refunded_amount = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
     video = serializers.DictField(allow_null=True)
 
 
@@ -142,6 +144,7 @@ def _status_payload(request: VideoRequest) -> dict:
         "payment_processing": (
             request.status == VideoRequest.Status.PENDING_PAYMENT and request.gateway_verified_at is not None
         ),
+        "refunded_amount": refunded_amount(request.reference),
         "payment_failed": (
             request.status == VideoRequest.Status.CANCELLED
             and request.gateway_verified_at is not None

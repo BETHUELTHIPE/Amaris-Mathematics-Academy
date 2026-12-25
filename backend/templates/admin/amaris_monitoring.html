@@ -28,7 +28,7 @@
           {% if airflow_reader_configured %}<li><a href="{% url 'admin:amaris_airflow_runs' %}">Live Airflow workflow runs</a>
             <span class="ama-status">Its live status is under Private monitoring consoles.</span></li>{% endif %}
           {% if airflow_ui_url %}<li><a href="{{ airflow_ui_url }}" target="_blank" rel="noopener noreferrer">Open Airflow UI</a>
-            <span class="ama-status">Sign in to Airflow with your own account.</span></li>{% endif %}
+            <span class="ama-status">No second sign-in needed. You can look, not change.</span></li>{% endif %}
         </ul>
       </article>
       {% endif %}

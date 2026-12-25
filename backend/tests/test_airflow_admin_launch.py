@@ -47,7 +47,7 @@ class AirflowAdminLaunchTests(TestCase):
                 self.assertEqual(response.context_data["airflow_ui_url"], value)
                 self.assertContains(response, "Open Airflow UI")
                 self.assertContains(response, 'rel="noopener noreferrer"')
-                self.assertContains(response, "Sign in to Airflow with your own account.")
+                self.assertContains(response, "No second sign-in needed. You can look, not change.")
                 self.assertNotContains(response, "<iframe")
 
     def test_reject_untrusted_or_ambiguous_urls(self):

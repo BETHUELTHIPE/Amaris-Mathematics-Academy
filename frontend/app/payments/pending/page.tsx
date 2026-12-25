@@ -36,6 +36,10 @@ export default async function PaymentPendingPage({ searchParams }: {
     return <RecoveryPage definition={{ ...definition, primaryAction: { ...definition.primaryAction, href: `/login?next=${next}` } }} />;
   }
   if (payment?.needs_review) return <RecoveryPage definition={experienceRecoveryDefinitions["payment-review"]} />;
+  if (payment && payment.status !== "paid" && payment.refunded_amount) {
+    const definition = experienceRecoveryDefinitions["payment-refunded"];
+    return <RecoveryPage definition={{ ...definition, message: `We returned R${payment.refunded_amount} through PayFast, so this course order is closed.` }} />;
+  }
   if (payment?.status === "failed" || payment?.status === "cancelled") {
     return <RecoveryPage definition={{
       ...experienceRecoveryDefinitions["payment-failed"],

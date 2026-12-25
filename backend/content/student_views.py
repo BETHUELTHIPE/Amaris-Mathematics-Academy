@@ -46,6 +46,7 @@ from .services.course_entitlement import verified_course_purchase
 from .services.course_media import lesson_playback_url
 from .services.invoices import InvoiceArchiveError, archive_invoice_pdf, invoice_storage_path
 from .services.payments import PaymentSecurityError, _payfast_mode, create_checkout, process_payfast_notification
+from .services.refunds import refunded_amount, refunded_amounts
 from .services.student_alerts import payment_needs_a_person
 from .student_curriculum import CURRICULUM_CHOICES, matching_courses, pin_scope, student_scope, valid_scope
 
@@ -75,6 +76,7 @@ class StudentOrderSerializer(serializers.Serializer):
     paid_at = serializers.DateTimeField(allow_null=True)
     invoice_number = serializers.CharField(allow_blank=True, allow_null=True)
     invoice_ready = serializers.BooleanField()
+    refunded_amount = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
     href = serializers.CharField()
 
 
@@ -255,6 +257,11 @@ class StudentOrdersView(StudentAPIView):
                 }
             )
 
+        refunded = refunded_amounts(student)
+        for order in orders:
+            order["refunded_amount"] = refunded.get(order["reference"])
+            if order["refunded_amount"] and order["status"] == "cancelled":
+                order["status_label"] = "Refunded"
         orders.sort(key=lambda item: item["created_at"], reverse=True)
         return Response(orders[:100])
 
@@ -689,6 +696,7 @@ class PaymentStatusView(StudentAPIView):
                 "course_slug": payment.course.slug,
                 "course_title": payment.course.title,
                 "processing": payment.status == Payment.Status.PENDING and payment.gateway_verified_at is not None,
+                "refunded_amount": refunded_amount(payment.reference),
                 "needs_review": payment.status != Payment.Status.PAID and payment_needs_a_person(payment.reference),
                 "paid_at": payment.paid_at,
                 "enrollment_status": payment.enrollment.status if payment.enrollment else None,

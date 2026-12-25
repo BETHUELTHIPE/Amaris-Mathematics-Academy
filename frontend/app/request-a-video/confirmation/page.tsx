@@ -43,12 +43,13 @@ export default async function VideoRequestConfirmationPage({
       item = null;
     }
   }
-  const paid = Boolean(item?.ticket_number);
+  const ended = item?.status === "cancelled";
+  const refunded = ended && Boolean(item?.refunded_amount);
+  const paid = Boolean(item?.ticket_number) && !ended;
   const resumableUntil = item?.payment_resumable_until;
   const needsReview = item?.status === "payment_review";
   const failed = item?.payment_failed === true;
   const processing = item?.payment_processing === true;
-  const ended = item?.status === "cancelled";
   const ready = item?.status === "ready" && item.video;
 
   return (
@@ -62,8 +63,9 @@ export default async function VideoRequestConfirmationPage({
           <h1 className="mt-3 text-4xl font-semibold tracking-[-.045em]">
             {ready ? "Your requested video is ready." : paid ? "Your paid request is being prepared."
               : needsReview ? "Your payment needs our support team."
+              : refunded ? "Your payment was refunded."
               : failed ? "Your payment did not go through."
-              : ended ? "This request was not paid."
+              : ended ? item?.ticket_number ? "This request was cancelled." : "This request was not paid."
               : processing ? "PayFast is processing your payment."
               : "Payment confirmation is being verified."}
           </h1>
@@ -87,7 +89,12 @@ export default async function VideoRequestConfirmationPage({
                   PayFast did not complete your payment, so this request was closed. You can send it again. If money left your account, contact us with your reference first.
                 </p>
               )}
-              {ended && !failed && (
+              {item.refunded_amount && (
+                <p className="mt-5 text-sm leading-7 text-[#60708a]">
+                  We refunded R{item.refunded_amount} through PayFast. It can take a few days to show in your account.{refunded && " This request is closed and you can send a new one."}
+                </p>
+              )}
+              {ended && !failed && !refunded && !item.ticket_number && (
                 <p className="mt-5 text-sm leading-7 text-[#60708a]">
                   No payment was confirmed for this request, so it was closed. You can send a new one. If money left your account, contact us with your reference.
                 </p>

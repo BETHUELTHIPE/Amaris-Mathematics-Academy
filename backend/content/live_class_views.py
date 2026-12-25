@@ -25,6 +25,7 @@ from .services.live_class_recordings import watchable_recordings
 from .services.live_class_requests import request_unanswered
 from .services.live_classes import create_live_class_checkout, payment_resumable_until, price_for_live_class_slot
 from .services.payments import PaymentSecurityError
+from .services.refunds import refunded_amount
 from .services.zoom_links import student_zoom_link
 
 
@@ -160,6 +161,7 @@ class LiveClassBookingStatusSerializer(serializers.Serializer):
     payment_resumable_until = serializers.DateTimeField(allow_null=True)
     payment_processing = serializers.BooleanField()
     payment_failed = serializers.BooleanField()
+    refunded_amount = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
     programme_code = serializers.CharField()
     subject_code = serializers.CharField()
     tutor_accepted = serializers.BooleanField()
@@ -356,6 +358,7 @@ class LiveClassBookingStatusView(LiveClassStudentAPIView):
                     booking.status == LiveClassBooking.Status.PENDING_PAYMENT
                     and booking.gateway_verified_at is not None
                 ),
+                "refunded_amount": refunded_amount(booking.reference),
                 "payment_failed": (
                     booking.status == LiveClassBooking.Status.CANCELLED
                     and booking.gateway_verified_at is not None
