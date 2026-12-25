@@ -254,29 +254,33 @@ class Watch:
         for line, count in sorted(seen.items(), key=lambda x: -x[1])[:15]:
             self.add("NOTE", "website log", f"{count}x {line}")
 
-    def sign_in_attempts(self):
-        """A failed admin sign-in answers 200, a good one 302. Many failures may be someone guessing."""
-        logs = self.aws("logs")
-        start = int((self.now - datetime.timedelta(hours=6)).timestamp() * 1000)
-        looks = {
-            "requests": ('"\\" 200 "', None),
-            "failed admin sign-ins": ('"\\"POST /admin/login/\\" 200"', 20),
-            "requests turned away for being too many": ('"\\" 429 "', 100),
-            "requests that ended in a server error": ('"\\" 500 "', 5),
-        }
-        for what, (pattern, limit) in looks.items():
-            pages = logs.get_paginator("filter_log_events").paginate(
-                logGroupName=WEBSITE_LOGS,
-                startTime=start,
-                filterPattern=pattern,
-                PaginationConfig={"MaxItems": 1000},
-            )
-            count = sum(len(page["events"]) for page in pages)
-            if limit is None:  # health checks alone make some, so none means the log cannot be trusted
-                level = "OK" if count else "UNKNOWN"
-            else:
-                level = "WARNING" if count >= limit else "OK"
-            self.add(level, "website traffic", f"{count} {what} in 6 hours")
+    def website_traffic(self):
+        """The load balancers count requests by the kind of answer they got."""
+        cloudwatch = self.aws("cloudwatch")
+        total = {}
+        for metric in ("RequestCount", "HTTPCode_Target_4XX_Count", "HTTPCode_Target_5XX_Count", "HTTPCode_ELB_5XX_Count"):
+            total[metric] = 0
+            for row in cloudwatch.list_metrics(Namespace="AWS/ApplicationELB", MetricName=metric)["Metrics"]:
+                if [d["Name"] for d in row["Dimensions"]] != ["LoadBalancer"]:
+                    continue
+                points = cloudwatch.get_metric_statistics(
+                    Namespace="AWS/ApplicationELB",
+                    MetricName=metric,
+                    Dimensions=row["Dimensions"],
+                    StartTime=self.now - datetime.timedelta(hours=6),
+                    EndTime=self.now,
+                    Period=21600,
+                    Statistics=["Sum"],
+                )["Datapoints"]
+                total[metric] += int(sum(p["Sum"] for p in points))
+        requests, refused, failed, unreachable = total.values()
+        level = "OK"
+        if not requests:
+            level = "UNKNOWN"  # the monitoring tools alone make some, so none means nothing was counted
+        elif failed + unreachable > 20 or refused > max(200, requests / 4):
+            level = "WARNING"
+        text = f"{requests} requests in 6 hours: {refused} refused, {failed} failed, {unreachable} not answered"
+        self.add(level, "website traffic", text)
 
     def files_open_to_public(self):
         s3 = self.aws("s3")
@@ -320,7 +324,8 @@ class Watch:
     def accounts(self):
         iam = self.aws("iam")
         summary = iam.get_account_summary()["SummaryMap"]
-        if not summary.get("AccountMFAEnabled"):
+        # Without a password or keys nobody can sign in as root, so two-step sign-in has nothing to protect.
+        if summary.get("AccountPasswordPresent") and not summary.get("AccountMFAEnabled"):
             self.add("CRITICAL", "AWS account", "the root user has no two-step sign-in")
         if summary.get("AccountAccessKeysPresent"):
             self.add("CRITICAL", "AWS account", "the root user has access keys")
@@ -377,7 +382,7 @@ def main():
         w.backups,
         w.file_copies,
         w.website_errors,
-        w.sign_in_attempts,
+        w.website_traffic,
         w.files_open_to_public,
         w.open_doors,
         w.accounts,

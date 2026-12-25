@@ -27,20 +27,14 @@ jobs:
       - run: python scripts/watch/system_watch.py "$RUNNER_TEMP/report.txt"
       - run: |
           python - >> "$RUNNER_TEMP/report.txt" <<'PY'
-          import boto3, sys, time
-          sys.path.insert(0,"scripts/watch"); from system_watch import tidy
-          m=boto3.client("iam").get_account_summary()["SummaryMap"]
-          print("LOOK",{k:v for k,v in m.items() if k.startswith("Account")})
-          l=boto3.client("logs",region_name="eu-north-1"); now=int(time.time()*1000)
-          for g in l.describe_log_groups()["logGroups"]:
-              n=g["logGroupName"]
-              ss=l.describe_log_streams(logGroupName=n,orderBy="LastEventTime",descending=True,limit=6)["logStreams"]
-              ss=[x for x in ss if x.get("lastEventTimestamp",0)>now-3*3600e3]
-              print("GROUP",n,len(ss))
-              for x in ss:
-                  print("  STREAM",x["logStreamName"][:80])
-                  if "rds" in n.lower() or "lambda" in n: continue
-                  for e in l.get_log_events(logGroupName=n,logStreamName=x["logStreamName"],limit=4)["events"]: print("     ",tidy(e["message"])[:200])
+          import boto3, json, re, base64
+          c=boto3.client("ecs",region_name="eu-north-1")
+          v=c.describe_services(cluster="amaris-ecs-staging",services=["amaris-web-staging-stateless"])["services"][0]
+          d=c.describe_task_definition(taskDefinition=v["taskDefinition"])["taskDefinition"]
+          for x in d["containerDefinitions"]:
+              if x["name"]=="cms":
+                  print("CMS",json.dumps({k:x.get(k) for k in ("image","command","entryPoint","mountPoints")},indent=1)[:9000])
+              print("ENVNAMES",x["name"],[e["name"] for e in x.get("environment",[])])
           PY
       - name: Look for known holes in the software the website uses
         run: |
