@@ -93,6 +93,27 @@ class MonitoringAdminTests(SimpleTestCase):
 
     @override_settings(
         MONITORING_CONSOLE_ENABLED=True,
+        MONITORING_GRAFANA_URL="http://127.0.0.1:3000",
+        MONITORING_PROMETHEUS_URL="http://127.0.0.1:9090",
+    )
+    @patch("amaris_cms.monitoring_admin.urllib_request.build_opener")
+    def test_a_tool_that_stops_halfway_is_unavailable_not_a_crash(self, opener_factory):
+        reply = opener_factory.return_value.open.return_value
+        reply.__enter__.return_value = reply
+        reply.__exit__.return_value = False
+        reply.status = 200
+        reply.read.side_effect = TimeoutError
+        request = self.factory.get("/admin/monitoring/grafana/")
+        request.user = self.superuser
+        self.assertEqual(self.site.monitoring_console(request, "grafana").status_code, 502)
+
+        opener_factory.reset_mock()
+        answer = self.site.monitoring_console(request, "prometheus", "api/v1/notifications/live")
+        self.assertEqual(answer.status_code, 204)
+        opener_factory.assert_not_called()
+
+    @override_settings(
+        MONITORING_CONSOLE_ENABLED=True,
         MONITORING_GRAFANA_URL="http://grafana-private:10000",
         MONITORING_PROMETHEUS_URL="http://prometheus-private:10000",
         MONITORING_FLOWER_URL="http://flower-private:10000",
