@@ -29,7 +29,8 @@ const VIDEO_RECORDING_COMPLETE = new Set(["processing", "review", "ready"]);
 const VIDEO_PROCESSING_COMPLETE = new Set(["review", "ready"]);
 const VIDEO_REVIEWED = new Set(["ready"]);
 const LIVE_CONFIRMED = new Set(["confirmed", "completed"]);
-const ATTENTION = new Set(["failed", "cancelled", "expired", "refunded", "payment_review"]);
+const LIVE_ACCEPTED = new Set([...LIVE_CONFIRMED, "pending_payment", "payment_review"]);
+const ATTENTION = new Set(["failed", "declined", "cancelled", "expired", "refunded", "payment_review"]);
 
 function stepsFor(order: StudentOrder, enrolled: boolean): { labels: string[]; confirmed: number } {
   const status = order.status.toLowerCase();
@@ -48,9 +49,13 @@ function stepsFor(order: StudentOrder, enrolled: boolean): { labels: string[]; c
   }
 
   if (order.kind === "live_class") {
+    // An expired or cancelled booking does not say whether the tutor ever answered.
+    if (status === "expired" || status === "cancelled") {
+      return { labels: ["Booking requested", "Payment verified", "Class confirmed", "Class completed"], confirmed: 1 };
+    }
     return {
-      labels: ["Booking requested", "Payment verified", "Class confirmed", "Class completed"],
-      confirmed: 1 + 2 * Number(LIVE_CONFIRMED.has(status)) + Number(status === "completed"),
+      labels: ["Booking requested", "Tutor accepted", "Payment verified", "Class confirmed", "Class completed"],
+      confirmed: 1 + Number(LIVE_ACCEPTED.has(status)) + 2 * Number(LIVE_CONFIRMED.has(status)) + Number(status === "completed"),
     };
   }
 

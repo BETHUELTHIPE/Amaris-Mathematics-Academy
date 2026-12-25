@@ -94,5 +94,7 @@ export function getCourse(slug: string) {
   return courses.find((course) => course.slug === slug);
 }
 
+export const lessonCount = (count: number) => `${count} ${count === 1 ? "lesson" : "lessons"}`;
+
 export const formatRand = (value: number) =>
   new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR", maximumFractionDigits: 0 }).format(value);

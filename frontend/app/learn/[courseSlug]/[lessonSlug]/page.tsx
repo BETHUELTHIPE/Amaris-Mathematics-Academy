@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, ArrowRight, Clock3, Download, Save } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Clock3, Download, Save } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
 import { requireVerifiedStudent } from "@/lib/auth";
@@ -36,6 +36,10 @@ export default async function LessonPage({
   const position = lessons.findIndex((lesson) => lesson.slug === lessonSlug);
   const previous = lessons[position - 1];
   const next = position >= 0 ? lessons[position + 1] : undefined;
+  // Progress is how far through the course's lessons the student has got.
+  const progress = data.resume.progress_percent;
+  const progressWhenDone = position >= 0 ? Math.round(((position + 1) / lessons.length) * 100) : progress;
+  const done = progress > 0 && progress >= progressWhenDone;
   const minutes = Math.floor(requestedPosition / 60);
   const seconds = requestedPosition % 60;
 
@@ -103,8 +107,12 @@ export default async function LessonPage({
           <input type="hidden" name="courseSlug" value={courseSlug} />
           <input type="hidden" name="lessonSlug" value={lessonSlug} />
           <input type="hidden" name="positionSeconds" value={requestedPosition} />
-          <input type="hidden" name="progressPercent" value={Math.max(data.resume.progress_percent, 1)} />
-          <button type="submit" className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white sm:w-auto"><Save className="size-4" />Save progress</button>
+          <input type="hidden" name="progressPercent" value={progress} />
+          <input type="hidden" name="progressWhenDone" value={progressWhenDone} />
+          <input type="hidden" name="nextLessonSlug" value={next?.slug ?? ""} />
+          <button type="submit" name="done" value="1" className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white sm:w-auto"><CheckCircle2 aria-hidden="true" className="size-4" />{next ? "Lesson done, go to the next one" : "Lesson done"}</button>
+          <button type="submit" className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-[#bfd0e8] px-6 py-3 font-bold text-[#194f95] sm:w-auto"><Save aria-hidden="true" className="size-4" />Save my place</button>
+          <p className="w-full text-sm text-[#52647c]">{done ? "You have done this lesson. " : ""}Course progress: {progress}%</p>
         </form>
         {(previous || next) && (
           <nav aria-label="Previous and next lesson" className="mt-6 flex flex-wrap justify-between gap-3 text-sm font-semibold text-[#1f5bbd]">

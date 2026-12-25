@@ -24,7 +24,7 @@ export function TutorBookingRequests({ bookings, recorded }: { bookings: TutorBo
     <section id="requests" className="scroll-mt-28 rounded-[2rem] border-2 border-[#ffcc66] bg-white p-6 sm:p-9" aria-labelledby="booking-requests">
       <p className="eyebrow">Waiting for your answer</p>
       <h2 id="booking-requests" className="mt-2 text-3xl font-semibold tracking-tight">
-        {bookings.length === 1 ? "A student has booked you" : `${bookings.length} students have booked you`}
+        {bookings.length === 1 ? "You have 1 booking to answer" : `You have ${bookings.length} bookings to answer`}
       </h2>
       <div className="mt-5 grid gap-4 lg:grid-cols-2">
         {bookings.map((booking) => (

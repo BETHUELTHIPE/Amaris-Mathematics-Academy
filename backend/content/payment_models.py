@@ -46,7 +46,9 @@ class PaymentWebhookEvent(TimeStampedModel):
         ]
 
     def __str__(self) -> str:
-        return f"{self.local_reference} — PayFast {self.provider_reference} — {self.payment_status}"
+        # An order can have several payments; the refund page must show which one did not pay for it.
+        unused = " — did not pay for the order" if self.last_error_code else ""
+        return f"{self.local_reference} — PayFast {self.provider_reference} — {self.payment_status}{unused}"
 
 
 class Invoice(TimeStampedModel):

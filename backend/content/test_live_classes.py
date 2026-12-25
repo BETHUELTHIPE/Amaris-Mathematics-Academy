@@ -659,6 +659,22 @@ class LiveClassBookingTests(TestCase):
         self.assertEqual(deliver_live_class_confirmation.run(), 0)
         self.assertEqual(len(mail.outbox), 3)
 
+    def test_invoice_can_be_downloaded_after_the_class_and_after_a_refund(self):
+        booking = LiveClassBooking.objects.get(reference=self.checkout().booking_reference)
+        process_live_class_notification(self.callback(booking), gateway=MockPayFastGateway(True))
+        self.assertEqual(deliver_live_class_confirmation.run(), 1)
+        client = APIClient()
+        client.force_authenticate(
+            SupabaseStudentPrincipal(self.student, str(self.student.supabase_user_id), self.student.email)
+        )
+        url = reverse("live-class-invoice-download", args=[booking.reference])
+        statuses = LiveClassBooking.Status
+        for booking_status in (statuses.CONFIRMED, statuses.COMPLETED, statuses.CANCELLED):
+            LiveClassBooking.objects.filter(pk=booking.pk).update(status=booking_status)
+            response = client.get(url, secure=True)
+            self.assertEqual(response.status_code, 200, booking_status)
+            self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
+
     def test_notification_retry_does_not_resend_already_accepted_student_email(self):
         checkout = self.checkout(key="three-recipient-retry-001")
         booking = LiveClassBooking.objects.get(reference=checkout.booking_reference)
