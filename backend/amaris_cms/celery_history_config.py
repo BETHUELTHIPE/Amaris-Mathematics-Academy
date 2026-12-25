@@ -2,6 +2,8 @@ import os
 
 import dj_database_url
 
+from .monitoring_databases import ca_file
+
 
 def configure_celery_history(databases):
     """Add the dedicated ledger connection when the deployment supplies it."""
@@ -11,7 +13,7 @@ def configure_celery_history(databases):
             raise RuntimeError("Celery history requires a PostgreSQL database.")
         celery_history_db["OPTIONS"] = {
             "sslmode": "verify-full",
-            "sslrootcert": os.environ["CELERY_HISTORY_CA_FILE"],
+            "sslrootcert": ca_file(os.getenv("CELERY_HISTORY_CA_FILE", "")),
             "connect_timeout": 2,
             "options": "-c statement_timeout=1500",
         }

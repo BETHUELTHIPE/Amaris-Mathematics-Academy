@@ -1,0 +1,25 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 6s
+  evaluation_interval: 30s
+
+rule_files:
+  - /amaris-monitor/config/rules.yml
+
+scrape_configs:
+  # discovery.py writes one entry for each running website copy.
+  - job_name: amaris-staging-django
+    file_sd_configs:
+      - files: ["/amaris-monitor/runtime/staging-django-targets.json"]
+        refresh_interval: 5s
+
+  # Background jobs, read from Flower through discovery.py, which holds the password.
+  - job_name: amaris-staging-jobs
+    metrics_path: /flower/metrics
+    static_configs:
+      - targets: ["127.0.0.1:8877"]
+        labels: {environment: staging, service: amaris-staging-singleton-jobs}
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: flower_events_total|flower_worker_online|flower_worker_number_of_currently_executing_tasks|flower_task_runtime_seconds_(sum|count)
+        action: keep

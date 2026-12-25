@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from django_prometheus.middleware import Metrics
 from prometheus_client import Counter, Histogram
 
 PAYMENT_WEBHOOK_EVENTS = Counter(
@@ -18,6 +19,10 @@ PAYMENT_WEBHOOK_DURATION = Histogram(
     ("provider",),
     buckets=(0.1, 0.25, 0.5, 1, 2, 5, 10),
 )
+# Start these at zero. Prometheus cannot see a count rise if the first failure is also the first value.
+for _outcome in ("accepted", "retryable", "rejected", "exception"):
+    PAYMENT_WEBHOOK_EVENTS.labels(provider="payfast", outcome=_outcome)
+Metrics.get_instance().responses_by_status.labels(status="500")
 
 
 def observe_payment_webhook(provider: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:

@@ -116,6 +116,13 @@ def record_unknown(name=None, id=None, message=None, **kwargs):
     record(id, name, "FAILURE", (getattr(message, "headers", None) or {}).get("retries", 0))
 
 
+def latest_update():
+    """When any task was last recorded, or None. Raises DatabaseError when the ledger cannot be read."""
+    with connections[ALIAS].cursor() as cursor:
+        cursor.execute(f"SELECT max(updated_at) FROM {TABLE}")
+        return cursor.fetchone()[0]
+
+
 def recent_runs(query):
     task_id = query.get("task_id", "").strip()[:255]
     task_name = query.get("task_name", "").strip()[:255]

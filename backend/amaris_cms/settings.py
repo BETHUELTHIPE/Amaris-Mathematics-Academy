@@ -849,6 +849,9 @@ JAZZMIN_UI_TWEAKS = {
 }
 
 
+if not DEBUG:
+    from .error_logging import LOGGING  # noqa: F401
+
 # Native AWS consoles use the ECS region. Private proxy URLs are server-side only.
 AMARIS_ADMIN_AWS_REGION = os.getenv(
     "AMARIS_ADMIN_AWS_REGION", os.getenv("AWS_REGION", "") if os.getenv("ECS_CONTAINER_METADATA_URI_V4") else ""

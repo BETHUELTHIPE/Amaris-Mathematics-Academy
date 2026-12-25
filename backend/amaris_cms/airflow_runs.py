@@ -10,6 +10,8 @@ from django.utils import timezone
 
 from ops.shared_airflow.workflow_catalog import CATALOG
 
+from .monitoring_databases import ca_file
+
 logger = logging.getLogger(__name__)
 RUN = {"queued": "Queued", "running": "Running", "success": "Succeeded", "failed": "Failed"}
 TASK = {
@@ -28,9 +30,19 @@ TASK = {
 }
 
 
+def _trusted(dsn):
+    """Verify Amazon RDS with a CA file that exists in this image. Other servers keep their own settings."""
+    settings_in_dsn = psycopg.conninfo.conninfo_to_dict(dsn)
+    if not str(settings_in_dsn.get("host", "")).endswith(".rds.amazonaws.com"):
+        return dsn
+    return psycopg.conninfo.make_conninfo(
+        dsn, sslmode="verify-full", sslrootcert=ca_file(str(settings_in_dsn.get("sslrootcert", "")))
+    )
+
+
 def read_views(dsn):
     with psycopg.connect(
-        dsn,
+        _trusted(dsn),
         connect_timeout=2,
         options="-c statement_timeout=1500",
     ) as con:

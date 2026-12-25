@@ -1,13 +1,16 @@
 import json
+from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core.exceptions import PermissionDenied
+from django.db import DatabaseError
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import resolve, reverse
+from django.utils import timezone
 
 from amaris_cms.monitoring_admin import AmarisAdminSite
-from amaris_cms.monitoring_status import _probe, is_private_monitoring_url, monitor_statuses
+from amaris_cms.monitoring_status import _probe, is_private_monitoring_url, monitor_statuses, record_statuses
 
 
 class MonitoringAdminTests(SimpleTestCase):
@@ -157,8 +160,6 @@ class GrafanaQueryTests(SimpleTestCase):
 
     @patch("amaris_cms.monitoring_admin.urllib_request.build_opener")
     def test_native_grafana_query_works_without_django_csrf_token(self, opener_factory):
-        from unittest.mock import MagicMock
-
         reply = MagicMock(status=200, headers={"Content-Type": "application/json"})
         reply.__enter__.return_value = reply
         reply.read.return_value = b'{"results":{"A":{}}}'
@@ -177,8 +178,6 @@ class GrafanaQueryTests(SimpleTestCase):
 
     @patch("amaris_cms.monitoring_admin.urllib_request.build_opener")
     def test_reporting_database_queries_are_forwarded(self, opener_factory):
-        from unittest.mock import MagicMock
-
         reply = MagicMock(status=200, headers={"Content-Type": "application/json"})
         reply.__enter__.return_value = reply
         reply.read.return_value = b'{"results":{}}'
@@ -303,7 +302,7 @@ class RealMonitoringStatusTests(SimpleTestCase):
             with self.subTest(payload=payload):
                 _probe.cache_clear()
                 request_probe.side_effect = [(200, b"Flower"), (200, payload)]
-                self.assertEqual(_probe("flower", "http://flower:5555", 1), "degraded")
+                self.assertEqual(_probe("flower", "http://flower:5555", 1)[0], "degraded")
 
     @override_settings(MONITORING_FLOWER_BASIC_AUTH="synthetic:test-secret")
     @patch("amaris_cms.monitoring_status.urllib_request.build_opener")
@@ -346,7 +345,7 @@ class RealMonitoringStatusTests(SimpleTestCase):
         MONITORING_PROMETHEUS_URL="",
         MONITORING_FLOWER_URL="",
     )
-    @patch("amaris_cms.monitoring_status._request", return_value=(200, b"ok"))
+    @patch("amaris_cms.monitoring_status._request", return_value=(200, b'{"status": "OK"}'))
     def test_live_only_when_server_really_responds(self, request_probe):
         response = {record["name"]: record for record in monitor_statuses()}
         self.assertEqual(response["grafana"]["status"], "reachable")
@@ -365,3 +364,105 @@ class RealMonitoringStatusTests(SimpleTestCase):
         request = factory.get("/admin/monitoring/grafana/")
         request.user = SimpleNamespace(is_authenticated=True, is_active=True, is_staff=True, is_superuser=True)
         self.assertEqual(site.monitoring_console(request, "grafana").status_code, 503)
+
+    @patch("amaris_cms.monitoring_status._request")
+    def test_grafana_without_its_data_source_is_not_called_working(self, request_probe):
+        request_probe.side_effect = [(200, b"ok"), (500, b'{"status": "ERROR"}')]
+        status, note = _probe("grafana", "http://grafana:3000", 1)
+        self.assertEqual(status, "degraded")
+        self.assertIn("charts are empty", note)
+
+    @patch("amaris_cms.monitoring_status._request")
+    def test_prometheus_card_says_what_is_measured_and_which_alerts_are_on(self, request_probe):
+        def reply(**data):
+            return 200, json.dumps({"status": "success", "data": data}).encode()
+
+        up, down = {"health": "up"}, {"health": "down"}
+        firing = {"state": "firing", "annotations": {"summary": "No background worker is alive"}}
+        for targets, alerts, status, words in (
+            ([], [], "degraded", "Nothing is being measured"),
+            ([up, down], [], "degraded", "1 of 2 sources"),
+            ([up, up], [], "reachable", "No alerts now"),
+            ([up], [firing, {"state": "pending"}], "reachable", "Alert: No background worker is alive."),
+        ):
+            with self.subTest(words=words):
+                _probe.cache_clear()
+                request_probe.side_effect = [(200, b"Healthy"), reply(activeTargets=targets), reply(alerts=alerts)]
+                self.assertEqual(_probe("prometheus", "http://prometheus:9090", 1)[0], status)
+                _probe.cache_clear()
+                request_probe.side_effect = [(200, b"Healthy"), reply(activeTargets=targets), reply(alerts=alerts)]
+                self.assertIn(words, _probe("prometheus", "http://prometheus:9090", 1)[1])
+
+
+class RecordStatusTests(SimpleTestCase):
+    def statuses(self):
+        return {record["name"]: (record["status"], record["note"]) for record in record_statuses()}
+
+    def test_missing_connections_are_not_configured(self):
+        with patch("amaris_cms.airflow_runs.snapshot", return_value={"state": "disabled"}):
+            self.assertEqual(self.statuses(), {"task-history": ("unconfigured", ""), "airflow": ("unconfigured", "")})
+
+    @patch("amaris_cms.airflow_runs.snapshot", return_value={"state": "unavailable"})
+    @patch("amaris_cms.monitoring_status.connections", {"celery_history": None})
+    def test_connections_that_fail_or_stop_are_reported(self, _snapshot):
+        with patch("amaris_cms.celery_history.latest_update", side_effect=DatabaseError("password=secret")):
+            result = self.statuses()
+        self.assertEqual((result["task-history"][0], result["airflow"][0]), ("unavailable", "unavailable"))
+        self.assertNotIn("secret", str(result))
+        for age, expected in ((timedelta(hours=2), "degraded"), (timedelta(seconds=20), "reachable")):
+            with patch("amaris_cms.celery_history.latest_update", return_value=timezone.now() - age):
+                self.assertEqual(self.statuses()["task-history"][0], expected)
+
+    def test_airflow_with_every_check_paused_needs_attention(self):
+        from ops.shared_airflow.workflow_catalog import CATALOG
+
+        dags = [
+            (f"amaris_{role}_{key.replace('-', '_')}_watch", True, None, None)
+            for role in CATALOG
+            for key in CATALOG[role]
+        ]
+        source = {"state": "live", "sampled_at": timezone.now(), "rows": (dags, [], [])}
+        with patch("amaris_cms.airflow_runs.snapshot", return_value=source):
+            status, note = self.statuses()["airflow"]
+        self.assertEqual(status, "degraded")
+        self.assertIn(f"all {len(dags)} workflow checks are paused", note)
+
+
+@override_settings(MONITORING_CONSOLE_ENABLED=True, MONITORING_FLOWER_URL="http://flower-private:5555")
+class FlowerTaskTableTests(SimpleTestCase):
+    path = "/admin/monitoring/flower/tasks/datatable"
+
+    def ask(self, *, superuser=True, **headers):
+        body = "draw=1&start=0&length=15&search%5Bvalue%5D=state%3AFAILURE"
+        request = RequestFactory().post(
+            self.path,
+            body,
+            content_type=headers.pop("content_type", "application/x-www-form-urlencoded"),
+            secure=True,
+            **{"HTTP_ORIGIN": "https://testserver", **headers},
+        )
+        request.user = SimpleNamespace(is_authenticated=True, is_active=True, is_staff=True, is_superuser=superuser)
+        return resolve(self.path).func(request)
+
+    @patch("amaris_cms.monitoring_admin.urllib_request.build_opener")
+    def test_task_list_reaches_flower_as_a_read(self, opener_factory):
+        reply = MagicMock(status=200, headers={"Content-Type": "application/json"})
+        reply.__enter__.return_value = reply
+        reply.read.return_value = b'{"data": []}'
+        opener_factory.return_value.open.return_value = reply
+        self.assertEqual(self.ask().status_code, 200)
+        outbound = opener_factory.return_value.open.call_args.args[0]
+        self.assertEqual((outbound.method, outbound.data), ("GET", None))
+        self.assertEqual(
+            outbound.full_url,
+            f"http://flower-private:5555{self.path}?draw=1&start=0&length=15&search%5Bvalue%5D=state%3AFAILURE",
+        )
+
+    @patch("amaris_cms.monitoring_admin.urllib_request.build_opener")
+    def test_other_sites_staff_and_other_content_never_reach_flower(self, opener_factory):
+        for refused in ({"HTTP_ORIGIN": "https://attacker.example"}, {"HTTP_ORIGIN": ""}, {"superuser": False}):
+            with self.subTest(refused=refused), self.assertRaises(PermissionDenied):
+                self.ask(**refused)
+        self.assertEqual(self.ask(content_type="application/json").status_code, 415)
+        self.assertEqual(self.ask(CONTENT_LENGTH=str(16 * 1024 + 1)).status_code, 413)
+        opener_factory.assert_not_called()

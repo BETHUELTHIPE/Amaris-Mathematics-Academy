@@ -9,7 +9,7 @@ from urllib import request as urllib_request
 from django.conf import settings
 from django.contrib.admin import AdminSite
 from django.core.exceptions import PermissionDenied
-from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound
+from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseNotFound, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.views.decorators.cache import never_cache
@@ -18,7 +18,7 @@ from django.views.decorators.csrf import csrf_exempt
 from .airflow_client import AirflowUnavailable, get_workflow, get_workflow_tasks, is_configured, monitored_dags
 from .celery_admin import task_inventory
 from .celery_history import recent_runs
-from .monitoring_status import TOOL_SPECS, is_private_monitoring_url, monitor_statuses
+from .monitoring_status import TOOL_SPECS, is_private_monitoring_url, monitor_statuses, record_statuses
 
 AWS_MONITORING_LINKS = (
     ("ECS services", "ecs", "/v2", "Running tasks, deployment history and service health."),
@@ -30,6 +30,7 @@ AWS_MONITORING_LINKS = (
 PROXY_PREFIX = "/admin/monitoring/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_QUERY_BYTES = 256 * 1024
+MAX_TABLE_QUERY_BYTES = 16 * 1024
 GRAFANA_DATASOURCES = {"amaris-prometheus", "amaris-pg-staging", "amaris-pg-production", "__expr__"}
 
 
@@ -158,6 +159,11 @@ class AmarisAdminSite(AdminSite):
                 name="amaris_monitoring_query",
             ),
             path(
+                "monitoring/flower/tasks/datatable",
+                self.admin_view(self.flower_task_table),
+                name="amaris_flower_task_table",
+            ),
+            path(
                 "monitoring/status/",
                 self.admin_view(self.monitoring_status_panel),
                 name="amaris_monitoring_status",
@@ -206,6 +212,9 @@ class AmarisAdminSite(AdminSite):
         if request.method != "GET":
             return HttpResponseNotAllowed(["GET"])
         configured = is_configured()
+        if not configured and settings.AIRFLOW_DASHBOARD_DATABASE_URL:
+            # Without an API token, the read-only run charts are the page that has data.
+            return HttpResponseRedirect(reverse("admin:amaris_airflow_runs"))
         workflows = []
         unavailable = False
         if configured:
@@ -357,6 +366,7 @@ class AmarisAdminSite(AdminSite):
                     for name, title, setting, _ in TOOL_SPECS
                     if settings.MONITORING_CONSOLE_ENABLED
                 ],
+                "airflow_api_configured": is_configured(),
                 "airflow_reader_configured": bool(settings.AIRFLOW_DASHBOARD_DATABASE_URL),
             },
         )
@@ -366,11 +376,35 @@ class AmarisAdminSite(AdminSite):
         if request.method not in {"GET", "HEAD"}:
             return HttpResponseNotAllowed(["GET", "HEAD"])
         response = TemplateResponse(
-            request, "admin/amaris_monitoring_console_cards.html", {"monitoring_services": monitor_statuses()}
+            request,
+            "admin/amaris_monitoring_console_cards.html",
+            {"monitoring_services": [*monitor_statuses(), *record_statuses()]},
         )
         response["Cache-Control"] = "private, no-store"
         response["X-Amaris-Monitoring-Panel"] = "1"
         return response
+
+    @staticmethod
+    def _require_same_origin(request):
+        try:
+            origin = urllib_parse.urlsplit(request.headers.get("Origin") or request.headers.get("Referer", ""))
+        except ValueError:
+            raise PermissionDenied("Monitoring queries require the same origin.") from None
+        if origin.scheme != request.scheme or origin.netloc != request.get_host():
+            raise PermissionDenied("Monitoring queries require the same origin.")
+
+    @csrf_exempt
+    def flower_task_table(self, request):
+        """Flower's task list asks for its rows with a POST. Flower answers a GET the same way, so pass that on."""
+        self._require_superuser(request)
+        if request.method != "POST":
+            return self.monitoring_console(request, "flower", "tasks/datatable")
+        self._require_same_origin(request)
+        if request.content_type != "application/x-www-form-urlencoded":
+            return HttpResponse(status=415)
+        if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_TABLE_QUERY_BYTES:
+            return HttpResponse(status=413)
+        return self._proxy(request, "flower", "tasks/datatable", request.POST.urlencode())
 
     @csrf_exempt
     def monitoring_query(self, request):
@@ -389,12 +423,7 @@ class AmarisAdminSite(AdminSite):
 
         body = None
         if query_post:
-            try:
-                origin = urllib_parse.urlsplit(request.headers.get("Origin") or request.headers.get("Referer", ""))
-            except ValueError:
-                raise PermissionDenied("Monitoring queries require the same origin.") from None
-            if origin.scheme != request.scheme or origin.netloc != request.get_host():
-                raise PermissionDenied("Monitoring queries require the same origin.")
+            self._require_same_origin(request)
             if request.content_type != "application/json":
                 return HttpResponse(status=415)
             try:
@@ -414,6 +443,14 @@ class AmarisAdminSite(AdminSite):
                 if not isinstance(datasource, dict) or datasource.get("uid") not in GRAFANA_DATASOURCES:
                     return HttpResponse("Monitoring datasource is not allowed.", status=400)
 
+        if len(request.META.get("QUERY_STRING", "")) > 4096:
+            return HttpResponse(status=414)
+        return self._proxy(request, tool, subpath, request.META.get("QUERY_STRING", ""), body)
+
+    @staticmethod
+    def _proxy(request, tool, subpath, query, body=None):
+        if not settings.MONITORING_CONSOLE_ENABLED:
+            return HttpResponse("Monitoring is not configured.", status=503)
         upstream = _upstreams().get(tool, "").rstrip("/")
         if not upstream:
             return HttpResponseNotFound()
@@ -423,13 +460,10 @@ class AmarisAdminSite(AdminSite):
         parts = subpath.split("/")
         if any(segment in {".", ".."} for segment in parts):
             return HttpResponseNotFound()
-        if len(request.META.get("QUERY_STRING", "")) > 4096:
-            return HttpResponse(status=414)
 
         encoded_path = urllib_parse.quote(subpath, safe="/-._~")
         prefix = f"{PROXY_PREFIX}{tool}/"
         target = f"{upstream}{prefix}{encoded_path}"
-        query = request.META.get("QUERY_STRING", "")
         if query:
             target += f"?{query}"
 
@@ -438,7 +472,7 @@ class AmarisAdminSite(AdminSite):
             "X-Forwarded-Proto": "https",
             "X-Forwarded-Host": request.get_host(),
         }
-        if query_post:
+        if body is not None:
             headers["Content-Type"] = "application/json"
         # Docker Flower optionally retains internal HTTP basic authentication.
         # Only a server-held secret is forwarded, never browser credentials.
@@ -448,7 +482,9 @@ class AmarisAdminSite(AdminSite):
             secret = base64.b64encode(settings.MONITORING_FLOWER_BASIC_AUTH.encode("utf-8")).decode("ascii")
             headers["Authorization"] = f"Basic {secret}"
 
-        upstream_request = urllib_request.Request(target, data=body, headers=headers, method=request.method)
+        upstream_request = urllib_request.Request(
+            target, data=body, headers=headers, method="GET" if body is None else "POST"
+        )
         opener = urllib_request.build_opener(_NoRedirect())
         try:
             response = opener.open(upstream_request, timeout=10)
