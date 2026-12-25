@@ -5,6 +5,7 @@ from decimal import Decimal
 from unittest.mock import patch
 from urllib.error import URLError
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
@@ -246,6 +247,9 @@ class PayFastOrderTests(TestCase):
         self.assertEqual(booking.status, LiveClassBooking.Status.CONFIRMED)
         self.assertEqual(PaymentWebhookEvent.objects.get().state, "processed")
 
+    @override_settings(
+        STORAGES={**settings.STORAGES, "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}}
+    )
     def test_admin_lists_payments_that_need_attention_in_plain_words(self):
         booking = self.booking()
         self.notify(booking, amount_gross="1.00")

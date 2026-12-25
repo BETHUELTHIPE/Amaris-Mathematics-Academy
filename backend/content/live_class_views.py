@@ -80,8 +80,7 @@ class LiveClassSlotView(APIView):
                 starts_at__gt=now,
             )
             # Checkout cannot reserve a session without a provisioned Zoom link.
-            .exclude(zoom_join_url="")
-            .select_related("tutor")
+            .exclude(zoom_join_url="").select_related("tutor")
             # Also hides a slot when another booking of this tutor overlaps it.
             .exclude(
                 Exists(
