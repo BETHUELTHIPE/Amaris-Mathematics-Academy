@@ -16,6 +16,13 @@ const studentHeaders = {
   "x-frame-options": "DENY",
 };
 
+// Every page, sign-in included: no other site may show it in a frame, and files keep their stated type.
+const everyPageHeaders = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "strict-origin-when-cross-origin",
+};
+
 const studentProtected = [
   "/dashboard", "/checkout", "/book-online-live-class", "/request-a-video",
   "/api/video-requests", "/learn",
@@ -24,9 +31,12 @@ const studentProtected = [
 export default {
   // Compress public static resources only, not personalized responses.
   compressPublicAssets: { gzip: true, brotli: true, zstd: false },
-  routeRules: Object.fromEntries(
-    studentProtected.flatMap((route) =>
-      [route, route + "/**"].map((path) => [path, { headers: studentHeaders }]),
+  routeRules: {
+    "/**": { headers: everyPageHeaders },
+    ...Object.fromEntries(
+      studentProtected.flatMap((route) =>
+        [route, route + "/**"].map((path) => [path, { headers: studentHeaders }]),
+      ),
     ),
-  ),
+  },
 };

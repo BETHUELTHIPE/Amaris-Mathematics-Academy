@@ -259,6 +259,7 @@ class Watch:
         logs = self.aws("logs")
         start = int((self.now - datetime.timedelta(hours=6)).timestamp() * 1000)
         looks = {
+            "requests": ('"\\" 200 "', None),
             "failed admin sign-ins": ('"\\"POST /admin/login/\\" 200"', 20),
             "requests turned away for being too many": ('"\\" 429 "', 100),
             "requests that ended in a server error": ('"\\" 500 "', 5),
@@ -271,7 +272,11 @@ class Watch:
                 PaginationConfig={"MaxItems": 1000},
             )
             count = sum(len(page["events"]) for page in pages)
-            self.add("WARNING" if count >= limit else "OK", "website traffic", f"{count} {what} in 6 hours")
+            if limit is None:  # health checks alone make some, so none means the log cannot be trusted
+                level = "OK" if count else "UNKNOWN"
+            else:
+                level = "WARNING" if count >= limit else "OK"
+            self.add(level, "website traffic", f"{count} {what} in 6 hours")
 
     def files_open_to_public(self):
         s3 = self.aws("s3")
