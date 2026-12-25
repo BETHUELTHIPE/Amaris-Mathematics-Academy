@@ -98,7 +98,7 @@ function secureResponse(response: Response, pathname: string, env: Env): Respons
   if (pathname === "/") {
     secured.headers.append(
       "Link",
-      '</amaris-math-hero.webp>; rel=preload; as=image; type="image/webp"; fetchpriority=high',
+      '</amaris-math-hero.webp>; rel=preload; as=image; type="image/webp"; fetchpriority=high; media="(min-width: 640px)"',
     );
   }
 
