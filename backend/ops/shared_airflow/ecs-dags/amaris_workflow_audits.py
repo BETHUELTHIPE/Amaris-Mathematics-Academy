@@ -1,10 +1,12 @@
 """One read-only DAG per implemented student and tutor workflow. New ones start paused."""
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pendulum
+from airflow.exceptions import AirflowSkipException
 from airflow.sdk import DAG, task
 
 from ops.shared_airflow.workflow_catalog import CATALOG, STATES
@@ -14,12 +16,31 @@ MAX_BYTES = 64 * 1024
 SAMPLE_LIMIT = 100
 
 
-def read_snapshot(directory, interval_end):
+def observation_slot(interval_end):
     # Airflow passes a pendulum time, which loses its zone in arithmetic after astimezone().
     slot = datetime.fromtimestamp(interval_end.timestamp(), UTC) - timedelta(minutes=3)
     if slot.minute % 15 or slot.second or slot.microsecond:
         raise ValueError("The scheduled run did not resolve to a quarter-hour observation")
-    path = directory / ("snapshot-" + slot.strftime("%Y%m%dT%H%MZ") + ".json")
+    return slot
+
+
+def snapshot_path(directory, slot):
+    return directory / ("snapshot-" + slot.strftime("%Y%m%dT%H%MZ") + ".json")
+
+
+def missed_while_off(directory, interval_end, started):
+    """Were no counts taken because Airflow and its feeder were off when this quarter hour began?
+
+    Airflow always runs the newest round it missed as soon as it starts. Nothing is wrong when that
+    round has no counts. A round that began after the start must have them.
+    """
+    slot = observation_slot(interval_end)
+    return bool(started) and slot < datetime.fromisoformat(started) and not snapshot_path(directory, slot).exists()
+
+
+def read_snapshot(directory, interval_end):
+    slot = observation_slot(interval_end)
+    path = snapshot_path(directory, slot)
     if path.is_symlink():
         raise ValueError("Snapshot cannot be a symlink")
     with path.open("rb") as stream:
@@ -88,6 +109,8 @@ def make_dag(role, key, labels):
             retry_delay=timedelta(minutes=1),
         )
         def observation(**context):
+            if missed_while_off(ROOT, context["data_interval_end"], os.environ.get("AMARIS_AIRFLOW_STARTED_AT")):
+                raise AirflowSkipException("Airflow was off when these counts were due, so there is nothing to check")
             read_snapshot(ROOT, context["data_interval_end"])
 
         @task(do_xcom_push=False)

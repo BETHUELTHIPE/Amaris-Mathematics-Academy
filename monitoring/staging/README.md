@@ -40,6 +40,9 @@ Airflow runs in the ECS service `amaris-staging-airflow-private-relay`, one task
 - `relay` lets the website in, and nobody else. It waits for `airflow`, because it must trust the certificate made at
   this start.
 
+When Airflow starts, it first runs the newest round it missed. If no counts were taken for that round, its steps are
+skipped, not failed. A round that comes due while Airflow is on fails when its counts are missing.
+
 Super admins open it from the admin. They need no second sign-in and can only look: the relay refuses every change.
 
 To change Airflow or its checks, merge the change, then run the **AWS staging Airflow** workflow from `main`. `check`

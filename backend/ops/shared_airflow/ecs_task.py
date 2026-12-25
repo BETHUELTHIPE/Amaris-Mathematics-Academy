@@ -173,6 +173,8 @@ def main(argv):
         if result:
             return result
         share_certificate(Path(directory))
+        # The checks skip a round that was due before this moment and has no counts.
+        env["AMARIS_AIRFLOW_STARTED_AT"] = datetime.now(UTC).isoformat()
         return supervise(env)
 
 
