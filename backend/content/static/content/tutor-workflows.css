@@ -1,4 +1,4 @@
-.tutor-overview { border-inline-start: 4px solid #28796a; }
+.tutor-overview { border-inline-start: 4px solid #174f9f; }
 .tutor-chart-grid, .tutor-stream-grid, .tutor-roster-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
@@ -12,7 +12,7 @@
 .tutor-day-bar { grid-template-columns: 6rem 1fr 2rem; align-items: center; }
 .tutor-day-bar strong { grid-column: 3; text-align: right; }
 .tutor-day-bar .tutor-meter { grid-column: 2; grid-row: 1; }
-.tutor-meter::-webkit-meter-optimum-value { background: #28796a; }
-.tutor-meter-scheduled::-webkit-meter-optimum-value { background: #2e6697; }
+.tutor-meter::-webkit-meter-optimum-value { background: #174f9f; }
+.tutor-meter-scheduled::-webkit-meter-optimum-value { background: #5b86c4; }
 .tutor-meter-idle::-webkit-meter-optimum-value { background: #657985; }
 .tutor-meter-upload::-webkit-meter-optimum-value { background: #5d4994; }

@@ -1,0 +1,58 @@
+{% extends "admin/base.html" %}
+{% load i18n static jazzmin admin_workspace %}
+
+{# Pages that show their own heading leave this empty, and the style sheet hides the blank bar. #}
+{% block content_title %}<span class="ama-untitled"></span>{% endblock %}
+
+{% block breadcrumbs %}
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'admin:index' %}">{% trans "Home" %}</a></li>
+    {% if title %}<li class="breadcrumb-item active">{{ title }}</li>{% endif %}
+  </ol>
+{% endblock %}
+
+{% block sidebar %}
+  {% get_jazzmin_settings request as jazzmin_settings %}
+  {% get_jazzmin_ui_tweaks as jazzmin_ui %}
+  {% admin_menu as menu %}
+  <aside class="main-sidebar {{ jazzmin_ui.sidebar_classes }}" id="jazzy-sidebar">
+    <a href="{% url 'admin:index' %}" class="brand-link" id="jazzy-logo">
+      <img src="{% static jazzmin_settings.site_logo %}" alt="" class="brand-image" width="36" height="36">
+      <span class="brand-text">{{ jazzmin_settings.site_brand }}<small>Amaris Mathematics Academy</small></span>
+    </a>
+    <div class="sidebar">
+      <div class="ama-menu-search" hidden>
+        <label class="sr-only" for="ama-menu-filter">Find a page in the menu</label>
+        <i class="fas fa-search" aria-hidden="true"></i>
+        <input id="ama-menu-filter" type="search" placeholder="Find a page" autocomplete="off">
+      </div>
+      <nav aria-label="Admin menu">
+        <ul class="nav nav-pills nav-sidebar flex-column {{ jazzmin_ui.sidebar_list_classes }}" data-widget="treeview" data-accordion="false">
+          <li class="nav-item">
+            <a href="{% url 'admin:index' %}" class="nav-link"><i class="nav-icon fas fa-home" aria-hidden="true"></i><p>Home</p></a>
+          </li>
+          {% for group in menu %}
+          <li class="nav-item has-treeview">
+            <a href="#" class="nav-link" role="button"><i class="nav-icon {{ group.icon }}" aria-hidden="true"></i><p>{{ group.name }} <i class="fas fa-angle-left right" aria-hidden="true"></i></p></a>
+            <ul class="nav nav-treeview">
+              {% for item in group.models %}
+              <li class="nav-item">
+                {% if item.url %}<a href="{{ item.url }}" class="nav-link"><p>{{ item.name|capfirst }}</p></a>
+                {% else %}<span class="nav-link disabled"><p>{{ item.name|capfirst }}</p></span>{% endif %}
+              </li>
+              {% endfor %}
+            </ul>
+          </li>
+          {% endfor %}
+        </ul>
+        <p class="ama-menu-none" role="status" hidden>No page has that name.</p>
+      </nav>
+    </div>
+  </aside>
+{% endblock %}
+
+{% block footer %}
+  {% if not is_popup %}
+  <footer class="main-footer">&copy; {% now "Y" %} Amaris Mathematics Academy</footer>
+  {% endif %}
+{% endblock %}
