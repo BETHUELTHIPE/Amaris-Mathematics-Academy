@@ -39,7 +39,7 @@ class AmarisAdminSignInForm(AdminAuthenticationForm):
             self.report("admin_sign_in_failed")
             raise
         if self.get_user():  # an empty form passes too, and must not clear the count
-            cache.delete(key)
+            cache.set(key, 0, PERIOD)  # delete() would fail, and block the sign-in, while the cache is down
         return cleaned
 
     @staticmethod
