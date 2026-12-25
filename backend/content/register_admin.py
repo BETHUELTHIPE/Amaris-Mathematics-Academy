@@ -112,6 +112,7 @@ class StudentRecordAdmin(RegisterAdmin):
         "last_name",
         "email",
         "cell",
+        "is_adult",
         "curriculum",
         "academic_level",
         "registered",
@@ -141,6 +142,7 @@ class StudentRecordAdmin(RegisterAdmin):
         ("Last name", "last_name"),
         ("Email", "email"),
         ("Cell number", "mobile"),
+        ("18 or older", "adult_word"),
         ("School", "institution"),
         ("Curriculum", "curriculum_name"),
         ("Grade or level", "academic_level"),
@@ -180,6 +182,9 @@ class StudentRecordAdmin(RegisterAdmin):
 
     def curriculum_name(self, student):
         return student.get_curriculum_display()
+
+    def adult_word(self, student):
+        return {True: "Yes", False: "No"}.get(student.is_adult, "")
 
     def active_word(self, student):
         return "Yes" if student.is_active else "No"

@@ -26,6 +26,8 @@ GROUPS = (
             "content.enrollment",
             "content.contactenquiry",
             "content.studentalert",
+            "content.parentcontact",
+            "content.progressreport",
             "student_support.studentsupportthread",
             "student_support.studentsupportturn",
         ),

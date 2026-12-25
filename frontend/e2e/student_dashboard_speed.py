@@ -62,6 +62,7 @@ def student_sessions():
         meta = {"first_name": first, "last_name": "de la Cruz Fixture" if label == "owner" else "Fixture"}
         meta |= {"mobile": f"+27 71 000 000{i}", "country": "ZA", "province": "Gauteng", "city": "Pretoria",
                  "institution": "Fixture School", "curriculum": "caps", "academic_level": "Grade 12",
+                 "is_adult": False, "parent_name": "Fixture Parent", "parent_email": "parent@example.test",
                  "terms_accepted_at": "2026-12-01T00:00:00Z"}
         # Simulate token metadata that predates a contact change.
         jwt_meta = {"first_name": first, "last_name": "Outdated", "mobile": "+27 71 000 0009"}

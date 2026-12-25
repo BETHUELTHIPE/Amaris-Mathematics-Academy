@@ -33,6 +33,7 @@ class AdminRegistrationTests(TestCase):
             "MathTutorPresence",
             "MathLessonWatch",
             "DirectUpload",
+            "StudentActivity",
         }
         unregistered = {
             model.__name__ for model in apps.get_app_config("content").get_models() if model not in admin.site._registry

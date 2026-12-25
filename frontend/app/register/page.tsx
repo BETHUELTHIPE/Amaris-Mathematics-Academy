@@ -8,6 +8,7 @@ import { StudentCurriculumFields } from "@/components/site/student-curriculum-fi
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
 import { getStudentIdentity } from "@/lib/auth";
+import { ParentDetailFields } from "@/components/site/parent-detail-fields";
 import { SafeFormDraft } from "@/components/site/safe-form-draft";
 import { LocationFields } from "@/components/site/location-fields";
 import { initialLocation } from "@/lib/location-server";
@@ -47,6 +48,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
           <LocationFields initial={location} draftKey="student-registration-v1" returnTo="/register" />
           <StudentCurriculumFields />
           <AuthField label="School, college or university" name="institution" minLength={2} maxLength={120} hint={institutionHint} autoComplete="organization" />
+          <ParentDetailFields />
           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Password" name="password" type="password" autoComplete="new-password" /><AuthField label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" /></div>
           <p className="-mt-2 text-xs leading-5 text-[#60708a]">Use 12–72 characters with uppercase, lowercase, a number and a symbol.</p>
           <label className="flex items-start gap-3 rounded-xl bg-[#f5f7fb] p-4 text-sm leading-6 text-[#52617a]"><input name="terms" type="checkbox" required className="mt-1 size-4 accent-[#1f5bbd]" /><span>I accept the <Link href="/terms" className="font-semibold text-[#1f5bbd] underline">Terms</Link> and <Link href="/privacy" className="font-semibold text-[#1f5bbd] underline">Privacy Policy</Link>.</span></label>

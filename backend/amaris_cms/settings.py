@@ -79,6 +79,7 @@ MIDDLEWARE = [
     "amaris_cms.middleware.AdminPopupFrameOptionsMiddleware",
     "django_prometheus.middleware.PrometheusAfterMiddleware",
     "amaris_cms.middleware.PublicApiConditionalGetMiddleware",
+    "content.student_activity.StudentActivityMiddleware",
 ]
 
 ROOT_URLCONF = "amaris_cms.urls"
@@ -592,6 +593,9 @@ if OPENAI_ASSISTANT_MODEL in {"gpt-5.6-luna", "gpt-6-luna"}:
     OPENAI_ASSISTANT_MODEL = "gpt-4.1-mini"
 OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SECONDS", "10"))
 
+# Off until the academy is ready to email parents. Their details are collected either way.
+AMARIS_PARENT_REPORTS_ENABLED = env_bool("AMARIS_PARENT_REPORTS_ENABLED", False)
+
 CELERY_BEAT_SCHEDULE = {
     **(
         {
@@ -631,6 +635,11 @@ CELERY_BEAT_SCHEDULE = {
     "deliver-tutor-monthly-reports": {
         "task": "content.tutor_finance_tasks.deliver_tutor_monthly_reports",
         "schedule": 3600.0,
+        "options": {"queue": "notifications"},
+    },
+    "deliver-parent-reports": {
+        "task": "content.parent_report_tasks.deliver_parent_reports",
+        "schedule": 300.0,
         "options": {"queue": "notifications"},
     },
     "deliver-tutor-application-admin-notices": {
@@ -794,6 +803,8 @@ JAZZMIN_SETTINGS = {
         "content.Invoice": "fas fa-file-invoice",
         "content.NotificationOutbox": "fas fa-envelope",
         "content.StudentAlert": "fas fa-bell",
+        "content.ParentContact": "fas fa-user-friends",
+        "content.ProgressReport": "fas fa-file-alt",
         "content.PaymentReconciliationRun": "fas fa-sync-alt",
         "content.AnnouncementMedia": "fas fa-photo-video",
         "content.LibraryResource": "fas fa-book",

@@ -23,8 +23,35 @@ export const registrationDetails = {
   institution: text("Enter your school, college or university.", 120, "Your school name must be 120 characters or fewer."),
 };
 
-export type RegistrationDetail = "name" | "mobile" | "location" | "curriculum" | "institution" | "terms";
+export type RegistrationDetail = "name" | "mobile" | "location" | "curriculum" | "institution" | "parent" | "terms";
 type Metadata = Record<string, unknown> | null | undefined;
+
+const parentName = text("Enter your parent’s or guardian’s full name.", 120, "Your parent’s name must be 120 characters or fewer.");
+const parentEmail = z.string({ message: "Enter your parent’s or guardian’s email address." })
+  .trim().toLowerCase().max(254).email("Enter your parent’s or guardian’s email address.");
+
+export type ParentDetails = { is_adult: boolean; parent_name: string; parent_email: string };
+
+/** A student under 18 must name a parent or guardian, with an address that is not their own. An adult may. */
+export function parseParentDetails(
+  answers: { adult: unknown; name: unknown; email: unknown }, studentEmail: string,
+): { value: ParentDetails } | { error: string } {
+  if (typeof answers.adult !== "boolean") return { error: "Tell us whether the student is 18 or older." };
+  const given = [answers.name, answers.email].some((value) => typeof value === "string" && value.trim());
+  if (answers.adult && !given) return { value: { is_adult: true, parent_name: "", parent_email: "" } };
+  const name = parentName.safeParse(answers.name);
+  if (!name.success) return { error: name.error.issues[0].message };
+  const email = parentEmail.safeParse(answers.email);
+  if (!email.success) return { error: email.error.issues[0].message };
+  if (email.data === studentEmail.trim().toLowerCase()) return { error: "Give your parent’s own email address, not yours." };
+  return { value: { is_adult: answers.adult, parent_name: name.data, parent_email: email.data } };
+}
+
+/** The same, read from the registration form. */
+export function parentDetailsFromForm(form: FormData, studentEmail: string) {
+  const adult = { yes: true, no: false }[String(form.get("adult"))];
+  return parseParentDetails({ adult, name: form.get("parentName"), email: form.get("parentEmail") }, studentEmail);
+}
 
 export function isMobileNumber(value: unknown): value is string {
   return registrationDetails.mobile.safeParse(value).success;
@@ -48,7 +75,7 @@ export function registeredBookingName(metadata: Metadata): RegisteredBookingName
 }
 
 /** The details this account still has to give. */
-export function missingRegistrationDetails(metadata: Metadata): RegistrationDetail[] {
+export function missingRegistrationDetails(metadata: Metadata, studentEmail = ""): RegistrationDetail[] {
   const details = metadata ?? {};
   const filled = (key: string) => {
     const value = details[key];
@@ -60,6 +87,9 @@ export function missingRegistrationDetails(metadata: Metadata): RegistrationDeta
   if (!["country", "province", "city"].every(filled)) missing.push("location");
   if (!studentCurriculum(details.curriculum, details.academic_level)) missing.push("curriculum");
   if (!filled("institution")) missing.push("institution");
+  // An adult's own choice never stands in the way, so only a learner under 18 is asked again.
+  if (details.is_adult !== true && "error" in parseParentDetails(
+    { adult: details.is_adult, name: details.parent_name, email: details.parent_email }, studentEmail)) missing.push("parent");
   if (!filled("terms_accepted_at")) missing.push("terms");
   return missing;
 }

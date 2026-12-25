@@ -11,5 +11,8 @@ REGISTRATION = {
     "institution": "Soweto High",
     "curriculum": "caps",
     "academic_level": "Grade 12",
+    "is_adult": False,
+    "parent_name": "Nomsa Mokoena",
+    "parent_email": "nomsa.parent@example.test",
     "terms_accepted_at": "2026-12-01T00:00:00Z",
 }

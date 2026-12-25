@@ -1,7 +1,7 @@
 "use server";
 
 import { studentCurriculum } from "@/lib/student-curriculum";
-import { registrationDetails } from "@/lib/student-registration";
+import { parentDetailsFromForm, registrationDetails } from "@/lib/student-registration";
 import { parseLocation } from "@/lib/location-server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -79,6 +79,8 @@ export async function registerAction(formData: FormData) {
   }
 
   const values = parsed.data;
+  const parent = parentDetailsFromForm(formData, values.email);
+  if ("error" in parent) redirectWithMessage("/register", "error", parent.error);
   const verificationPath = `/verify-email?email=${encodeURIComponent(values.email)}&registered=1`;
   let result;
   try {
@@ -94,6 +96,7 @@ export async function registerAction(formData: FormData) {
           mobile: values.mobile,
           ...location.value,
           institution: values.institution,
+          ...parent.value,
           curriculum: values.curriculum,
           academic_level: values.academicLevel,
           terms_accepted_at: new Date().toISOString(),

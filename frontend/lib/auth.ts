@@ -163,7 +163,7 @@ function mapUser(user: User): StudentIdentity {
     fullName: registeredName || null,
     mobile: isMobileNumber(metadata.mobile) ? metadata.mobile.trim() : null,
     emailVerified: Boolean(user.email_confirmed_at),
-    missingDetails: missingRegistrationDetails(metadata),
+    missingDetails: missingRegistrationDetails(metadata, user.email),
   };
 }
 
