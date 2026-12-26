@@ -1,23 +1,22 @@
 import boto3, datetime as d, re, sys, collections
 out=open(sys.argv[1],"w"); P=lambda *a: print(*a,file=out)
 now=d.datetime.now(d.timezone.utc); cw=boto3.client("cloudwatch"); logs=boto3.client("logs")
-for m in ("RequestCount","HTTPCode_Target_4XX_Count","HTTPCode_ELB_4XX_Count","HTTPCode_ELB_3XX_Count"):
+A=now-d.timedelta(hours=8); hot=[]
+for m in ("RequestCount","HTTPCode_Target_4XX_Count"):
     for r in cw.list_metrics(Namespace="AWS/ApplicationELB",MetricName=m)["Metrics"]:
-        if [x["Name"] for x in r["Dimensions"]] not in (["LoadBalancer"],["TargetGroup","LoadBalancer"]): continue
-        pts=cw.get_metric_statistics(Namespace="AWS/ApplicationELB",MetricName=m,Dimensions=r["Dimensions"],StartTime=now-d.timedelta(hours=10),EndTime=now,Period=900,Statistics=["Sum"])["Datapoints"]
-        if pts: P(m,[x["Value"][-45:] for x in r["Dimensions"]],[(f"{p['Timestamp']:%H:%M}",int(p["Sum"])) for p in sorted(pts,key=lambda p:p["Timestamp"])])
-start=int((now-d.timedelta(hours=7)).timestamp()*1000)
-for g in logs.describe_log_groups()["logGroups"]:
-    n=g["logGroupName"]
-    if "amaris" not in n.lower() and "ecs" not in n.lower() and "waf" not in n.lower(): continue
-    if n.startswith("/aws/lambda"): continue
-    c=collections.Counter(); total=0
-    try:
-        for page in logs.get_paginator("filter_log_events").paginate(logGroupName=n,startTime=start,PaginationConfig={"MaxItems":15000}):
-            for e in page["events"]:
-                total+=1; t=e["message"]
-                if re.search(r"Not Found|Forbidden|Unauthorized|Bad Request|\b(400|401|403|404|405|429)\b|WARN",t):
-                    c[re.sub(r"[0-9a-f]{8,}|\d{2,}(?!\b)","#",t)[:260]]+=1
-    except Exception as x: P(n,type(x).__name__); continue
-    P("##",n,total,"events;",sum(c.values()),"matching")
-    for k,v in c.most_common(40): P(v,k)
+        if [x["Name"] for x in r["Dimensions"]]!=["LoadBalancer"]: continue
+        pts=cw.get_metric_statistics(Namespace="AWS/ApplicationELB",MetricName=m,Dimensions=r["Dimensions"],StartTime=A,EndTime=now,Period=60,Statistics=["Sum"])["Datapoints"]
+        b=[(p["Timestamp"],int(p["Sum"])) for p in sorted(pts,key=lambda p:p["Timestamp"]) if p["Sum"]>=10]
+        P(m,[(f"{t:%H:%M}",n) for t,n in b])
+        if "4XX" in m: hot+=[t for t,_ in b]
+G="/amaris/mathematics-academy/staging"
+for t in hot[:8]:
+    c=collections.Counter(); s=collections.Counter()
+    for page in logs.get_paginator("filter_log_events").paginate(logGroupName=G,startTime=int(t.timestamp()*1000)-5000,endTime=int(t.timestamp()*1000)+65000,PaginationConfig={"MaxItems":4000}):
+        for e in page["events"]:
+            s[e["logStreamName"][:50]]+=1
+            if "ForkPool" in e["message"] or "MainProcess" in e["message"]: continue
+            c[re.sub(r"[0-9a-f]{12,}|\d{4}-\d\d-\S+","#",e["message"])[:330]]+=1
+    P("##",f"{t:%H:%M}",s.most_common(8))
+    for k,v in c.most_common(45): P(v,k)
+P(boto3.client("elbv2").describe_load_balancers()["LoadBalancers"].__len__(),"LBs")
