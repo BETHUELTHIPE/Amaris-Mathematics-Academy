@@ -1,6 +1,6 @@
 # School booking grade and chapter guides
 
-CAPS and IEB Mathematics expose Grades 7–12 in the live-class search, video request and tutor availability create/edit forms. Mathematical Literacy exposes Grades 10–12. Student registration also includes Grade 7. A single selector and catalogue provide consistent dependent selections; changing programme, subject or grade clears the previous chapter.
+CAPS and IEB Mathematics expose Grades 8–12 in the live-class search, video request and tutor availability create/edit forms. Mathematical Literacy exposes Grades 10–12. Student registration offers the same grades. Grade 7 stopped being offered on 26 December 2026; students who already have it keep it. A single selector and catalogue provide consistent dependent selections; changing programme, subject or grade clears the previous chapter.
 
 The guide groups the major syllabus topics by grade. It is Amaris wording, not a reproduction of an official syllabus or a textbook's chapter numbers. IEB NSC uses CAPS as its base with its own assessment guidelines. Junior IEB-school support uses the CAPS-aligned guide and permits a learner's own school chapter or instructions. A custom chapter/assignment/exam option and the existing supporting documents allow school-specific scope. No IEB proprietary assessment document is bundled.
 

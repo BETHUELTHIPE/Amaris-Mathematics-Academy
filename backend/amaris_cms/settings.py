@@ -487,13 +487,18 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 24,
     "DEFAULT_THROTTLE_CLASSES": [
-        "rest_framework.throttling.AnonRateThrottle",
+        "content.throttles.VisitorThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ],
+    # The gateway adds the visitor's address last. Anything before it could be made up to dodge a limit.
+    "NUM_PROXIES": 1,
+    # Limits for visitors count per internet address, and a whole school often shares one.
     "DEFAULT_THROTTLE_RATES": {
-        "anon": "120/hour",
+        "anon": "600/hour",
+        "public_read": "6000/hour",
         "user": "1000/hour",
-        "enquiries": "5/hour",
+        "enquiries": "60/hour",
+        "enquiries_per_email": "5/hour",
         "public_courses": "6000/hour",
         "assistant": "30/hour",
         "assistant_voice": "300/hour",
@@ -797,6 +802,7 @@ JAZZMIN_SETTINGS = {
         "content.Announcement": "fas fa-bullhorn",
         "content.ContactEnquiry": "fas fa-inbox",
         "content.StudentRecord": "fas fa-user-graduate",
+        "content.School": "fas fa-school",
         "content.Enrollment": "fas fa-user-check",
         "content.LiveClassBooking": "fas fa-calendar-check",
         "content.BookingAdminEmail": "fas fa-envelope-open-text",

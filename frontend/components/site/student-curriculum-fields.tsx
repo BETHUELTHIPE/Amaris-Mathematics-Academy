@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { curriculumLabels, curriculumLevels, type Curriculum } from "@/lib/student-curriculum";
+import { curriculumLabels, curriculumLevels, offeredLevels, type Curriculum } from "@/lib/student-curriculum";
 
 export function StudentCurriculumFields({
   levelField = "academicLevel", allowedScopes,
@@ -23,7 +23,7 @@ export function StudentCurriculumFields({
       <NativeSelect key={curriculum} name={levelField} required disabled={!curriculum}
         defaultValue="" className="h-12 w-full bg-white">
         <NativeSelectOption value="">{curriculum ? "Select " + levelLabel.toLowerCase() : "Select a curriculum first"}</NativeSelectOption>
-        {curriculum && curriculumLevels[curriculum].filter(level => !allowedScopes || allowedScopes.some(scope => scope.curriculum === curriculum && scope.level === level)).map(level => <NativeSelectOption key={level} value={level}>{level}</NativeSelectOption>)}
+        {curriculum && (allowedScopes ? curriculumLevels[curriculum] : offeredLevels(curriculum)).filter(level => !allowedScopes || allowedScopes.some(scope => scope.curriculum === curriculum && scope.level === level)).map(level => <NativeSelectOption key={level} value={level}>{level}</NativeSelectOption>)}
       </NativeSelect>
     </label>
   </div>;

@@ -41,6 +41,7 @@ from .serializers import (
     TestimonialSerializer,
 )
 from .services.announcement_storage import readable
+from .throttles import EnquirySenderThrottle
 
 
 def public_cache(seconds: int):
@@ -226,7 +227,7 @@ class EnquiryThrottle(AnonRateThrottle):
 class ContactEnquiryViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
     queryset = ContactEnquiry.objects.none()
     serializer_class = ContactEnquirySerializer
-    throttle_classes = (EnquiryThrottle,)
+    throttle_classes = (EnquiryThrottle, EnquirySenderThrottle)
 
 
 @public_cache(settings.SITE_BOOTSTRAP_CACHE_SECONDS)

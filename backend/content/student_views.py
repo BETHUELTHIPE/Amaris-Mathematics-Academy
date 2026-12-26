@@ -48,7 +48,16 @@ from .services.invoices import InvoiceArchiveError, archive_invoice_pdf, invoice
 from .services.payments import PaymentSecurityError, _payfast_mode, create_checkout, process_payfast_notification
 from .services.refunds import refunded_amount, refunded_amounts
 from .services.student_alerts import payment_needs_a_person
-from .student_curriculum import CURRICULUM_CHOICES, matching_courses, pin_scope, student_scope, valid_scope
+from .student_curriculum import (
+    CURRICULUM_CHOICES,
+    answer_new_year,
+    matching_courses,
+    new_year_choices,
+    pin_scope,
+    school_year,
+    student_scope,
+    valid_scope,
+)
 
 
 class CheckoutRequestSerializer(serializers.Serializer):
@@ -146,6 +155,37 @@ class StudentCurriculumView(StudentAPIView):
         return Response(values)
 
 
+class StudentNewYearSerializer(serializers.Serializer):
+    school_year = serializers.IntegerField(read_only=True)
+    choices = serializers.ListField(child=serializers.CharField(), read_only=True)
+    academic_level = serializers.CharField(max_length=100)
+
+
+class StudentNewYearView(StudentAPIView):
+    """Once in each new school year a learner says whether they moved up a grade."""
+
+    def _state(self):
+        return Response(
+            {
+                "school_year": school_year(),
+                "choices": new_year_choices(self.student),
+                "academic_level": student_scope(self.student)[1],
+            }
+        )
+
+    @extend_schema(responses=StudentNewYearSerializer)
+    def get(self, request):
+        return self._state()
+
+    @extend_schema(request=StudentNewYearSerializer, responses=StudentNewYearSerializer)
+    def post(self, request):
+        serializer = StudentNewYearSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not answer_new_year(self.student, serializer.validated_data["academic_level"]):
+            raise CurriculumAlreadyAssigned()
+        return self._state()
+
+
 def verified_enrollments(student):
     """Every verified paid enrolment, whatever its curriculum. Accepts a student, id or OuterRef."""
     return Enrollment.objects.filter(
@@ -156,8 +196,8 @@ def verified_enrollments(student):
 
 
 def _paid_enrollments(student):
-    """Verified enrolments whose course matches the student's registered curriculum and level."""
-    return matching_courses(verified_enrollments(student), student, prefix="course__")
+    """Verified enrolments for the student's grade, or for a grade they were in when they paid."""
+    return matching_courses(verified_enrollments(student), student, prefix="course__", past_grades=True)
 
 
 class StudentCoursesView(StudentAPIView):

@@ -16,6 +16,19 @@ export const curriculumLevels: Record<Curriculum, readonly string[]> = {
   university: ["University"], adult: ["Adult learner"],
 };
 
+/**
+ * What a new student may choose: Grades 8 to 12, NC(V) Levels 2 to 4, university and adult learners.
+ * Grade 7 stays valid above, so that students who registered with it keep what they have.
+ */
+export function offeredLevels(curriculum: Curriculum): readonly string[] {
+  return curriculumLevels[curriculum].filter(level => level !== "Grade 7");
+}
+
+export function offeredCurriculum(curriculum: unknown, academic_level: unknown): StudentCurriculum | null {
+  const scope = studentCurriculum(curriculum, academic_level);
+  return scope && offeredLevels(scope.curriculum).includes(scope.academic_level) ? scope : null;
+}
+
 export function studentCurriculum(curriculum: unknown, academic_level: unknown): StudentCurriculum | null {
   if (typeof curriculum !== "string" || !Object.hasOwn(curriculumLevels, curriculum) ||
       typeof academic_level !== "string" || !curriculumLevels[curriculum as Curriculum].includes(academic_level)) return null;

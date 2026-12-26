@@ -9,7 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 BASE = os.getenv("E2E_BASE_URL", "http://127.0.0.1:3000").rstrip("/")
 OUT = Path("artifacts/school-curriculum")
 OUT.mkdir(parents=True, exist_ok=True)
-GRADES = [f"Grade {grade}" for grade in range(7, 13)]
+GRADES = [f"Grade {grade}" for grade in range(8, 13)]
 
 
 def verify(scope, include_topic):
@@ -30,14 +30,14 @@ def verify(scope, include_topic):
                 chapter = topic.locator("option").nth(1).get_attribute("value")
                 topic.select_option(chapter)
                 assert topic.input_value() == chapter
-        level.select_option("Grade 7")
+        level.select_option("Grade 8")
         if include_topic:
             expect(scope.get_by_role("combobox", name="Topic / chapter", exact=True)).to_have_value("")
         subject.select_option("mathematical_literacy")
         expect(level).to_have_value("")
         choices = level.locator("option").evaluate_all("es => es.map(e => e.value)")
-        assert all(grade not in choices for grade in GRADES[:3]), choices
-        assert all(grade in choices for grade in GRADES[3:]), choices
+        assert all(grade not in choices for grade in GRADES[:2]), choices
+        assert all(grade in choices for grade in GRADES[2:]), choices
     programme.select_option("university")
     subject.select_option("mathematics")
     level.select_option("__custom__")

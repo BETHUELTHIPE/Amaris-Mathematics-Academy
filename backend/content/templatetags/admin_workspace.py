@@ -23,6 +23,7 @@ GROUPS = (
         "Who is learning, what they joined and what they asked",
         (
             "content.studentrecord",
+            "content.school",
             "content.enrollment",
             "content.contactenquiry",
             "content.studentalert",
