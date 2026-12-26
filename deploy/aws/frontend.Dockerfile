@@ -8,7 +8,7 @@ RUN npm ci --include=dev --no-audit --no-fund \
        nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
 COPY . .
 ARG NEXT_PUBLIC_SITE_URL
-RUN NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+RUN NODE_ENV=production NITRO_PRESET=node_cluster npm exec -- vite build --config vite.node.config.ts
 
 FROM node:24-bookworm-slim AS runtime
 
@@ -24,6 +24,8 @@ RUN apt-get update \
 # The production entry point only needs Node and the built Nitro application.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=build --chown=node:node /app/.output ./.output
+COPY --from=build --chown=node:node /app/node/cluster.mjs ./cluster.mjs
 USER node
 EXPOSE 3000
-CMD ["node", ".output/server/index.mjs"]
+# Three workers, or as many as WEB_WORKERS says.
+CMD ["node", "cluster.mjs"]
