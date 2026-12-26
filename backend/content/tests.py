@@ -34,6 +34,7 @@ class AdminRegistrationTests(TestCase):
             "MathLessonWatch",
             "DirectUpload",
             "StudentActivity",
+            "StudentPastGrade",  # Shown inside the student's own record.
             "StudentPageView",  # Shown to super admins on the live activity page.
         }
         unregistered = {

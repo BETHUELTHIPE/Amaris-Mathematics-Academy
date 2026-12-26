@@ -266,6 +266,28 @@ export const getStudentCurriculum = cache(async (): Promise<StudentCurriculum | 
   return scope;
 });
 
+/** The question asked once in each new school year. There are no choices when nothing has to be answered. */
+export type NewYear = { school_year: number; academic_level: string; choices: string[] };
+
+export const getNewYear = cache(async (): Promise<NewYear> =>
+  studentFetch<NewYear>("/student/new-year/", { redirect: "manual" }));
+
+export async function answerNewYear(academicLevel: string): Promise<void> {
+  await studentFetch("/student/new-year/", {
+    method: "POST", redirect: "manual", body: JSON.stringify({ academic_level: academicLevel }),
+  });
+}
+
+export type StudentSchool = { name: string; code: string; place: string };
+
+export async function getStudentSchool(): Promise<StudentSchool> {
+  return studentFetch<StudentSchool>("/student/school/", { redirect: "manual" });
+}
+
+export async function saveStudentSchool(name: string, code: string): Promise<void> {
+  await studentFetch("/student/school/", { method: "POST", redirect: "manual", body: JSON.stringify({ name, code }) });
+}
+
 /** The unique number the academy gave this student when they registered. */
 export const getStudentNumber = cache(async (): Promise<string | null> => {
   const payload = await studentFetch<{ student_number?: unknown }>("/student/number/", { redirect: "manual" });

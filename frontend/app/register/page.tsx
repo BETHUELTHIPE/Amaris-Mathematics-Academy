@@ -9,11 +9,12 @@ import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
 import { getStudentIdentity } from "@/lib/auth";
 import { ParentDetailFields } from "@/components/site/parent-detail-fields";
+import { SchoolField } from "@/components/site/school-field";
 import { SafeFormDraft } from "@/components/site/safe-form-draft";
 import { LocationFields } from "@/components/site/location-fields";
 import { initialLocation } from "@/lib/location-server";
 import { StudentDetailField as AuthField } from "@/components/site/student-detail-field";
-import { institutionHint, mobileMessage, mobilePattern } from "@/lib/student-registration";
+import { mobileMessage, mobilePattern } from "@/lib/student-registration";
 import type { LocationValues } from "@/lib/location-data";
 
 export const dynamic = "force-dynamic";
@@ -47,7 +48,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Email address" name="email" type="email" autoComplete="email" /><AuthField label="Cell number" name="mobile" type="tel" autoComplete="tel" maxLength={24} pattern={mobilePattern} title={mobileMessage} placeholder="071 234 5678" /></div>
           <LocationFields initial={location} draftKey="student-registration-v1" returnTo="/register" />
           <StudentCurriculumFields />
-          <AuthField label="School, college or university" name="institution" minLength={2} maxLength={120} hint={institutionHint} autoComplete="organization" />
+          <SchoolField />
           <ParentDetailFields />
           <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Password" name="password" type="password" autoComplete="new-password" /><AuthField label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" /></div>
           <p className="-mt-2 text-xs leading-5 text-[#60708a]">Use 12–72 characters with uppercase, lowercase, a number and a symbol.</p>

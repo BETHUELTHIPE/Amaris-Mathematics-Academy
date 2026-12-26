@@ -1,5 +1,5 @@
 /** Booking chapter guides, paraphrased from DBE CAPS. See docs/school-booking-curriculum.md. */
-export const SCHOOL_GRADES = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"];
+export const SCHOOL_GRADES = ["Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"];
 export const CUSTOM_CHOICE = "__custom__";
 
 /** @type {Record<string, {title: string, chapters: string[]}[]>} */
@@ -74,7 +74,7 @@ export function resolveCurriculumFields(form, includeTopic = true) {
   const topic = read("topic") === CUSTOM_CHOICE ? read("customTopic") : read("topic");
   if (!programme || !subject || !level || level.length > 80) throw new Error("Choose your programme, subject and grade or level.");
   if (isSchoolProgramme(programme) && subject === "mathematical_literacy" && ["Grade 7", "Grade 8", "Grade 9"].includes(level)) {
-    throw new Error("Choose Mathematics for Grades 7–9. Mathematical Literacy is offered in Grades 10–12.");
+    throw new Error("Choose Mathematics for Grades 8 and 9. Mathematical Literacy is offered in Grades 10–12.");
   }
   if (includeTopic && (topic.length < 2 || topic.length > 180)) throw new Error("Choose a topic or enter your chapter, assignment or exam question (2–180 characters).");
   return { programme, subject, level, topic };

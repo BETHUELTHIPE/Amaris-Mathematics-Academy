@@ -5,7 +5,7 @@ from django.core.exceptions import PermissionDenied
 from django.db.models import CharField, Count, IntegerField, OuterRef, Subquery, Value
 from django.db.models.functions import Cast, Coalesce, Concat
 from django.http import HttpResponse
-from django.urls import path
+from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
 from openpyxl import Workbook
@@ -13,9 +13,11 @@ from openpyxl.styles import Font
 
 from .admin import EnrollmentInline, PaymentInline, TimeStampedAdmin
 from .course_upload import XLSX_TYPE
-from .models import Enrollment, LiveClassBooking, StudentRecord, TutorRecord
+from .models import Enrollment, LiveClassBooking, School, StudentPastGrade, StudentRecord, TutorRecord
 from .payment_models import StudentAlert
+from .school_list import school_search_text
 from .services.registration import email_number
+from .student_curriculum import school_year, valid_scope
 
 
 def _one_line(value):
@@ -104,6 +106,68 @@ class RegisterAdmin(TimeStampedAdmin):
         self.message_user(request, f"{queued} email(s) will go out within a minute.", messages.SUCCESS)
 
 
+class SchoolProvinceFilter(admin.SimpleListFilter):
+    title = "school"
+    parameter_name = "school_province"
+
+    def lookups(self, request, model_admin):
+        provinces = School.objects.order_by("province").values_list("province", flat=True).distinct()
+        return [*((province, province) for province in provinces), ("none", "Not picked from the list")]
+
+    def queryset(self, request, queryset):
+        if not self.value():
+            return queryset
+        if self.value() == "none":
+            return queryset.filter(school=None)
+        return queryset.filter(school__province=self.value())
+
+
+class PastGradeInline(admin.TabularInline):
+    model = StudentPastGrade
+    extra = 0
+    fields = readonly_fields = ("curriculum", "academic_level", "school_year", "created_at")
+    can_delete = False
+    verbose_name_plural = "earlier grades (courses paid for in them stay open)"
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(School)
+class SchoolAdmin(admin.ModelAdmin):
+    """The official list, with how many of our students come from each school."""
+
+    list_display = ("name", "town", "province", "district", "sector", "students", "is_active")
+    list_filter = ("province", "sector", "is_active")
+    search_fields = ("search_text", "name", "code")
+    fields = ("code", "name", "province", "district", "town", "sector", "is_active")
+    list_per_page = 50
+    show_full_result_count = False
+
+    def get_ordering(self, request):
+        # The box that picks a student's school uses this order too, without the count.
+        listing = request.resolver_match and request.resolver_match.url_name == "content_school_changelist"
+        return ("-student_count", "name") if listing else ("name",)
+
+    def get_queryset(self, request):
+        # Counted first, because the usual order of this list needs the count.
+        counted = School.objects.annotate(student_count=_count(StudentRecord.objects.all(), "school"))
+        return counted.order_by(*self.get_ordering(request))
+
+    def get_search_results(self, request, queryset, search_term):
+        return super().get_search_results(request, queryset, school_search_text(search_term) or search_term)
+
+    def has_delete_permission(self, request, obj=None):
+        return False  # Untick "shown to students" instead, so that no student loses their school.
+
+    @admin.display(description="our students", ordering="student_count")
+    def students(self, school):
+        if not school.student_count:
+            return 0
+        address = reverse("admin:content_studentrecord_changelist")
+        return format_html('<a href="{}?school__id__exact={}">{}</a>', address, school.pk, school.student_count)
+
+
 @admin.register(StudentRecord)
 class StudentRecordAdmin(RegisterAdmin):
     list_display = (
@@ -122,7 +186,7 @@ class StudentRecordAdmin(RegisterAdmin):
         "is_active",
     )
     list_display_links = ("number", "first_name")
-    list_filter = ("is_active", "created_at", "curriculum", "academic_level", "institution")
+    list_filter = ("is_active", "created_at", "curriculum", "academic_level", SchoolProvinceFilter)
     list_editable = ("is_active",)
     ordering = ("-created_at", "-pk")
     search_fields = (
@@ -135,7 +199,8 @@ class StudentRecordAdmin(RegisterAdmin):
         "supabase_user_id",
     )
     readonly_fields = ("student_number", "supabase_user_id", "email", "created_at", "updated_at")
-    inlines = (EnrollmentInline, PaymentInline)
+    autocomplete_fields = ("school",)
+    inlines = (PastGradeInline, EnrollmentInline, PaymentInline)
     export_columns = (
         ("Student number", "student_number"),
         ("First name", "first_name"),
@@ -144,6 +209,8 @@ class StudentRecordAdmin(RegisterAdmin):
         ("Cell number", "mobile"),
         ("18 or older", "adult_word"),
         ("School", "institution"),
+        ("School province", "school_province"),
+        ("School EMIS number", "school_code"),
         ("Curriculum", "curriculum_name"),
         ("Grade or level", "academic_level"),
         ("Registered", "created_at"),
@@ -157,6 +224,7 @@ class StudentRecordAdmin(RegisterAdmin):
         return (
             super()
             .get_queryset(request)
+            .select_related("school")
             .annotate(
                 course_count=_count(enrolled, "student"),
                 class_count=_count(_classes(), "student"),
@@ -179,6 +247,29 @@ class StudentRecordAdmin(RegisterAdmin):
     @admin.display(description="courses", ordering="course_count")
     def courses(self, student):
         return student.course_count
+
+    def lookup_allowed(self, lookup, value, request=None):
+        return lookup == "school__id__exact" or super().lookup_allowed(lookup, value, request)
+
+    def save_model(self, request, student, form, change):
+        """A grade that staff change starts a fresh school year, and the old one is kept for paid courses."""
+        before = form.initial.get("curriculum"), form.initial.get("academic_level")
+        moved = change and {"curriculum", "academic_level"} & set(form.changed_data)
+        if moved and "grade_year" not in form.changed_data:
+            student.grade_year = school_year()
+        if "school" in form.changed_data and student.school and "institution" not in form.changed_data:
+            student.institution = student.school.name
+        super().save_model(request, student, form, change)
+        if moved and valid_scope(*before):
+            student.past_grades.create(
+                curriculum=before[0], academic_level=before[1], school_year=form.initial.get("grade_year")
+            )
+
+    def school_province(self, student):
+        return student.school.province if student.school else ""
+
+    def school_code(self, student):
+        return student.school.code if student.school else ""
 
     def curriculum_name(self, student):
         return student.get_curriculum_display()

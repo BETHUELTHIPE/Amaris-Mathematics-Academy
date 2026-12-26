@@ -117,7 +117,7 @@ export default async function BookOnlineLiveClassPage({
       <PageHero form curve="line" title="Choose your programme, topic and tutor time.">
         <p>
             Book any tutor, Monday to Sunday, day or night, for 1 to 24 hours on Zoom at <strong>R250 per hour</strong>. Your tutor accepts first, and then you pay.
-            CAPS and IEB Mathematics support Grades 7–12, with a syllabus guide and chapter choices for each grade. Your booking is confirmed only after PayFast verifies the payment.
+            CAPS and IEB Mathematics support Grades 8–12, with a syllabus guide and chapter choices for each grade. Your booking is confirmed only after PayFast verifies the payment.
           </p>
       </PageHero>
 

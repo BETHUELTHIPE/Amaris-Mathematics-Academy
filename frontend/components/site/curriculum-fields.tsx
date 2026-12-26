@@ -49,7 +49,7 @@ export function CurriculumFields({ initialProgramme = "", initialSubject = "", i
         {programme ? levels.map(item => <option key={item} value={item}>{item}</option>) : Object.entries(gradeLevelsByProgramme).map(([key, items]) => <optgroup key={key} label={programmes.find(([value]) => value === key)?.[1] ?? key}>{items.map(item => <option key={item} value={item}>{item}</option>)}</optgroup>)}
         {!isSchoolProgramme(programme) && <option value={CUSTOM_CHOICE}>Other academic level or module</option>}
       </select>
-      <span id={`${id}-level-help`} className="text-xs font-normal leading-5 text-[#60708a]">CAPS and IEB Mathematics: Grades 7–12. Mathematical Literacy: Grades 10–12.</span>
+      <span id={`${id}-level-help`} className="text-xs font-normal leading-5 text-[#60708a]">CAPS and IEB Mathematics: Grades 8–12. Mathematical Literacy: Grades 10–12.</span>
     </label>
     {level === CUSTOM_CHOICE && <label className="grid min-w-0 content-start gap-2 text-sm font-semibold">Academic level or module
       <input name="customLevel" required minLength={1} maxLength={80} value={customLevel} onChange={event => { setCustomLevel(event.target.value); clearTopic(); }} className={inputClass} />

@@ -10,7 +10,12 @@ import { studentCurriculum } from "./student-curriculum";
 /** 7 to 15 digits, with an optional + and spaces, brackets or dashes between them. */
 export const mobilePattern = "\\+?(?:[ \\(\\)\\-]*[0-9]){7,15}[ \\(\\)\\-]*";
 export const mobileMessage = "Enter a valid cell number, for example 071 234 5678.";
-export const institutionHint = "Not at a school or college? Write “Private learner”.";
+export const institutionHint = "Type part of the name and choose your school. Not on the list? Write its full name. Not at a school? Write “Private learner”.";
+
+/** The code of a school picked from the list, or empty when the name was typed. The student API checks it again. */
+export function schoolCode(value: unknown): string {
+  return typeof value === "string" && /^[a-z0-9-]{1,40}$/.test(value) ? value : "";
+}
 const mobileRule = new RegExp(`^${mobilePattern}$`);
 
 const text = (message: string, maximum: number, tooLong: string) =>

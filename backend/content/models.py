@@ -8,6 +8,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
+from .school_list import school_search_text
 from .services.announcement_storage import announcement_files
 from .services.course_media import course_files
 from .student_curriculum import CURRICULUM_CHOICES, valid_scope
@@ -542,6 +543,38 @@ def register_number(prefix, joined_at, pk):
     return f"{prefix}-{timezone.localtime(joined_at).year}-{pk:05d}"
 
 
+class School(models.Model):
+    """A school or TVET college of South Africa, from the official list. See content/school_list.py."""
+
+    code = models.CharField("EMIS number", max_length=40, unique=True, help_text="A college has a short name instead.")
+    name = models.CharField(max_length=160)
+    province = models.CharField(max_length=40, db_index=True)
+    district = models.CharField(max_length=120, blank=True)
+    town = models.CharField(max_length=120, blank=True)
+    sector = models.CharField(
+        max_length=16, choices=(("public", "Public"), ("independent", "Independent"), ("tvet", "TVET college"))
+    )
+    is_active = models.BooleanField("shown to students", default=True)
+    # The words that a search looks through, in small letters and without accents.
+    search_text = models.CharField(max_length=460, editable=False)
+
+    class Meta:
+        ordering = ("name", "pk")
+        verbose_name = "school or college"
+        verbose_name_plural = "schools and colleges"
+
+    def save(self, *args, **kwargs):
+        self.search_text = school_search_text(self.name, self.town, self.district)
+        super().save(*args, **kwargs)
+
+    @property
+    def place(self) -> str:
+        return ", ".join(filter(None, (self.town, self.province)))
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.place})"
+
+
 class StudentRecord(TimeStampedModel):
     student_number = models.CharField(max_length=20, unique=True, null=True, editable=False)
     supabase_user_id = models.UUIDField(unique=True, db_index=True)
@@ -550,8 +583,13 @@ class StudentRecord(TimeStampedModel):
     last_name = models.CharField(max_length=80)
     mobile = models.CharField(max_length=30, blank=True)
     institution = models.CharField(max_length=160, blank=True)
+    # Set when the student picked their school from the list. The name above then follows it.
+    school = models.ForeignKey(School, on_delete=models.SET_NULL, related_name="students", blank=True, null=True)
     curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES, blank=True, default="", db_default="")
     academic_level = models.CharField(max_length=100, blank=True)
+    grade_year = models.PositiveSmallIntegerField(
+        "grade is for the year", blank=True, null=True, help_text="In a later year the website asks for the new grade."
+    )
     is_active = models.BooleanField(default=True)
     # Empty until the student has answered. A learner under 18 must give a parent's address.
     is_adult = models.BooleanField("18 or older", blank=True, null=True)
@@ -579,6 +617,22 @@ class StudentRecord(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.first_name} {self.last_name} ({self.email})"
+
+
+class StudentPastGrade(models.Model):
+    """A grade the student was in before. Courses paid for in it stay open."""
+
+    student = models.ForeignKey(StudentRecord, on_delete=models.CASCADE, related_name="past_grades")
+    curriculum = models.CharField(max_length=16, choices=CURRICULUM_CHOICES)
+    academic_level = models.CharField(max_length=100)
+    school_year = models.PositiveSmallIntegerField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+
+    def __str__(self) -> str:
+        return f"{self.get_curriculum_display()} {self.academic_level}"
 
 
 class TutorTeachingScope(TimeStampedModel):

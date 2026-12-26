@@ -66,8 +66,8 @@ test("each school grade has chapter coverage with appropriate progression", () =
     assert.deepEqual(resolveCurriculumFields(data), expected);
   }
   const topics = level => getCurriculumTopics("caps", "mathematics", level).flatMap(group => group.chapters).join(" ");
-  assert.match(topics("Grade 7"), /fractions/);
-  assert.doesNotMatch(topics("Grade 7"), /Differentiation|Optimisation/);
+  assert.deepEqual(SCHOOL_GRADES, ["Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"]);
+  assert.doesNotMatch(topics("Grade 8"), /Differentiation|Optimisation/);
   assert.match(topics("Grade 8"), /Pythagoras/);
   assert.match(topics("Grade 9"), /factorisation/);
   assert.match(topics("Grade 10"), /Trigonometric graphs/);
@@ -77,9 +77,9 @@ test("each school grade has chapter coverage with appropriate progression", () =
 
 test("Mathematical Literacy has only Grades 10–12, including with incompatible offered slots", () => {
   for (const programme of ["caps", "ieb"]) {
-    assert.deepEqual(getGradeLevels(programme, ["Grade 7", "Grade 8", "Grade 9"], "mathematical_literacy"), SCHOOL_GRADES.slice(3));
-    for (const grade of SCHOOL_GRADES.slice(0, 3)) assert.deepEqual(getCurriculumTopics(programme, "mathematical_literacy", grade), []);
-    for (const grade of SCHOOL_GRADES.slice(3)) assert.ok(getCurriculumTopics(programme, "mathematical_literacy", grade).length > 0);
+    assert.deepEqual(getGradeLevels(programme, ["Grade 7", "Grade 8", "Grade 9"], "mathematical_literacy"), SCHOOL_GRADES.slice(2));
+    for (const grade of SCHOOL_GRADES.slice(0, 2)) assert.deepEqual(getCurriculumTopics(programme, "mathematical_literacy", grade), []);
+    for (const grade of SCHOOL_GRADES.slice(2)) assert.ok(getCurriculumTopics(programme, "mathematical_literacy", grade).length > 0);
   }
 });
 
@@ -93,5 +93,5 @@ test("custom chapters and academic modules preserve backend values and reject mi
   assert.throws(() => resolveCurriculumFields(data), /Choose a topic/);
   assert.equal(resolveCurriculumFields(data, false).level, "Grade 7");
   data.set("subject", "mathematical_literacy");
-  assert.throws(() => resolveCurriculumFields(data, false), /Grades 7–9/);
+  assert.throws(() => resolveCurriculumFields(data, false), /Grades 8 and 9/);
 });
