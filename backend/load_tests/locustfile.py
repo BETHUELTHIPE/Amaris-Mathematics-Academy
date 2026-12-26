@@ -162,12 +162,37 @@ class AuthenticatedStudentUser(HttpUser):
 
 
 class AmarisTrafficShape(LoadTestShape):
+    # The limit profile compares every step with the first one.
+    first_p95 = 0
+    reported = 0
+
     def tick(self):
         run_time = self.get_run_time()
         for until_second, users, spawn_rate in TRAFFIC_STAGES[PROFILE]:
             if run_time < until_second:
+                if PROFILE == "limit" and self.too_slow(until_second - run_time, users):
+                    return None
                 return users, spawn_rate
         return None
+
+    def too_slow(self, seconds_left: float, users: int) -> bool:
+        """Report each step near its end, and stop once visitors would notice the load."""
+        if seconds_left > 3 or self.reported == users:
+            return False
+        self.reported = users
+        total = self.runner.stats.total
+        p50, p95 = (total.get_current_response_time_percentile(part) or 0 for part in (0.5, 0.95))
+        failed = total.current_fail_per_sec
+        self.first_p95 = self.first_p95 or p95
+        LOGGER.info(
+            "LIMIT %s visitors: %.0f pages a second, p50 %sms, p95 %sms, %.1f failures a second",
+            users,
+            total.current_rps,
+            p50,
+            p95,
+            failed,
+        )
+        return p95 > 2 * self.first_p95 or failed > 0.02 * total.current_rps
 
 
 @events.test_start.add_listener
