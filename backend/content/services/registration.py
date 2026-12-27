@@ -23,8 +23,10 @@ def number_email_key(person: StudentRecord | TutorRecord) -> str:
 
 def _number_email(person: StudentRecord | TutorRecord) -> dict:
     if isinstance(person, StudentRecord):
-        kind, number, href = "student", person.student_number, "/dashboard"
-        welcome = "Welcome to Amaris Mathematics Academy. You are now registered as a student."
+        kind, number, href = "teacher" if person.is_teacher else "student", person.student_number, "/dashboard"
+        welcome = f"Welcome to Amaris Mathematics Academy. You are now registered as a {kind}."
+        if person.is_teacher:
+            welcome += " On your dashboard you can request a video, book a live session and open the AI Tutor."
     else:
         kind, number, href = "tutor", person.tutor_number, "/tutor/dashboard"
         welcome = "Welcome to Amaris Mathematics Academy. You are now registered as one of our tutors."

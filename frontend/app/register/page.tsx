@@ -2,19 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Check, LockKeyhole, ShieldCheck } from "lucide-react";
-import { registerAction } from "@/app/auth/actions";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
+import { RegistrationForm } from "@/components/site/registration-form";
 import { getStudentIdentity } from "@/lib/auth";
-import { ParentDetailFields } from "@/components/site/parent-detail-fields";
-import { SchoolField } from "@/components/site/school-field";
-import { SafeFormDraft } from "@/components/site/safe-form-draft";
-import { LocationFields } from "@/components/site/location-fields";
 import { initialLocation } from "@/lib/location-server";
-import { StudentDetailField as AuthField } from "@/components/site/student-detail-field";
-import { mobileMessage, mobilePattern } from "@/lib/student-registration";
 import type { LocationValues } from "@/lib/location-data";
 
 export const dynamic = "force-dynamic";
@@ -41,22 +33,10 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
       </div>
       <div className="rounded-[2rem] border border-[#dce4ef] bg-white p-6 shadow-[0_25px_75px_rgba(7,21,45,.1)] sm:p-9">
         <div className="flex items-center gap-4"><span className="grid size-12 place-items-center rounded-2xl bg-[#edf3ff] text-[#1f5bbd]"><LockKeyhole className="size-6" /></span><div><h2 className="text-2xl font-semibold tracking-[-.03em]">Student details</h2><p className="mt-1 text-sm text-[#60708a]">All fields below are required.</p></div></div>
-        {error && <Alert variant="destructive" className="mt-6"><AlertDescription>{error}</AlertDescription></Alert>}
-        <form action={registerAction} className="mt-7 grid gap-5">
-          <SafeFormDraft draftKey="student-registration-v1" allowedFields={["firstName", "lastName", "email", "mobile", "institution"]} />
-          <div className="grid gap-5 sm:grid-cols-2"><AuthField label="First name" name="firstName" minLength={2} maxLength={80} autoComplete="given-name" /><AuthField label="Last name" name="lastName" minLength={2} maxLength={80} autoComplete="family-name" /></div>
-          <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Email address" name="email" type="email" autoComplete="email" /><AuthField label="Cell number" name="mobile" type="tel" autoComplete="tel" maxLength={24} pattern={mobilePattern} title={mobileMessage} placeholder="071 234 5678" /></div>
-          <LocationFields initial={location} draftKey="student-registration-v1" returnTo="/register" />
-          <StudentCurriculumFields />
-          <SchoolField />
-          <ParentDetailFields />
-          <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Password" name="password" type="password" autoComplete="new-password" /><AuthField label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" /></div>
-          <p className="-mt-2 text-xs leading-5 text-[#60708a]">Use 12–72 characters with uppercase, lowercase, a number and a symbol.</p>
-          <label className="flex items-start gap-3 rounded-xl bg-[#f5f7fb] p-4 text-sm leading-6 text-[#52617a]"><input name="terms" type="checkbox" required className="mt-1 size-4 accent-[#1f5bbd]" /><span>I accept the <Link href="/terms" className="font-semibold text-[#1f5bbd] underline">Terms</Link> and <Link href="/privacy" className="font-semibold text-[#1f5bbd] underline">Privacy Policy</Link>.</span></label>
-          <button type="submit" className="min-h-12 rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white transition hover:bg-[#123d79]">Create student profile</button>
-        </form>
+        <RegistrationForm error={error} location={location} />
         <p className="mt-6 text-center text-sm text-[#60708a]">Already registered? <Link href="/login" className="font-bold text-[#1f5bbd]">Log in</Link></p>
         <p className="mt-3 text-center text-sm text-[#60708a]"><Link href="/forgot-password" className="font-bold text-[#1f5bbd]">Reset your password</Link> or <Link href="/contact" className="font-bold text-[#1f5bbd]">contact us for help</Link>.</p>
+        <p className="mt-3 text-center text-sm text-[#60708a]">Do you teach at a school or college? <Link href="/teachers/register" className="font-bold text-[#1f5bbd]">Register for teacher training</Link>.</p>
       </div>
     </section>
     <Footer />

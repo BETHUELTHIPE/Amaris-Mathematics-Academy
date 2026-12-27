@@ -29,6 +29,25 @@ export function offeredCurriculum(curriculum: unknown, academic_level: unknown):
   return scope && offeredLevels(scope.curriculum).includes(scope.academic_level) ? scope : null;
 }
 
+/** What a school teacher may train in: everything above except adult learning. */
+export const teacherScopes = (["caps", "ieb", "ncv", "university"] as const).flatMap(curriculum =>
+  offeredLevels(curriculum).map(level => ({ curriculum, level })));
+
+export function teacherCurriculum(curriculum: unknown, academic_level: unknown): StudentCurriculum | null {
+  const scope = offeredCurriculum(curriculum, academic_level);
+  return scope && scope.curriculum !== "adult" ? scope : null;
+}
+
+/** One grade or level a teacher teaches, such as "caps:Grade 10". backend/content/teaching.py knows the same ones. */
+export type ClassKey = `${Curriculum}:${string}`;
+export const classKey = (scope: StudentCurriculum): ClassKey => `${scope.curriculum}:${scope.academic_level}`;
+
+export function classScope(key: unknown): StudentCurriculum | null {
+  if (typeof key !== "string") return null;
+  const split = key.indexOf(":");
+  return teacherCurriculum(key.slice(0, split), key.slice(split + 1));
+}
+
 export function studentCurriculum(curriculum: unknown, academic_level: unknown): StudentCurriculum | null {
   if (typeof curriculum !== "string" || !Object.hasOwn(curriculumLevels, curriculum) ||
       typeof academic_level !== "string" || !curriculumLevels[curriculum as Curriculum].includes(academic_level)) return null;

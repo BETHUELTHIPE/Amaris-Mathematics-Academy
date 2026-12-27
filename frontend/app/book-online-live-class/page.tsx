@@ -140,9 +140,9 @@ export default async function BookOnlineLiveClassPage({
         </ol>
 
         <div className="mt-7 rounded-2xl border border-[#dce4ef] bg-white p-6" aria-label="Registered student identity">
-          <h2 className="font-semibold text-[#263852]">Student first and last name — mandatory</h2>
+          <h2 className="font-semibold text-[#263852]">Your first and last name</h2>
           {registeredName ? (
-            <p className="mt-2 text-sm text-[#60708a]">Registered student: <strong className="text-[#263852]">{registeredName.fullName}</strong>. This is taken from your verified account, not an editable booking field.</p>
+            <p className="mt-2 text-sm text-[#60708a]">Registered name: <strong className="text-[#263852]">{registeredName.fullName}</strong>. This is taken from your verified account, not an editable booking field.</p>
           ) : (
             <p role="alert" className="mt-2 text-sm text-[#9b2525]">Your verified account must contain your actual registered first and last name before you can reserve a class or pay. <Link href="/account/complete-profile?next=/book-online-live-class" className="font-semibold underline">Complete your registered first and last name securely</Link> or <Link href="/contact" className="font-semibold underline">contact Amaris support</Link> if you need assistance.</p>
           )}

@@ -325,9 +325,26 @@ export async function schoolForCode(code: string): Promise<{ school: string; pla
 
 /** The unique number the academy gave this student when they registered. */
 export const getStudentNumber = cache(async (): Promise<string | null> => {
-  const payload = await studentRead<{ student_number?: unknown }>("number");
+  const payload = await registeredAs();
   return typeof payload.student_number === "string" ? payload.student_number : null;
 });
+
+/** What a school teacher in training teaches: the school, the grades as "caps:Grade 10", and the subjects. */
+export type Teaching = { school: string; grades: string[]; subjects: string[] };
+
+const registeredAs = cache(() => studentRead<{ student_number?: unknown; is_teacher?: unknown; teaching?: Teaching | null }>("number"));
+
+/** A school teacher in training uses the same pages as a student. Only words and the choice of grade differ. */
+export const isSchoolTeacher = cache(async (): Promise<boolean> =>
+  registeredAs().then(payload => payload.is_teacher === true, () => false));
+
+/** Null for a student. */
+export const getTeaching = cache(async (): Promise<Teaching | null> =>
+  registeredAs().then(payload => payload.is_teacher === true ? payload.teaching ?? { school: "", grades: [], subjects: [] } : null, () => null));
+
+export async function saveTeaching(grades: string[], subjects: string[]): Promise<void> {
+  await studentFetch("/student/teaching/", { method: "POST", redirect: "manual", body: JSON.stringify({ grades, subjects }) });
+}
 
 /** Who gets this student's progress reports. */
 export type StudentParent = {

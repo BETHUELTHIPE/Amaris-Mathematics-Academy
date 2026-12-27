@@ -7,7 +7,7 @@ export type NavigationLink = {
 export const navigationGroups = [
   { id: "learn", label: "Learn", description: "Find your next step", urls: ["/courses", "/ai-software-developer", "/how-it-works", "/pricing", "/book-online-live-class", "/schools"] },
   { id: "resources", label: "Resources", description: "Stay informed. Keep learning.", urls: ["/announcements", "/request-a-video"] },
-  { id: "academy", label: "Academy", description: "Meet Amaris and get in touch", urls: ["/about", "/tutor/apply", "/contact", "/tutor/login"] },
+  { id: "academy", label: "Academy", description: "Meet Amaris and get in touch", urls: ["/about", "/teachers", "/tutor/apply", "/contact", "/tutor/login"] },
 ] as const;
 
 const descriptions: Record<string, string> = {
@@ -20,6 +20,7 @@ const descriptions: Record<string, string> = {
   "/announcements": "The latest news from the academy",
   "/request-a-video": "Tell us which topic you need help with",
   "/about": "Our purpose, approach and story",
+  "/teachers": "Videos, live sessions and an AI Tutor",
   "/tutor/apply": "Share your expertise with our learners",
   "/contact": "Talk to our team about your goals",
   "/tutor/login": "Access your tutor workspace",
@@ -28,6 +29,7 @@ const descriptions: Record<string, string> = {
 /** Always in the menu, unless the admin's own list already has the page. */
 const builtInLinks: NavigationLink[] = [
   { label: "Amaris for schools", url: "/schools", open_in_new_tab: false },
+  { label: "Training for teachers", url: "/teachers", open_in_new_tab: false },
   { label: "Tutor portal", url: "/tutor/login", open_in_new_tab: false },
 ];
 

@@ -43,7 +43,7 @@ class StudentReadsTests(APITestCase):
             with self.subTest(name=name):
                 alone = self.client.get(f"/api/v1/student/{name}/", secure=True)
                 self.assertEqual((answer["status"], answer["data"]), (alone.status_code, alone.json()))
-        self.assertEqual(together.json()["number"]["data"], {"student_number": self.student.student_number})
+        self.assertEqual(together.json()["number"]["data"]["student_number"], self.student.student_number)
 
     def test_the_student_is_checked_once(self):
         self.ask("courses", "orders", "number")

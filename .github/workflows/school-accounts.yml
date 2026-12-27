@@ -4,6 +4,16 @@ on:
     paths:
       - .github/workflows/school-accounts.yml
       - frontend/e2e/school_accounts.py
+      - frontend/e2e/school_teachers.py
+      - backend/content/student_curriculum.py
+      - backend/content/authentication.py
+      - frontend/app/teachers/**
+      - frontend/app/account/complete-profile/**
+      - frontend/app/dashboard/learning-profile/**
+      - backend/content/teaching.py
+      - frontend/components/site/registration-form.tsx
+      - frontend/components/site/student-curriculum-context.tsx
+      - frontend/components/site/teaching-fields.tsx
       - backend/content/school_account_*.py
       - backend/content/services/school_*.py
       - frontend/app/school/**
@@ -43,3 +53,5 @@ jobs:
           python -m pip install -r backend/requirements.txt -r frontend/e2e/requirements.txt
           python -m playwright install --with-deps chromium
           python -u frontend/e2e/school_accounts.py
+      - name: Follow a made-up teacher in training
+        run: python -u frontend/e2e/school_teachers.py
