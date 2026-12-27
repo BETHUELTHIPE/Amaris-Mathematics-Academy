@@ -35,9 +35,10 @@ test)
   django "$old" shell -c '
 import uuid
 from django.apps import apps
+from django.db import router
 from content.models import ContactEnquiry, StudentRecord
 for model in apps.get_models():
-    if model._meta.managed:
+    if model._meta.managed and router.allow_migrate_model("default", model):
         list(model._default_manager.using("default").all()[:1])
 StudentRecord.objects.create(supabase_user_id=uuid.uuid4(), email="a@example.test", first_name="Go", last_name="Back")
 ContactEnquiry.objects.create(name="a", email="a@example.test", subject="s", message="m")'
