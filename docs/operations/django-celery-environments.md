@@ -13,6 +13,8 @@ Run the `AWS release` workflow on `main`. The website stays up.
 - Tick `migrate` when the release has database changes. A change that would break the running version, such as removing a column, is refused. Release the code that no longer needs the column first.
 - To go back, run `release` with the two image digests that the earlier run printed under `RUNNING`. Database changes stay.
 
+A new private setting goes in Parameter Store and in `private_settings` in `deploy/aws/release.py`. The next release gives it to the container that needs it. The role that starts the website must be allowed to read that parameter.
+
 It needs a database backup from the last 30 hours, two free places on the servers, and image digests in the registry. The work is in `deploy/aws/release.py`, and `deploy/aws/release_probe.py` holds the private tests.
 
 The live website is refused until its servers exist. To switch it on, fill in `production` in `SITES` in `deploy/aws/release.py`, add the AWS keys to the GitHub environment `production`, and require a reviewer there. The ECS service must use blue-green deployments with a pause at `POST_TEST_TRAFFIC_SHIFT` that rolls back when nobody answers.
@@ -38,7 +40,7 @@ When a server is added or replaced, update the two lists in `deploy/aws/staging_
 
 ### Website copies
 
-Each website copy builds pages with three Node workers (`WEB_WORKERS` changes the number). One worker uses one processor and builds about 70 pages a second. Measure with the `Load Tests` workflow and the profile `limit`.
+Each website copy builds pages with up to four Node workers, one for each processor (`WEB_WORKERS` changes the number). One worker uses one processor and builds about 70 pages a second. Measure with the `Load Tests` workflow and the profile `limit`.
 
 Both website copies run on the two 16 GiB servers. Each container keeps its hard memory limit (backend 8192 MiB, frontend 4096 MiB), and ECS places it by a smaller `memoryReservation` (backend 1024, frontend 768, proxy 24). Keep the reservations in new task definitions: without them, a blue-green release does not fit on these servers. The service spreads its copies across zones and servers instead of requiring a separate server for each.
 

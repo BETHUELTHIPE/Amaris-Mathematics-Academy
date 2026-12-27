@@ -27,5 +27,5 @@ COPY --from=build --chown=node:node /app/.output ./.output
 COPY --from=build --chown=node:node /app/node/cluster.mjs ./cluster.mjs
 USER node
 EXPOSE 3000
-# Three workers, or as many as WEB_WORKERS says.
+# Four workers at most, or as many as WEB_WORKERS says.
 CMD ["node", "cluster.mjs"]

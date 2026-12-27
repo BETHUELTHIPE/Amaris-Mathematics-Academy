@@ -49,6 +49,7 @@ class Cloud:
         self.calls = []
         self.backup = datetime.datetime.now(datetime.UTC)
         self.jobs_healthy = True
+        self.stored = []
         self.probe = "PROBE every table can be read\nPROBE PASSED\nsecret-host.example"
         errors = types.SimpleNamespace(
             InvocationDoesNotExist=type("A", (Exception,), {}), ImageAlreadyExistsException=type("B", (Exception,), {})
@@ -193,6 +194,9 @@ class Cloud:
     def put_image(self, **_):
         pass
 
+    def describe_parameters(self, ParameterFilters):
+        return {"Parameters": [{"Name": name} for name in self.stored if name in ParameterFilters[0]["Values"]]}
+
     def send_command(self, **_):
         return {"Command": {"CommandId": "c"}}
 
@@ -239,6 +243,34 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(images, [f"registry/x@{NEW}", f"registry/x@{OTHER}"])
         self.assertTrue(all(c["image"].endswith(NEW) for c in self.cloud.definitions["jobs:2"]["containerDefinitions"]))
         self.assertNotIn("secret-host", self.output)
+
+    def test_a_private_setting_is_added_once_it_is_stored_and_only_where_it_belongs(self):
+        ((container, setting, parameter),) = SITE.private_settings
+        self.cloud.definitions["web:1"]["containerDefinitions"][0]["secrets"] = [{"name": "A", "valueFrom": "a"}]
+        self.go()
+        backend, frontend = self.cloud.definitions["web:2"]["containerDefinitions"]
+        self.assertEqual(backend["secrets"], [{"name": "A", "valueFrom": "a"}])
+
+        self.cloud = Cloud()
+        self.cloud.definitions["web:1"]["containerDefinitions"][0]["secrets"] = [
+            {"name": "A", "valueFrom": "a"},
+            {"name": setting, "valueFrom": "old"},
+        ]
+        self.cloud.stored = [parameter]
+        self.go()
+        backend, frontend = self.cloud.definitions["web:2"]["containerDefinitions"]
+        self.assertEqual(container, "backend")
+        self.assertEqual(
+            backend["secrets"], [{"name": "A", "valueFrom": "a"}, {"name": setting, "valueFrom": parameter}]
+        )
+        self.assertNotIn("secrets", frontend)
+        self.assertTrue(all("secrets" not in c for c in self.cloud.definitions["jobs:2"]["containerDefinitions"]))
+
+    def test_page_workers_that_stop_are_started_again(self):
+        self.go()
+        backend, frontend = self.cloud.definitions["web:2"]["containerDefinitions"]
+        self.assertEqual(frontend["command"], ["node", "cluster.mjs"])
+        self.assertNotIn("command", backend)
 
     def test_failed_private_test_keeps_the_running_version(self):
         self.cloud.probe = "PROBE FAILED line 1 a page does not open"
