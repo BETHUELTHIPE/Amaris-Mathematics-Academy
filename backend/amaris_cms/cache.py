@@ -2,6 +2,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from typing import Any
 
 from django.core.cache.backends.base import DEFAULT_TIMEOUT
 from django.core.cache.backends.redis import RedisCache
@@ -22,7 +23,7 @@ class ResilientRedisCache(RedisCache):
     _redis_retry_after = 0.0
     _redis_retry_seconds = 15.0
     _clients_lock = threading.Lock()
-    _clients: "dict[str, object]" = {}
+    _clients: dict[str, Any] = {}
 
     def __init__(self, server, params):
         options = {
@@ -32,19 +33,19 @@ class ResilientRedisCache(RedisCache):
             **params.get("OPTIONS", {}),
         }
         super().__init__(server, {**params, "OPTIONS": options})
+        self._client_key = repr((server, sorted(options.items(), key=lambda option: option[0])))
 
     @property
-    def _cache(self):
+    def _cache(self) -> Any:
         """The connections to Redis, shared by every request of this process.
 
         Django makes a new cache object for each request, and each would open its own connection (about
         40 ms with TLS) and leave it behind. The client itself is safe to share between threads.
         """
-        key = repr((self._servers, sorted(self._options.items(), key=lambda option: option[0])))
         with self._clients_lock:
-            if key not in self._clients:
-                self._clients[key] = self._class(self._servers, **self._options)
-            return self._clients[key]
+            if self._client_key not in self._clients:
+                self._clients[self._client_key] = self._class(self._servers, **self._options)  # type: ignore[attr-defined]
+            return self._clients[self._client_key]
 
     def _warn_once(self, operation: str, message: str) -> None:
         if operation not in self._warned_operations:
@@ -178,7 +179,7 @@ class ResilientRedisCache(RedisCache):
         # Escape them to prevent the scan from expanding beyond the alias.
         pattern = "".join(("\\" + char) if char in "*?[]\\" else char for char in namespace) + "*"
         try:
-            client = self._cache.get_client(write=True)  # type: ignore[attr-defined]
+            client = self._cache.get_client(write=True)
             batch = []
             namespace_bytes = namespace.encode("utf-8")
             for key in client.scan_iter(match=pattern, count=100):
